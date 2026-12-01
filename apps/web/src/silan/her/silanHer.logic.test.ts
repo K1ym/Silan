@@ -9,13 +9,17 @@ import {
   SilanScopeId,
   SilanSpaceId,
   SilanUnderstandingId,
+  type SilanInferenceCategory,
   type SilanMemory,
+  type SilanWorkingRuleKey,
+  type SilanWorkingRuleValue,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanListUnderstandingResult } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildSilanHerUnblockChange,
   filterSilanHerWorks,
   parseSilanHerSpaceFilter,
   projectSilanHerAboutView,
@@ -54,10 +58,16 @@ function makeMemory(
 function makeUnderstandingEntry(input: {
   id: string;
   text: string;
-  status?: "active" | "candidate" | "paused";
+  status?: "active" | "candidate" | "paused" | "retracted";
   origin?: "userStated" | "silanInferred" | "thirdPartyClaim";
   confirmed?: boolean;
   spaceId?: SilanSpaceId;
+  revision?: number;
+  inferenceCategory?: SilanInferenceCategory;
+  ruleKey?: SilanWorkingRuleKey;
+  ruleValue?: SilanWorkingRuleValue;
+  blocked?: boolean;
+  updatedAt?: string;
 }): SilanListUnderstandingResult["entries"][number] {
   const expId = SilanExperienceId.make("e".repeat(32));
   return {
@@ -67,17 +77,20 @@ function makeUnderstandingEntry(input: {
       ownerScope: OWNER_SCOPE,
       conversationId: CONV_A,
       authorPrincipalId: PRINCIPAL_ID,
-      revision: SilanRevision.make(2),
+      revision: SilanRevision.make(input.revision ?? 2),
       text: input.text,
       scope: "owner",
       origin: input.origin ?? "silanInferred",
       status: input.status ?? "active",
       confirmed: input.confirmed ?? false,
       ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+      ...(input.inferenceCategory ? { inferenceCategory: input.inferenceCategory } : {}),
+      ...(input.ruleKey ? { ruleKey: input.ruleKey } : {}),
+      ...(input.ruleValue ? { ruleValue: input.ruleValue } : {}),
       source: { experienceId: expId, experienceRevision: SilanRevision.make(1) },
       supersededBy: null,
       createdAt: "2026-11-20T12:00:00.000Z",
-      updatedAt: "2026-11-20T12:00:00.000Z",
+      updatedAt: input.updatedAt ?? "2026-11-20T12:00:00.000Z",
     },
     experience: {
       id: expId,
@@ -95,7 +108,7 @@ function makeUnderstandingEntry(input: {
       createdAt: "2026-11-20T11:59:00.000Z",
       updatedAt: "2026-11-20T11:59:00.000Z",
     },
-    blocked: false,
+    blocked: input.blocked ?? false,
     expired: false,
   };
 }
@@ -241,5 +254,53 @@ describe("silanHer.logic", () => {
         searchQuery: "",
       }),
     ).toHaveLength(0);
+  });
+
+  it("projects blocked understanding categories for listing and builds unblock changes", () => {
+    const blockedHealth = makeUnderstandingEntry({
+      id: "blk-health",
+      text: "Avoids caffeine after 2 PM for sleep quality",
+      status: "retracted",
+      revision: 3,
+      inferenceCategory: "health",
+      blocked: true,
+      updatedAt: "2026-11-21T08:00:00.000Z",
+    });
+    const blockedRule = makeUnderstandingEntry({
+      id: "blk-rule",
+      text: "Use bullets for replies",
+      status: "retracted",
+      revision: 4,
+      ruleKey: "reply.format",
+      ruleValue: "bullets",
+      blocked: true,
+      updatedAt: "2026-11-22T09:00:00.000Z",
+    });
+
+    const view = projectSilanHerAboutView({
+      memories: [],
+      understandings: [blockedHealth, blockedRule],
+      matters: [],
+      works: [],
+      spaces: [],
+      conversationTitles: new Map([[CONV_A, "Release Retro"]]),
+      spaceFilter: parseSilanHerSpaceFilter("all"),
+      searchQuery: "",
+    });
+
+    expect(view.waitingItems).toHaveLength(0);
+    expect(view.listItems).toHaveLength(0);
+    expect(view.stats).toEqual({ rememberedCount: 0, noticedCount: 0, waitingCount: 0 });
+    expect(view.blockedItems.map((item) => item.understandingId)).toEqual([
+      blockedRule.understanding.id,
+      blockedHealth.understanding.id,
+    ]);
+    expect(view.blockedItems[0]?.ruleKey).toBe("reply.format");
+    expect(view.blockedItems[1]?.inferenceCategory).toBe("health");
+    expect(buildSilanHerUnblockChange(view.blockedItems[1]!)).toEqual({
+      action: "unblock",
+      understandingId: blockedHealth.understanding.id,
+      expectedRevision: SilanRevision.make(3),
+    });
   });
 });

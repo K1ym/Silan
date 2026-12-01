@@ -9,6 +9,7 @@ import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import {
   workingRuleParts,
   type SilanConversationId,
+  type SilanInferenceCategory,
   type SilanMatter,
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
@@ -23,6 +24,7 @@ import { T, useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
+  ChevronRightIcon,
   GlobeIcon,
   PauseIcon,
   PencilIcon,
@@ -33,6 +35,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { formatShortSilanMonthDay } from "../../components/silan/SilanConversation.logic";
 import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
+import { InlineButton } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { SidebarInset } from "../../components/ui/sidebar";
@@ -50,11 +53,13 @@ import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
+  buildSilanHerUnblockChange,
   filterSilanHerWorks,
   parseSilanHerSpaceFilter,
   projectSilanHerAboutView,
   resolveSilanWorkTimestamp,
   type SilanHerAboutItem,
+  type SilanHerBlockedItem,
   type SilanHerSearch,
   type SilanHerTab,
 } from "./silanHer.logic";
@@ -224,6 +229,7 @@ function SilanHerConnectedView({
   const [editingText, setEditingText] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [blockedExpanded, setBlockedExpanded] = useState(false);
 
   const focusedRowRef = useRef<HTMLDivElement | null>(null);
 
@@ -395,6 +401,38 @@ function SilanHerConnectedView({
       understandingId: item.understandingId,
       expectedRevision: item.revision,
     });
+  };
+
+  const formatBlockedCategoryLabel = (item: SilanHerBlockedItem): string => {
+    if (item.ruleKey) {
+      const parts = workingRuleParts(item.ruleKey);
+      const artifacts = {
+        reply: gt("Reply"),
+        document: gt("Document"),
+        statusDraft: gt("Status draft"),
+        code: gt("Code"),
+      };
+      const dimensions = { format: gt("Format"), length: gt("Length"), language: gt("Language") };
+      return `${artifacts[parts.artifact]} · ${dimensions[parts.dimension]}`;
+    }
+    if (item.inferenceCategory) {
+      const categoryLabels: Record<SilanInferenceCategory, string> = {
+        personal: gt("Personal preferences", { $context: "silan blocked inference category" }),
+        identity: gt("Personal background", { $context: "silan blocked inference category" }),
+        emotion: gt("Mood & emotions", { $context: "silan blocked inference category" }),
+        health: gt("Health & wellbeing", { $context: "silan blocked inference category" }),
+        relationship: gt("Relationships", { $context: "silan blocked inference category" }),
+        finances: gt("Finances", { $context: "silan blocked inference category" }),
+        belief: gt("Beliefs & values", { $context: "silan blocked inference category" }),
+        thirdParty: gt("Notes about others", { $context: "silan blocked inference category" }),
+      };
+      return categoryLabels[item.inferenceCategory];
+    }
+    return item.text;
+  };
+
+  const handleUnblockCategory = async (item: SilanHerBlockedItem) => {
+    await runUnderstandingAction(item.key, buildSilanHerUnblockChange(item));
   };
 
   const handleBlockCandidateCategory = async (item: SilanHerAboutItem) => {
@@ -1271,6 +1309,73 @@ function SilanHerConnectedView({
                 )}
               </>
             )}
+
+            {activeTab === "about" && view.blockedItems.length > 0 ? (
+              <section data-silan-her-blocked="" className="mt-6 flex flex-col gap-2">
+                <button
+                  type="button"
+                  aria-expanded={blockedExpanded}
+                  onClick={() => setBlockedExpanded((prev) => !prev)}
+                  className="inline-flex w-fit cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors duration-(--silan-dur-press,120ms) ease-out hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring motion-reduce:transition-none"
+                >
+                  <ChevronRightIcon
+                    className={cn(
+                      "size-3.5 shrink-0 transition-transform duration-(--silan-dur-collapse,160ms) ease-(--silan-ease-out) motion-reduce:transition-none",
+                      blockedExpanded && "rotate-90",
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="tabular-nums">
+                    {gt("Won't guess ({count})", {
+                      count: view.blockedItems.length,
+                      $context: "silan her blocked inference categories section heading",
+                    })}
+                  </span>
+                </button>
+                <div
+                  className="silan-collapse-row"
+                  data-collapsed={blockedExpanded ? "false" : "true"}
+                >
+                  <div inert={!blockedExpanded}>
+                    <ul className="flex flex-col gap-1 rounded-xl bg-silan-mist px-3.5 py-2">
+                      {view.blockedItems.map((item) => {
+                        const label = formatBlockedCategoryLabel(item);
+                        const showDetail = item.text && item.text !== label;
+                        const isBusy = busyKey === item.key;
+                        return (
+                          <li
+                            key={item.key}
+                            className="flex items-center justify-between gap-3 py-1.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm font-medium text-foreground">
+                                {label}
+                              </div>
+                              {showDetail ? (
+                                <p className="truncate text-xs text-muted-foreground">
+                                  {item.text}
+                                </p>
+                              ) : null}
+                            </div>
+                            {canMutateUnderstanding ? (
+                              <span className="shrink-0 text-xs">
+                                <InlineButton
+                                  tone="default"
+                                  disabled={isBusy || busyKey !== null}
+                                  onClick={() => void handleUnblockCategory(item)}
+                                >
+                                  <T context="silan her unblock category">Restore</T>
+                                </InlineButton>
+                              </span>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                </div>
+              </section>
+            ) : null}
           </div>
         </div>
       </ScrollArea>

@@ -1,6 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import type {
   SilanConversationId,
+  SilanInferenceCategory,
   SilanMatter,
   SilanMemory,
   SilanMemoryId,
@@ -13,7 +14,10 @@ import type {
   SilanWorkingRuleKey,
   SilanWorkingRuleValue,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanListUnderstandingResult } from "@t3tools/contracts/silan/protocol";
+import type {
+  SilanListUnderstandingResult,
+  SilanUnderstandingChange,
+} from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import * as Option from "effect/Option";
@@ -115,6 +119,32 @@ export type SilanHerAboutItem =
       readonly isFocused: boolean;
     };
 
+export interface SilanHerBlockedItem {
+  readonly key: string;
+  readonly understandingId: SilanUnderstandingId;
+  readonly revision: SilanRevision;
+  readonly scope: SilanUnderstandingScope;
+  readonly text: string;
+  readonly ruleKey?: SilanWorkingRuleKey | undefined;
+  readonly ruleValue?: SilanWorkingRuleValue | undefined;
+  readonly inferenceCategory?: SilanInferenceCategory | undefined;
+  readonly spaceId: SilanSpaceId | null;
+  readonly spaceTitle: string | null;
+  readonly conversationId: SilanConversationId;
+  readonly fromTopicTitle: string | null;
+  readonly updatedAt: string;
+}
+
+export function buildSilanHerUnblockChange(
+  item: Pick<SilanHerBlockedItem, "understandingId" | "revision">,
+): SilanUnderstandingChange {
+  return {
+    action: "unblock",
+    understandingId: item.understandingId,
+    expectedRevision: item.revision,
+  };
+}
+
 interface SilanHerSpaceFilterChip {
   readonly id: string;
   readonly filterValue: string;
@@ -187,6 +217,7 @@ export function projectSilanHerAboutView(input: {
   readonly spaceChips: ReadonlyArray<SilanHerSpaceFilterChip>;
   readonly waitingItems: ReadonlyArray<SilanHerAboutItem>;
   readonly listItems: ReadonlyArray<SilanHerAboutItem>;
+  readonly blockedItems: ReadonlyArray<SilanHerBlockedItem>;
 } {
   const spaceTitleById = new Map<SilanSpaceId, string>();
   for (const space of input.spaces) {
@@ -194,6 +225,7 @@ export function projectSilanHerAboutView(input: {
   }
 
   const allItems: SilanHerAboutItem[] = [];
+  const blockedItems: SilanHerBlockedItem[] = [];
 
   for (const memory of input.memories) {
     if (memory.status === "superseded") continue;
@@ -226,12 +258,31 @@ export function projectSilanHerAboutView(input: {
 
   for (const entry of input.understandings) {
     const { understanding, experience, blocked, expired } = entry;
-    if (blocked) continue;
-    if (understanding.status === "superseded" || understanding.status === "retracted") continue;
-    if (expired && understanding.status === "candidate") continue;
     const spaceId = understanding.spaceId ?? null;
     const spaceTitle = spaceId ? (spaceTitleById.get(spaceId) ?? null) : null;
     const fromTopicTitle = input.conversationTitles.get(understanding.conversationId) ?? null;
+    if (blocked) {
+      blockedItems.push({
+        key: `blocked:${understanding.id}`,
+        understandingId: understanding.id,
+        revision: understanding.revision,
+        scope: understanding.scope,
+        text: understanding.text,
+        ...(understanding.ruleKey ? { ruleKey: understanding.ruleKey } : {}),
+        ...(understanding.ruleValue ? { ruleValue: understanding.ruleValue } : {}),
+        ...(understanding.inferenceCategory
+          ? { inferenceCategory: understanding.inferenceCategory }
+          : {}),
+        spaceId,
+        spaceTitle,
+        conversationId: understanding.conversationId,
+        fromTopicTitle,
+        updatedAt: understanding.updatedAt,
+      });
+      continue;
+    }
+    if (understanding.status === "superseded" || understanding.status === "retracted") continue;
+    if (expired && understanding.status === "candidate") continue;
     const isRule = Boolean(understanding.ruleKey && understanding.ruleValue);
     allItems.push({
       itemKind: "understanding",
@@ -359,6 +410,7 @@ export function projectSilanHerAboutView(input: {
     }
   }
 
+  blockedItems.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   waitingItems.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   listItems.sort((a, b) => {
     if (a.isFocused !== b.isFocused) return a.isFocused ? -1 : 1;
@@ -393,6 +445,7 @@ export function projectSilanHerAboutView(input: {
     spaceChips,
     waitingItems,
     listItems,
+    blockedItems,
   };
 }
 

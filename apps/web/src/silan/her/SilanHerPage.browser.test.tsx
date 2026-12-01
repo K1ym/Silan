@@ -199,6 +199,7 @@ describe("SilanHerPage", () => {
     const memReleaseId = SilanMemoryId.make("1".repeat(32));
     const memPausedId = SilanMemoryId.make("2".repeat(32));
     const undCandidateId = SilanUnderstandingId.make("3".repeat(32));
+    const undBlockedId = SilanUnderstandingId.make("4".repeat(32));
     const expId = SilanExperienceId.make("e".repeat(32));
 
     setup({
@@ -275,6 +276,44 @@ describe("SilanHerPage", () => {
             updatedAt: "2026-11-20T09:59:00.000Z",
           },
           blocked: false,
+          expired: false,
+        },
+        {
+          understanding: {
+            id: undBlockedId,
+            environmentId: ENV_ID,
+            ownerScope: OWNER_SCOPE,
+            conversationId: CONV_ID,
+            authorPrincipalId: PRINCIPAL_ID,
+            revision: SilanRevision.make(3),
+            text: "Avoids late caffeine for sleep quality",
+            scope: "owner",
+            origin: "silanInferred",
+            status: "retracted",
+            confirmed: false,
+            inferenceCategory: "health",
+            source: { experienceId: expId, experienceRevision: SilanRevision.make(1) },
+            supersededBy: null,
+            createdAt: "2026-11-19T10:00:00.000Z",
+            updatedAt: "2026-11-19T10:00:00.000Z",
+          },
+          experience: {
+            id: expId,
+            environmentId: ENV_ID,
+            ownerScope: OWNER_SCOPE,
+            revision: SilanRevision.make(1),
+            lifecycle: "active",
+            kind: "userMessage",
+            conversationId: CONV_ID,
+            messageId: SilanMessageId.make("m".repeat(32)),
+            messageRevision: SilanRevision.make(1),
+            authorPrincipalId: PRINCIPAL_ID,
+            occurredAt: "2026-11-19T09:59:00.000Z",
+            excerpt: "Avoids late caffeine for sleep quality",
+            createdAt: "2026-11-19T09:59:00.000Z",
+            updatedAt: "2026-11-19T09:59:00.000Z",
+          },
+          blocked: true,
           expired: false,
         },
       ],
@@ -373,6 +412,27 @@ describe("SilanHerPage", () => {
             action: "record",
             origin: "userStated",
             text: "Hold non-urgent items after 11 PM",
+          },
+        },
+      },
+    });
+
+    // Expand collapsed "Won't guess" section and restore a blocked inference category
+    const blockedToggle = screen.getByRole("button", { name: "Won't guess (1)" });
+    await expect.element(blockedToggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(blockedToggle);
+    await expect.element(blockedToggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Health & wellbeing")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "mutateUnderstanding",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "unblock",
+            understandingId: undBlockedId,
+            expectedRevision: SilanRevision.make(3),
           },
         },
       },
