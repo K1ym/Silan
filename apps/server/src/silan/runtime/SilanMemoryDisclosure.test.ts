@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts/silan/protocol";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -674,6 +675,302 @@ it.effect(
             );
           }
         }
+      }).pipe(Effect.provide(driver));
+    }),
+);
+
+it.effect(
+  "records deduplicated L0/L1/L2 and cross-space memory accesses atomically on run commit, exposes memoryUses, and deletes access logs on forget",
+  () =>
+    Effect.gen(function* () {
+      let step = 0;
+      let spaceAMemId = SilanMemoryId.make("mem-audit-space-a");
+      let spaceBMemId = SilanMemoryId.make("mem-audit-space-b");
+      let pinnedMemId = SilanMemoryId.make("mem-audit-pinned");
+      let ruleMemId = SilanMemoryId.make("mem-audit-rule");
+      let savedMemId: SilanMemoryId | undefined;
+
+      const driver = makeTestLayer((request) => {
+        step += 1;
+        if (step === 1) {
+          return toolReply("openMemory", { memoryIds: [spaceAMemId] }, "open-a-1");
+        }
+        if (step === 2) {
+          // Open the same memory a second time to verify per-run deduplication.
+          return toolReply("openMemory", { memoryIds: [spaceAMemId] }, "open-a-2");
+        }
+        if (step === 3) {
+          return toolReply(
+            "searchMemory",
+            {
+              query: "billing error code",
+              scope: "otherSpaces",
+              reason: "User asked to compare with Billing Space error codes.",
+            },
+            "search-b",
+          );
+        }
+        if (step === 4) {
+          return toolReply("openMemory", { memoryIds: [spaceBMemId] }, "open-b");
+        }
+        if (step === 5) {
+          return toolReply(
+            "saveMemory",
+            {
+              action: "record",
+              kind: "fact",
+              scope: "space",
+              text: "Checkout retries use exponential backoff with jitter.",
+              quote: "Remember checkout retries use exponential backoff with jitter",
+            },
+            "save-active",
+          );
+        }
+        if (step === 6) {
+          const toolMsg = request.messages.findLast((msg) => msg.role === "tool");
+          const parsed = toolMsg ? (JSON.parse(toolMsg.content) as { memoryId?: string }) : {};
+          if (parsed.memoryId) savedMemId = SilanMemoryId.make(parsed.memoryId);
+          // Sensitive candidate write must stay private and not surface in run memoryUses.
+          return toolReply(
+            "saveMemory",
+            {
+              action: "record",
+              kind: "fact",
+              scope: "global",
+              origin: "silanInferred",
+              inferenceCategory: "health",
+              text: "User had a mild headache today.",
+              quote: "I have a slight headache",
+            },
+            "save-private-candidate",
+          );
+        }
+        return reply("Done checking both spaces.");
+      });
+
+      yield* Effect.gen(function* () {
+        yield* registerOwner();
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const memoryStore = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+
+        const spaceA = yield* service.mutateSpace(owner, {
+          commandId: CommandId.make("audit-space-a"),
+          change: { action: "create", title: "Checkout", goal: "Maintain checkout flow" },
+        });
+        const spaceB = yield* service.mutateSpace(owner, {
+          commandId: CommandId.make("audit-space-b"),
+          change: { action: "create", title: "Billing", goal: "Manage billing error codes" },
+        });
+        const created = yield* service.createConversation(owner, {
+          commandId: CommandId.make("audit-conv-a"),
+          conversationId: SilanConversationId.make("audit-conv-a"),
+          spaceId: spaceA.space.id,
+          title: "Checkout & Billing audit",
+        });
+        const memOwner = { environmentId, ownerScope: created.conversation.ownerScope };
+
+        const pinnedEntry = yield* memoryStore.record(memOwner, {
+          scope: { kind: "global" },
+          kind: "preference",
+          origin: "userStated",
+          author: { kind: "silan" },
+          pinned: true,
+          summary: "Lead with conclusion first",
+          body: "Always lead with the conclusion before listing alternatives.",
+          now: "2026-12-01T08:00:00.000Z",
+        });
+        pinnedMemId = pinnedEntry.id;
+
+        const ruleEntry = yield* memoryStore.record(memOwner, {
+          scope: { kind: "global" },
+          kind: "workingRule",
+          origin: "userStated",
+          author: { kind: "silan" },
+          ruleKey: "reply.length",
+          ruleValue: "brief",
+          contextUse: "privateDefault",
+          summary: "Keep replies brief",
+          body: "Keep replies brief by default.",
+          now: "2026-12-01T08:00:00.000Z",
+        });
+        ruleMemId = ruleEntry.id;
+
+        const spaceAEntry = yield* memoryStore.record(memOwner, {
+          scope: { kind: "space", spaceId: spaceA.space.id },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "silan" },
+          summary: "Checkout latency budget is 150ms p99",
+          body: "Checkout latency budget is strictly 150ms p99 in production.",
+          evidenceQuote: "Checkout latency budget is 150ms p99",
+          now: "2026-12-01T08:00:00.000Z",
+        });
+        spaceAMemId = spaceAEntry.id;
+
+        const spaceBEntry = yield* memoryStore.record(memOwner, {
+          scope: { kind: "space", spaceId: spaceB.space.id },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "silan" },
+          summary: "Billing error code E4092 means duplicate invoice",
+          body: "Billing error code E4092 indicates a duplicate invoice idempotency hit.",
+          evidenceQuote: "Billing error code E4092 means duplicate invoice",
+          now: "2026-12-01T08:00:00.000Z",
+        });
+        spaceBMemId = spaceBEntry.id;
+
+        const appended = yield* service.appendUserMessage(owner, {
+          conversationId: created.conversation.id,
+          commandId: CommandId.make("audit-turn-1"),
+          expectedRevision: created.conversation.revision,
+          content:
+            "Compare checkout latency with Billing error codes. Remember checkout retries use exponential backoff with jitter. I have a slight headache.",
+          runRequest: { materials: [] },
+        });
+        assert.isDefined(appended.runId);
+
+        yield* runtime.drain("foreground");
+
+        const logs = yield* memoryStore.listAccessLog(memOwner, { runId: appended.runId! });
+        const l0Pinned = logs.filter(
+          (row) => row.memoryId === pinnedMemId && row.layer === "L0" && row.accessKind === "injected",
+        );
+        const l0Rule = logs.filter(
+          (row) => row.memoryId === ruleMemId && row.layer === "L0" && row.accessKind === "injected",
+        );
+        const l1SpaceA = logs.filter(
+          (row) =>
+            row.memoryId === spaceAMemId && row.layer === "L1" && row.accessKind === "injected",
+        );
+        const l2SpaceA = logs.filter(
+          (row) => row.memoryId === spaceAMemId && row.layer === "L2" && row.accessKind === "opened",
+        );
+        const crossSpaceSearch = logs.filter(
+          (row) =>
+            row.memoryId === spaceBMemId &&
+            row.layer === "L1" &&
+            row.accessKind === "searched" &&
+            row.crossSpace === true,
+        );
+        const crossSpaceOpen = logs.filter(
+          (row) =>
+            row.memoryId === spaceBMemId &&
+            row.layer === "L2" &&
+            row.accessKind === "opened" &&
+            row.crossSpace === true,
+        );
+        assert.isDefined(savedMemId);
+        const writtenLog = logs.filter(
+          (row) =>
+            row.memoryId === savedMemId && row.layer === "L2" && row.accessKind === "written",
+        );
+
+        // Deduplicated across all 7 iterations & duplicate openMemory calls.
+        assert.equal(l0Pinned.length, 1);
+        assert.equal(l0Rule.length, 1);
+        assert.equal(l1SpaceA.length, 1);
+        assert.equal(l2SpaceA.length, 1);
+        assert.equal(crossSpaceSearch.length, 1);
+        assert.equal(crossSpaceOpen.length, 1);
+        assert.equal(crossSpaceOpen[0]?.sourceSpaceId, spaceB.space.id);
+        assert.equal(crossSpaceOpen[0]?.targetSpaceId, spaceA.space.id);
+        assert.equal(writtenLog.length, 1);
+
+        // Hydrated run summary via getConversation carries light memoryUses with cross-space title
+        // and excludes private candidate memories.
+        const conversationView = yield* service.getConversation(owner, {
+          conversationId: created.conversation.id,
+        });
+        const runSummary = conversationView.runs.find((r) => r.id === appended.runId);
+        assert.isDefined(runSummary?.memoryUses);
+        const crossSpaceUse = runSummary!.memoryUses!.find(
+          (use) => use.memoryId === spaceBMemId && use.layer === "L2",
+        );
+        assert.equal(crossSpaceUse?.crossSpace, true);
+        assert.equal(crossSpaceUse?.sourceSpaceId, spaceB.space.id);
+        assert.equal(crossSpaceUse?.sourceSpaceTitle, "Billing");
+        assert.isTrue(
+          runSummary!.memoryUses!.some(
+            (use) => use.memoryId === savedMemId && use.accessKind === "written",
+          ),
+        );
+        assert.isFalse(
+          runSummary!.memoryUses!.some((use) => use.summary?.includes("headache")),
+          "Private candidate inference must never surface in run memoryUses",
+        );
+
+        // Streamed terminal runUpdated event also carried memoryUses.
+        const runEvents = yield* service
+          .subscribeRuns(owner, { conversationId: created.conversation.id, afterSequence: 0 })
+          .pipe(
+            Stream.takeUntil(
+              (event) =>
+                event.type === "runUpdated" &&
+                event.run.id === appended.runId &&
+                event.run.status === "completed",
+            ),
+            Stream.runCollect,
+          );
+        const settledEvent = [...runEvents].findLast(
+          (event) =>
+            event.type === "runUpdated" &&
+            event.run.id === appended.runId &&
+            event.run.status === "completed",
+        );
+        assert.isDefined(settledEvent);
+        if (settledEvent && settledEvent.type === "runUpdated") {
+          assert.isTrue(
+            (settledEvent.run.memoryUses ?? []).some(
+              (use) => use.memoryId === spaceBMemId && use.crossSpace === true,
+            ),
+          );
+        }
+
+        // Forget must purge matching access-log rows and remove them from subsequent page reads.
+        yield* memoryStore.forget(memOwner, { memoryId: spaceBMemId });
+        const logsAfterForget = yield* memoryStore.listAccessLog(memOwner, {
+          memoryId: spaceBMemId,
+        });
+        assert.equal(logsAfterForget.length, 0);
+        const viewAfterForget = yield* service.getConversation(owner, {
+          conversationId: created.conversation.id,
+        });
+        const runAfterForget = viewAfterForget.runs.find((r) => r.id === appended.runId);
+        assert.isFalse(
+          (runAfterForget?.memoryUses ?? []).some((use) => use.memoryId === spaceBMemId),
+        );
+
+        // Verify transaction atomicity: aborting the terminal silan_runs settle UPDATE rolls back
+        // the access-log inserts performed in the same commitTerminal transaction.
+        step = 100; // Next turn immediately returns a plain reply with L0/L1 memory injection.
+        const turn2 = yield* service.appendUserMessage(owner, {
+          conversationId: created.conversation.id,
+          commandId: CommandId.make("audit-turn-rollback"),
+          expectedRevision: appended.conversation.revision,
+          content: "Check checkout latency again",
+          runRequest: { materials: [] },
+        });
+        assert.isDefined(turn2.runId);
+        yield* sql`
+          CREATE TEMP TRIGGER abort_settle_for_audit_test
+          BEFORE UPDATE OF status ON silan_runs
+          WHEN NEW.run_id = ${turn2.runId!} AND NEW.status = 'completed'
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated terminal commit failure');
+          END
+        `;
+        const drainExit = yield* Effect.exit(runtime.drain("foreground"));
+        assert.isTrue(Exit.isFailure(drainExit));
+        const rolledBackLogs = yield* memoryStore.listAccessLog(memOwner, {
+          runId: turn2.runId!,
+        });
+        assert.equal(
+          rolledBackLogs.length,
+          0,
+          "Access-log writes must roll back with the terminal commit transaction",
+        );
       }).pipe(Effect.provide(driver));
     }),
 );

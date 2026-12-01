@@ -3,13 +3,14 @@ import {
   isWellFormedUnicode,
   SilanConversationTitle,
   SilanMemoryId,
+  workingRuleParts,
   type SilanConversationId,
   type SilanRunId,
   type SilanSpaceId,
   type SilanWorkObjectId,
   type SilanWorkingDefault,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanMemoryScope } from "@t3tools/contracts/silan/memory";
+import type { SilanMemoryScope, SilanRunMemoryUse } from "@t3tools/contracts/silan/memory";
 import {
   SILAN_REASONING_MAX_BYTES_PER_ROUND,
   SILAN_REASONING_MAX_BYTES_PER_RUN,
@@ -351,6 +352,11 @@ const make = Effect.gen(function* () {
   // Summary jobs report into the executing run's accumulator; once it is gone
   // (the run settled or never started), they merge straight into the stored row.
   const usageByRun = new Map<SilanRunId, RunUsage>();
+  // In-memory per-run memory access buffer flushed atomically inside commitTerminal.
+  const memoryAccessesByRun = new Map<
+    SilanRunId,
+    UnifiedMemoryStore.SilanMemoryAccessLogInput[]
+  >();
   const addCallUsage = (acc: RunUsage, usage: SilanModelTokenUsage | undefined) => {
     acc.modelCalls += 1;
     if (usage === undefined) return;
@@ -668,6 +674,11 @@ const make = Effect.gen(function* () {
       startedAt: yield* Clock.currentTimeMillis,
     };
     usageByRun.set(initial.id, usage);
+    const runMemoryAccesses: UnifiedMemoryStore.SilanMemoryAccessLogInput[] = [];
+    memoryAccessesByRun.set(initial.id, runMemoryAccesses);
+    const trackMemoryAccess = (entry: UnifiedMemoryStore.SilanMemoryAccessLogInput) => {
+      runMemoryAccesses.push(entry);
+    };
     let basis: Effect.Success<ReturnType<typeof loadBasis>> | undefined;
     let materializedBasis: Effect.Success<ReturnType<typeof materializeContextImages>> | undefined;
     let exchangeEpoch: number | undefined;
@@ -1207,6 +1218,76 @@ const make = Effect.gen(function* () {
         ),
       );
       const contextAssembledAt = yield* Clock.currentTimeMillis;
+      if (context) {
+        const targetSpaceId = conversation.spaceId ?? null;
+        const includedPinned = new Set(context.includedMemory.l0PinnedIds);
+        for (const entry of disclosure.pinned) {
+          if (!includedPinned.has(entry.id)) continue;
+          trackMemoryAccess({
+            actorKind: "silan",
+            conversationId: run.conversationId,
+            runId: run.id,
+            memoryId: entry.id,
+            memoryRevision: entry.revision,
+            layer: "L0",
+            accessKind: "injected",
+            sourceSpaceId: UnifiedMemoryStore.entrySpaceId(entry.scope),
+            targetSpaceId,
+          });
+        }
+        const includedRuleKeys = new Set(context.includedMemory.l0WorkingDefaultKeys);
+        for (const entry of disclosure.workingRuleEntries) {
+          if (!entry.ruleKey) continue;
+          const parts = workingRuleParts(entry.ruleKey);
+          if (!includedRuleKeys.has(`${parts.artifact}:${parts.dimension}`)) continue;
+          trackMemoryAccess({
+            actorKind: "silan",
+            conversationId: run.conversationId,
+            runId: run.id,
+            memoryId: entry.id,
+            memoryRevision: entry.revision,
+            layer: "L0",
+            accessKind: "injected",
+            sourceSpaceId: UnifiedMemoryStore.entrySpaceId(entry.scope),
+            targetSpaceId,
+          });
+        }
+        const includedCatalog = new Set(context.includedMemory.l1CatalogIds);
+        for (const entry of disclosure.catalog) {
+          if (!includedCatalog.has(entry.id)) continue;
+          trackMemoryAccess({
+            actorKind: "silan",
+            conversationId: run.conversationId,
+            runId: run.id,
+            memoryId: entry.id,
+            memoryRevision: entry.revision,
+            layer: "L1",
+            accessKind: "injected",
+            sourceSpaceId: UnifiedMemoryStore.entrySpaceId(entry.scope),
+            targetSpaceId,
+          });
+        }
+        const noteSectionByKey = new Map(
+          disclosure.noteSections.map((section) => [
+            `${section.objectId}\0${section.sectionId}`,
+            section,
+          ]),
+        );
+        for (const included of context.includedMemory.l1NoteSections) {
+          const section = noteSectionByKey.get(`${included.objectId}\0${included.sectionId}`);
+          trackMemoryAccess({
+            actorKind: "silan",
+            conversationId: run.conversationId,
+            runId: run.id,
+            noteObjectId: included.objectId,
+            noteSectionId: included.sectionId,
+            layer: "L1",
+            accessKind: "injected",
+            sourceSpaceId: section?.spaceId ?? null,
+            targetSpaceId,
+          });
+        }
+      }
       if (rebuilt && context?.compact) yield* outbox.wake("summary");
       const answerStart = visibleText.length;
       const maxTokens =
@@ -1670,7 +1751,36 @@ const make = Effect.gen(function* () {
                   }),
                 ),
               ),
-            readNote: (input) => service.exportRunNoteMarkdown(job, run, input),
+            readNote: (input) =>
+              service.exportRunNoteMarkdown(job, run, input).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    const matched = disclosure.noteSections.find(
+                      (section) => section.objectId === input.objectId,
+                    );
+                    if (!matched) return;
+                    const sectionForBlocks =
+                      input.blockIds && input.blockIds.length > 0
+                        ? disclosure.noteSections.find(
+                            (section) =>
+                              section.objectId === input.objectId &&
+                              input.blockIds!.some((id) => section.blockIds.includes(id)),
+                          )
+                        : undefined;
+                    trackMemoryAccess({
+                      actorKind: "silan",
+                      conversationId: run.conversationId,
+                      runId: run.id,
+                      noteObjectId: input.objectId,
+                      noteSectionId: sectionForBlocks?.sectionId ?? matched.sectionId,
+                      layer: "L2",
+                      accessKind: "opened",
+                      sourceSpaceId: matched.spaceId,
+                      targetSpaceId: conversation.spaceId ?? null,
+                    });
+                  }),
+                ),
+              ),
             createNote: (input) =>
               service.createRunNote(job, run, { ...input, commandId }).pipe(
                 Effect.tap(() =>
@@ -1781,6 +1891,18 @@ const make = Effect.gen(function* () {
                   });
                   for (const hit of hits) {
                     if (hit.crossSpace) crossSpaceApprovedIds.add(hit.entry.id);
+                    trackMemoryAccess({
+                      actorKind: "silan",
+                      conversationId: run.conversationId,
+                      runId: run.id,
+                      memoryId: hit.entry.id,
+                      memoryRevision: hit.entry.revision,
+                      layer: "L1",
+                      accessKind: "searched",
+                      crossSpace: hit.crossSpace,
+                      sourceSpaceId: hit.spaceId,
+                      targetSpaceId: conversation.spaceId ?? null,
+                    });
                   }
                   return hits;
                 }),
@@ -1791,7 +1913,7 @@ const make = Effect.gen(function* () {
               .transaction(
                 Effect.gen(function* () {
                   const owner = yield* control.fenceRunning(job, run);
-                  return yield* unifiedMemory.getMany(owner, {
+                  const opened = yield* unifiedMemory.getMany(owner, {
                     memoryIds: input.memoryIds,
                     actor: {
                       kind: "silan",
@@ -1801,6 +1923,21 @@ const make = Effect.gen(function* () {
                     approvedCrossSpaceIds: crossSpaceApprovedIds,
                     explicitCrossSpace: Boolean(input.crossSpaceReason),
                   });
+                  for (const item of opened.entries) {
+                    trackMemoryAccess({
+                      actorKind: "silan",
+                      conversationId: run.conversationId,
+                      runId: run.id,
+                      memoryId: item.entry.id,
+                      memoryRevision: item.entry.revision,
+                      layer: "L2",
+                      accessKind: "opened",
+                      crossSpace: item.crossSpace,
+                      sourceSpaceId: UnifiedMemoryStore.entrySpaceId(item.entry.scope),
+                      targetSpaceId: conversation.spaceId ?? null,
+                    });
+                  }
+                  return opened;
                 }),
               )
               .pipe(Effect.catchTags({ SqlError: Effect.die })),
@@ -1809,7 +1946,7 @@ const make = Effect.gen(function* () {
               .transaction(
                 Effect.gen(function* () {
                   const owner = yield* control.fenceRunning(job, run);
-                  return yield* unifiedMemory.readEvidence(owner, {
+                  const outcome = yield* unifiedMemory.readEvidence(owner, {
                     memoryId: input.memoryId,
                     actor: {
                       kind: "silan",
@@ -1819,6 +1956,21 @@ const make = Effect.gen(function* () {
                     approvedCrossSpaceIds: crossSpaceApprovedIds,
                     explicitCrossSpace: Boolean(input.crossSpaceReason),
                   });
+                  if (outcome.status === "ok") {
+                    trackMemoryAccess({
+                      actorKind: "silan",
+                      conversationId: run.conversationId,
+                      runId: run.id,
+                      memoryId: outcome.result.memoryId,
+                      memoryRevision: outcome.result.revision,
+                      layer: "L2",
+                      accessKind: "opened",
+                      crossSpace: outcome.result.crossSpace,
+                      sourceSpaceId: UnifiedMemoryStore.entrySpaceId(outcome.result.scope),
+                      targetSpaceId: conversation.spaceId ?? null,
+                    });
+                  }
+                  return outcome;
                 }),
               )
               .pipe(Effect.catchTags({ SqlError: Effect.die })),
@@ -1918,7 +2070,20 @@ const make = Effect.gen(function* () {
                       evidenceQuote: input.quote,
                       now,
                     });
-                    if (entry.status === "active") yield* bumpEpoch;
+                    if (entry.status === "active") {
+                      yield* bumpEpoch;
+                      trackMemoryAccess({
+                        actorKind: "silan",
+                        conversationId: run.conversationId,
+                        runId: run.id,
+                        memoryId: entry.id,
+                        memoryRevision: entry.revision,
+                        layer: "L2",
+                        accessKind: "written",
+                        sourceSpaceId: UnifiedMemoryStore.entrySpaceId(entry.scope),
+                        targetSpaceId: conversation.spaceId ?? null,
+                      });
+                    }
                     result = { entry };
                   } else if (input.action === "revise") {
                     const source = yield* captureSource;
@@ -1942,6 +2107,19 @@ const make = Effect.gen(function* () {
                       now,
                     });
                     yield* bumpEpoch;
+                    if (entry.status === "active") {
+                      trackMemoryAccess({
+                        actorKind: "silan",
+                        conversationId: run.conversationId,
+                        runId: run.id,
+                        memoryId: entry.id,
+                        memoryRevision: entry.revision,
+                        layer: "L2",
+                        accessKind: "written",
+                        sourceSpaceId: UnifiedMemoryStore.entrySpaceId(entry.scope),
+                        targetSpaceId: conversation.spaceId ?? null,
+                      });
+                    }
                     result = { entry };
                   } else if (input.action === "retract") {
                     const entry = yield* unifiedMemory.retract(owner, {
@@ -2401,6 +2579,7 @@ const make = Effect.gen(function* () {
   ) {
     const { job, run, text, status, failure, outcome } = terminal;
     const usage = usageByRun.get(run.id);
+    const pendingMemoryAccesses = memoryAccessesByRun.get(run.id);
     let enqueueTitle = false;
     let settledCompleted = false;
     yield* control.synchronizeText(
@@ -2423,12 +2602,22 @@ const make = Effect.gen(function* () {
               const endedAt = yield* Clock.currentTimeMillis;
               yield* runs.mergeUsage(run.id, settleUsage(usage, endedAt));
             }
+            let memoryUses: ReadonlyArray<SilanRunMemoryUse> | undefined;
+            if (authorized && pendingMemoryAccesses && pendingMemoryAccesses.length > 0) {
+              yield* unifiedMemory.recordAccesses(run, pendingMemoryAccesses);
+              memoryUses = (yield* runs.loadRunMemoryUses(run, [run.id])).get(run.id);
+            }
             yield* runs.settle(
               run.id,
               job.lease,
               authorized ? status : "failed",
               authorized ? failure : "accessChanged",
-              authorized ? outcome : undefined,
+              authorized
+                ? {
+                    ...outcome,
+                    ...(memoryUses !== undefined && memoryUses.length > 0 ? { memoryUses } : {}),
+                  }
+                : undefined,
             );
             if (authorized && status === "completed") {
               settledCompleted = true;
@@ -2437,9 +2626,10 @@ const make = Effect.gen(function* () {
             yield* outbox.finish(job);
           }),
         );
-        // Usage is durable only after the terminal transaction commits; a failed
-        // commit is retried from the pending map, so the accumulator stays until then.
+        // Usage and access-log buffers are durable only after the terminal transaction commits;
+        // a failed commit is retried from the pending map, so both stay until then.
         usageByRun.delete(run.id);
+        memoryAccessesByRun.delete(run.id);
         control.closeText(text);
         pending.delete(job.lease);
         yield* runs.publish(run.conversationId);

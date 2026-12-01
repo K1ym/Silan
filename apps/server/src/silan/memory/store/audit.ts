@@ -1,0 +1,232 @@
+import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts";
+import {
+  SilanBotId,
+  SilanConversationId,
+  SilanMemoryId,
+  SilanRevision,
+  SilanRunId,
+  SilanScopeId,
+  SilanSpaceId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import {
+  SilanMemoryAccessLogEntry,
+  SilanMemoryGrantId,
+  type SilanMemoryAccessActorKind,
+  type SilanMemoryAccessKind,
+  type SilanMemoryAccessLayer,
+} from "@t3tools/contracts/silan/memory";
+import { SilanWorkId } from "@t3tools/contracts/silan/work";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import type { SilanMemoryStoreShared } from "./shared.ts";
+import type { SilanMemoryOwner, SilanMemoryStoreDeps } from "./types.ts";
+
+const decodeAccessLogEntry = Schema.decodeUnknownSync(SilanMemoryAccessLogEntry);
+
+const DEFAULT_ACCESS_LOG_LIMIT = 100;
+const MAX_ACCESS_LOG_LIMIT = 500;
+
+export interface SilanMemoryAccessLogInput {
+  readonly actorKind: SilanMemoryAccessActorKind;
+  readonly botId?: SilanBotId | null | undefined;
+  readonly conversationId?: SilanConversationId | null | undefined;
+  readonly runId?: SilanRunId | null | undefined;
+  readonly workId?: SilanWorkId | null | undefined;
+  readonly threadId?: ThreadId | null | undefined;
+  readonly memoryId?: SilanMemoryId | null | undefined;
+  readonly memoryRevision?: SilanRevision | null | undefined;
+  readonly noteObjectId?: SilanWorkObjectId | null | undefined;
+  readonly noteSectionId?: string | null | undefined;
+  readonly layer: SilanMemoryAccessLayer;
+  readonly accessKind: SilanMemoryAccessKind;
+  readonly grantId?: SilanMemoryGrantId | null | undefined;
+  readonly crossSpace?: boolean | undefined;
+  readonly sourceSpaceId?: SilanSpaceId | null | undefined;
+  readonly targetSpaceId?: SilanSpaceId | null | undefined;
+  readonly createdAt?: string | undefined;
+}
+
+export interface SilanListMemoryAccessLogInput {
+  readonly runId?: SilanRunId | undefined;
+  readonly conversationId?: SilanConversationId | undefined;
+  readonly memoryId?: SilanMemoryId | undefined;
+  readonly botId?: SilanBotId | undefined;
+  readonly workId?: SilanWorkId | undefined;
+  readonly threadId?: ThreadId | undefined;
+  readonly limit?: number | undefined;
+}
+
+interface AccessLogRow {
+  readonly id: number;
+  readonly environmentId: string;
+  readonly ownerScope: string;
+  readonly actorKind: SilanMemoryAccessActorKind;
+  readonly botId: string | null;
+  readonly conversationId: string | null;
+  readonly runId: string | null;
+  readonly workId: string | null;
+  readonly threadId: string | null;
+  readonly memoryId: string | null;
+  readonly memoryRevision: number | null;
+  readonly noteObjectId: string | null;
+  readonly noteSectionId: string | null;
+  readonly layer: SilanMemoryAccessLayer;
+  readonly accessKind: SilanMemoryAccessKind;
+  readonly grantId: string | null;
+  readonly crossSpace: number;
+  readonly sourceSpaceId: string | null;
+  readonly targetSpaceId: string | null;
+  readonly createdAt: string;
+}
+
+export function dedupeMemoryAccessInputs(
+  entries: ReadonlyArray<SilanMemoryAccessLogInput>,
+): ReadonlyArray<SilanMemoryAccessLogInput> {
+  const deduped = new Map<string, SilanMemoryAccessLogInput>();
+  for (const entry of entries) {
+    if (entry.memoryId == null && entry.noteObjectId == null) continue;
+    if (entry.actorKind === "bot" && entry.botId == null) continue;
+    const key = [
+      entry.actorKind,
+      entry.botId ?? "",
+      entry.runId ?? "",
+      entry.workId ?? "",
+      entry.threadId ?? "",
+      entry.memoryId ?? "",
+      entry.noteObjectId ?? "",
+      entry.noteSectionId ?? "",
+      entry.layer,
+      entry.accessKind,
+      entry.grantId ?? "",
+    ].join("\0");
+    const existing = deduped.get(key);
+    if (!existing) {
+      deduped.set(key, entry);
+      continue;
+    }
+    deduped.set(key, {
+      ...existing,
+      memoryRevision: entry.memoryRevision ?? existing.memoryRevision,
+      crossSpace: existing.crossSpace === true || entry.crossSpace === true,
+      sourceSpaceId: entry.sourceSpaceId ?? existing.sourceSpaceId,
+      targetSpaceId: entry.targetSpaceId ?? existing.targetSpaceId,
+      conversationId: entry.conversationId ?? existing.conversationId,
+      createdAt: entry.createdAt ?? existing.createdAt,
+    });
+  }
+  return [...deduped.values()];
+}
+
+function entryFromAccessRow(row: AccessLogRow): SilanMemoryAccessLogEntry {
+  return decodeAccessLogEntry({
+    id: row.id,
+    environmentId: EnvironmentId.make(row.environmentId),
+    ownerScope: SilanScopeId.make(row.ownerScope),
+    actorKind: row.actorKind,
+    botId: row.botId === null ? null : SilanBotId.make(row.botId),
+    conversationId:
+      row.conversationId === null ? null : SilanConversationId.make(row.conversationId),
+    runId: row.runId === null ? null : SilanRunId.make(row.runId),
+    workId: row.workId === null ? null : SilanWorkId.make(row.workId),
+    threadId: row.threadId === null ? null : ThreadId.make(row.threadId),
+    memoryId: row.memoryId === null ? null : SilanMemoryId.make(row.memoryId),
+    memoryRevision: row.memoryRevision === null ? null : SilanRevision.make(row.memoryRevision),
+    noteObjectId: row.noteObjectId === null ? null : SilanWorkObjectId.make(row.noteObjectId),
+    noteSectionId: row.noteSectionId,
+    layer: row.layer,
+    accessKind: row.accessKind,
+    grantId: row.grantId === null ? null : SilanMemoryGrantId.make(row.grantId),
+    crossSpace: row.crossSpace === 1,
+    sourceSpaceId: row.sourceSpaceId === null ? null : SilanSpaceId.make(row.sourceSpaceId),
+    targetSpaceId: row.targetSpaceId === null ? null : SilanSpaceId.make(row.targetSpaceId),
+    createdAt: IsoDateTime.make(row.createdAt),
+  });
+}
+
+export function makeMemoryStoreAudit(
+  { sql }: SilanMemoryStoreDeps,
+  shared: SilanMemoryStoreShared,
+) {
+  const { scoped } = shared;
+
+  const recordAccesses = Effect.fn("SilanMemoryStore.recordAccesses")(function* (
+    owner: SilanMemoryOwner,
+    entries: ReadonlyArray<SilanMemoryAccessLogInput>,
+  ) {
+    const unique = dedupeMemoryAccessInputs(entries);
+    if (unique.length === 0) return 0;
+    const defaultNow = DateTime.formatIso(yield* DateTime.now);
+    for (const entry of unique) {
+      yield* sql`
+        INSERT INTO silan_memory_access_log (
+          environment_id, owner_scope, actor_kind, bot_id, conversation_id, run_id,
+          work_id, thread_id, memory_id, memory_revision, note_object_id, note_section_id,
+          layer, access_kind, grant_id, cross_space, source_space_id, target_space_id, created_at
+        ) VALUES (
+          ${owner.environmentId}, ${owner.ownerScope}, ${entry.actorKind}, ${entry.botId ?? null},
+          ${entry.conversationId ?? null}, ${entry.runId ?? null},
+          ${entry.workId ?? null}, ${entry.threadId ?? null},
+          ${entry.memoryId ?? null}, ${entry.memoryRevision ?? null},
+          ${entry.noteObjectId ?? null}, ${entry.noteSectionId ?? null},
+          ${entry.layer}, ${entry.accessKind}, ${entry.grantId ?? null},
+          ${entry.crossSpace === true ? 1 : 0},
+          ${entry.sourceSpaceId ?? null}, ${entry.targetSpaceId ?? null},
+          ${entry.createdAt ?? defaultNow}
+        )
+      `.pipe(Effect.orDie);
+    }
+    return unique.length;
+  });
+
+  const listAccessLog = Effect.fn("SilanMemoryStore.listAccessLog")(function* (
+    owner: SilanMemoryOwner,
+    filter: SilanListMemoryAccessLogInput = {},
+  ) {
+    const limit = Math.min(
+      Math.max(1, filter.limit ?? DEFAULT_ACCESS_LOG_LIMIT),
+      MAX_ACCESS_LOG_LIMIT,
+    );
+    const rows = yield* sql<AccessLogRow>`
+      SELECT
+        id,
+        environment_id AS environmentId,
+        owner_scope AS ownerScope,
+        actor_kind AS actorKind,
+        bot_id AS botId,
+        conversation_id AS conversationId,
+        run_id AS runId,
+        work_id AS workId,
+        thread_id AS threadId,
+        memory_id AS memoryId,
+        memory_revision AS memoryRevision,
+        note_object_id AS noteObjectId,
+        note_section_id AS noteSectionId,
+        layer,
+        access_kind AS accessKind,
+        grant_id AS grantId,
+        cross_space AS crossSpace,
+        source_space_id AS sourceSpaceId,
+        target_space_id AS targetSpaceId,
+        created_at AS createdAt
+      FROM silan_memory_access_log
+      WHERE ${scoped(owner)}
+        ${filter.runId === undefined ? sql`` : sql`AND run_id = ${filter.runId}`}
+        ${filter.conversationId === undefined ? sql`` : sql`AND conversation_id = ${filter.conversationId}`}
+        ${filter.memoryId === undefined ? sql`` : sql`AND memory_id = ${filter.memoryId}`}
+        ${filter.botId === undefined ? sql`` : sql`AND bot_id = ${filter.botId}`}
+        ${filter.workId === undefined ? sql`` : sql`AND work_id = ${filter.workId}`}
+        ${filter.threadId === undefined ? sql`` : sql`AND thread_id = ${filter.threadId}`}
+      ORDER BY id DESC
+      LIMIT ${limit}
+    `.pipe(Effect.orDie);
+    return rows.map(entryFromAccessRow);
+  });
+
+  return {
+    recordAccesses,
+    listAccessLog,
+  };
+}

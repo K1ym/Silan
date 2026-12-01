@@ -351,6 +351,7 @@ export function makeMemoryStoreDisclosure(
       return {
         pinned: [],
         workingDefaults: [],
+        workingRuleEntries: [],
         catalog: [],
         totalCatalogCount: 0,
         noteSections: [],
@@ -426,6 +427,7 @@ export function makeMemoryStoreDisclosure(
             LIMIT ${WORKING_RULES_L0_LIMIT * 2}
           `.pipe(Effect.orDie);
     const workingDefaults: SilanWorkingDefault[] = [];
+    const workingRuleEntries: SilanMemoryEntry[] = [];
     const seenRuleKeys = new Set<string>();
     for (const row of ruleRows) {
       const entry = entryFromRow(row);
@@ -433,6 +435,7 @@ export function makeMemoryStoreDisclosure(
       if (!entry.ruleKey || !entry.ruleValue || seenRuleKeys.has(entry.ruleKey)) continue;
       seenRuleKeys.add(entry.ruleKey);
       const { artifact, dimension } = workingRuleParts(entry.ruleKey);
+      workingRuleEntries.push(entry);
       workingDefaults.push({
         artifact,
         dimension,
@@ -603,6 +606,7 @@ export function makeMemoryStoreDisclosure(
     return {
       pinned,
       workingDefaults,
+      workingRuleEntries,
       catalog,
       totalCatalogCount: Math.max(catalog.length, countRow?.total ?? 0),
       noteSections,

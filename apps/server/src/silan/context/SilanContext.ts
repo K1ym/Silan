@@ -551,6 +551,7 @@ export function compileSilanContext(options: {
   const l0Pinned: SilanMemoryL0PinnedItem[] = [];
   let l0SpaceCard: SerializedMemoryL0["spaceCard"];
   const l1Entries: string[] = [];
+  const l1CatalogIds: string[] = [];
   const l1NotesCatalog: SerializedNoteCatalogGroup[] = [];
   const l1BotCounts: Array<{ readonly botId: SilanBotId; readonly count: number }> = [];
   let l1TruncatedCount = 0;
@@ -719,9 +720,11 @@ export function compileSilanContext(options: {
       const nextTruncated = Math.max(0, totalCatalog - (l1Entries.length + 1));
       const prevTruncated = l1TruncatedCount;
       l1Entries.push(line);
+      l1CatalogIds.push(entry.id);
       l1TruncatedCount = nextTruncated;
       if (estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling) {
         l1Entries.pop();
+        l1CatalogIds.pop();
         l1TruncatedCount = prevTruncated;
         break;
       }
@@ -774,6 +777,7 @@ export function compileSilanContext(options: {
       estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling
     ) {
       l1Entries.pop();
+      l1CatalogIds.pop();
       l1TruncatedCount = Math.max(0, totalCatalog - l1Entries.length) + droppedSections;
     }
     if (
@@ -881,6 +885,17 @@ export function compileSilanContext(options: {
     messages: [...prefix, ...history, ...active],
     estimatedInput,
     compact,
+    includedMemory: {
+      l0PinnedIds: l0Pinned.map((item) => item.id),
+      l0WorkingDefaultKeys: l0WorkingDefaults.map((rule) => `${rule.artifact}:${rule.dimension}`),
+      l1CatalogIds,
+      l1NoteSections: l1NotesCatalog.flatMap((group) =>
+        group.sections.map((section) => ({
+          objectId: group.objectId,
+          sectionId: section.sectionId,
+        })),
+      ),
+    },
   };
 }
 

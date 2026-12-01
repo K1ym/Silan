@@ -428,6 +428,13 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
         `;
         for (const row of spaceConvRows) affectedConversations.add(row.conversationId);
       }
+      const accessConvRows = yield* sql<{ readonly conversationId: string }>`
+        SELECT DISTINCT conversation_id AS conversationId
+        FROM silan_memory_access_log
+        WHERE ${scoped(owner)} AND memory_id IN ${sql.in(memoryIds)}
+          AND conversation_id IS NOT NULL
+      `;
+      for (const row of accessConvRows) affectedConversations.add(row.conversationId);
       yield* sql`DELETE FROM silan_memory_entry_fts WHERE rowid IN ${sql.in(positions)}`;
       yield* sql`
         DELETE FROM silan_fork_memories
@@ -438,6 +445,14 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
         WHERE ${scoped(owner)} AND memory_id IN ${sql.in(memoryIds)}
       `;
       yield* sql`
+        DELETE FROM silan_memory_access_log
+        WHERE ${scoped(owner)} AND memory_id IN ${sql.in(memoryIds)}
+      `;
+      yield* sql`
+        DELETE FROM silan_memory_grants
+        WHERE ${scoped(owner)} AND (lineage_id = ${lineageId} OR memory_id IN ${sql.in(memoryIds)})
+      `;
+      yield* sql`
         UPDATE silan_memory_entries
         SET superseded_by = NULL
         WHERE ${scoped(owner)} AND lineage_id = ${lineageId}
@@ -445,6 +460,22 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
       yield* sql`
         DELETE FROM silan_memory_entries
         WHERE ${scoped(owner)} AND lineage_id = ${lineageId}
+      `;
+    } else {
+      const accessConvRows = yield* sql<{ readonly conversationId: string }>`
+        SELECT DISTINCT conversation_id AS conversationId
+        FROM silan_memory_access_log
+        WHERE ${scoped(owner)} AND memory_id = ${lineageId}
+          AND conversation_id IS NOT NULL
+      `;
+      for (const row of accessConvRows) affectedConversations.add(row.conversationId);
+      yield* sql`
+        DELETE FROM silan_memory_access_log
+        WHERE ${scoped(owner)} AND memory_id = ${lineageId}
+      `;
+      yield* sql`
+        DELETE FROM silan_memory_grants
+        WHERE ${scoped(owner)} AND (lineage_id = ${lineageId} OR memory_id = ${lineageId})
       `;
     }
     yield* invalidateAffectedCheckpoints(owner, [...affectedConversations]);

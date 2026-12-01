@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { canAccessMemory } from "./store/access.ts";
+import { dedupeMemoryAccessInputs, makeMemoryStoreAudit } from "./store/audit.ts";
 import { makeMemoryStoreDisclosure } from "./store/disclosure.ts";
 import { makeMemoryStoreLegacySync } from "./store/legacySync.ts";
 import { makeMemoryStoreMutations } from "./store/mutations.ts";
@@ -12,17 +13,28 @@ import { makeMemoryStoreQueries } from "./store/queries.ts";
 import { makeMemoryStoreShared } from "./store/shared.ts";
 import {
   SilanMemoryStoreError,
+  entrySpaceId,
   formatMemoryScopeLabel,
   type SilanMemoryStoreDeps,
 } from "./store/types.ts";
 
-export { SilanMemoryStoreError, canAccessMemory, formatMemoryScopeLabel };
+export {
+  SilanMemoryStoreError,
+  canAccessMemory,
+  dedupeMemoryAccessInputs,
+  entrySpaceId,
+  formatMemoryScopeLabel,
+};
 
 export type {
   SilanMemoryAccessActor,
   SilanMemoryAccessDecision,
   SilanMemoryAccessOptions,
 } from "./store/access.ts";
+export type {
+  SilanListMemoryAccessLogInput,
+  SilanMemoryAccessLogInput,
+} from "./store/audit.ts";
 export type {
   SilanMemoryDisclosureQueryInput,
   SilanOpenMemoriesInput,
@@ -64,6 +76,7 @@ const make = Effect.gen(function* () {
     touchUsed: queries.touchUsed,
   });
   const mutations = makeMemoryStoreMutations(deps, shared);
+  const audit = makeMemoryStoreAudit(deps, shared);
   const legacySync = makeMemoryStoreLegacySync(deps, shared, {
     upsertSuppression: mutations.upsertSuppression,
     unblockSuppression: mutations.unblockSuppression,
@@ -73,6 +86,7 @@ const make = Effect.gen(function* () {
     ...queries,
     ...disclosure,
     ...mutations,
+    ...audit,
     ...legacySync,
   };
 });

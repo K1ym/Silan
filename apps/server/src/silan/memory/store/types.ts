@@ -232,6 +232,7 @@ export interface SilanMemoryDisclosureNoteSection {
 export interface SilanMemoryDisclosureSnapshot {
   readonly pinned: ReadonlyArray<SilanMemoryEntry>;
   readonly workingDefaults: ReadonlyArray<SilanWorkingDefault>;
+  readonly workingRuleEntries: ReadonlyArray<SilanMemoryEntry>;
   readonly catalog: ReadonlyArray<SilanMemoryEntry>;
   readonly totalCatalogCount: number;
   readonly noteSections: ReadonlyArray<SilanMemoryDisclosureNoteSection>;

@@ -2,18 +2,34 @@ import {
   type AuthSessionId,
   type ChatAttachment,
   type EnvironmentId,
+  IsoDateTime,
   SilanReasoningEffort,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import {
+  SilanBotId,
+  SilanConversationId,
   SilanMatterId,
+  SilanMemoryId,
   SilanRevision,
   SilanRunId,
   SilanMessageId,
-  type SilanConversationId,
+  SilanSpaceId,
+  SilanWorkObjectId,
   type SilanConversationMessage,
   type SilanScopeId,
 } from "@t3tools/contracts/silan/domain";
+import {
+  SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH,
+  SilanMemoryGrantId,
+  SilanRunMemoryUse,
+  summarizeSilanMemoryBody,
+  type SilanMemoryAccessKind,
+  type SilanMemoryAccessLayer,
+  type SilanMemoryEntryKind,
+  type SilanMemoryEntryOrigin,
+  type SilanMemoryScopeKind,
+} from "@t3tools/contracts/silan/memory";
 import {
   SILAN_RETRYABLE_FAILURES,
   SILAN_RETRY_SAFE_ACTIVITY_KINDS,
@@ -125,6 +141,25 @@ export type SilanAnchor = typeof Anchor.Type;
 export interface SilanRunOutcome {
   readonly truncated?: boolean;
   readonly budgetLimit?: SilanRunBudget;
+  readonly memoryUses?: ReadonlyArray<SilanRunMemoryUse>;
+}
+
+const MAX_RUN_MEMORY_USES = 32;
+const decodeRunMemoryUse = Schema.decodeUnknownSync(SilanRunMemoryUse);
+
+function memoryUsePriority(use: {
+  readonly layer: SilanMemoryAccessLayer;
+  readonly accessKind: SilanMemoryAccessKind;
+  readonly crossSpace: number;
+}): number {
+  if (use.accessKind === "written") return 0;
+  if (use.accessKind === "grantedToBot") return 1;
+  if (use.layer === "L2" && use.crossSpace === 1) return 2;
+  if (use.layer === "L2") return 3;
+  if (use.crossSpace === 1) return 4;
+  if (use.accessKind === "searched") return 5;
+  if (use.layer === "L1") return 6;
+  return 7;
 }
 
 interface RunRow
@@ -454,6 +489,8 @@ const make = Effect.gen(function* () {
     if (!row) return undefined;
     yield* sql`UPDATE silan_work SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
     yield* sql`UPDATE silan_runs SET steering_run_id = ${newRunId} WHERE steering_run_id = ${id}`;
+    yield* sql`UPDATE silan_memory_access_log SET run_id = ${newRunId} WHERE run_id = ${id}`;
+    yield* sql`UPDATE silan_memory_grants SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
     yield* record(scope, newRunId, { type: "runUpdated", run: summaryFromRow(row) });
     return { runId: newRunId, inputMessageId: row.inputMessageId };
   });
@@ -591,7 +628,14 @@ const make = Effect.gen(function* () {
         material_names_json AS materialNamesJson, activity_json AS activityJson,
         truncated, budget_limited AS budgetLimited
     `;
-    if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
+    if (row) {
+      const summary = summaryFromRow(row);
+      const memoryUses = outcome?.memoryUses;
+      yield* record(row, id, {
+        type: "runUpdated",
+        run: memoryUses && memoryUses.length > 0 ? { ...summary, memoryUses } : summary,
+      });
+    }
     return row !== undefined;
   });
 
@@ -870,6 +914,147 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const loadRunMemoryUses = Effect.fn("SilanRunStore.loadRunMemoryUses")(function* (
+    scope: Pick<SilanRunScope, "environmentId" | "ownerScope">,
+    runIds: ReadonlyArray<SilanRunId>,
+  ) {
+    const uniqueRunIds = [...new Set(runIds)];
+    const result = new Map<SilanRunId, ReadonlyArray<SilanRunMemoryUse>>();
+    if (uniqueRunIds.length === 0) return result;
+    const rows = yield* sql<{
+      readonly runId: string;
+      readonly memoryId: string | null;
+      readonly memoryRevision: number | null;
+      readonly noteObjectId: string | null;
+      readonly noteSectionId: string | null;
+      readonly layer: SilanMemoryAccessLayer;
+      readonly accessKind: SilanMemoryAccessKind;
+      readonly botId: string | null;
+      readonly grantId: string | null;
+      readonly crossSpace: number;
+      readonly sourceSpaceId: string | null;
+      readonly createdAt: string;
+      readonly entryStatus: string | null;
+      readonly entrySummary: string | null;
+      readonly entryBody: string | null;
+      readonly entryEvidenceQuote: string | null;
+      readonly entryScopeKind: SilanMemoryScopeKind | null;
+      readonly entryOrigin: SilanMemoryEntryOrigin | null;
+      readonly entryKind: SilanMemoryEntryKind | null;
+      readonly entryConversationId: string | null;
+      readonly entryCreatedAt: string | null;
+      readonly sourceSpaceTitle: string | null;
+    }>`
+      SELECT
+        l.run_id AS runId,
+        l.memory_id AS memoryId,
+        l.memory_revision AS memoryRevision,
+        l.note_object_id AS noteObjectId,
+        l.note_section_id AS noteSectionId,
+        l.layer,
+        l.access_kind AS accessKind,
+        l.bot_id AS botId,
+        l.grant_id AS grantId,
+        l.cross_space AS crossSpace,
+        l.source_space_id AS sourceSpaceId,
+        l.created_at AS createdAt,
+        e.status AS entryStatus,
+        e.summary AS entrySummary,
+        e.body AS entryBody,
+        e.evidence_quote AS entryEvidenceQuote,
+        e.scope_kind AS entryScopeKind,
+        e.origin AS entryOrigin,
+        e.kind AS entryKind,
+        e.conversation_id AS entryConversationId,
+        e.created_at AS entryCreatedAt,
+        sp.title AS sourceSpaceTitle
+      FROM silan_memory_access_log l
+      LEFT JOIN silan_memory_entries e
+        ON e.environment_id = l.environment_id
+       AND e.owner_scope = l.owner_scope
+       AND e.memory_id = l.memory_id
+      LEFT JOIN silan_spaces sp
+        ON sp.environment_id = l.environment_id
+       AND sp.owner_scope = l.owner_scope
+       AND sp.space_id = l.source_space_id
+      WHERE l.environment_id = ${scope.environmentId}
+        AND l.owner_scope = ${scope.ownerScope}
+        AND l.run_id IN ${sql.in(uniqueRunIds)}
+      ORDER BY l.id ASC
+    `;
+
+    const grouped = new Map<SilanRunId, Array<(typeof rows)[number]>>();
+    for (const row of rows) {
+      if (row.entryStatus === "candidate") continue;
+      const runId = SilanRunId.make(row.runId);
+      const list = grouped.get(runId);
+      if (list) list.push(row);
+      else grouped.set(runId, [row]);
+    }
+
+    for (const [runId, runRows] of grouped) {
+      const sorted = runRows.toSorted((a, b) => memoryUsePriority(a) - memoryUsePriority(b));
+      const uses: SilanRunMemoryUse[] = [];
+      const seen = new Set<string>();
+      for (const row of sorted) {
+        if (uses.length >= MAX_RUN_MEMORY_USES) break;
+        const key = `${row.memoryId ?? ""}\0${row.noteObjectId ?? ""}\0${row.noteSectionId ?? ""}\0${row.layer}\0${row.accessKind}\0${row.grantId ?? ""}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const highSignal =
+          row.layer === "L2" ||
+          row.accessKind === "written" ||
+          row.accessKind === "grantedToBot" ||
+          row.crossSpace === 1;
+        const rawQuote = highSignal ? (row.entryEvidenceQuote ?? row.entryBody) : null;
+        const quote =
+          rawQuote !== null && rawQuote.trim().length > 0
+            ? summarizeSilanMemoryBody(rawQuote, SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH)
+            : undefined;
+        const summary =
+          row.entrySummary !== null && row.entrySummary.trim().length > 0
+            ? summarizeSilanMemoryBody(row.entrySummary)
+            : undefined;
+        const sourceSpaceTitle =
+          row.sourceSpaceTitle !== null && row.sourceSpaceTitle.trim().length > 0
+            ? summarizeSilanMemoryBody(row.sourceSpaceTitle)
+            : undefined;
+        uses.push(
+          decodeRunMemoryUse({
+            ...(row.memoryId !== null ? { memoryId: SilanMemoryId.make(row.memoryId) } : {}),
+            ...(row.memoryRevision !== null
+              ? { memoryRevision: SilanRevision.make(row.memoryRevision) }
+              : {}),
+            ...(row.noteObjectId !== null
+              ? { noteObjectId: SilanWorkObjectId.make(row.noteObjectId) }
+              : {}),
+            ...(row.noteSectionId !== null ? { noteSectionId: row.noteSectionId } : {}),
+            layer: row.layer,
+            accessKind: row.accessKind,
+            ...(summary !== undefined ? { summary } : {}),
+            ...(quote !== undefined ? { quote } : {}),
+            ...(row.entryScopeKind !== null ? { scopeKind: row.entryScopeKind } : {}),
+            ...(row.entryOrigin !== null ? { origin: row.entryOrigin } : {}),
+            ...(row.entryKind !== null ? { kind: row.entryKind } : {}),
+            ...(row.crossSpace === 1 ? { crossSpace: true as const } : {}),
+            ...(row.sourceSpaceId !== null
+              ? { sourceSpaceId: SilanSpaceId.make(row.sourceSpaceId) }
+              : {}),
+            ...(sourceSpaceTitle !== undefined ? { sourceSpaceTitle } : {}),
+            ...(row.entryConversationId !== null
+              ? { sourceConversationId: SilanConversationId.make(row.entryConversationId) }
+              : {}),
+            ...(row.botId !== null ? { botId: SilanBotId.make(row.botId) } : {}),
+            ...(row.grantId !== null ? { grantId: SilanMemoryGrantId.make(row.grantId) } : {}),
+            createdAt: IsoDateTime.make(row.entryCreatedAt ?? row.createdAt),
+          }),
+        );
+      }
+      if (uses.length > 0) result.set(runId, uses);
+    }
+    return result;
+  });
+
   const page = Effect.fn("SilanRunStore.page")(function* (
     scope: SilanRunScope,
     messages: ReadonlyArray<SilanConversationMessage>,
@@ -892,13 +1077,19 @@ const make = Effect.gen(function* () {
       AND r.conversation_id = ${scope.conversationId}
       AND r.input_message_id IN ${sql.in(messages.map(({ id }) => id))}
     `;
+    const memoryUsesByRun = yield* loadRunMemoryUses(
+      scope,
+      rows.map((row) => row.id),
+    );
     return rows.map((row): SilanRunProjection => {
       const materials =
         row.materialReferencesJson === null
           ? undefined
           : decodeMaterialReferences(row.materialReferencesJson);
+      const memoryUses = memoryUsesByRun.get(row.id);
       return {
         ...summaryFromRow(row),
+        ...(memoryUses !== undefined && memoryUses.length > 0 ? { memoryUses } : {}),
         ...(materials?._tag === "Some" && materials.value.length > 0
           ? { materials: materials.value }
           : {}),
@@ -1281,6 +1472,7 @@ const make = Effect.gen(function* () {
     skipText,
     position,
     replay,
+    loadRunMemoryUses,
     page,
     materials,
     materialFound,
