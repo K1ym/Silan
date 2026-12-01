@@ -338,6 +338,9 @@ export function applySilanEvent(
   if (event.type === "understandingChanged") {
     return { ...next, afterSequence: event.sequence, understandingSequence: event.sequence };
   }
+  if (event.type === "credentialRequestUpdated") {
+    return { ...next, afterSequence: event.sequence };
+  }
   if (event.type === "queueUpdated") {
     return {
       ...applySilanQueueUpdate(next, event.conversationId, event.queuedMessages),

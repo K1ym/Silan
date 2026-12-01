@@ -126,7 +126,9 @@ const make = Effect.sync(() => {
     return out;
   };
 
-  const getSecretsForThread = (threadId: ThreadId): Effect.Effect<ReadonlyArray<RedactableSecret>> =>
+  const getSecretsForThread = (
+    threadId: ThreadId,
+  ): Effect.Effect<ReadonlyArray<RedactableSecret>> =>
     Effect.sync(() => getSecretsForThreadSync(threadId));
 
   const getAllActiveSecrets = (): Effect.Effect<ReadonlyArray<RedactableSecret>> =>

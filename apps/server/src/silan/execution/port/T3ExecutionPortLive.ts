@@ -398,7 +398,9 @@ const make = Effect.gen(function* () {
         }
         const capabilities = yield* (
           adapters.getMetadata
-            ? adapters.getMetadata(input.modelSelection.instanceId).pipe(Effect.map((m) => m.capabilities))
+            ? adapters
+                .getMetadata(input.modelSelection.instanceId)
+                .pipe(Effect.map((m) => m.capabilities))
             : adapters
                 .get(input.modelSelection.instanceId)
                 .pipe(Effect.flatMap((adapter) => adapter.getCapabilities()))
@@ -434,13 +436,13 @@ const make = Effect.gen(function* () {
         }),
       );
     }),
-    releaseRuntimeCredentials: Effect.fn("SilanExecutionPort.releaseRuntimeCredentials")(function* (
-      threadId,
-    ) {
-      if (runtimeLeases !== undefined) {
-        yield* runtimeLeases.releaseThread(threadId);
-      }
-    }),
+    releaseRuntimeCredentials: Effect.fn("SilanExecutionPort.releaseRuntimeCredentials")(
+      function* (threadId) {
+        if (runtimeLeases !== undefined) {
+          yield* runtimeLeases.releaseThread(threadId);
+        }
+      },
+    ),
     getRuntimeCredentialSecrets: Effect.fn("SilanExecutionPort.getRuntimeCredentialSecrets")(
       function* (threadId) {
         return runtimeLeases === undefined

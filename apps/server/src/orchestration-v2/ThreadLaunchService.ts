@@ -1349,7 +1349,9 @@ const make = Effect.gen(function* () {
                   Effect.flatMap((adapter) =>
                     adapter
                       .getCapabilities()
-                      .pipe(Effect.map((capabilities) => ({ driver: adapter.driver, capabilities }))),
+                      .pipe(
+                        Effect.map((capabilities) => ({ driver: adapter.driver, capabilities })),
+                      ),
                   ),
                 )
         ).pipe(Effect.mapError(mapError(input, "runtime-credentials", input.threadId)));

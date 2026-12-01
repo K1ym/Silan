@@ -2208,7 +2208,7 @@ export function claudeQueryEnvironment(
   }
   return {
     ...environment,
-    ...(runtimeCredentialsEnv ?? {}),
+    ...runtimeCredentialsEnv,
     ...(promptCacheTtl === undefined ? {} : { CLAUDE_CODE_PROMPT_CACHE_TTL: promptCacheTtl }),
     ...(blockingMcpConnect ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
   };

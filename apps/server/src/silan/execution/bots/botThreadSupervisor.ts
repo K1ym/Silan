@@ -39,8 +39,17 @@ export function makeBotThreadSupervisor(
   shared: SilanBotShared,
   governance: SilanBotGovernance,
 ) {
-  const { sql, scope, scheduler, execution, followingThreads, credentials, store, digest, encoder } =
-    deps;
+  const {
+    sql,
+    scope,
+    scheduler,
+    execution,
+    followingThreads,
+    credentials,
+    store,
+    digest,
+    encoder,
+  } = deps;
 
   const releaseThreadLease = (threadId: ThreadId) =>
     execution?.releaseRuntimeCredentials

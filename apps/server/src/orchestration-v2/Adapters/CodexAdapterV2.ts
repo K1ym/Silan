@@ -1773,7 +1773,12 @@ function redactShellEnvironmentPolicy(value: unknown): unknown {
   }
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => {
-      if (key === "set" && nested !== null && typeof nested === "object" && !Array.isArray(nested)) {
+      if (
+        key === "set" &&
+        nested !== null &&
+        typeof nested === "object" &&
+        !Array.isArray(nested)
+      ) {
         return [
           key,
           Object.fromEntries(

@@ -743,9 +743,7 @@ export function makeBotGroups(
               })
               .pipe(
                 Effect.mapError((err) =>
-                  err.reason === "revoked"
-                    ? fail("credentialRevoked")
-                    : fail("credentialDenied"),
+                  err.reason === "revoked" ? fail("credentialRevoked") : fail("credentialDenied"),
                 ),
               );
             credentialDisclosures.push({

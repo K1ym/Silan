@@ -1051,12 +1051,10 @@ const make = Effect.gen(function* () {
       } else {
         const extRef = externalRefForRow(row);
         if (!extRef || resolver._tag === "None") continue;
-        const resolved = yield* resolver.value
-          .read([extRef])
-          .pipe(
-            Effect.map(([first]) => first),
-            Effect.orElseSucceed(() => undefined),
-          );
+        const resolved = yield* resolver.value.read([extRef]).pipe(
+          Effect.map(([first]) => first),
+          Effect.orElseSucceed(() => undefined),
+        );
         if (resolved && resolved.length > 0) results.push({ name: row.name, value: resolved });
       }
     }
@@ -1158,7 +1156,9 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<ReadonlyArray<SilanCredentialRequestRecord>, SilanCredentialError> {
     const limit = Math.max(1, Math.min(input.limit ?? 100, 500));
     const convClause =
-      input.conversationId === undefined ? sql`1 = 1` : sql`conversation_id = ${input.conversationId}`;
+      input.conversationId === undefined
+        ? sql`1 = 1`
+        : sql`conversation_id = ${input.conversationId}`;
     const spaceClause =
       input.spaceId === undefined
         ? sql`1 = 1`

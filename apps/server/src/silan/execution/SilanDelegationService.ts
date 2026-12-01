@@ -462,7 +462,10 @@ const make = Effect.gen(function* () {
                   collectChangedWorkFiles(attempt.directory, candidatePaths, [".t3-silan-inputs"]),
                 ),
               )
-          : yield* collectWorkFiles(attempt.directory, new Set(work.inputs.map(({ file }) => file)));
+          : yield* collectWorkFiles(
+              attempt.directory,
+              new Set(work.inputs.map(({ file }) => file)),
+            );
       // Provider-reported events only; a clean scan cannot prove no indirect
       // write happened, so detection is best-effort by contract.
       const violations = detectWorkBoundaryViolations({
@@ -1202,11 +1205,7 @@ const make = Effect.gen(function* () {
       yield* loadResult(authorize, input);
       yield* policy.readApproval(owner, work.id);
       if (work.credentialBindings !== undefined && work.credentialBindings.length > 0) {
-        const redactionSecrets = yield* loadRedactionSecrets(
-          owner,
-          work,
-          row.delegation.threadId,
-        );
+        const redactionSecrets = yield* loadRedactionSecrets(owner, work, row.delegation.threadId);
         if (redactionSecrets.length > 0) {
           return { ...file, text: redactCredentialValues(file.text, redactionSecrets) };
         }
@@ -1727,9 +1726,7 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(
                   Effect.mapError((err) =>
-                    err.reason === "revoked"
-                      ? fail("credentialRevoked")
-                      : fail("credentialDenied"),
+                    err.reason === "revoked" ? fail("credentialRevoked") : fail("credentialDenied"),
                   ),
                 );
               runtimeCredentials.push({
@@ -1764,8 +1761,7 @@ const make = Effect.gen(function* () {
             })
             .pipe(
               Effect.mapError((err) =>
-                err._tag === "SilanExecutionError" &&
-                err.reason === "runtimeCredentialsUnsupported"
+                err._tag === "SilanExecutionError" && err.reason === "runtimeCredentialsUnsupported"
                   ? fail("credentialUnsupported")
                   : err,
               ),

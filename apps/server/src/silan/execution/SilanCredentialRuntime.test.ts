@@ -23,10 +23,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import {
-  SilanPrincipalId,
-  SilanScopeId,
-} from "@t3tools/contracts/silan/domain";
+import { SilanPrincipalId, SilanScopeId } from "@t3tools/contracts/silan/domain";
 import { SilanModelError, type SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
@@ -427,14 +424,20 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
         const workStartConfig = (threadStarts[0]!.params as { config: Record<string, unknown> })
           .config;
         assert.strictEqual(workStartConfig["shell_environment_policy.inherit"], "none");
-        assert.strictEqual(workStartConfig["shell_environment_policy.set.MY_CUSTOM_ENV"], SECRET_RAW);
+        assert.strictEqual(
+          workStartConfig["shell_environment_policy.set.MY_CUSTOM_ENV"],
+          SECRET_RAW,
+        );
         assert.isUndefined(
           workStartConfig[`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`],
         );
 
         const botStartConfig = (threadStarts[1]!.params as { config: Record<string, unknown> })
           .config;
-        assert.strictEqual(botStartConfig["shell_environment_policy.set.MY_CUSTOM_ENV"], SECRET_RAW);
+        assert.strictEqual(
+          botStartConfig["shell_environment_policy.set.MY_CUSTOM_ENV"],
+          SECRET_RAW,
+        );
         assert.strictEqual(
           botStartConfig[`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`],
           botThreadId,
@@ -613,7 +616,10 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
 
         const replyEvent = committed.find((s) => s.event.type === "turn-item.updated");
         assert.isDefined(replyEvent);
-        if (replyEvent?.event.type === "turn-item.updated" && replyEvent.event.payload.type === "assistant_message") {
+        if (
+          replyEvent?.event.type === "turn-item.updated" &&
+          replyEvent.event.payload.type === "assistant_message"
+        ) {
           assert.strictEqual(
             replyEvent.event.payload.text,
             "Leaked raw=[REDACTED:GitHub Token] url=[REDACTED:GitHub Token] b64=[REDACTED:GitHub Token] b64url=[REDACTED:GitHub Token]",
@@ -696,7 +702,9 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
         const mockExecutionDeps = Layer.mergeAll(
           adaptersLayer,
           Layer.mock(GitVcsDriver.GitVcsDriver)({ initRepo: () => Effect.void }),
-          Layer.mock(CheckpointStore.CheckpointStore)({ hasCheckpointRef: () => Effect.succeed(true) }),
+          Layer.mock(CheckpointStore.CheckpointStore)({
+            hasCheckpointRef: () => Effect.succeed(true),
+          }),
           Layer.mock(ProjectService.ProjectService)({
             snapshot: Effect.succeed({
               projects: [
@@ -811,9 +819,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
               })),
             streamStoredEventsFrom: () =>
               Stream.unwrap(
-                Deferred.succeed(subscribed, undefined).pipe(
-                  Effect.as(Stream.fromQueue(events)),
-                ),
+                Deferred.succeed(subscribed, undefined).pipe(Effect.as(Stream.fromQueue(events))),
               ),
           }),
         );
@@ -1329,7 +1335,10 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
           const dbDump = yield* dumpAllSqliteTables;
           assertContainsNoSecretVariants(dbDump, "SQLite database");
           assertContainsNoSecretVariants(capturedLogs.join("\n"), "server logs");
-          assertContainsNoSecretVariants(JSON.stringify(capturedStreamEvents), "Silan stream events");
+          assertContainsNoSecretVariants(
+            JSON.stringify(capturedStreamEvents),
+            "Silan stream events",
+          );
         }).pipe(Effect.provide(fullLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );

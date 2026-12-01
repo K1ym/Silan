@@ -326,7 +326,10 @@ const layerBase: Layer.Layer<
     ) {
       if (runtimeLeases === undefined) return;
       for (const stored of events) {
-        if (stored.event.type === "run.updated" && isTerminalRunStatus(stored.event.payload.status)) {
+        if (
+          stored.event.type === "run.updated" &&
+          isTerminalRunStatus(stored.event.payload.status)
+        ) {
           yield* runtimeLeases.releaseRun(stored.event.threadId, stored.event.payload.id);
         }
       }
