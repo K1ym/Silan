@@ -55,6 +55,10 @@ import {
 } from "./silanCompanionNavigation";
 import { shouldRedirectAfterCompanionArchive, silanEnvironmentSearch } from "./silanNavigation";
 import {
+  partitionSilanSidebarCompanions,
+  resolveFirstCompanionSection,
+} from "./silanSidebarSections.logic";
+import {
   focusSilanComposer,
   rememberSilanRouteSelection,
   setSilanActivePanel,
@@ -344,6 +348,7 @@ export function SilanSidebarList() {
   const busyConversationIds = useAtomValue(
     envReady ? sidebarBusyConversationsAtom(environmentId) : emptyBusyConversationsSetAtom,
   );
+  const [groupsCollapsed, setGroupsCollapsed] = useState(false);
   const [helpingOutCollapsed, setHelpingOutCollapsed] = useState(false);
   const [optimisticCollapsed, setOptimisticCollapsed] = useState<
     ReadonlyMap<SilanBotCategoryId, boolean>
@@ -1111,7 +1116,7 @@ export function SilanSidebarList() {
               >
                 {group.title}
               </span>
-              <span className="shrink-0 rounded-full bg-(--color-silan-accent-surface) px-1.5 py-px text-2xs leading-4 font-medium text-primary tabular-nums">
+              <span className="shrink-0 text-2xs leading-4 text-muted-foreground tabular-nums">
                 {count !== undefined ? `${groupBadgeWord} · ${count}` : groupBadgeWord}
               </span>
             </span>
@@ -1237,7 +1242,7 @@ export function SilanSidebarList() {
                   setCategoryError(null);
                 }
               }}
-              placeholder={gt("Group name", { $context: "silan sidebar bot category input" })}
+              placeholder={gt("Category name", { $context: "silan sidebar bot category input" })}
               aria-label={gt("Category name")}
               className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
             />
@@ -1272,31 +1277,29 @@ export function SilanSidebarList() {
 
   const visibleSpaceRows = [...activeSpaces, ...settledSpaces];
   const validVisibleSpaceIds = new Set<string>(visibleSpaceRows.map((s) => s.id));
-  const groupRowsFromHelping = (botSections.helpingOut?.items ?? []).flatMap((it) =>
-    it.kind === "group" ? [it.group] : [],
+  const groupSpaceIdById = new Map<string, string | null>(
+    (botRoster?.groups ?? []).map((grp) => [grp.id, grp.spaceId ?? null]),
   );
-  const spaceGroupsBySpaceId = new Map<string, SilanSidebarGroupRow[]>();
-  const standaloneHelpingItems = (botSections.helpingOut?.items ?? []).filter((item) => {
-    if (item.kind !== "group") return true;
-    const boundSpaceId = groupMetaById.get(item.group.id)?.spaceId ?? null;
-    if (boundSpaceId && validVisibleSpaceIds.has(boundSpaceId)) {
-      const list = spaceGroupsBySpaceId.get(boundSpaceId);
-      if (list) list.push(item.group);
-      else spaceGroupsBySpaceId.set(boundSpaceId, [item.group]);
-      return false;
-    }
-    return true;
+  const { spaceGroupsBySpaceId, standaloneGroups, temporaryBots } = partitionSilanSidebarCompanions(
+    {
+      helpingItems: botSections.helpingOut?.items ?? [],
+      groupSpaceIdById,
+      visibleSpaceIds: validVisibleSpaceIds,
+    },
+  );
+  const hasAnyGroups = standaloneGroups.length > 0 || spaceGroupsBySpaceId.size > 0;
+  const hasStandaloneGroups = standaloneGroups.length > 0;
+  const hasHelpingOut = temporaryBots.length > 0;
+  const firstCompanionSection = resolveFirstCompanionSection({
+    hasStandaloneGroups,
+    hasTemporaryBots: hasHelpingOut,
+    hasCategories: botSections.categories.length > 0,
   });
-  const hasStandaloneHelpingOut = standaloneHelpingItems.length > 0;
   const defaultTopicLimit = isMobile ? 2 : 6;
   const shownOtherTopics = showAllOtherTopics
     ? otherTopics
     : otherTopics.slice(0, defaultTopicLimit);
-  const hasHelpingOut = hasStandaloneHelpingOut;
-  const allSidebarBots = [
-    ...standaloneHelpingItems.flatMap((it) => (it.kind === "temporaryBot" ? [it.bot] : [])),
-    ...botSections.categories.flatMap((c) => c.bots),
-  ];
+  const allSidebarBots = [...temporaryBots, ...botSections.categories.flatMap((c) => c.bots)];
   const waitingBotCount = allSidebarBots.filter(
     (b) => b.ringState === "wait" || b.ringState === "err",
   ).length;
@@ -1305,7 +1308,16 @@ export function SilanSidebarList() {
     !mobileBotsExpanded &&
     !searchOpen &&
     allSidebarBots.length > 0 &&
-    groupRowsFromHelping.length === 0;
+    !hasAnyGroups;
+
+  const renderEmptyBotsHint = () => (
+    <p data-silan-no-bots="" className="px-2.5 py-1 text-xs leading-relaxed text-muted-foreground">
+      {gt("No other bots yet. Ask Silan to draft one when you need a hand.")}{" "}
+      <InlineButton onClick={() => goToBotHub("draft")}>
+        {gt("Draft a bot…", { $context: "silan sidebar empty bot action" })}
+      </InlineButton>
+    </p>
+  );
 
   return (
     <div data-silan-sidebar-list="" className={cn("flex flex-col", offline && "opacity-45")}>
@@ -1329,259 +1341,270 @@ export function SilanSidebarList() {
           </IconBtnTooltip>
         </div>
 
-        {visibleSpaceRows.length === 0
-          ? null
-          : visibleSpaceRows.map((space) => {
-              const spaceGroups = spaceGroupsBySpaceId.get(space.id) ?? [];
-              const hasChildren = spaceGroups.length > 0 || space.activeChildren.length > 0;
-              const defaultExpanded = spaceGroups.length > 0;
-              const expanded = defaultExpanded
-                ? !toggledSpaceIds.has(space.id)
-                : toggledSpaceIds.has(space.id);
-              const isSelected = activeSpaceId === space.id;
-              const hoverSummary = formatSpaceHoverSummary(space, isChinese, gt);
-              const youBadgeLabel = gt("You", {
-                $context: "silan project child user badge",
-              });
+        {visibleSpaceRows.length === 0 ? (
+          <p
+            data-silan-no-spaces=""
+            className="px-2.5 py-1 text-xs leading-relaxed text-muted-foreground"
+          >
+            {gt("No spaces yet. Start one whenever something ongoing comes up.")}{" "}
+            <InlineButton
+              onClick={() => {
+                setCreateSpaceSeedConvId(null);
+                setCreateSpaceOpen(true);
+              }}
+            >
+              {gt("Start a space", { $context: "silan sidebar empty space action" })}
+            </InlineButton>
+          </p>
+        ) : (
+          visibleSpaceRows.map((space) => {
+            const spaceGroups = spaceGroupsBySpaceId.get(space.id) ?? [];
+            const hasChildren = spaceGroups.length > 0 || space.activeChildren.length > 0;
+            const defaultExpanded = spaceGroups.length > 0;
+            const expanded = defaultExpanded
+              ? !toggledSpaceIds.has(space.id)
+              : toggledSpaceIds.has(space.id);
+            const isSelected = activeSpaceId === space.id;
+            const hoverSummary = formatSpaceHoverSummary(space, isChinese, gt);
+            const youBadgeLabel = gt("You", {
+              $context: "silan project child user badge",
+            });
 
-              const spacePrimaryButton = (
-                <button
-                  type="button"
-                  aria-current={isSelected ? "page" : undefined}
-                  onClick={() => goToSpace(space.id)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            const spacePrimaryButton = (
+              <button
+                type="button"
+                aria-current={isSelected ? "page" : undefined}
+                onClick={() => goToSpace(space.id)}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              >
+                <span
+                  className={cn("relative inline-block shrink-0", isMobile ? "size-5" : "size-6")}
                 >
-                  <span
-                    className={cn("relative inline-block shrink-0", isMobile ? "size-5" : "size-6")}
-                  >
-                    <SilanSpaceSeal
-                      space={space}
-                      state={space.ringState}
-                      size={isMobile ? "sm" : "md"}
-                      dimmed={space.status === "completed" || space.status === "abandoned"}
-                    />
-                    {space.leadBot ? (
-                      <span
-                        data-silan-cutout=""
-                        className="absolute -end-1 -bottom-1 inline-flex rounded-full"
-                      >
-                        <SilanCompanionAvatar
-                          avatar={space.leadBot.avatar}
-                          diameterPx={14}
-                          state="idle"
-                        />
-                      </span>
-                    ) : null}
+                  <SilanSpaceSeal
+                    space={space}
+                    state={space.ringState}
+                    size={isMobile ? "sm" : "md"}
+                    dimmed={space.status === "completed" || space.status === "abandoned"}
+                  />
+                  {space.leadBot ? (
+                    <span
+                      data-silan-cutout=""
+                      className="absolute -end-1 -bottom-1 inline-flex rounded-full"
+                    >
+                      <SilanCompanionAvatar
+                        avatar={space.leadBot.avatar}
+                        diameterPx={14}
+                        state="idle"
+                      />
+                    </span>
+                  ) : null}
+                </span>
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate text-sm leading-5",
+                    isSelected ? "font-medium text-foreground" : "text-foreground",
+                    (space.status === "completed" || space.status === "abandoned") &&
+                      "text-muted-foreground",
+                  )}
+                >
+                  {space.title}
+                </span>
+                {hoverSummary ? (
+                  <span className="hidden max-w-28 truncate text-xs text-muted-foreground group-hover/proj:inline">
+                    {hoverSummary}
                   </span>
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate text-sm leading-5",
-                      isSelected ? "font-medium text-foreground" : "text-foreground",
-                      (space.status === "completed" || space.status === "abandoned") &&
-                        "text-muted-foreground",
-                    )}
-                  >
-                    {space.title}
-                  </span>
+                ) : null}
+              </button>
+            );
+
+            return (
+              <div key={space.id} data-silan-space-item={space.id}>
+                <div
+                  data-silan-row=""
+                  data-selected={isSelected ? "" : undefined}
+                  className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 ps-1.5 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
+                >
+                  {hasChildren ? (
+                    <button
+                      type="button"
+                      aria-label={gt("Toggle items in {space}", { space: space.title })}
+                      aria-expanded={expanded}
+                      onClick={() => toggleSpaceExpand(space.id)}
+                      className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
+                    >
+                      <ChevronRightIcon
+                        aria-hidden="true"
+                        strokeWidth={1.75}
+                        className={cn("size-3.5 transition-transform", expanded && "rotate-90")}
+                      />
+                    </button>
+                  ) : (
+                    <span aria-hidden="true" className="size-5 shrink-0" />
+                  )}
+
                   {hoverSummary ? (
-                    <span className="hidden max-w-28 truncate text-xs text-muted-foreground group-hover/proj:inline">
-                      {hoverSummary}
-                    </span>
-                  ) : null}
-                </button>
-              );
+                    <Tooltip>
+                      <TooltipTrigger render={spacePrimaryButton} />
+                      <TooltipPopup side="right">{hoverSummary}</TooltipPopup>
+                    </Tooltip>
+                  ) : (
+                    spacePrimaryButton
+                  )}
 
-              return (
-                <div key={space.id} data-silan-space-item={space.id}>
-                  <div
-                    data-silan-row=""
-                    data-selected={isSelected ? "" : undefined}
-                    className="group/proj relative flex min-h-(--silan-row-h) items-center gap-1 ps-1.5 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
-                  >
-                    {hasChildren ? (
-                      <button
-                        type="button"
-                        aria-label={gt("Toggle items in {space}", { space: space.title })}
-                        aria-expanded={expanded}
-                        onClick={() => toggleSpaceExpand(space.id)}
-                        className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
-                      >
-                        <ChevronRightIcon
-                          aria-hidden="true"
-                          strokeWidth={1.75}
-                          className={cn("size-3.5 transition-transform", expanded && "rotate-90")}
-                        />
-                      </button>
-                    ) : (
-                      <span aria-hidden="true" className="size-5 shrink-0" />
-                    )}
-
-                    {hoverSummary ? (
-                      <Tooltip>
-                        <TooltipTrigger render={spacePrimaryButton} />
-                        <TooltipPopup side="right">{hoverSummary}</TooltipPopup>
-                      </Tooltip>
-                    ) : (
-                      spacePrimaryButton
-                    )}
-
-                    <span className={projHoverRevealClass}>
-                      <Menu>
-                        <IconBtnTooltip label={gt("More actions")}>
-                          <MenuTrigger
-                            render={
-                              <Button
-                                size="icon-xs"
-                                variant="ghost-muted"
-                                aria-label={gt("More actions for {name}", {
-                                  name: space.title,
-                                })}
-                              />
-                            }
-                          >
-                            <EllipsisIcon strokeWidth={1.5} />
-                          </MenuTrigger>
-                        </IconBtnTooltip>
-                        <MenuPopup align="end">
-                          <MenuItem onClick={() => goToSpace(space.id)}>
-                            {gt("Open space")}
+                  <span className={projHoverRevealClass}>
+                    <Menu>
+                      <IconBtnTooltip label={gt("More actions")}>
+                        <MenuTrigger
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={gt("More actions for {name}", {
+                                name: space.title,
+                              })}
+                            />
+                          }
+                        >
+                          <EllipsisIcon strokeWidth={1.5} />
+                        </MenuTrigger>
+                      </IconBtnTooltip>
+                      <MenuPopup align="end">
+                        <MenuItem onClick={() => goToSpace(space.id)}>{gt("Open space")}</MenuItem>
+                        <MenuItem onClick={() => goToSpace(space.id, "mount")}>
+                          {gt("Manage mounts…")}
+                        </MenuItem>
+                        <MenuItem
+                          onClick={() => void updateSpaceMeta(space.id, { pinned: !space.pinned })}
+                        >
+                          {space.pinned ? gt("Unpin") : gt("Pin")}
+                        </MenuItem>
+                        <MenuSeparator />
+                        {space.status === "active" ? (
+                          <MenuItem onClick={() => void setSpaceStatus(space.id, "paused")}>
+                            {gt("Pause space")}
                           </MenuItem>
-                          <MenuItem onClick={() => goToSpace(space.id, "mount")}>
-                            {gt("Manage mounts…")}
+                        ) : (
+                          <MenuItem onClick={() => void setSpaceStatus(space.id, "active")}>
+                            {gt("Resume space")}
                           </MenuItem>
-                          <MenuItem
-                            onClick={() =>
-                              void updateSpaceMeta(space.id, { pinned: !space.pinned })
-                            }
-                          >
-                            {space.pinned ? gt("Unpin") : gt("Pin")}
-                          </MenuItem>
-                          <MenuSeparator />
-                          {space.status === "active" ? (
-                            <MenuItem onClick={() => void setSpaceStatus(space.id, "paused")}>
-                              {gt("Pause space")}
-                            </MenuItem>
-                          ) : (
-                            <MenuItem onClick={() => void setSpaceStatus(space.id, "active")}>
-                              {gt("Resume space")}
-                            </MenuItem>
-                          )}
-                        </MenuPopup>
-                      </Menu>
-                    </span>
-                  </div>
-
-                  {expanded && hasChildren ? (
-                    <div data-silan-space-children={space.id} className="flex flex-col pb-1">
-                      {spaceGroups.map((spaceGroup) => {
-                        const isGroupSelected =
-                          activeCompanion?.kind === "group" &&
-                          activeCompanion.groupId === spaceGroup.id;
-                        const participantCount = groupMetaById.get(spaceGroup.id)?.participantCount;
-                        return (
-                          <div
-                            key={spaceGroup.id}
-                            data-silan-row=""
-                            data-silan-group-row={spaceGroup.id}
-                            data-selected={isGroupSelected ? "" : undefined}
-                            className="group/row relative flex h-8.5 items-center rounded-lg ps-7 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
-                          >
-                            <button
-                              type="button"
-                              aria-current={isGroupSelected ? "page" : undefined}
-                              onClick={() => goToGroup(spaceGroup.id)}
-                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1 text-start text-xs leading-4.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                            >
-                              <SilanGroupAvatar
-                                front={spaceGroup.frontAvatar}
-                                back={spaceGroup.backAvatar}
-                                state={spaceGroup.ringState}
-                              />
-                              <span
-                                className={cn(
-                                  "min-w-0 flex-1 truncate",
-                                  isGroupSelected
-                                    ? "font-medium text-foreground"
-                                    : "text-foreground/90 group-hover/row:text-foreground",
-                                )}
-                              >
-                                {spaceGroup.title}
-                              </span>
-                              <span className="shrink-0 rounded-full bg-(--color-silan-accent-surface) px-1.5 py-px text-2xs leading-4 font-medium text-primary tabular-nums">
-                                {participantCount !== undefined
-                                  ? `${groupBadgeWord} · ${participantCount}`
-                                  : groupBadgeWord}
-                              </span>
-                            </button>
-                          </div>
-                        );
-                      })}
-                      {space.activeChildren.map((child) => {
-                        const isChildSelected =
-                          child.jump.kind === "conversation"
-                            ? onSilanRoute && activeConversationId === child.jump.conversationId
-                            : child.jump.kind === "bot"
-                              ? activeCompanion?.kind === "bot" &&
-                                activeCompanion.botId === child.jump.botId
-                              : environmentId !== null &&
-                                (pathname === `/${environmentId}/${child.jump.threadId}` ||
-                                  pathname ===
-                                    `/${encodeURIComponent(environmentId)}/${encodeURIComponent(child.jump.threadId)}`);
-                        return (
-                          <button
-                            key={child.key}
-                            type="button"
-                            data-silan-row=""
-                            data-selected={isChildSelected ? "" : undefined}
-                            aria-current={isChildSelected ? "page" : undefined}
-                            onClick={() => handleChildJump(child)}
-                            className={cn(
-                              "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-8 pe-3 text-start text-xs leading-4.5 outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
-                              isChildSelected
-                                ? "font-medium text-foreground"
-                                : "text-muted-foreground",
-                            )}
-                          >
-                            {child.actor.kind === "you" ? (
-                              <span
-                                aria-hidden="true"
-                                data-silan-me-badge={child.ringState}
-                                className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
-                              >
-                                {youBadgeLabel}
-                              </span>
-                            ) : (
-                              <SilanCompanionAvatar
-                                avatar={child.actor.avatar}
-                                diameterPx={18}
-                                state={child.ringState}
-                              />
-                            )}
-                            <span className="min-w-0 flex-1 truncate">
-                              {child.jump.kind === "conversation"
-                                ? resolveSilanTopicDisplayTitle({
-                                    title: child.title,
-                                    messages: silanConvState.details.get(child.jump.conversationId)
-                                      ?.messages,
-                                    fallback: gt("New topic"),
-                                  })
-                                : child.title || gt("New topic")}
-                            </span>
-                            {child.actor.kind === "you" || child.actor.kind === "work" ? (
-                              child.actor.runnerLabel ? (
-                                <span className="shrink-0 text-xs text-muted-foreground">
-                                  {child.actor.runnerLabel}
-                                </span>
-                              ) : null
-                            ) : null}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
+                        )}
+                      </MenuPopup>
+                    </Menu>
+                  </span>
                 </div>
-              );
-            })}
+
+                {expanded && hasChildren ? (
+                  <div data-silan-space-children={space.id} className="flex flex-col pb-1">
+                    {spaceGroups.map((spaceGroup) => {
+                      const isGroupSelected =
+                        activeCompanion?.kind === "group" &&
+                        activeCompanion.groupId === spaceGroup.id;
+                      const participantCount = groupMetaById.get(spaceGroup.id)?.participantCount;
+                      return (
+                        <div
+                          key={spaceGroup.id}
+                          data-silan-row=""
+                          data-silan-group-row={spaceGroup.id}
+                          data-selected={isGroupSelected ? "" : undefined}
+                          className="group/row relative flex h-8.5 items-center rounded-lg ps-7 pe-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on"
+                        >
+                          <button
+                            type="button"
+                            aria-current={isGroupSelected ? "page" : undefined}
+                            onClick={() => goToGroup(spaceGroup.id)}
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1 text-start text-xs leading-4.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                          >
+                            <SilanGroupAvatar
+                              front={spaceGroup.frontAvatar}
+                              back={spaceGroup.backAvatar}
+                              state={spaceGroup.ringState}
+                            />
+                            <span
+                              className={cn(
+                                "min-w-0 flex-1 truncate",
+                                isGroupSelected
+                                  ? "font-medium text-foreground"
+                                  : "text-foreground/90 group-hover/row:text-foreground",
+                              )}
+                            >
+                              {spaceGroup.title}
+                            </span>
+                            <span className="shrink-0 text-2xs leading-4 text-muted-foreground tabular-nums">
+                              {participantCount !== undefined
+                                ? `${groupBadgeWord} · ${participantCount}`
+                                : groupBadgeWord}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {space.activeChildren.map((child) => {
+                      const isChildSelected =
+                        child.jump.kind === "conversation"
+                          ? onSilanRoute && activeConversationId === child.jump.conversationId
+                          : child.jump.kind === "bot"
+                            ? activeCompanion?.kind === "bot" &&
+                              activeCompanion.botId === child.jump.botId
+                            : environmentId !== null &&
+                              (pathname === `/${environmentId}/${child.jump.threadId}` ||
+                                pathname ===
+                                  `/${encodeURIComponent(environmentId)}/${encodeURIComponent(child.jump.threadId)}`);
+                      return (
+                        <button
+                          key={child.key}
+                          type="button"
+                          data-silan-row=""
+                          data-selected={isChildSelected ? "" : undefined}
+                          aria-current={isChildSelected ? "page" : undefined}
+                          onClick={() => handleChildJump(child)}
+                          className={cn(
+                            "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-8 pe-3 text-start text-xs leading-4.5 outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
+                            isChildSelected
+                              ? "font-medium text-foreground"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          {child.actor.kind === "you" ? (
+                            <span
+                              aria-hidden="true"
+                              data-silan-me-badge={child.ringState}
+                              className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
+                            >
+                              {youBadgeLabel}
+                            </span>
+                          ) : (
+                            <SilanCompanionAvatar
+                              avatar={child.actor.avatar}
+                              diameterPx={18}
+                              state={child.ringState}
+                            />
+                          )}
+                          <span className="min-w-0 flex-1 truncate">
+                            {child.jump.kind === "conversation"
+                              ? resolveSilanTopicDisplayTitle({
+                                  title: child.title,
+                                  messages: silanConvState.details.get(child.jump.conversationId)
+                                    ?.messages,
+                                  fallback: gt("New topic"),
+                                })
+                              : child.title || gt("New topic")}
+                          </span>
+                          {child.actor.kind === "you" || child.actor.kind === "work" ? (
+                            child.actor.runnerLabel ? (
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {child.actor.runnerLabel}
+                              </span>
+                            ) : null
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        )}
       </section>
 
       {/* 2. Other Topics Section */}
@@ -1808,10 +1831,48 @@ export function SilanSidebarList() {
             {renderBotActionsControl()}
           </div>
           {renderSearchAndCategoryCreateBanner()}
+          {renderEmptyBotsHint()}
         </section>
       ) : (
         <>
-          {botSections.helpingOut && hasStandaloneHelpingOut ? (
+          {hasStandaloneGroups ? (
+            <section
+              aria-label={gt("Groups", { $context: "silan sidebar groups section" })}
+              data-silan-sidebar-groups=""
+            >
+              <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+                <button
+                  type="button"
+                  aria-expanded={!groupsCollapsed}
+                  onClick={() => setGroupsCollapsed((prev) => !prev)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded py-0.5 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                >
+                  <span className="truncate">
+                    {gt("Groups", { $context: "silan sidebar groups section" })}
+                  </span>
+                  {groupsCollapsed ? (
+                    <span className="tabular-nums text-muted-foreground">
+                      {standaloneGroups.length}
+                    </span>
+                  ) : null}
+                </button>
+                {firstCompanionSection === "groups" ? renderBotActionsControl() : null}
+                {groupsCollapsed ? (
+                  <ChevronRightIcon
+                    aria-hidden="true"
+                    strokeWidth={1.5}
+                    className="ms-1 size-3.5 shrink-0 text-muted-foreground"
+                  />
+                ) : null}
+              </div>
+              {firstCompanionSection === "groups" ? renderSearchAndCategoryCreateBanner() : null}
+              {!groupsCollapsed ? (
+                <div className="flex flex-col">{standaloneGroups.map(renderGroupRow)}</div>
+              ) : null}
+            </section>
+          ) : null}
+
+          {botSections.helpingOut && hasHelpingOut ? (
             <section aria-label={gt("Helping out")}>
               <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
                 <button
@@ -1823,11 +1884,11 @@ export function SilanSidebarList() {
                   <span className="truncate">{gt("Helping out")}</span>
                   {botSections.helpingOut.collapsed ? (
                     <span className="tabular-nums text-muted-foreground">
-                      {standaloneHelpingItems.length}
+                      {temporaryBots.length}
                     </span>
                   ) : null}
                 </button>
-                {renderBotActionsControl()}
+                {firstCompanionSection === "helpingOut" ? renderBotActionsControl() : null}
                 {botSections.helpingOut.collapsed ? (
                   <ChevronRightIcon
                     aria-hidden="true"
@@ -1836,20 +1897,16 @@ export function SilanSidebarList() {
                   />
                 ) : null}
               </div>
-              {renderSearchAndCategoryCreateBanner()}
+              {firstCompanionSection === "helpingOut"
+                ? renderSearchAndCategoryCreateBanner()
+                : null}
               {!botSections.helpingOut.collapsed ? (
-                <div className="flex flex-col">
-                  {standaloneHelpingItems.map((item) =>
-                    item.kind === "temporaryBot"
-                      ? renderBotRow(item.bot)
-                      : renderGroupRow(item.group),
-                  )}
-                </div>
+                <div className="flex flex-col">{temporaryBots.map(renderBotRow)}</div>
               ) : null}
             </section>
           ) : null}
 
-          {botSections.categories.length === 0 && !hasHelpingOut ? (
+          {firstCompanionSection === "empty" ? (
             <section aria-label={gt("Bots")}>
               <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
                 <span>{gt("Bots")}</span>
@@ -1857,11 +1914,12 @@ export function SilanSidebarList() {
                 {renderBotActionsControl()}
               </div>
               {renderSearchAndCategoryCreateBanner()}
+              {!botSections.searchEmpty && !botRosterLoading ? renderEmptyBotsHint() : null}
             </section>
           ) : null}
 
           {botSections.categories.map((section, index) => {
-            const isFirstBotSection = !hasHelpingOut && index === 0;
+            const isFirstBotSection = firstCompanionSection === "categories" && index === 0;
             const sectionTitle =
               section.name ??
               (hasHelpingOut || namedCategories.length > 0 ? gt("Permanent bots") : gt("Bots"));

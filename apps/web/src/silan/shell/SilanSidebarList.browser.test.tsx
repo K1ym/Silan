@@ -222,7 +222,7 @@ import { silanAppShell } from "./SilanShell";
 import { SilanSidebarList } from "./SilanSidebarList";
 
 describe("SilanSidebarList", () => {
-  it("keeps empty Spaces, Other topics, and Bots sections clean and routes bot creation via the + menu", async () => {
+  it("shows empty states with inline creation entries for Spaces and Bots and routes bot creation via the + menu", async () => {
     setup();
     await using screen = await render(
       <SidebarProvider defaultOpen>
@@ -231,9 +231,13 @@ describe("SilanSidebarList", () => {
       { router: "/silan" },
     );
 
-    expect(screen.container.querySelector("[data-silan-no-spaces]")).toBeNull();
-    expect(screen.container.querySelector("[data-silan-no-bots]")).toBeNull();
+    expect(screen.container.querySelector("[data-silan-no-spaces]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-silan-no-bots]")).not.toBeNull();
     expect(screen.container.textContent).not.toContain("Casual chats stay here");
+
+    await userEvent.click(screen.getByRole("button", { name: "Add bot or group" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "New category" }));
+    await expect.element(screen.getByPlaceholder("Category name")).toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: "Add bot or group" }));
     await userEvent.click(page.getByRole("menuitem", { name: "Ask Silan to draft a bot…" }));
@@ -508,6 +512,13 @@ describe("SilanSidebarList", () => {
     await userEvent.click(screen.getByRole("button", { name: "Keep" }));
     expect(screen.router?.state.location.pathname).toBe(`/bots/${tmpId}`);
     expect(screen.router?.state.location.search).toEqual({ dialog: "keep" });
+
+    // Permanent group renders in its own Groups section, not under Helping out
+    const groupsSection = screen.container.querySelector("[data-silan-sidebar-groups]");
+    const helpingSection = screen.container.querySelector('section[aria-label="Helping out"]');
+    expect(groupsSection?.querySelector(`[data-silan-group-row="${grpId}"]`)).not.toBeNull();
+    expect(helpingSection?.querySelector(`[data-silan-group-row="${grpId}"]`)).toBeNull();
+    expect(helpingSection?.querySelector(`[data-silan-bot-row="${tmpId}"]`)).not.toBeNull();
 
     // Group row navigates to /groups/$groupId
     await userEvent.click(screen.getByRole("button", { name: /^Migration crew/ }));
