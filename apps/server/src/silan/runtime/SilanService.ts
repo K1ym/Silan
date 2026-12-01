@@ -78,10 +78,11 @@ import {
 import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
-import { CommandId, type ProjectId } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import {
   SilanWorkObjectId,
   type SilanConversationId,
+  type SilanMemoryId,
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import {
@@ -179,6 +180,12 @@ import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
 import { SilanMemoryStore } from "../memory/SilanMemory.ts";
+import {
+  SilanMemoryStore as UnifiedMemoryStore,
+  type SilanBotMemoryOpenResult,
+  type SilanBotMemorySearchResult,
+  type SilanGrantMemoriesToBotResult,
+} from "../memory/SilanMemoryStore.ts";
 import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
 import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.ts";
 import * as ServerConfig from "../../config.ts";
@@ -352,7 +359,28 @@ export class SilanService extends Context.Service<
       run: NoteRun,
       commandId: CommandId,
       input: SilanWorkProposal,
-    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    ) => Effect.Effect<
+      SilanDecideWorkResult & { readonly memoryGrants?: SilanGrantMemoriesToBotResult | undefined },
+      SilanWorkRpcError
+    >;
+    readonly isBotThread: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+    ) => Effect.Effect<boolean>;
+    readonly searchBotMemoryForThread: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      input: { readonly query: string; readonly limit?: number | undefined },
+    ) => Effect.Effect<SilanBotMemorySearchResult, SilanAccessDeniedError>;
+    readonly openBotMemoryForThread: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      input: {
+        readonly memoryIds?: ReadonlyArray<SilanMemoryId> | undefined;
+        readonly noteObjectId?: SilanWorkObjectId | undefined;
+        readonly noteSectionId?: string | undefined;
+      },
+    ) => Effect.Effect<SilanBotMemoryOpenResult, SilanAccessDeniedError>;
     readonly listRunBots: (
       job: SilanJob,
       run: NoteRun,
@@ -652,6 +680,7 @@ const make = Effect.gen(function* () {
   const experiences = yield* SilanExperiences;
   const matters = yield* SilanMatters;
   const memory = yield* SilanMemoryStore;
+  const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(UnifiedMemoryStore));
   const memoryIndex = yield* SilanMemoryIndex;
   const understanding = yield* SilanUnderstandingStore;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
@@ -1928,12 +1957,63 @@ const make = Effect.gen(function* () {
           .pipe(Effect.flatMap(publishWork)) ?? unavailable,
     ),
     proposeRunWork: Effect.fn("SilanService.proposeRunWork")(
-      (job, run, commandId, input) =>
-        work
-          .propose(authorizeNoteRun(job, run), run, commandId, input)
-          .pipe(Effect.flatMap(publishWork)),
+      function* (job, run, commandId, input) {
+        const proposed = yield* work.propose(authorizeNoteRun(job, run), run, commandId, input);
+        const published = yield* publishWork(proposed);
+        return proposed.memoryGrants === undefined
+          ? published
+          : { ...published, memoryGrants: proposed.memoryGrants };
+      },
       (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),
+    isBotThread: Effect.fn("SilanService.isBotThread")(function* (environmentId, threadId) {
+      if (!unifiedMemory) return false;
+      const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
+      return identity !== undefined;
+    }),
+    searchBotMemoryForThread: Effect.fn("SilanService.searchBotMemoryForThread")(function* (
+      environmentId,
+      threadId,
+      input,
+    ) {
+      if (!unifiedMemory) return yield* new SilanAccessDeniedError({});
+      const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
+      if (!identity) return yield* new SilanAccessDeniedError({});
+      return yield* unifiedMemory.searchBotMemories(
+        { environmentId: identity.environmentId, ownerScope: identity.ownerScope },
+        {
+          botId: identity.botId,
+          spaceId: identity.spaceId,
+          workId: identity.workId,
+          threadId,
+          conversationId: identity.conversationId,
+          query: input.query,
+          limit: input.limit,
+        },
+      );
+    }),
+    openBotMemoryForThread: Effect.fn("SilanService.openBotMemoryForThread")(function* (
+      environmentId,
+      threadId,
+      input,
+    ) {
+      if (!unifiedMemory) return yield* new SilanAccessDeniedError({});
+      const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
+      if (!identity) return yield* new SilanAccessDeniedError({});
+      return yield* unifiedMemory.openBotMemories(
+        { environmentId: identity.environmentId, ownerScope: identity.ownerScope },
+        {
+          botId: identity.botId,
+          spaceId: identity.spaceId,
+          workId: identity.workId,
+          threadId,
+          conversationId: identity.conversationId,
+          memoryIds: input.memoryIds,
+          noteObjectId: input.noteObjectId,
+          noteSectionId: input.noteSectionId,
+        },
+      );
+    }),
     listRunBots: Effect.fn("SilanService.listRunBots")((job, run, spaceId, conversationId) =>
       authorizeNoteRun(job, run).pipe(
         Effect.flatMap((owner) => bots.listActiveForContext(owner, spaceId, conversationId)),

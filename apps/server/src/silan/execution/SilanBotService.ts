@@ -15,6 +15,7 @@ import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanStore } from "../foundation/SilanStore.ts";
+import { SilanMemoryStore } from "../memory/SilanMemoryStore.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
 import { SilanWorkerScheduler } from "./SilanWorkerScheduler.ts";
 import { makeBotGovernance } from "./bots/botGovernance.ts";
@@ -47,6 +48,7 @@ const make = Effect.gen(function* () {
     yield* Effect.serviceOption(SilanExecutionPort.SilanExecutionPort),
   );
   const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
+  const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(SilanMemoryStore));
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
   const fs = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
@@ -63,6 +65,7 @@ const make = Effect.gen(function* () {
     lock,
     execution,
     spaces,
+    unifiedMemory,
     settingsService,
     config,
     fs,
@@ -106,6 +109,7 @@ const make = Effect.gen(function* () {
     evaluateAndRecordThreadRequest: governance.public.evaluateAndRecordThreadRequest,
     recordBotOutcome: shared.recordBotOutcome,
     publishActivityForBot: shared.publishActivityForBot,
+    readBotThreadIdentity: shared.readBotThreadIdentity,
     isLiveThreadStatus,
     isSilanBotError,
   };

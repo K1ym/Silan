@@ -1704,9 +1704,23 @@ const make = Effect.gen(function* () {
           },
           proposeWork: (input) =>
             service.proposeRunWork(job, run, commandId, input).pipe(
-              Effect.tap(() =>
+              Effect.tap((proposed) =>
                 Effect.sync(() => {
                   hasRunProposedWork = true;
+                  for (const grant of proposed.memoryGrants?.granted ?? []) {
+                    trackMemoryAccess({
+                      actorKind: "silan",
+                      botId: grant.botId,
+                      conversationId: run.conversationId,
+                      runId: run.id,
+                      workId: proposed.work.id,
+                      memoryId: grant.memoryId,
+                      layer: "L2",
+                      accessKind: "grantedToBot",
+                      grantId: grant.grantId,
+                      targetSpaceId: conversation.spaceId ?? null,
+                    });
+                  }
                 }),
               ),
             ),

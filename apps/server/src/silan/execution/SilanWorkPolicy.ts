@@ -51,6 +51,10 @@ import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.t
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
+import {
+  SilanMemoryStore,
+  type SilanGrantMemoriesToBotResult,
+} from "../memory/SilanMemoryStore.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
 import { canonicalWorkPath } from "./SilanWorkFiles.ts";
 
@@ -157,6 +161,7 @@ const make = Effect.gen(function* () {
   );
   const bots = Option.getOrUndefined(yield* Effect.serviceOption(SilanBotService));
   const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
+  const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(SilanMemoryStore));
   const issuedGrants = new WeakSet<SilanWorkGrant>();
   const issue = (grant: SilanWorkGrant) => {
     Object.freeze(grant.resource);
@@ -526,9 +531,13 @@ const make = Effect.gen(function* () {
         decoded.acceptance ||
         decoded.materialIds?.length ||
         decoded.includePinnedNote ||
-        decoded.matterId)
+        decoded.matterId ||
+        decoded.grantedMemoryIds?.length)
     )
       return yield* scopeError();
+    if (decoded.grantedMemoryIds && decoded.grantedMemoryIds.length > 0 && !decoded.botId) {
+      return yield* scopeError();
+    }
     const acceptance: Array<NonNullable<SilanWorkProposal["acceptance"]>[number]> = [];
     for (const criterion of decoded.acceptance ?? []) {
       if (!criterion.check) {
@@ -541,7 +550,8 @@ const make = Effect.gen(function* () {
     }
     if (decoded.acceptance && !decoded.categories.includes("read")) return yield* scopeError();
     const proposal = decoded.acceptance ? { ...decoded, acceptance } : decoded;
-    return yield* store.commitWork(
+    let memoryGrants: SilanGrantMemoriesToBotResult | undefined;
+    const committed = yield* store.commitWork(
       authorize,
       "proposeWork",
       commandId,
@@ -729,6 +739,29 @@ const make = Effect.gen(function* () {
         };
         const id = SilanWorkId.make((yield* random.uuidV4()).replaceAll("-", ""));
         const expiresAt = Date.parse(now) + expiresInMinutes * 60_000;
+        const expiresAtIso = DateTime.formatIso(DateTime.makeUnsafe(expiresAt));
+        if (
+          unifiedMemory &&
+          proposal.botId !== undefined &&
+          proposal.grantedMemoryIds !== undefined &&
+          proposal.grantedMemoryIds.length > 0
+        ) {
+          memoryGrants = yield* unifiedMemory.grantMemoriesToBot(owner, {
+            botId: proposal.botId,
+            memoryIds: proposal.grantedMemoryIds,
+            grantScope: "work",
+            workId: id,
+            grantedBy: "silan",
+            sourceRunId: source.id,
+            reason: proposal.memoryGrantReason ?? proposal.title.slice(0, 160),
+            expiresAt: expiresAtIso,
+            now,
+          });
+        }
+        const effectiveGrantedIds =
+          memoryGrants && memoryGrants.granted.length > 0
+            ? memoryGrants.granted.map((grant) => grant.memoryId)
+            : undefined;
         const work: SilanWork = {
           ...owner,
           id,
@@ -743,6 +776,10 @@ const make = Effect.gen(function* () {
           categories: proposal.categories,
           budget,
           ...(proposal.actions === undefined ? {} : { actions: proposal.actions }),
+          ...(effectiveGrantedIds === undefined ? {} : { grantedMemoryIds: effectiveGrantedIds }),
+          ...(effectiveGrantedIds !== undefined && proposal.memoryGrantReason !== undefined
+            ? { memoryGrantReason: proposal.memoryGrantReason }
+            : {}),
           inputs,
           ...(proposal.acceptance === undefined ? {} : { acceptance: proposal.acceptance }),
           executor: { kind: proposal.mcpOperation ? "silanMcp" : "t3Provider" },
@@ -759,7 +796,7 @@ const make = Effect.gen(function* () {
                   baseCommit: "HEAD",
                 }
               : { kind: "sandboxDirectory", directory: sandboxLocation },
-          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(expiresAt)),
+          expiresAt: expiresAtIso,
           status: "proposed",
           revision: SilanRevision.make(1),
         };
@@ -834,6 +871,7 @@ const make = Effect.gen(function* () {
         return { work: approved };
       }),
     );
+    return memoryGrants === undefined ? committed : { ...committed, memoryGrants };
   });
 
   const sandboxBase = Effect.fn("SilanWorkPolicy.sandboxBase")(function* (create: boolean) {
@@ -918,7 +956,12 @@ const make = Effect.gen(function* () {
             approved_parameter_hash = ${approvedHash}, sandbox_identity = ${rootIdentity}
           WHERE id = ${next.id}
         `;
-          if (!approve) yield* sql`DELETE FROM silan_work_claims WHERE work_id = ${next.id}`;
+          if (!approve) {
+            yield* sql`DELETE FROM silan_work_claims WHERE work_id = ${next.id}`;
+            if (unifiedMemory) {
+              yield* unifiedMemory.expireWorkGrants(owner, { workId: next.id, now });
+            }
+          }
           return { work: next };
         }),
       )
@@ -1203,6 +1246,12 @@ const make = Effect.gen(function* () {
       UPDATE silan_work SET status = ${next.status}, work_json = ${encodeWork(next)}
       WHERE id = ${work.id}
     `;
+    if (status === "completed" && unifiedMemory) {
+      yield* unifiedMemory.expireWorkGrants(
+        { environmentId: work.environmentId, ownerScope: work.ownerScope },
+        { workId: work.id },
+      );
+    }
     return next;
   });
 

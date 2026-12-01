@@ -28,7 +28,9 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import {
   SILAN_MEMORY_BODY_MAX_LENGTH,
+  SILAN_MEMORY_GRANT_REASON_MAX_LENGTH,
   SILAN_MEMORY_SUMMARY_MAX_LENGTH,
+  SILAN_WORK_MAX_GRANTED_MEMORIES,
   SilanMemoryEntryKind,
   type SilanMemoryEntry,
 } from "@t3tools/contracts/silan/memory";
@@ -136,6 +138,7 @@ import type {
 import { normalizeMatterTitle } from "../memory/SilanMatters.ts";
 import {
   formatMemoryScopeLabel,
+  type SilanGrantMemoriesToBotResult,
   type SilanMemorySearchHit,
   type SilanMemorySearchScopeFilter,
   type SilanMemoryStoreError,
@@ -519,6 +522,21 @@ const toolInventory = [
           items: { type: "string", minLength: 1, maxLength: 128 },
           maxItems: SILAN_WORK_MAX_INPUTS,
           uniqueItems: true,
+        },
+        grantedMemoryIds: {
+          type: "array",
+          items: idProperty,
+          maxItems: SILAN_WORK_MAX_GRANTED_MEMORIES,
+          uniqueItems: true,
+          description:
+            "Optional global/specific memory IDs (up to 8) to grant this Bot for this task. Space memories are already readable by Space-member Bots; sensitive and commemorative memories are blocked.",
+        },
+        memoryGrantReason: {
+          type: "string",
+          minLength: 1,
+          maxLength: SILAN_MEMORY_GRANT_REASON_MAX_LENGTH,
+          description:
+            "One-line audit reason when granting memories via grantedMemoryIds.",
         },
       },
       required: [
@@ -1796,7 +1814,10 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     readonly notes: NoteActions;
     readonly proposeWork: (
       input: SilanWorkProposal,
-    ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    ) => Effect.Effect<
+      SilanDecideWorkResult & { readonly memoryGrants?: SilanGrantMemoriesToBotResult | undefined },
+      SilanWorkRpcError
+    >;
     readonly currentSpace?: CurrentSpaceContext | undefined;
     readonly listMountableProjects?: () => Effect.Effect<
       SilanListMountableProjectsResult,
@@ -2049,6 +2070,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     }
     const { id, status, title, expiresAt, approval, botId, spaceId, mountId, projectId } =
       result.success.work;
+    const memoryGrants = result.success.memoryGrants;
     const workTarget = summarizeSilanToolTarget(title);
     return respond(
       {
@@ -2059,6 +2081,15 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         ...(spaceId ? { spaceId } : {}),
         ...(mountId ? { mountId } : {}),
         ...(projectId ? { projectId } : {}),
+        ...(memoryGrants && memoryGrants.granted.length > 0
+          ? { grantedMemoryIds: memoryGrants.granted.map((grant) => grant.memoryId) }
+          : {}),
+        ...(memoryGrants && memoryGrants.denied.length > 0
+          ? { deniedMemoryGrants: memoryGrants.denied }
+          : {}),
+        ...(memoryGrants && memoryGrants.notFound.length > 0
+          ? { notFoundMemoryIds: memoryGrants.notFound }
+          : {}),
         ...(approval
           ? {
               approval: {

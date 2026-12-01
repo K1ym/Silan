@@ -94,6 +94,9 @@ export function makeBotThreadSupervisor(
           AND thread_id = ${threadId}
       `;
 
+      if (terminal && deps.unifiedMemory) {
+        yield* deps.unifiedMemory.expireThreadGrants(owner, { threadId, now: at });
+      }
       if (runStatus === "completed") {
         yield* shared.recordBotOutcome(owner, row.botId, "completed", { threadId }, notify);
       } else if (runStatus === "failed") {

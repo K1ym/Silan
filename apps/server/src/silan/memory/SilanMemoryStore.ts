@@ -6,7 +6,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { canAccessMemory } from "./store/access.ts";
 import { dedupeMemoryAccessInputs, makeMemoryStoreAudit } from "./store/audit.ts";
+import { makeMemoryStoreBotRead } from "./store/botMemoryRead.ts";
 import { makeMemoryStoreDisclosure } from "./store/disclosure.ts";
+import { makeMemoryStoreGrants } from "./store/grants.ts";
 import { makeMemoryStoreLegacySync } from "./store/legacySync.ts";
 import { makeMemoryStoreMutations } from "./store/mutations.ts";
 import { makeMemoryStoreQueries } from "./store/queries.ts";
@@ -35,6 +37,18 @@ export type {
   SilanListMemoryAccessLogInput,
   SilanMemoryAccessLogInput,
 } from "./store/audit.ts";
+export type {
+  SilanBotDisclosureBundle,
+  SilanBotMemoryOpenResult,
+  SilanBotMemorySearchResult,
+} from "./store/botMemoryRead.ts";
+export type {
+  SilanBotMemoryAccess,
+  SilanGrantMemoriesToBotInput,
+  SilanGrantMemoriesToBotResult,
+  SilanResolveBotMemoryAccessInput,
+} from "./store/grants.ts";
+export type { SilanNoteSectionDetail } from "./store/noteSections.ts";
 export type {
   SilanMemoryDisclosureQueryInput,
   SilanOpenMemoriesInput,
@@ -77,6 +91,13 @@ const make = Effect.gen(function* () {
   });
   const mutations = makeMemoryStoreMutations(deps, shared);
   const audit = makeMemoryStoreAudit(deps, shared);
+  const grants = makeMemoryStoreGrants(deps, shared);
+  const botRead = makeMemoryStoreBotRead(deps, shared, {
+    resolveBotMemoryAccess: grants.resolveBotMemoryAccess,
+    searchDetailed: queries.searchDetailed,
+    touchUsed: queries.touchUsed,
+    recordAccesses: audit.recordAccesses,
+  });
   const legacySync = makeMemoryStoreLegacySync(deps, shared, {
     upsertSuppression: mutations.upsertSuppression,
     unblockSuppression: mutations.unblockSuppression,
@@ -87,6 +108,8 @@ const make = Effect.gen(function* () {
     ...disclosure,
     ...mutations,
     ...audit,
+    ...grants,
+    ...botRead,
     ...legacySync,
   };
 });

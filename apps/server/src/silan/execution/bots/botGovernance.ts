@@ -1,6 +1,7 @@
 import {
   CommandId,
   ProjectId,
+  type ProviderInstanceId,
   type ProviderRequestKind,
   type RunId,
   type RuntimeRequestId,
@@ -45,7 +46,11 @@ import {
   evaluateRuntimeRequest,
   intersectBotAccess,
 } from "../SilanBotGovernance.ts";
-import { formatBotGuidancePrompt, type SilanBotPrompts } from "./botPrompts.ts";
+import {
+  formatBotGuidancePrompt,
+  type BotPromptDisclosureSlice,
+  type SilanBotPrompts,
+} from "./botPrompts.ts";
 import {
   GROUP_DISCUSSION_PROJECT_TITLE,
   decodeDecision,
@@ -799,6 +804,10 @@ export function makeBotGovernance(
       readonly botId: SilanBotId;
       readonly spaceId?: SilanSpaceId | undefined;
       readonly projectId?: ProjectId | undefined;
+      readonly workId?: SilanWorkId | undefined;
+      readonly workGoal?: string | undefined;
+      readonly instanceId?: ProviderInstanceId | undefined;
+      readonly supportsMcpTools?: boolean | undefined;
       readonly driver: string;
       readonly isGitRepository: boolean;
       readonly delegationSettings: SilanDelegationSettings;
@@ -868,19 +877,27 @@ export function makeBotGovernance(
                 AND project_id = ${input.projectId}
             `;
 
-    const [skillMd, rulesMd] = yield* Effect.all([
-      prompts.exportBoundedNote(owner, bot.skillNoteId),
-      prompts.exportBoundedNote(owner, govRow?.rulesNoteId),
-    ]);
+    const supportsMcpTools =
+      input.supportsMcpTools ?? (yield* prompts.resolveExecutorSupportsMcp(input.instanceId));
+    const disclosure = yield* prompts.loadBotPromptDisclosure(owner, {
+      bot,
+      spaceId: input.spaceId ?? null,
+      workId: input.workId ?? null,
+      query: input.workGoal,
+      projectRulesNoteId: govRow?.rulesNoteId ?? null,
+    });
 
     return {
       bot,
       plan: verdict.plan,
+      disclosure,
+      supportsMcpTools,
       guidanceHeader: formatBotGuidancePrompt({
         bot,
         roleInTask: verdict.plan.roleInTask,
-        skillNoteMarkdown: skillMd,
-        projectRulesMarkdown: rulesMd,
+        disclosure,
+        supportsMcpTools,
+        taskQuery: input.workGoal,
       }),
     };
   });
@@ -900,6 +917,7 @@ export function makeBotGovernance(
         readonly effectiveAccess: SilanBotAccessLevel;
         readonly headline: string;
         readonly now: string;
+        readonly disclosure?: BotPromptDisclosureSlice | undefined;
       },
     ) {
       const assignment: SilanBotThreadAssignment = {
@@ -940,6 +958,15 @@ export function makeBotGovernance(
           assignment_json = excluded.assignment_json,
           updated_at = excluded.updated_at
       `;
+      if (input.disclosure) {
+        yield* prompts.recordPromptDisclosureAccesses(owner, input.disclosure, {
+          botId: input.botId,
+          spaceId: input.spaceId ?? null,
+          workId: input.workId,
+          threadId: input.threadId,
+          conversationId: input.conversationId,
+        });
+      }
       return assignment;
     },
   );

@@ -1169,6 +1169,11 @@ const make = Effect.gen(function* () {
       let botGuidanceHeader: string | undefined;
       let botRoleInTask: SilanBotThreadRole = "lead";
       let botEffectiveAccess: SilanBotAccessLevel = "workspaceWrite";
+      let botDisclosure:
+        | Effect.Success<
+            ReturnType<SilanBotService["Service"]["prepareDelegatedWorkBot"]>
+          >["disclosure"]
+        | undefined;
       let repair: SilanWorkVerificationRecord["criteria"] | undefined;
       let repairNote: string | undefined;
       const committed = yield* store
@@ -1246,6 +1251,9 @@ const make = Effect.gen(function* () {
                   botId: work.botId,
                   spaceId: work.spaceId,
                   projectId: work.projectId,
+                  workId: work.id,
+                  workGoal: work.goal,
+                  instanceId: input.instanceId,
                   driver,
                   isGitRepository: work.resource.kind === "projectWorktree",
                   delegationSettings: settings,
@@ -1266,6 +1274,7 @@ const make = Effect.gen(function* () {
                 launchRuntimeMode = "approval-required";
               }
               botGuidanceHeader = preparedBot.guidanceHeader;
+              botDisclosure = preparedBot.disclosure;
               botRoleInTask =
                 requiredCategory === "read" ? "reviewer" : preparedBot.plan.roleInTask;
               botEffectiveAccess =
@@ -1373,6 +1382,7 @@ const make = Effect.gen(function* () {
                 effectiveAccess: botEffectiveAccess,
                 headline: work.title,
                 now,
+                disclosure: botDisclosure,
               });
             }
             const started =

@@ -42,7 +42,11 @@ import {
 import { isLiveWorkRun } from "../SilanRecovery.ts";
 import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
 import type { SilanBotGovernance } from "./botGovernance.ts";
-import { formatBotGuidancePrompt, type SilanBotPrompts } from "./botPrompts.ts";
+import {
+  formatBotGuidancePrompt,
+  type BotPromptDisclosureSlice,
+  type SilanBotPrompts,
+} from "./botPrompts.ts";
 import {
   GROUP_DISCUSSION_PROJECT_TITLE,
   decodeAssignment,
@@ -339,9 +343,11 @@ export function makeBotGroups(
         readonly resolvedSpaceId: SilanSpaceId | null;
         readonly resolvedMountId: SilanSpaceMountId | null;
         readonly discussionOnly: boolean;
+        readonly discussionGroup: SilanBotGroup | undefined;
         readonly plan: ApprovedBotLaunchPlan;
         readonly workspaceStrategy: SilanExecutionPort.SilanThreadWorkspaceStrategy;
-        readonly guidanceText: string | undefined;
+        readonly rulesNoteId: SilanWorkObjectId | null;
+        readonly supportsMcpTools: boolean;
         readonly threadTitle: string;
       };
 
@@ -691,25 +697,9 @@ export function makeBotGroups(
                     AND project_id = ${resolvedProjectId!}
                 `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
 
-        const [skillMd, rulesMd] = yield* Effect.all([
-          prompts.exportBoundedNote(owner, bot.skillNoteId),
-          prompts.exportBoundedNote(owner, govRow?.rulesNoteId),
-        ]);
-
-        const guidanceText =
-          input.initialMessage === undefined
-            ? undefined
-            : formatBotGuidancePrompt({
-                bot,
-                roleInTask: verdict.plan.roleInTask,
-                discussionOnly,
-                groupTitle: discussionGroup?.title,
-                groupGoal: discussionGroup?.goal,
-                skillNoteMarkdown: skillMd,
-                projectRulesMarkdown: rulesMd,
-                userText: input.initialMessage,
-              });
-
+        const supportsMcpTools = yield* prompts.resolveExecutorSupportsMcp(
+          effectiveRunner.instanceId,
+        );
         const threadTitle = input.title ?? `${bot.name} · ${projectTitle}`;
         return {
           bot,
@@ -718,14 +708,17 @@ export function makeBotGroups(
           resolvedSpaceId: targetSpaceId,
           resolvedMountId,
           discussionOnly,
+          discussionGroup,
           plan: verdict.plan,
           workspaceStrategy,
-          guidanceText,
+          rulesNoteId: govRow?.rulesNoteId ?? null,
+          supportsMcpTools,
           threadTitle,
         };
       });
 
       let launchInput: PreparedLaunch | undefined;
+      let guidanceText: string | undefined;
       let allocatedThreadId: ThreadId | undefined;
       const committed = yield* store.commitBotCommand({
         authorize,
@@ -824,8 +817,32 @@ export function makeBotGroups(
               createdAt: now,
               updatedAt: now,
             };
+            const disclosure: BotPromptDisclosureSlice | undefined =
+              input.initialMessage === undefined
+                ? undefined
+                : yield* prompts.loadBotPromptDisclosure(owner, {
+                    bot: prepared.bot,
+                    spaceId: prepared.resolvedSpaceId,
+                    threadId,
+                    query: input.initialMessage,
+                    projectRulesNoteId: prepared.rulesNoteId,
+                  });
+            guidanceText =
+              input.initialMessage === undefined
+                ? undefined
+                : formatBotGuidancePrompt({
+                    bot: prepared.bot,
+                    roleInTask: prepared.plan.roleInTask,
+                    discussionOnly: prepared.discussionOnly,
+                    groupTitle: prepared.discussionGroup?.title,
+                    groupGoal: prepared.discussionGroup?.goal,
+                    disclosure,
+                    supportsMcpTools: prepared.supportsMcpTools,
+                    taskQuery: input.initialMessage,
+                    userText: input.initialMessage,
+                  });
             const initialStatus: ThreadStatus =
-              prepared.guidanceText !== undefined ? "starting" : "completed";
+              guidanceText !== undefined ? "starting" : "completed";
             yield* sql`
               INSERT INTO silan_bot_threads (
                 environment_id, owner_scope, thread_id, bot_id, space_id, mount_id, project_id, role_in_task,
@@ -841,6 +858,14 @@ export function makeBotGroups(
                 ${assignment.headline}, ${encodeAssignment(assignment)}, ${now}, ${now}
               )
             `;
+            if (disclosure) {
+              yield* prompts.recordPromptDisclosureAccesses(owner, disclosure, {
+                botId: assignment.botId,
+                spaceId: prepared.resolvedSpaceId,
+                threadId,
+                conversationId: assignment.conversationId,
+              });
+            }
             return {
               threadId,
               assignment,
@@ -868,11 +893,11 @@ export function makeBotGroups(
             runtimeMode: launchInput.plan.runtimeMode,
             interactionMode: launchInput.plan.interactionMode,
             workspaceStrategy: launchInput.workspaceStrategy,
-            ...(launchInput.guidanceText === undefined
+            ...(guidanceText === undefined
               ? {}
               : {
                   initialMessage: {
-                    text: launchInput.guidanceText,
+                    text: guidanceText,
                     attachments: [],
                   },
                 }),

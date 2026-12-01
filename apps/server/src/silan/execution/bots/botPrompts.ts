@@ -1,4 +1,4 @@
-import { CommandId, ProviderInstanceId } from "@t3tools/contracts";
+import { CommandId, ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
 import {
   SilanAppendBotSkillNoteResult,
   type SilanAppendBotSkillNoteInput,
@@ -20,7 +20,6 @@ import {
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
@@ -33,7 +32,18 @@ import {
   utf8Prefix,
 } from "../../context/SilanContext.ts";
 import type { SilanOwner } from "../../foundation/SilanStore.ts";
+import {
+  entrySpaceId,
+  type SilanMemoryAccessLogInput,
+} from "../../memory/SilanMemoryStore.ts";
+import { loadLiveNoteSections } from "../../memory/store/noteSections.ts";
 import { evaluateOrgChain } from "../SilanBotGovernance.ts";
+import {
+  BOT_GRANT_INLINE_MAX_CHARS,
+  BOT_NON_MCP_FALLBACK_BUDGET_BYTES,
+  formatBotGuidancePrompt,
+  type BotPromptDisclosureSlice,
+} from "./botPromptFormatting.ts";
 import {
   decodeBot,
   decodeDecision,
@@ -49,58 +59,18 @@ import {
   type StoredRunnerOverrideRow,
 } from "./botShared.ts";
 
-const CONTEXT_EXCERPT_BYTES = 3_072;
+export {
+  BOT_GRANT_INLINE_MAX_CHARS,
+  BOT_NON_MCP_FALLBACK_BUDGET_BYTES,
+  formatBotGuidancePrompt,
+  type BotPromptDisclosureSlice,
+};
+
 const NOW_SURFACE_MAX_ATTENTION = 4;
 const NOW_SURFACE_MAX_DECISIONS = 4;
 const NOW_SURFACE_DECISION_WINDOW_MS = 30 * 60_000;
 
 const appendSkillNoteReceiptCodec = Schema.fromJsonString(SilanAppendBotSkillNoteResult);
-
-export function formatBotGuidancePrompt(input: {
-  readonly bot: Pick<SilanBot, "name" | "summary" | "instructions">;
-  readonly roleInTask: SilanBotThreadRole;
-  readonly discussionOnly?: boolean | undefined;
-  readonly groupTitle?: string | undefined;
-  readonly groupGoal?: string | null | undefined;
-  readonly skillNoteMarkdown?: string | undefined;
-  readonly projectRulesMarkdown?: string | undefined;
-  readonly userText?: string | undefined;
-}): string {
-  const sections = [
-    `[Silan Bot Context: ${input.bot.name} (${input.roleInTask})]`,
-    `Specialty: ${input.bot.summary}`,
-  ];
-  if (input.bot.instructions.trim().length > 0) {
-    sections.push(`Operating guidance:\n${input.bot.instructions.trim()}`);
-  }
-  if (input.discussionOnly) {
-    const groupLines = [
-      input.groupTitle ? `Group: ${input.groupTitle}` : null,
-      input.groupGoal && input.groupGoal.trim().length > 0
-        ? `Goal: ${input.groupGoal.trim()}`
-        : null,
-      "Discussion boundary: This Group has no mounted code repository. Stay in this isolated read-only discussion workspace and do not inspect or modify repositories elsewhere on the machine; focus on answering, reasoning, and coordinating with the Group.",
-    ].filter((line): line is string => line !== null);
-    sections.push(groupLines.join("\n"));
-  }
-  if (input.roleInTask === "reviewer") {
-    sections.push(
-      "Role boundary: You are acting as an independent read-only reviewer. Inspect code and tests and provide clear findings; do not modify files or run mutating commands.",
-    );
-  }
-  if (input.skillNoteMarkdown && input.skillNoteMarkdown.trim().length > 0) {
-    sections.push(`Bot specialty note (它的本事):\n${input.skillNoteMarkdown.trim()}`);
-  }
-  if (input.projectRulesMarkdown && input.projectRulesMarkdown.trim().length > 0) {
-    sections.push(
-      `Project conventions & handoff (规则和记录, read-only):\n${input.projectRulesMarkdown.trim()}`,
-    );
-  }
-  if (input.userText && input.userText.trim().length > 0) {
-    sections.push(`Task / message:\n${input.userText}`);
-  }
-  return sections.join("\n\n");
-}
 
 const parseIsoMs = (iso: string | null | undefined): number => {
   if (!iso) return 0;
@@ -197,18 +167,142 @@ export function makeBotPrompts(deps: SilanBotDeps, shared: SilanBotShared) {
     return objectId;
   });
 
-  const exportBoundedNote = Effect.fn("SilanBotService.exportBoundedNote")(function* (
+  const resolveExecutorSupportsMcp = Effect.fn("SilanBotService.resolveExecutorSupportsMcp")(
+    function* (instanceId: ProviderInstanceId | undefined) {
+      if (!instanceId || !deps.execution?.available.providerAdapters) return true;
+      return yield* deps.execution.getProviderCapabilities(instanceId).pipe(
+        Effect.map((caps) => caps.supportsMcpTools),
+        Effect.catchCause(() => Effect.succeed(true)),
+      );
+    },
+  );
+
+  const loadBotPromptDisclosure = Effect.fn("SilanBotService.loadBotPromptDisclosure")(function* (
     owner: SilanOwner,
-    objectId: SilanWorkObjectId | null | undefined,
+    input: {
+      readonly bot: Pick<SilanBot, "id" | "skillNoteId">;
+      readonly spaceId?: SilanSpaceId | null | undefined;
+      readonly workId?: SilanWorkId | null | undefined;
+      readonly threadId?: ThreadId | null | undefined;
+      readonly query?: string | undefined;
+      readonly projectRulesNoteId?: SilanWorkObjectId | null | undefined;
+    },
+  ): Effect.fn.Return<BotPromptDisclosureSlice> {
+    if (deps.unifiedMemory) {
+      return yield* deps.unifiedMemory.loadBotDisclosureBundle(owner, {
+        botId: input.bot.id,
+        spaceId: input.spaceId ?? null,
+        workId: input.workId ?? null,
+        threadId: input.threadId ?? null,
+        query: input.query,
+        projectRulesNoteId: input.projectRulesNoteId ?? null,
+      });
+    }
+    const [skillNoteSections, spaceRulesSections] = yield* Effect.all([
+      input.bot.skillNoteId
+        ? loadLiveNoteSections(sql, owner, {
+            objectId: input.bot.skillNoteId,
+            noteRole: "botSkill",
+            botId: input.bot.id,
+          })
+        : Effect.succeed([]),
+      input.projectRulesNoteId
+        ? loadLiveNoteSections(sql, owner, {
+            objectId: input.projectRulesNoteId,
+            noteRole: "spaceRules",
+            spaceId: input.spaceId ?? null,
+          })
+        : Effect.succeed([]),
+    ]);
+    return {
+      pinnedRules: [],
+      spaceMemories: [],
+      botMemories: [],
+      grantedMemories: [],
+      skillNoteSections,
+      spaceRulesSections,
+    };
+  });
+
+  const recordPromptDisclosureAccesses = Effect.fn(
+    "SilanBotService.recordPromptDisclosureAccesses",
+  )(function* (
+    owner: SilanOwner,
+    disclosure: BotPromptDisclosureSlice,
+    context: {
+      readonly botId: SilanBotId;
+      readonly spaceId: SilanSpaceId | null;
+      readonly workId?: SilanWorkId | null | undefined;
+      readonly threadId?: ThreadId | null | undefined;
+      readonly conversationId?: SilanConversationId | null | undefined;
+    },
   ) {
-    if (!objectId) return undefined;
-    const exported = yield* notes
-      .exportMarkdown(Effect.succeed(owner), {
-        objectId,
-        limitBytes: CONTEXT_EXCERPT_BYTES,
-      })
-      .pipe(Effect.option);
-    return Option.isSome(exported) ? exported.value.markdown : undefined;
+    if (!deps.unifiedMemory) return;
+    const logs: SilanMemoryAccessLogInput[] = [];
+    for (const entry of disclosure.pinnedRules) {
+      logs.push({
+        actorKind: "bot",
+        botId: context.botId,
+        conversationId: context.conversationId ?? null,
+        workId: context.workId ?? null,
+        threadId: context.threadId ?? null,
+        memoryId: entry.id,
+        memoryRevision: entry.revision,
+        layer: "L0",
+        accessKind: "injected",
+        sourceSpaceId: entrySpaceId(entry.scope),
+        targetSpaceId: context.spaceId,
+      });
+    }
+    for (const { entry, grant } of disclosure.grantedMemories) {
+      logs.push({
+        actorKind: "bot",
+        botId: context.botId,
+        conversationId: context.conversationId ?? null,
+        workId: context.workId ?? null,
+        threadId: context.threadId ?? null,
+        memoryId: entry.id,
+        memoryRevision: entry.revision,
+        layer: entry.body.length <= BOT_GRANT_INLINE_MAX_CHARS ? "L0" : "L1",
+        accessKind: "injected",
+        grantId: grant.grantId,
+        sourceSpaceId: entrySpaceId(entry.scope),
+        targetSpaceId: context.spaceId,
+      });
+    }
+    for (const entry of [...disclosure.spaceMemories, ...disclosure.botMemories]) {
+      logs.push({
+        actorKind: "bot",
+        botId: context.botId,
+        conversationId: context.conversationId ?? null,
+        workId: context.workId ?? null,
+        threadId: context.threadId ?? null,
+        memoryId: entry.id,
+        memoryRevision: entry.revision,
+        layer: "L1",
+        accessKind: "injected",
+        sourceSpaceId: entrySpaceId(entry.scope),
+        targetSpaceId: context.spaceId,
+      });
+    }
+    for (const section of [...disclosure.skillNoteSections, ...disclosure.spaceRulesSections]) {
+      logs.push({
+        actorKind: "bot",
+        botId: context.botId,
+        conversationId: context.conversationId ?? null,
+        workId: context.workId ?? null,
+        threadId: context.threadId ?? null,
+        noteObjectId: section.objectId,
+        noteSectionId: section.sectionId,
+        layer: "L1",
+        accessKind: "injected",
+        sourceSpaceId: section.spaceId,
+        targetSpaceId: context.spaceId,
+      });
+    }
+    if (logs.length > 0) {
+      yield* deps.unifiedMemory.recordAccesses(owner, logs);
+    }
   });
 
   const appendBotSkillNote = Effect.fn("SilanBotService.appendBotSkillNote")(
@@ -807,7 +901,9 @@ export function makeBotPrompts(deps: SilanBotDeps, shared: SilanBotShared) {
 
   return {
     createLinkedNote,
-    exportBoundedNote,
+    resolveExecutorSupportsMcp,
+    loadBotPromptDisclosure,
+    recordPromptDisclosureAccesses,
     public: {
       appendBotSkillNote,
       listActiveForContext,

@@ -1,6 +1,7 @@
 import {
   CommandId,
   DEFAULT_MODEL_BY_PROVIDER,
+  type EnvironmentId,
   isBotExecutionProviderReady,
   type Project,
   type ProjectId,
@@ -38,6 +39,7 @@ import {
 import {
   SilanConversationId,
   SilanRevision,
+  type SilanScopeId,
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanAccessDeniedError, SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
@@ -58,6 +60,7 @@ import type { ServerConfig } from "../../../config.ts";
 import type { ServerSettingsService } from "../../../serverSettings.ts";
 import type { SilanSpaces } from "../../foundation/SilanSpaces.ts";
 import type { SilanOwner, SilanStore } from "../../foundation/SilanStore.ts";
+import type { SilanMemoryStore } from "../../memory/SilanMemoryStore.ts";
 import type { SilanNotes } from "../../workspace/SilanNotes.ts";
 import {
   deriveBotLiveActivity,
@@ -130,6 +133,7 @@ export interface SilanBotDeps {
   readonly lock: KeyedLock.KeyedLock<string>;
   readonly execution: SilanExecutionPort.SilanExecutionPort["Service"] | undefined;
   readonly spaces: SilanSpaces["Service"] | undefined;
+  readonly unifiedMemory: SilanMemoryStore["Service"] | undefined;
   readonly settingsService: ServerSettingsService["Service"] | undefined;
   readonly config: ServerConfig["Service"] | undefined;
   readonly fs: FileSystem.FileSystem | undefined;
@@ -938,6 +942,30 @@ export function makeBotShared(deps: SilanBotDeps) {
     `;
   });
 
+  const readBotThreadIdentity = Effect.fn("SilanBotService.readBotThreadIdentity")(function* (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) {
+    const [row] = yield* sql<{
+      readonly environmentId: EnvironmentId;
+      readonly ownerScope: SilanScopeId;
+      readonly botId: SilanBotId;
+      readonly spaceId: SilanSpaceId | null;
+      readonly workId: SilanWorkId | null;
+      readonly conversationId: SilanConversationId | null;
+      readonly status: ThreadStatus;
+    }>`
+      SELECT environment_id AS environmentId, owner_scope AS ownerScope,
+        bot_id AS botId, space_id AS spaceId, work_id AS workId,
+        conversation_id AS conversationId, status
+      FROM silan_bot_threads
+      WHERE environment_id = ${environmentId}
+        AND thread_id = ${threadId}
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    return row;
+  });
+
   return {
     delegationSettings,
     validateReadyRunner,
@@ -964,6 +992,7 @@ export function makeBotShared(deps: SilanBotDeps) {
     recordBotOutcome,
     respondToRuntimeRequest,
     recordDecisionRow,
+    readBotThreadIdentity,
   };
 }
 
