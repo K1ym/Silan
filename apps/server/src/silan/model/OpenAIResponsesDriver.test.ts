@@ -2,7 +2,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import type { SilanModelSettingsWrite } from "@t3tools/contracts";
-import type { SilanModelMessage, SilanModelStreamEvent } from "@t3tools/contracts/silan/protocol";
+import type {
+  SilanModelMessage,
+  SilanModelStreamEvent,
+  SilanModelToolDefinition,
+} from "@t3tools/contracts/silan/protocol";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -811,7 +815,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const longMarkdown = "季度深度工作与复盘执行方案。".repeat(150);
-      const noteTools = [
+      const noteTools: ReadonlyArray<SilanModelToolDefinition> = [
         {
           name: "appendToNote",
           description: "Append Markdown to a note.",
@@ -834,7 +838,7 @@ it.effect(
             required: ["objectId"],
           },
         },
-      ] as const;
+      ];
       const binding = yield* bind();
       const longCall = call(
         "appendToNote",

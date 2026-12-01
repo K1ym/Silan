@@ -340,8 +340,6 @@ const make = Effect.gen(function* () {
               {
                 server: entry.name,
                 tool: tool.original,
-                description: tool.description,
-                parameters: tool.parameters,
               },
             ]
           : [],

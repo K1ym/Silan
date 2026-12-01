@@ -610,12 +610,6 @@ it("includes enabled proposable MCP write tools in dynamic context even when no 
       {
         server: "Mail",
         tool: "send",
-        description: "Send an email message.",
-        parameters: {
-          type: "object",
-          properties: { to: { type: "string" }, body: { type: "string" } },
-          required: ["to", "body"],
-        },
       },
     ],
     checkpoint: undefined,
@@ -625,19 +619,13 @@ it("includes enabled proposable MCP write tools in dynamic context even when no 
   const dynamic = JSON.parse(compiled?.messages[1]?.content ?? "{}") as {
     externalMcp?: {
       guidance?: string;
-      proposableWrites?: ReadonlyArray<{ server: string; tool: string; description: string }>;
+      proposableWrites?: ReadonlyArray<{ server: string; tool: string }>;
     };
   };
   expect(dynamic.externalMcp?.proposableWrites).toEqual([
     {
       server: "Mail",
       tool: "send",
-      description: "Send an email message.",
-      parameters: {
-        type: "object",
-        properties: { to: { type: "string" }, body: { type: "string" } },
-        required: ["to", "body"],
-      },
     },
   ]);
   expect(dynamic.externalMcp?.guidance).toContain("proposeMcpWrite");

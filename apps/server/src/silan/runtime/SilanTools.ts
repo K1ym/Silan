@@ -231,7 +231,7 @@ const workEvidenceProperty = { type: "string", maxLength: SILAN_WORK_MAX_EVIDENC
 export const proposeMcpWriteTool = {
   name: "proposeMcpWrite",
   description:
-    "Propose one enabled external MCP write listed under externalMcp.proposableWrites. Pass its server and tool names with exact arguments matching its parameters schema, and explain the intended effect in the goal. Pending writes surface in chat and Now (此刻). askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label.",
+    "Propose one enabled external MCP write listed under externalMcp.proposableWrites. Pass its server and tool names with exact arguments, and explain the intended effect in the goal. Pending writes surface in chat and Now (此刻). askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label.",
   parameters: {
     type: "object",
     properties: {

@@ -32,7 +32,9 @@ function schemaMaxStringChars(schema: unknown, depth = 0): number {
   }
   const node = schema as Record<string, unknown>;
   if (node.type === "string") {
-    return typeof node.maxLength === "number" && Number.isFinite(node.maxLength) && node.maxLength > 0
+    return typeof node.maxLength === "number" &&
+      Number.isFinite(node.maxLength) &&
+      node.maxLength > 0
       ? node.maxLength
       : 0;
   }

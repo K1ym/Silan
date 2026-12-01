@@ -531,7 +531,7 @@ const make = Effect.gen(function* () {
     while (nextBlock < allBlocks.length) {
       const entry = allBlocks[nextBlock]!;
       const entryBytes =
-        encoder.encode(JSON.stringify(entry)).byteLength + (pageBlocks.length > 0 ? 1 : 0);
+        encoder.encode(encodeJson(entry)).byteLength + (pageBlocks.length > 0 ? 1 : 0);
       if (pageBlocks.length > 0 && blockBytes + entryBytes > limitBytes) break;
       pageBlocks.push(entry);
       blockBytes += entryBytes;

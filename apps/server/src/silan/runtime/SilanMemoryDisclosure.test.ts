@@ -585,7 +585,11 @@ it.effect(
         { user: "这条去掉。", quote: "这条去掉", ok: true },
         { user: "刚才那个车位号，忘掉它。", quote: "忘掉它", ok: true },
         { user: "之前记的不要了。", quote: "不要了", ok: true },
-        { user: "Please remove that rehearsal note.", quote: "remove that rehearsal note", ok: true },
+        {
+          user: "Please remove that rehearsal note.",
+          quote: "remove that rehearsal note",
+          ok: true,
+        },
         { user: "Delete that entry.", quote: "Delete that entry", ok: true },
         { user: "Forget my parking spot.", quote: "Forget my parking spot", ok: true },
         { user: "彩排改到周五了。", quote: "之前那条删了吧", ok: false },
@@ -594,7 +598,7 @@ it.effect(
 
       let activeCase: (typeof retractCases)[number] = retractCases[0];
       let targetMemoryId = SilanMemoryId.make("mem-retract-placeholder");
-      let lastToolResponse: Record<string, unknown> | undefined;
+      const toolResponses: Array<Record<string, unknown> | undefined> = [];
       let calledInTurn = false;
       const driver = makeTestLayer((request) => {
         if (!calledInTurn) {
@@ -611,9 +615,9 @@ it.effect(
           );
         }
         const toolMsg = request.messages.findLast((msg) => msg.role === "tool");
-        lastToolResponse = toolMsg
-          ? (JSON.parse(toolMsg.content) as Record<string, unknown>)
-          : undefined;
+        toolResponses.push(
+          toolMsg ? (JSON.parse(toolMsg.content) as Record<string, unknown>) : undefined,
+        );
         return reply("Handled.");
       });
 
@@ -634,7 +638,6 @@ it.effect(
         for (const [index, testCase] of retractCases.entries()) {
           activeCase = testCase;
           calledInTurn = false;
-          lastToolResponse = undefined;
           const entry = yield* memoryStore.record(memOwner, {
             scope: { kind: "conversation", conversationId: created.conversation.id },
             conversationId: created.conversation.id,
@@ -655,15 +658,16 @@ it.effect(
           });
           revision = appended.conversation.revision;
           yield* runtime.drain("foreground");
+          const response = toolResponses[index];
           if (testCase.ok) {
             assert.equal(
-              lastToolResponse?.status,
+              response?.status,
               "retracted",
               `Expected retract to succeed for ${testCase.user}`,
             );
           } else {
             assert.equal(
-              lastToolResponse?.error,
+              response?.error,
               "invalidArguments",
               `Expected retract to reject ${testCase.user} with quote ${testCase.quote}`,
             );

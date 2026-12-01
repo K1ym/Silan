@@ -10783,25 +10783,26 @@ it.effect(
         const service = yield* SilanService.SilanService;
         const runtime = yield* SilanRuntime;
         yield* registerOwner();
+        const [firstMutation, ...restMutations] = noteIds.map((objectId, index) => ({
+          action: "create" as const,
+          objectId,
+          title: `Note ${index}`,
+          blocks: [
+            {
+              action: "put" as const,
+              block: {
+                id: `blk-${index}`,
+                kind: "text" as const,
+                parent_id: null,
+                order: 1,
+                content: [{ text: `Body ${index}` }],
+              },
+            },
+          ],
+        }));
         yield* service.mutateNotes(owner, {
           commandId: CommandId.make("fanout-seed"),
-          mutations: noteIds.map((objectId, index) => ({
-            action: "create" as const,
-            objectId,
-            title: `Note ${index}`,
-            blocks: [
-              {
-                action: "put" as const,
-                block: {
-                  id: `blk-${index}`,
-                  kind: "text" as const,
-                  parent_id: null,
-                  order: 1,
-                  content: [{ text: `Body ${index}` }],
-                },
-              },
-            ],
-          })),
+          mutations: [firstMutation!, ...restMutations],
         });
         yield* service.createConversation(owner, createInput);
         const first = yield* service.appendUserMessage(owner, {

@@ -91,8 +91,6 @@ it.effect(
           {
             server: "Fixture",
             tool: "update",
-            description: "",
-            parameters: { type: "object" },
           },
         ]);
         assert.ok(tool);

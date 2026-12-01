@@ -2087,7 +2087,7 @@ const make = Effect.gen(function* () {
       });
       const executableCalls = result.calls.slice(0, MAX_ROUND_CALLS);
       const surplusCalls = result.calls.slice(MAX_ROUND_CALLS);
-      for (let offset = 0; offset < executableCalls.length; ) {
+      for (let offset = 0; offset < executableCalls.length;) {
         const first = executableCalls[offset]!;
         let end = offset + 1;
         const isRead = (call: SilanModelToolCall) =>
