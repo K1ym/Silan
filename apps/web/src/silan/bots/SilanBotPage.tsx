@@ -3,7 +3,6 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { CommandId, type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import type {
   SilanBotAssignAuthority,
-  SilanBotDecision,
   SilanBotHold,
   SilanBotMembershipPatch,
   SilanBotProjectRole,
@@ -33,7 +32,6 @@ import {
   PauseIcon,
   PlayIcon,
   PlusIcon,
-  ShieldAlertIcon,
   SquareIcon,
   Trash2Icon,
   UsersIcon,
@@ -54,7 +52,6 @@ import {
 } from "../../components/ui/dialog";
 import { Empty, EmptyHeader, EmptyTitle } from "../../components/ui/empty";
 import { Input } from "../../components/ui/input";
-import { Kbd } from "../../components/ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import {
@@ -68,7 +65,6 @@ import { SidebarInset } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn, newMessageId, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -78,7 +74,6 @@ import { silan } from "../../state/silan";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
-import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
@@ -116,6 +111,7 @@ import {
   SilanBotAvatar,
   type BotRunnerUnavailableNotice,
 } from "./SilanBotAvatar";
+import { BotDecisionCard } from "./BotDecisionCard";
 import { CreateGroupDialog } from "./SilanGroupPage";
 
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
@@ -217,84 +213,6 @@ function resolveAssignmentSpaceAndMount(
     spaceTitle: matchedSpace?.title ?? null,
     mountLabel,
   };
-}
-
-function BotDecisionStepUpCard({
-  environmentId,
-  botName,
-  decision,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly botName: string;
-  readonly decision: SilanBotDecision;
-}) {
-  const gt = useGT();
-  const timestampFormat = useEnvironmentSettings(environmentId, (s) => s.timestampFormat);
-  const decide = useAtomCommand(silanBots.decideBotRequest, { reportFailure: false });
-  const [submitting, setSubmitting] = useState(false);
-
-  const handleVerdict = async (verdict: "approve" | "deny") => {
-    if (submitting) return;
-    setSubmitting(true);
-    await decide({
-      environmentId,
-      input: {
-        commandId: SilanCommandId.make(randomUUID()),
-        decisionId: decision.id,
-        decision: verdict,
-      },
-    });
-    setSubmitting(false);
-  };
-
-  return (
-    <div
-      tabIndex={0}
-      data-testid={`bot-decision-card-${decision.id}`}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          void handleVerdict("deny");
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          void handleVerdict("approve");
-        }
-      }}
-      className="flex flex-col gap-2.5 rounded-xl border border-warning/50 bg-warning/8 p-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-warning-foreground">
-          <ShieldAlertIcon className="size-3.5" />
-          {gt("Needs your OK · {name}", { name: botName })}
-        </span>
-        <span data-silan-mono="" className="text-2xs text-muted-foreground">
-          {formatDayAwareTimestamp(decision.createdAt, timestampFormat)}
-        </span>
-      </div>
-      <p className="text-sm text-foreground">{decision.prompt}</p>
-      {decision.reason ? <p className="text-xs text-muted-foreground">{decision.reason}</p> : null}
-      <div className="flex items-center justify-end gap-2 pt-1">
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={submitting}
-          onClick={() => void handleVerdict("deny")}
-        >
-          {gt("Deny", { $context: "silan decision deny" })}
-          <Kbd>Esc</Kbd>
-        </Button>
-        <Button
-          size="xs"
-          variant="default"
-          disabled={submitting}
-          onClick={() => void handleVerdict("approve")}
-        >
-          {gt("Allow")}
-          <Kbd>⏎</Kbd>
-        </Button>
-      </div>
-    </div>
-  );
 }
 
 function BotDirectThreadMessages({
@@ -1965,7 +1883,7 @@ export function SilanBotPage({
 
                 {/* Pending Step-Up Decisions */}
                 {botDecisions.map((decision) => (
-                  <BotDecisionStepUpCard
+                  <BotDecisionCard
                     key={decision.id}
                     environmentId={environmentId}
                     botName={bot.name}

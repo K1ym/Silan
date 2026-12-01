@@ -11,7 +11,6 @@ import { CommandId, type EnvironmentId, type ProjectId, type ThreadId } from "@t
 import {
   SilanBotGroupId,
   SilanBotId,
-  type SilanBotDecision,
   type SilanBotGroup,
   type SilanBotGroupMember,
   type SilanBotRosterEntry,
@@ -95,7 +94,6 @@ import {
 } from "../../components/ui/dialog";
 import { Empty, EmptyHeader, EmptyTitle } from "../../components/ui/empty";
 import { Input } from "../../components/ui/input";
-import { Kbd } from "../../components/ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { PopoverCreateHandle, PopoverTrigger } from "../../components/ui/popover";
 import { ScrollArea } from "../../components/ui/scroll-area";
@@ -134,6 +132,7 @@ import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { rememberSilanThreadReturnOrigin } from "../shell/silanThreadReturn";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { CreateBotDialog } from "./BotFlows";
+import { BotDecisionCard } from "./BotDecisionCard";
 import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "./botOperations";
 import {
   applyGroupAtMention,
@@ -1396,78 +1395,6 @@ function GroupBotStreamEntry({
             </div>
           ) : null}
         </div>
-      </div>
-    </div>
-  );
-}
-
-function GroupDecisionBanner({
-  environmentId,
-  decision,
-  botName,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly decision: SilanBotDecision;
-  readonly botName: string;
-}) {
-  const gt = useGT();
-  const decide = useAtomCommand(silanBots.decideBotRequest, { reportFailure: false });
-  const [busy, setBusy] = useState(false);
-
-  const handleDecision = async (verdict: "approve" | "deny") => {
-    if (busy) return;
-    setBusy(true);
-    await decide({
-      environmentId,
-      input: {
-        commandId: SilanCommandId.make(randomUUID()),
-        decisionId: decision.id,
-        decision: verdict,
-      },
-    });
-    setBusy(false);
-  };
-
-  return (
-    <div
-      tabIndex={0}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          void handleDecision("deny");
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          void handleDecision("approve");
-        }
-      }}
-      className="flex max-w-125 flex-col gap-2.5 rounded-xl border border-warning/50 bg-warning/8 p-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-warning-foreground">
-          {gt("Needs your OK · {bot}", { bot: botName })}
-        </span>
-      </div>
-      <p className="text-sm text-foreground">{decision.prompt}</p>
-      {decision.reason ? <p className="text-xs text-muted-foreground">{decision.reason}</p> : null}
-      <div className="flex items-center justify-end gap-2">
-        <Button
-          size="xs"
-          variant="secondary"
-          disabled={busy}
-          onClick={() => void handleDecision("deny")}
-        >
-          {gt("Deny", { $context: "silan decision deny" })}
-          <Kbd>Esc</Kbd>
-        </Button>
-        <Button
-          size="xs"
-          variant="default"
-          disabled={busy}
-          onClick={() => void handleDecision("approve")}
-        >
-          {gt("Allow")}
-          <Kbd>⏎</Kbd>
-        </Button>
       </div>
     </div>
   );
@@ -2829,12 +2756,13 @@ export function SilanGroupPage({
                 >
                   <div data-silan-grp-lane="" className="flex flex-col gap-5">
                     {groupDecisions.map((decision) => (
-                      <GroupDecisionBanner
-                        key={decision.id}
-                        environmentId={environmentId}
-                        decision={decision}
-                        botName={botsById.get(decision.botId)?.name ?? decision.botId}
-                      />
+                      <div key={decision.id} className="max-w-125">
+                        <BotDecisionCard
+                          environmentId={environmentId}
+                          decision={decision}
+                          botName={botsById.get(decision.botId)?.name ?? decision.botId}
+                        />
+                      </div>
                     ))}
 
                     {timelineItems.map((entry, entryIndex) => {
