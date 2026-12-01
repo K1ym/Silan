@@ -154,7 +154,6 @@ const SETTINGS_DETAIL_PAGE_PARENTS: Readonly<Record<string, SettingsPath>> = {
   "/settings/devices": "/settings/projects",
   "/settings/access": "/settings/connections",
   "/settings/secrets": "/settings/connections",
-  "/settings/archived": "/settings/maintenance",
   "/settings/diagnostics": "/settings/maintenance",
   "/settings/labs": "/settings/maintenance",
   "/settings/open-source-licenses": "/settings/about",

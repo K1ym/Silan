@@ -126,7 +126,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About Silan"),
   "/settings/voice": msg("Voice"),
-  "/settings/archived": msg("Archive"),
+  "/settings/archived": msg("Archived"),
 };
 
 /** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
@@ -138,7 +138,7 @@ export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/access": msg("Sharing & access", { $context: "settings navigation item" }),
 };
 
-/** Sidebar order (Silan streamlined settings: 4 groups, 10 items; About Silan sits in the bottom version footer). */
+/** Sidebar order (Silan streamlined settings: 4 groups, 11 items; About Silan sits in the bottom version footer). */
 export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   readonly heading: string;
   readonly headingHidden?: true;
@@ -164,7 +164,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   },
   {
     heading: msg("Machines & system"),
-    paths: ["/settings/connections", "/settings/maintenance"],
+    paths: ["/settings/connections", "/settings/maintenance", "/settings/archived"],
   },
 ];
 
@@ -1511,9 +1511,9 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "archive",
-    title: msg("Archived threads"),
+    title: msg("Archived"),
     to: "/settings/archived",
-    searchTerms: [msg("restore reopen deleted history projects")],
+    searchTerms: [msg("restore reopen archived set aside spaces bots groups threads")],
   },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 
@@ -1563,7 +1563,6 @@ const HIDDEN_SILAN_SETTINGS_PATHS: ReadonlySet<SettingsPath> = new Set([
   "/settings/worktrees",
   "/settings/diffs",
   "/settings/labs",
-  "/settings/archived",
   "/settings/mcp",
   "/settings/access",
   "/settings/secrets",
@@ -1632,7 +1631,6 @@ const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
   "/settings/storage": "/settings/maintenance",
   "/settings/labs": "/settings/maintenance",
   "/settings/beta": "/settings/maintenance",
-  "/settings/archived": "/settings/maintenance",
 };
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",

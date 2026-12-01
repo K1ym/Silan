@@ -7384,29 +7384,22 @@
   "3a55d6df11a87e5b": "{count, plural, one {# member} other {# members}}",
   "4808cffb4ea050c6": "Legacy coding threads",
   "206a8902870d647e": "No archived or set-aside items.",
-  "267954739eb1359e": [
-    "Set aside ",
+  "2a10d3aba03c4b0f": [
+    "Set aside",
+    " ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     }
   ],
-  "5a81a2cc634258c3": [
-    "Archived ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    }
-  ],
-  "128f70c4e9a7e699": [
+  "2a95376941fbab2b": [
     "Archived",
     " ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     }
   ],
   "ae85d885630b0e51": "{count, plural, other {{count} 個のスコープ}}",
@@ -11580,6 +11573,7 @@
   "54b188d65247e42f": "試験的機能",
   "05ac73e72af4ae22": "About Silan",
   "af4b7734da1d5ce7": "音声",
+  "90585f4150afc7b3": "Archived",
   "934c984bdc855cd6": "Code & Git",
   "f2bf529f85e05494": "共有とアクセス",
   "4b720c83ff80bbcc": "Her & companions",
@@ -11790,8 +11784,7 @@
   "fd4ec272764a2405": "1Password 保管庫 資格情報 API キー vault",
   "ff679e74f97044e6": "シークレットプロバイダーを追加",
   "ddd5990f613aebb4": "新規 1Password 保管庫 op CLI アカウント vault",
-  "b9b1dccabd2ed00d": "アーカイブ済みのスレッド",
-  "f505371f6f6fd624": "復元 再度開く 削除済み 履歴 プロジェクト restore",
+  "64b9f31c3334f4de": "restore reopen archived set aside spaces bots groups threads",
   "2ed592dc3ae2e382": "ホストにラベルを付けてください。",
   "19d903b8896fe379": "ゲートウェイのオリジンを入力してください (例: https://gateway.example.ts.net:4700)。",
   "6d5780d28245d946": "上限は表示された範囲内にしてください。",
@@ -12689,7 +12682,6 @@
   "08be8cc15d50180a": "Archived · {bots, plural, one {# Bot} other {# Bots}}, {groups, plural, one {# Group} other {# Groups}}",
   "a746eda713277f88": "Archived · {count, plural, one {# Bot} other {# Bots}}",
   "aca394fdaccd7243": "Archived · {count, plural, one {# Group} other {# Groups}}",
-  "90585f4150afc7b3": "Archived",
   "1467e38daaff4ed2": "Botとグループ",
   "0dd1331f47659a36": "Loading Bot roster…",
   "24680409d71ca2b8": "No Bots yet",

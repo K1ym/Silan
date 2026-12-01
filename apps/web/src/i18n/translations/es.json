@@ -7414,29 +7414,22 @@
   "3a55d6df11a87e5b": "{count, plural, one {# member} other {# members}}",
   "4808cffb4ea050c6": "Legacy coding threads",
   "206a8902870d647e": "No archived or set-aside items.",
-  "267954739eb1359e": [
-    "Set aside ",
+  "2a10d3aba03c4b0f": [
+    "Set aside",
+    " ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     }
   ],
-  "5a81a2cc634258c3": [
-    "Archived ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    }
-  ],
-  "128f70c4e9a7e699": [
+  "2a95376941fbab2b": [
     "Archived",
     " ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     }
   ],
   "ae85d885630b0e51": "{count, plural, one {{count} ámbito} other {{count} ámbitos}}",
@@ -11621,6 +11614,7 @@
   "54b188d65247e42f": "Experimentos",
   "05ac73e72af4ae22": "About Silan",
   "af4b7734da1d5ce7": "Voz",
+  "90585f4150afc7b3": "Archived",
   "934c984bdc855cd6": "Code & Git",
   "f2bf529f85e05494": "Compartir y acceso",
   "4b720c83ff80bbcc": "Her & companions",
@@ -11831,8 +11825,7 @@
   "fd4ec272764a2405": "1password bóveda credenciales clave de api",
   "ff679e74f97044e6": "Añadir proveedor de secretos",
   "ddd5990f613aebb4": "nueva bóveda de 1password op cli cuenta",
-  "b9b1dccabd2ed00d": "Hilos archivados",
-  "f505371f6f6fd624": "restaurar reabrir historial eliminado proyectos",
+  "64b9f31c3334f4de": "restore reopen archived set aside spaces bots groups threads",
   "2ed592dc3ae2e382": "Ponle una etiqueta al host.",
   "19d903b8896fe379": "Introduce el origen del gateway, como https://gateway.example.ts.net:4700.",
   "6d5780d28245d946": "Mantén los límites dentro de los rangos indicados.",
@@ -12730,7 +12723,6 @@
   "08be8cc15d50180a": "Archived · {bots, plural, one {# Bot} other {# Bots}}, {groups, plural, one {# Group} other {# Groups}}",
   "a746eda713277f88": "Archived · {count, plural, one {# Bot} other {# Bots}}",
   "aca394fdaccd7243": "Archived · {count, plural, one {# Group} other {# Groups}}",
-  "90585f4150afc7b3": "Archived",
   "1467e38daaff4ed2": "Bots y grupos",
   "0dd1331f47659a36": "Loading Bot roster…",
   "24680409d71ca2b8": "No Bots yet",

@@ -13,7 +13,7 @@ import type { SilanBotGroup, SilanBotRosterEntry } from "@t3tools/contracts/sila
 import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { ArchiveIcon, Trash2Icon } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -692,7 +692,10 @@ export function ArchivedThreadsPanel() {
                           >
                             {hasMultipleSpaceEnvironments ? `${row.environmentLabel} · ` : null}
                             <T>
-                              Set aside <RelativeTime timestamp={row.space.updatedAt} />
+                              Set aside{" "}
+                              <Var>
+                                <RelativeTime timestamp={row.space.updatedAt} />
+                              </Var>
                             </T>
                             {mountCount > 0 ? (
                               <>
@@ -778,7 +781,10 @@ export function ArchivedThreadsPanel() {
                                   : gt("Temporary Bot")}
                                 {" · "}
                                 <T>
-                                  Archived <RelativeTime timestamp={row.bot.updatedAt} />
+                                  Archived{" "}
+                                  <Var>
+                                    <RelativeTime timestamp={row.bot.updatedAt} />
+                                  </Var>
                                 </T>
                               </>
                             ) : (
@@ -790,7 +796,10 @@ export function ArchivedThreadsPanel() {
                                 })}
                                 {" · "}
                                 <T>
-                                  Archived <RelativeTime timestamp={row.group.updatedAt} />
+                                  Archived{" "}
+                                  <Var>
+                                    <RelativeTime timestamp={row.group.updatedAt} />
+                                  </Var>
                                 </T>
                               </>
                             )}
@@ -848,7 +857,9 @@ export function ArchivedThreadsPanel() {
                             {" · "}
                             <T>
                               Archived{" "}
-                              <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
+                              <Var>
+                                <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
+                              </Var>
                             </T>
                           </span>
                         }

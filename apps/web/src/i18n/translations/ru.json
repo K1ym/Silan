@@ -7414,29 +7414,22 @@
   "3a55d6df11a87e5b": "{count, plural, one {# member} other {# members}}",
   "4808cffb4ea050c6": "Legacy coding threads",
   "206a8902870d647e": "No archived or set-aside items.",
-  "267954739eb1359e": [
-    "Set aside ",
+  "2a10d3aba03c4b0f": [
+    "Set aside",
+    " ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     }
   ],
-  "5a81a2cc634258c3": [
-    "Archived ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    }
-  ],
-  "128f70c4e9a7e699": [
+  "2a95376941fbab2b": [
     "Archived",
     " ",
     {
       "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
+      "k": "_gt_value_1",
+      "v": "v"
     }
   ],
   "ae85d885630b0e51": "{count, plural, one {{count} разрешение} few {{count} разрешения} many {{count} разрешений} other {{count} разрешения}}",
@@ -11626,6 +11619,7 @@
   "54b188d65247e42f": "Эксперименты",
   "05ac73e72af4ae22": "About Silan",
   "af4b7734da1d5ce7": "Голос",
+  "90585f4150afc7b3": "Archived",
   "934c984bdc855cd6": "Code & Git",
   "f2bf529f85e05494": "Общий доступ",
   "4b720c83ff80bbcc": "Her & companions",
@@ -11836,8 +11830,7 @@
   "fd4ec272764a2405": "1password хранилище учётные данные api-ключ",
   "ff679e74f97044e6": "Добавить провайдер секретов",
   "ddd5990f613aebb4": "новое хранилище 1password op cli аккаунт",
-  "b9b1dccabd2ed00d": "Архивные треды",
-  "f505371f6f6fd624": "восстановить открыть снова удалённые история проекты",
+  "64b9f31c3334f4de": "restore reopen archived set aside spaces bots groups threads",
   "2ed592dc3ae2e382": "Укажите название хоста.",
   "19d903b8896fe379": "Введите origin шлюза, например https://gateway.example.ts.net:4700.",
   "6d5780d28245d946": "Укажите лимиты в допустимых пределах.",
@@ -12735,7 +12728,6 @@
   "08be8cc15d50180a": "Archived · {bots, plural, one {# Bot} other {# Bots}}, {groups, plural, one {# Group} other {# Groups}}",
   "a746eda713277f88": "Archived · {count, plural, one {# Bot} other {# Bots}}",
   "aca394fdaccd7243": "Archived · {count, plural, one {# Group} other {# Groups}}",
-  "90585f4150afc7b3": "Archived",
   "1467e38daaff4ed2": "Боты и группы",
   "0dd1331f47659a36": "Loading Bot roster…",
   "24680409d71ca2b8": "No Bots yet",
