@@ -19,6 +19,7 @@ import {
   SILAN_FIRST_OUTPUT_TIMEOUT_MS,
   SILAN_MAX_MODEL_TOOL_CALLS,
   type FirstOutputWindow,
+  buildToolArgumentByteLimits,
   firstOutputBound,
   isVisionUnsupportedError,
   openModelStream,
@@ -28,7 +29,7 @@ import {
 } from "./OpenAIStream.ts";
 
 const MAX_FRAME_BYTES = 32_768;
-const MAX_ARGUMENT_BYTES = 2_048;
+const MAX_FRAME_BYTES_CAP = 512 * 1024;
 const THOUGHT_TAG_PAIRS = [
   { open: "<thought>", close: "</thought>" },
   { open: "<think>", close: "</think>" },
@@ -277,6 +278,8 @@ const readEvents = (
   apiKey: string,
   firstOutput: FirstOutputWindow,
   hasImages: boolean,
+  maxArgumentBytes: (toolName: string) => number,
+  maxFrameBytes: number,
 ) => {
   let started = false;
   let done = false;
@@ -294,7 +297,7 @@ const readEvents = (
       return events;
     }
 
-    if (utf8.encode(frame.data).byteLength > MAX_FRAME_BYTES) {
+    if (utf8.encode(frame.data).byteLength > maxFrameBytes) {
       return yield* new SilanModelError({ reason: "protocolError" });
     }
     const decoded = decodeChunk(frame.data);
@@ -381,7 +384,7 @@ const readEvents = (
 
       const argumentsDelta = delta.function?.arguments ?? "";
       call.bytes += utf8.encode(argumentsDelta).byteLength;
-      if (call.bytes > MAX_ARGUMENT_BYTES) {
+      if (call.bytes > maxArgumentBytes(call.toolName)) {
         return yield* new SilanModelError({ reason: "invalidToolCallArguments", toolIndex: index });
       }
       if (argumentsDelta !== "") call.fragments.push(argumentsDelta);
@@ -424,7 +427,7 @@ const readEvents = (
     return events;
   });
 
-  return readSse(response, MAX_FRAME_BYTES, firstOutput).pipe(
+  return readSse(response, maxFrameBytes, firstOutput).pipe(
     Stream.takeUntil((frame) => frame.data === "[DONE]"),
     Stream.mapEffect(readFrame),
     Stream.concat(Stream.fromEffect(finish)),
@@ -575,11 +578,18 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
       },
     ),
   );
+  const argLimits = buildToolArgumentByteLimits(input.tools);
+  const maxFrameBytes = Math.min(
+    MAX_FRAME_BYTES_CAP,
+    Math.max(MAX_FRAME_BYTES, argLimits.maxLimit * 2 + 16_384),
+  );
   return readEvents(
     opened.response,
     input.selection.model,
     connection.apiKey,
     opened.firstOutput,
     hasImages,
+    argLimits.limitFor,
+    maxFrameBytes,
   );
 });

@@ -1133,3 +1133,96 @@ it.effect("accepts more than four tool calls in one round for runtime-level capp
     expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "tool_calls" });
   }),
 );
+
+it.effect(
+  "derives per-tool argument byte limits from tool schemas while keeping 2048B for other tools",
+  () =>
+    Effect.gen(function* () {
+      const longMarkdown = "季度深度工作与复盘执行方案。".repeat(150);
+      const noteTools = [
+        {
+          name: "appendToNote",
+          description: "Append Markdown to a note.",
+          parameters: {
+            type: "object",
+            properties: {
+              objectId: { type: "string" },
+              expectedRevision: { type: "integer", minimum: 1 },
+              markdown: { type: "string", minLength: 1, maxLength: 16_384 },
+            },
+            required: ["objectId", "expectedRevision"],
+          },
+        },
+        {
+          name: "readNote",
+          description: "Read a note.",
+          parameters: {
+            type: "object",
+            properties: { objectId: { type: "string" } },
+            required: ["objectId"],
+          },
+        },
+      ] as const;
+      const service = yield* driver();
+      const okEvents = yield* service.stream({ ...request, tools: noteTools }).pipe(
+        Stream.runCollect,
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          reply(
+            chunk({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call-long",
+                  type: "function",
+                  function: {
+                    name: "appendToNote",
+                    arguments: JSON.stringify({
+                      objectId: "note-1",
+                      expectedRevision: 1,
+                      markdown: longMarkdown,
+                    }),
+                  },
+                },
+              ],
+            }) +
+              chunk({}, "tool_calls") +
+              done,
+          ),
+        ),
+      );
+      expect(okEvents).toContainEqual({
+        type: "toolCallCompleted",
+        index: 0,
+        toolCallId: "call-long",
+        toolName: "appendToNote",
+        arguments: { objectId: "note-1", expectedRevision: 1, markdown: longMarkdown },
+      });
+
+      const smallError = yield* service.stream({ ...request, tools: noteTools }).pipe(
+        Stream.runDrain,
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          reply(
+            chunk({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call-too-big",
+                  type: "function",
+                  function: {
+                    name: "readNote",
+                    arguments: JSON.stringify({ objectId: "x".repeat(2_100) }),
+                  },
+                },
+              ],
+            }) +
+              chunk({}, "tool_calls") +
+              done,
+          ),
+        ),
+        Effect.flip,
+      );
+      expect(smallError).toMatchObject({ reason: "invalidToolCallArguments", toolIndex: 0 });
+    }),
+);

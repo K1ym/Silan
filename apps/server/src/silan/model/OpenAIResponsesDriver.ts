@@ -22,6 +22,7 @@ import {
   SILAN_FIRST_OUTPUT_TIMEOUT_MS,
   SILAN_MAX_MODEL_TOOL_CALLS,
   type FirstOutputWindow,
+  buildToolArgumentByteLimits,
   firstOutputBound,
   isVisionUnsupportedError,
   openModelStream,
@@ -32,7 +33,6 @@ import {
 
 // The terminal event can echo the entire response, including encrypted reasoning.
 const MAX_FRAME_BYTES = 512 * 1024;
-const MAX_ARGUMENT_BYTES = 2_048;
 const utf8 = new TextEncoder();
 
 const decodeEvent = Schema.decodeUnknownResult(
@@ -156,6 +156,7 @@ function readEvents(
   apiKey: string,
   firstOutput: FirstOutputWindow,
   hasImages: boolean,
+  maxArgumentBytes: (toolName: string) => number,
 ) {
   let started = false;
   let completed = false;
@@ -174,7 +175,7 @@ function readEvents(
     args: string,
     final: boolean,
   ) {
-    if (utf8.encode(args).byteLength > MAX_ARGUMENT_BYTES) {
+    if (utf8.encode(args).byteLength > maxArgumentBytes(call.toolName)) {
       return yield* new SilanModelError({ reason: "invalidToolCallArguments", toolIndex: index });
     }
     if (
@@ -576,11 +577,13 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
       },
     ),
   );
+  const argLimits = buildToolArgumentByteLimits(input.tools);
   return readEvents(
     opened.response,
     input.selection.model,
     connection.apiKey,
     opened.firstOutput,
     hasImages,
+    argLimits.limitFor,
   );
 });

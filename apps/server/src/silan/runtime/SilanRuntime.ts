@@ -105,6 +105,7 @@ import {
 import {
   SILAN_FIRST_OUTPUT_TIMEOUT_MS,
   SILAN_MAX_MODEL_TOOL_CALLS,
+  buildToolArgumentByteLimits,
 } from "../model/OpenAIStream.ts";
 import { SilanHooks } from "./SilanHooks.ts";
 import { generateSilanThreadTitle, resolveAutoTitleReasoningEffort } from "./SilanAutoTitle.ts";
@@ -401,6 +402,7 @@ const make = Effect.gen(function* () {
     onReasoning: (delta: string) => Effect.Effect<void, SilanRunFailure> = () => Effect.void,
   ) {
     const requestedAt = yield* Clock.currentTimeMillis;
+    const argLimits = buildToolArgumentByteLimits(request.tools);
     let firstOutputAt: number | undefined;
     let firstTextAt: number | undefined;
     let reasoningChars = 0;
@@ -488,7 +490,7 @@ const make = Effect.gen(function* () {
                 indexes.has(call.index) ||
                 call.toolCallId.length > 128 ||
                 call.toolName.length > 128 ||
-                bytes(encodeArguments(call.arguments)) > 2_048 ||
+                bytes(encodeArguments(call.arguments)) > argLimits.limitFor(call.toolName) ||
                 calls.length >= SILAN_MAX_MODEL_TOOL_CALLS
               )
                 return yield* Effect.fail("invalidResponse" as const);

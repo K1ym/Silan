@@ -1,5 +1,9 @@
 import { SILAN_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS } from "@t3tools/contracts";
-import { SilanModelError, type SilanModelStreamEvent } from "@t3tools/contracts/silan/protocol";
+import {
+  SilanModelError,
+  type SilanModelStreamEvent,
+  type SilanModelToolDefinition,
+} from "@t3tools/contracts/silan/protocol";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -16,7 +20,82 @@ import * as Stream from "effect/Stream";
 export const SILAN_FIRST_OUTPUT_TIMEOUT_MS = SILAN_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS * 1_000;
 /** Transport ceiling for tool calls in one model round; the runtime executes up to its own cap and rejects surplus calls as tool errors. */
 export const SILAN_MAX_MODEL_TOOL_CALLS = 32;
+const DEFAULT_TOOL_ARGUMENT_BYTES = 2_048;
+const MAX_TOOL_ARGUMENT_BYTES_CAP = 131_072;
+const TOOL_ARGUMENT_JSON_OVERHEAD_BYTES = 1_024;
+const MAX_UTF8_BYTES_PER_CHAR = 4;
 const IDLE_TIMEOUT = "2 minutes";
+
+function schemaMaxStringChars(schema: unknown, depth = 0): number {
+  if (depth > 8 || typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+    return 0;
+  }
+  const node = schema as Record<string, unknown>;
+  if (node.type === "string") {
+    return typeof node.maxLength === "number" && Number.isFinite(node.maxLength) && node.maxLength > 0
+      ? node.maxLength
+      : 0;
+  }
+  if (node.type === "array") {
+    if (typeof node.maxItems === "number" && Number.isFinite(node.maxItems) && node.maxItems > 0) {
+      return Math.min(
+        MAX_TOOL_ARGUMENT_BYTES_CAP,
+        node.maxItems * schemaMaxStringChars(node.items, depth + 1),
+      );
+    }
+    return 0;
+  }
+  if (node.type === "object" && typeof node.properties === "object" && node.properties !== null) {
+    let total = 0;
+    for (const property of Object.values(node.properties as Record<string, unknown>)) {
+      total += schemaMaxStringChars(property, depth + 1);
+      if (total >= MAX_TOOL_ARGUMENT_BYTES_CAP) return MAX_TOOL_ARGUMENT_BYTES_CAP;
+    }
+    return total;
+  }
+  const branches = Array.isArray(node.anyOf)
+    ? node.anyOf
+    : Array.isArray(node.oneOf)
+      ? node.oneOf
+      : undefined;
+  if (branches) {
+    let maxBranch = 0;
+    for (const branch of branches) {
+      maxBranch = Math.max(maxBranch, schemaMaxStringChars(branch, depth + 1));
+    }
+    return maxBranch;
+  }
+  return 0;
+}
+
+export function buildToolArgumentByteLimits(
+  tools: ReadonlyArray<SilanModelToolDefinition> | undefined,
+): {
+  readonly limitFor: (toolName: string) => number;
+  readonly maxLimit: number;
+} {
+  const byName = new Map<string, number>();
+  let maxLimit = DEFAULT_TOOL_ARGUMENT_BYTES;
+  for (const tool of tools ?? []) {
+    const chars = schemaMaxStringChars(tool.parameters);
+    const derived =
+      chars > 0
+        ? Math.min(
+            MAX_TOOL_ARGUMENT_BYTES_CAP,
+            Math.max(
+              DEFAULT_TOOL_ARGUMENT_BYTES,
+              chars * MAX_UTF8_BYTES_PER_CHAR + TOOL_ARGUMENT_JSON_OVERHEAD_BYTES,
+            ),
+          )
+        : DEFAULT_TOOL_ARGUMENT_BYTES;
+    byName.set(tool.name, derived);
+    if (derived > maxLimit) maxLimit = derived;
+  }
+  return {
+    limitFor: (toolName: string) => byName.get(toolName) ?? DEFAULT_TOOL_ARGUMENT_BYTES,
+    maxLimit,
+  };
+}
 const MAX_ERROR_BODY_BYTES = 16_384;
 const MAX_ERROR_MESSAGE_LENGTH = 512;
 

@@ -10830,3 +10830,114 @@ it.effect(
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
     }),
 );
+
+it.effect(
+  "allows long Chinese note writes above 2048 bytes while keeping 2048B cap on small tools",
+  () =>
+    Effect.gen(function* () {
+      const longMarkdown =
+        "# 季度深度工作手册\n" +
+        "一、总体目标与每周时间块排期表：上午专注处理复杂任务，午后集中沟通并留出复盘与恢复缓冲。\n".repeat(
+          45,
+        );
+      assert.isAbove(new TextEncoder().encode(longMarkdown).byteLength, 5_000);
+      let createdNoteId = "";
+      let appendToolResult: Record<string, unknown> | undefined;
+      let step = 0;
+      let oversizeSmallTool = false;
+      const driver = makeSilanLayer((request) => {
+        if (oversizeSmallTool) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "oversize-read",
+              toolName: "readNote",
+              arguments: { objectId: "x".repeat(2_100) },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        step += 1;
+        if (step === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "create-long-note",
+              toolName: "createNote",
+              arguments: { title: "季度深度工作手册" },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (step === 2) {
+          const toolMsg = request.messages.findLast((m) => m.role === "tool");
+          const created = JSON.parse(toolMsg!.content) as { objectId: string; revision: number };
+          createdNoteId = created.objectId;
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "append-long-note",
+              toolName: "appendToNote",
+              arguments: {
+                objectId: created.objectId,
+                expectedRevision: created.revision,
+                markdown: longMarkdown,
+              },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (step === 3) {
+          const toolMsg = request.messages.findLast((m) => m.role === "tool");
+          appendToolResult = JSON.parse(toolMsg!.content) as Record<string, unknown>;
+        }
+        return reply("Saved the long note.");
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+        yield* service.createConversation(owner, createInput);
+        const first = yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("long-note-msg"),
+          content: "Write a long Chinese note.",
+        });
+        yield* runtime.drain("foreground");
+        const detail = yield* service.getConversation(owner, {
+          conversationId: first.conversation.id,
+          includeRuns: true,
+        });
+        assert.equal(detail.runs?.[0]?.status, "completed");
+        assert.equal(detail.runs?.[0]?.text, "Saved the long note.");
+        assert.isUndefined(appendToolResult?.error);
+        const exported = yield* service.exportNoteMarkdown(owner, {
+          objectId: SilanWorkObjectId.make(createdNoteId),
+          limitBytes: 8_192,
+        });
+        assert.include(exported.markdown, "# 季度深度工作手册");
+        assert.isAbove(exported.markdown.length, 1_500);
+
+        oversizeSmallTool = true;
+        const second = yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("oversize-small-tool"),
+          expectedRevision: detail.conversation.revision,
+          content: "Read with oversized id.",
+        });
+        yield* runtime.drain("foreground");
+        const afterOversize = yield* service.getConversation(owner, {
+          conversationId: second.conversation.id,
+          includeRuns: true,
+        });
+        const oversizeRun = afterOversize.runs?.find((r) => r.id === second.runId);
+        assert.include(oversizeRun, { status: "failed", failure: "invalidResponse" });
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);

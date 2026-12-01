@@ -116,6 +116,7 @@ const decodeUpdateBlocks = Schema.decodeUnknownResult(SilanUpdateNoteBlocksInput
 const decodeDeleteBlocks = Schema.decodeUnknownResult(SilanDeleteNoteBlocksInput, strict);
 const decodeMoveBlocks = Schema.decodeUnknownResult(SilanMoveNoteBlocksInput, strict);
 const maxPageBlocks = 1024;
+const maxImportBlocks = 256;
 const lossLimit = 16;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -1129,7 +1130,8 @@ const make = Effect.gen(function* () {
           });
           if (
             additions.length === 0 ||
-            additions.length > 32 ||
+            additions.length > maxImportBlocks ||
+            Object.keys(page.block_tree.by_id).length + additions.length > maxPageBlocks ||
             !additions.every(validBlock) ||
             additions.some(({ id }) => Object.hasOwn(page.block_tree.by_id, id)) ||
             !Array.from(roots).every((root) => additions.some(({ id }) => id === root))

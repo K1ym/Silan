@@ -805,3 +805,69 @@ it.effect("accepts more than four function calls in one round for runtime-level 
     expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "tool_calls" });
   }),
 );
+
+it.effect(
+  "derives per-tool argument byte limits from tool schemas while keeping 2048B for other tools",
+  () =>
+    Effect.gen(function* () {
+      const longMarkdown = "季度深度工作与复盘执行方案。".repeat(150);
+      const noteTools = [
+        {
+          name: "appendToNote",
+          description: "Append Markdown to a note.",
+          parameters: {
+            type: "object",
+            properties: {
+              objectId: { type: "string" },
+              expectedRevision: { type: "integer", minimum: 1 },
+              markdown: { type: "string", minLength: 1, maxLength: 16_384 },
+            },
+            required: ["objectId", "expectedRevision"],
+          },
+        },
+        {
+          name: "readNote",
+          description: "Read a note.",
+          parameters: {
+            type: "object",
+            properties: { objectId: { type: "string" } },
+            required: ["objectId"],
+          },
+        },
+      ] as const;
+      const binding = yield* bind();
+      const longCall = call(
+        "appendToNote",
+        JSON.stringify({ objectId: "note-1", expectedRevision: 1, markdown: longMarkdown }),
+      );
+      const okEvents = yield* binding
+        .stream({ selection: binding.selection, messages, tools: noteTools })
+        .pipe(
+          Stream.runCollect,
+          Effect.provideService(
+            FetchHttpClient.Fetch,
+            reply(created + itemEvent("done", 0, longCall) + completed([longCall])),
+          ),
+        );
+      expect(okEvents).toContainEqual({
+        type: "toolCallCompleted",
+        index: 0,
+        toolCallId: longCall.call_id,
+        toolName: "appendToNote",
+        arguments: { objectId: "note-1", expectedRevision: 1, markdown: longMarkdown },
+      });
+
+      const bigSmallCall = call("readNote", JSON.stringify({ objectId: "x".repeat(2_100) }));
+      const smallError = yield* binding
+        .stream({ selection: binding.selection, messages, tools: noteTools })
+        .pipe(
+          Stream.runDrain,
+          Effect.provideService(
+            FetchHttpClient.Fetch,
+            reply(created + itemEvent("done", 0, bigSmallCall) + completed([bigSmallCall])),
+          ),
+          Effect.flip,
+        );
+      expect(smallError).toMatchObject({ reason: "invalidToolCallArguments", toolIndex: 0 });
+    }),
+);
