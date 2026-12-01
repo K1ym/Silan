@@ -1,8 +1,10 @@
+import { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import { describe, expect, it } from "vite-plus/test";
 import {
   INITIAL_SILAN_QUEUE_CLOUD_STATE,
   SILAN_QUEUE_MAX_ITEMS,
   beginEditCloudItem,
+  buildServerUndoMergeChanges,
   cancelEditCloudItem,
   computeReorderBeforeQueuedMessageId,
   dequeueCloudItem,
@@ -13,6 +15,7 @@ import {
   fromServerQueuedMessage,
   markCloudItemStatus,
   mergeCloudItems,
+  mergeWithdrawnQueueItemIntoDraft,
   reorderCloudItem,
   saveEditCloudItem,
   selectCloudItem,
@@ -292,5 +295,135 @@ describe("silanQueueCloud.logic", () => {
       extractSilanQueueFailureMessage({ _tag: "SilanRevisionConflictError" }, id),
     ).toBeTruthy();
     expect(extractSilanQueueFailureMessage({ _tag: "OtherError" }, id)).toBeNull();
+  });
+
+  it("restores withdrawn item into composer draft and preserves metadata when undoing a server merge", () => {
+    const noteId1 = SilanWorkObjectId.make("note-1");
+    const noteId2 = SilanWorkObjectId.make("note-2");
+    const att1 = {
+      type: "file" as const,
+      id: "att-1",
+      name: "a.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 100,
+    };
+    const att2 = {
+      type: "image" as const,
+      id: "att-2",
+      name: "b.png",
+      mimeType: "image/png",
+      sizeBytes: 200,
+    };
+
+    // fromServerQueuedMessage maps clientMetadata.noteReference without server revision
+    const fromServer = fromServerQueuedMessage({
+      id: "srv-note",
+      position: 1,
+      revision: 1,
+      content: "Check note",
+      attachments: [att1],
+      clientMetadata: {
+        noteReference: { kind: "note", objectId: noteId1, blockIds: ["b1"] },
+      },
+      materialNames: [],
+      model: "claude-opus-4-6",
+      reasoningEffort: "high",
+      createdAt: "2026-11-26T00:00:00Z",
+      updatedAt: "2026-11-26T00:00:00Z",
+    });
+    expect(fromServer.noteReference).toEqual({
+      kind: "note",
+      objectId: noteId1,
+      blockIds: ["b1"],
+    });
+
+    // Withdrawing restores text, attachments, materials, and noteReference into empty or dirty draft
+    expect(
+      mergeWithdrawnQueueItemIntoDraft({
+        draftText: "",
+        draftAttachments: [],
+        draftMaterials: [],
+        draftNoteReference: null,
+        item: {
+          ...fromServer,
+          materials: [{ name: "notes.txt", text: "hello" }],
+        },
+      }),
+    ).toEqual({
+      nextText: "Check note",
+      nextAttachments: [att1],
+      nextMaterials: [{ name: "notes.txt", text: "hello" }],
+      nextNoteReference: { kind: "note", objectId: noteId1, blockIds: ["b1"] },
+    });
+
+    expect(
+      mergeWithdrawnQueueItemIntoDraft({
+        draftText: "Already typing",
+        draftAttachments: [att1],
+        draftMaterials: [],
+        draftNoteReference: null,
+        item: {
+          id: "q2",
+          position: 1,
+          revision: 1,
+          content: "Withdrawn note",
+          createdAt: "t2",
+          status: "queued",
+          attachments: [att1, att2],
+        },
+      }),
+    ).toEqual({
+      nextText: "Already typing\n\nWithdrawn note",
+      nextAttachments: [att1, att2],
+      nextMaterials: [],
+      nextNoteReference: null,
+    });
+
+    // Undoing a server merge restores head attachments (explicit []) and all metadata on tail items
+    const undo = buildServerUndoMergeChanges({
+      mergedHead: { id: "m1", revision: 3 },
+      snapshot: [
+        {
+          id: "m1",
+          position: 1,
+          revision: 1,
+          content: "First",
+          createdAt: "t1",
+          status: "queued",
+        },
+        {
+          id: "m2",
+          position: 2,
+          revision: 1,
+          content: "Second",
+          createdAt: "t2",
+          status: "queued",
+          attachments: [att2],
+          materials: [{ name: "spec.md", text: "body" }],
+          noteReference: { kind: "note", objectId: noteId2 },
+          runOverrides: { model: "gpt-6", reasoningEffort: "medium" },
+        },
+      ],
+      modelConfigured: true,
+      surface: "web",
+      timeZone: "UTC",
+    });
+
+    expect(undo.editHead.attachments).toEqual([]);
+    expect(undo.enqueueTail).toEqual([
+      {
+        action: "enqueue",
+        content: "Second",
+        attachments: [att2],
+        clientMetadata: { surface: "web", timeZone: "UTC" },
+        noteReference: { kind: "note", objectId: noteId2 },
+        runRequest: {
+          materials: [{ name: "spec.md", text: "body" }],
+          model: "gpt-6",
+          reasoningEffort: "medium",
+        },
+        mode: "queue",
+      },
+    ]);
   });
 });

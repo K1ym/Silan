@@ -53,6 +53,11 @@ export interface SilanServerQueuedMessageShape {
   readonly revision: number;
   readonly content: string;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
+  readonly clientMetadata?:
+    | {
+        readonly noteReference?: SilanObjectRef | undefined;
+      }
+    | undefined;
   readonly materialNames: ReadonlyArray<string>;
   readonly model?: string | undefined;
   readonly reasoningEffort?: SilanReasoningEffort | null | undefined;
@@ -76,6 +81,14 @@ export function fromServerQueuedMessage(
   target?: SilanQueueTargetMention,
 ): SilanQueuedMessage {
   const hasOverrides = msg.model !== undefined || msg.reasoningEffort !== undefined;
+  const noteRef = msg.clientMetadata?.noteReference;
+  const normalizedNoteRef: SilanObjectRef | undefined = noteRef
+    ? {
+        kind: noteRef.kind,
+        objectId: noteRef.objectId,
+        ...(noteRef.blockIds ? { blockIds: noteRef.blockIds } : {}),
+      }
+    : undefined;
   return {
     id: msg.id,
     position: msg.position,
@@ -87,6 +100,7 @@ export function fromServerQueuedMessage(
     source: "server",
     ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
     ...(msg.materialNames.length > 0 ? { materialNames: msg.materialNames } : {}),
+    ...(normalizedNoteRef ? { noteReference: normalizedNoteRef } : {}),
     ...(hasOverrides
       ? {
           runOverrides: {
@@ -518,4 +532,99 @@ export function shouldAutoDrainQueueOnRunTransition(input: {
   if (!input.previousActive || input.nextActive) return false;
   if (input.queuedCount === 0 || input.isEditing || input.isSending) return false;
   return input.latestRunStatus === "completed";
+}
+
+export function mergeWithdrawnQueueItemIntoDraft(input: {
+  readonly draftText: string;
+  readonly draftAttachments: ReadonlyArray<ChatAttachment>;
+  readonly draftMaterials: ReadonlyArray<SilanQueueMaterialItem>;
+  readonly draftNoteReference: SilanObjectRef | null;
+  readonly item: SilanQueuedMessage;
+}): {
+  readonly nextText: string;
+  readonly nextAttachments: ReadonlyArray<ChatAttachment>;
+  readonly nextMaterials: ReadonlyArray<SilanQueueMaterialItem>;
+  readonly nextNoteReference: SilanObjectRef | null;
+} {
+  const trimmedDraft = input.draftText.trimEnd();
+  const withdrawnContent = input.item.content;
+  const nextText =
+    trimmedDraft.trim().length === 0
+      ? withdrawnContent
+      : withdrawnContent.trim().length === 0
+        ? input.draftText
+        : `${trimmedDraft}\n\n${withdrawnContent}`;
+  const seenIds = new Set(input.draftAttachments.map((att) => att.id));
+  const nextAttachments = [
+    ...input.draftAttachments,
+    ...(input.item.attachments ?? []).filter((att) => !seenIds.has(att.id)),
+  ];
+  const nextMaterials = [...input.draftMaterials, ...(input.item.materials ?? [])];
+  const nextNoteReference = input.draftNoteReference ?? input.item.noteReference ?? null;
+  return { nextText, nextAttachments, nextMaterials, nextNoteReference };
+}
+
+export function buildServerUndoMergeChanges(input: {
+  readonly mergedHead: { readonly id: string; readonly revision: number };
+  readonly snapshot: ReadonlyArray<SilanQueuedMessage>;
+  readonly modelConfigured: boolean;
+  readonly surface: "web" | "desktop";
+  readonly timeZone: string | undefined;
+}): {
+  readonly editHead: {
+    readonly action: "edit";
+    readonly queuedMessageId: string;
+    readonly expectedRevision: number;
+    readonly content: string;
+    readonly attachments: ReadonlyArray<ChatAttachment>;
+  };
+  readonly enqueueTail: ReadonlyArray<{
+    readonly action: "enqueue";
+    readonly content: string;
+    readonly attachments?: ReadonlyArray<ChatAttachment>;
+    readonly clientMetadata: {
+      readonly surface: "web" | "desktop";
+      readonly timeZone?: string;
+    };
+    readonly noteReference?: SilanObjectRef;
+    readonly runRequest?: {
+      readonly materials: ReadonlyArray<SilanQueueMaterialItem>;
+      readonly model?: string;
+      readonly reasoningEffort?: SilanReasoningEffort | null;
+    };
+    readonly mode: "queue";
+  }>;
+} {
+  const first = input.snapshot[0]!;
+  return {
+    editHead: {
+      action: "edit",
+      queuedMessageId: input.mergedHead.id,
+      expectedRevision: input.mergedHead.revision,
+      content: first.content,
+      attachments: first.attachments ?? [],
+    },
+    enqueueTail: input.snapshot.slice(1).map((item) => ({
+      action: "enqueue" as const,
+      content: item.content,
+      ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+      clientMetadata: {
+        surface: input.surface,
+        ...(input.timeZone === undefined ? {} : { timeZone: input.timeZone }),
+      },
+      ...(item.noteReference ? { noteReference: item.noteReference } : {}),
+      ...(input.modelConfigured
+        ? {
+            runRequest: {
+              materials: item.materials ?? [],
+              ...(item.runOverrides?.model !== undefined ? { model: item.runOverrides.model } : {}),
+              ...(item.runOverrides?.reasoningEffort !== undefined
+                ? { reasoningEffort: item.runOverrides.reasoningEffort }
+                : {}),
+            },
+          }
+        : {}),
+      mode: "queue" as const,
+    })),
+  };
 }

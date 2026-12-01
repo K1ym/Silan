@@ -1,11 +1,12 @@
 import { isUnknownUnionMember, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
-import type {
-  SilanConversation,
-  SilanConversationId,
-  SilanConversationMessage,
-  SilanMessageId,
-  SilanQueuedMessage,
-  SilanRunId,
+import {
+  SilanMessageAttachments,
+  type SilanConversation,
+  type SilanConversationId,
+  type SilanConversationMessage,
+  type SilanMessageId,
+  type SilanQueuedMessage,
+  type SilanRunId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanWork, SilanWorkId, SilanWorkProgress } from "@t3tools/contracts/silan/work";
 import {
@@ -711,6 +712,7 @@ const SilanDraft = Schema.Struct({
   text: Schema.String,
   pending: Schema.NullOr(SilanPendingMessage),
   materials: Schema.optionalKey(SilanRunRequest.fields.materials),
+  attachments: Schema.optionalKey(SilanMessageAttachments),
 });
 const decodeStoredDraft = Schema.decodeUnknownOption(Schema.fromJsonString(SilanDraft));
 const emptyDraft: typeof SilanDraft.Type = { text: "", pending: null };
@@ -758,7 +760,12 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
         unpersisted.add(key);
         return;
       }
-      if (next.text === "" && next.pending === null && !next.materials?.length)
+      if (
+        next.text === "" &&
+        next.pending === null &&
+        !next.materials?.length &&
+        !next.attachments?.length
+      )
         store.removeItem(key);
       else store.setItem(key, JSON.stringify(next));
       unpersisted.delete(key);
@@ -793,6 +800,15 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
     );
   }
 
+  function sameAttachments(
+    left: typeof SilanDraft.Type.attachments,
+    right: typeof SilanDraft.Type.attachments,
+  ) {
+    const a = left ?? [];
+    const b = right ?? [];
+    return a.length === b.length && a.every((item, index) => item.id === b[index]?.id);
+  }
+
   function editWithPersistedPending(
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
@@ -814,6 +830,7 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
       readonly saved: boolean;
       readonly sentContent: string | undefined;
       readonly sentMaterials: typeof SilanDraft.Type.materials;
+      readonly sentAttachments?: typeof SilanDraft.Type.attachments | undefined;
       readonly createdConversationId?: SilanConversationId;
       readonly canMoveLocalFollowUp?: boolean;
     },
@@ -831,11 +848,17 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
       options.saved && !sameMaterials(localDraft.materials, options.sentMaterials)
         ? (localDraft.materials ?? [])
         : [];
+    const localEditedAttachments =
+      options.saved && !sameAttachments(localDraft.attachments, options.sentAttachments)
+        ? (localDraft.attachments ?? [])
+        : [];
     const moveLocal = Boolean(
       options.saved &&
       options.createdConversationId &&
       options.canMoveLocalFollowUp &&
-      (localEditedText !== "" || localEditedMaterials.length > 0),
+      (localEditedText !== "" ||
+        localEditedMaterials.length > 0 ||
+        localEditedAttachments.length > 0),
     );
     if (moveLocal && options.createdConversationId) {
       const targetKey = keyFor(environmentId, options.createdConversationId);
@@ -845,10 +868,15 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
           localEditedMaterials.length > 0
             ? localEditedMaterials
             : (storedTarget.materials ?? target.materials ?? []);
+        const nextAttachments =
+          localEditedAttachments.length > 0
+            ? localEditedAttachments
+            : (storedTarget.attachments ?? target.attachments ?? []);
         return {
           ...storedTarget,
           text: localEditedText || storedTarget.text || target.text,
           ...(nextMaterials.length > 0 ? { materials: nextMaterials } : {}),
+          ...(nextAttachments.length > 0 ? { attachments: nextAttachments } : {}),
         };
       });
     }
@@ -864,13 +892,50 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
         (sameMaterials(base.materials, options.sentMaterials) ||
           (moveLocal && sameMaterials(base.materials, localDraft.materials)));
       const nextMaterials = clearMaterials ? [] : (base.materials ?? []);
-      const { materials: _prevMaterials, ...rest } = base;
+      const clearAttachments =
+        options.saved &&
+        (sameAttachments(base.attachments, options.sentAttachments) ||
+          (moveLocal && sameAttachments(base.attachments, localDraft.attachments)));
+      const restoreAttachments =
+        !options.saved && !base.attachments?.length && (options.sentAttachments?.length ?? 0) > 0;
+      const nextAttachments = clearAttachments
+        ? []
+        : restoreAttachments
+          ? (options.sentAttachments ?? [])
+          : (base.attachments ?? []);
+      const { materials: _prevMaterials, attachments: _prevAttachments, ...rest } = base;
       return {
         ...rest,
         text: clearText ? "" : restoreText ? sentText : base.text,
         ...(nextMaterials.length > 0 ? { materials: nextMaterials } : {}),
+        ...(nextAttachments.length > 0 ? { attachments: nextAttachments } : {}),
         pending: null,
       };
+    });
+  }
+
+  function discardPending(
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    id: SilanConversationId | null,
+  ) {
+    const key = keyFor(environmentId, id);
+    const localDraft = registry.get(family(key));
+    const persisted = readStored(key, localDraft);
+    const pending = persisted.pending ?? localDraft.pending;
+    if (pending === null) return;
+    const sent =
+      pending._tag === "Create"
+        ? pending.input.initialMessage
+        : "content" in pending.input
+          ? pending.input
+          : undefined;
+    settlePending(registry, environmentId, id, {
+      commandId: pending.input.commandId,
+      saved: false,
+      sentContent: sent?.content,
+      sentMaterials: sent?.runRequest?.materials,
+      sentAttachments: sent?.attachments,
     });
   }
 
@@ -878,6 +943,7 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
     atom,
     update,
     settlePending,
+    discardPending,
     setText: (
       registry: AtomRegistry.AtomRegistry,
       environmentId: EnvironmentId,
@@ -896,6 +962,19 @@ export function createSilanDrafts(storage: () => SilanDraftStorage | null) {
         ...draft,
         materials: change(draft.materials ?? []),
       })),
+    editAttachments: (
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+      id: SilanConversationId | null,
+      change: (
+        attachments: NonNullable<typeof SilanDraft.Type.attachments>,
+      ) => NonNullable<typeof SilanDraft.Type.attachments>,
+    ) =>
+      editWithPersistedPending(registry, environmentId, id, (draft) => {
+        const next = change(draft.attachments ?? []);
+        const { attachments: _prev, ...rest } = draft;
+        return next.length > 0 ? { ...rest, attachments: next } : rest;
+      }),
   };
 }
 

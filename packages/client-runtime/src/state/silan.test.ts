@@ -436,6 +436,84 @@ it.each(["Create", "Append"] as const)("settles %s drafts across tabs", (kind) =
     text: "needs restore",
     pending: null,
   });
+
+  // B07: discarding a stuck pending message clears pending and restores old text for editing,
+  // while preserving newer composer text if the user already started typing.
+  const stuckPending = makeSilanPendingMessage({
+    conversation: kind === "Create" ? null : conversation(),
+    text: "stuck message",
+    surface: "web",
+    commandId: "stuck-pending",
+  });
+  if (!stuckPending) throw new Error("expected stuckPending");
+  drafts.update(registry, environmentId, draftId, (draft) => ({
+    ...draft,
+    text: "",
+    pending: stuckPending,
+  }));
+  drafts.discardPending(registry, environmentId, draftId);
+  expect(registry.get(drafts.atom(environmentId, draftId))).toMatchObject({
+    text: "stuck message",
+    pending: null,
+  });
+  expect(
+    AtomRegistry.make().get(createSilanDrafts(storage).atom(environmentId, draftId)),
+  ).toMatchObject({
+    text: "stuck message",
+    pending: null,
+  });
+
+  drafts.update(registry, environmentId, draftId, (draft) => ({
+    ...draft,
+    text: "fresh edit",
+    pending: stuckPending,
+  }));
+  drafts.discardPending(registry, environmentId, draftId);
+  expect(registry.get(drafts.atom(environmentId, draftId))).toMatchObject({
+    text: "fresh edit",
+    pending: null,
+  });
+
+  // B18: uploaded attachment metadata persists in silanDrafts across topic switches / remounts
+  // and settles alongside pending sends.
+  const uploadedAttachment = {
+    type: "file" as const,
+    id: "att-1",
+    name: "spec.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 2048,
+  };
+  drafts.setText(registry, environmentId, draftId, "");
+  drafts.editAttachments(registry, environmentId, draftId, () => [uploadedAttachment]);
+  expect(
+    AtomRegistry.make().get(createSilanDrafts(storage).atom(environmentId, draftId)).attachments,
+  ).toEqual([uploadedAttachment]);
+
+  const pendingWithAtt = makeSilanPendingMessage({
+    conversation: kind === "Create" ? null : conversation(),
+    text: "see attached",
+    attachments: [uploadedAttachment],
+    surface: "web",
+    commandId: "att-send",
+  });
+  if (!pendingWithAtt) throw new Error("expected pendingWithAtt");
+  drafts.update(registry, environmentId, draftId, (draft) => ({
+    ...draft,
+    text: "",
+    pending: pendingWithAtt,
+  }));
+  drafts.settlePending(registry, environmentId, draftId, {
+    commandId: pendingWithAtt.input.commandId,
+    saved: true,
+    sentContent: "see attached",
+    sentMaterials: undefined,
+    sentAttachments: [uploadedAttachment],
+  });
+  expect(registry.get(drafts.atom(environmentId, draftId))).toMatchObject({
+    text: "",
+    pending: null,
+  });
+  expect(registry.get(drafts.atom(environmentId, draftId)).attachments).toBeUndefined();
 });
 
 it("attaches valid client timeZone to pending Silan messages and omits invalid values", () => {

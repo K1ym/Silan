@@ -25,6 +25,7 @@ import { silan } from "../../../state/silan";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import {
   INITIAL_SILAN_QUEUE_CLOUD_STATE,
+  buildServerUndoMergeChanges,
   computeReorderBeforeQueuedMessageId,
   extractSilanQueueFailureMessage,
   fromServerQueuedMessage,
@@ -48,6 +49,7 @@ export function useSilanComposerQueue({
   messageCount,
   modelConfigured,
   onOptimisticMessageChange,
+  onRestoreWithdrawnItem,
   onDenied,
   onConflict,
   setError,
@@ -66,6 +68,7 @@ export function useSilanComposerQueue({
   readonly onOptimisticMessageChange?:
     | ((message: SilanOptimisticUserMessage | null) => void)
     | undefined;
+  readonly onRestoreWithdrawnItem?: ((item: SilanQueuedMessage) => void) | undefined;
   readonly onDenied: () => void;
   readonly onConflict: () => void;
   readonly setError: (message: string | null) => void;
@@ -317,8 +320,10 @@ export function useSilanComposerQueue({
 
   const handleWithdrawQueued = useStableCallback(async (id: string) => {
     if (!queueScopeKey) return;
+    const targetItem = queueState.items.find((item) => item.id === id) ?? null;
     if (!serverQueueEnabled || !conversationId) {
       useSilanQueueStore.getState().withdraw(queueScopeKey, id);
+      if (targetItem) onRestoreWithdrawnItem?.(targetItem);
       return;
     }
     localCancelIdRef.current = id;
@@ -340,7 +345,9 @@ export function useSilanComposerQueue({
         squashAtomCommandFailure(result),
         gt("Could not update the queue. Try again."),
       );
+      return;
     }
+    if (targetItem) onRestoreWithdrawnItem?.(targetItem);
   });
 
   const handleReorderQueued = useStableCallback(async (id: string, direction: "up" | "down") => {
@@ -409,9 +416,14 @@ export function useSilanComposerQueue({
     const snapshot = queueState.mergedUndoSnapshot;
     const mergedHead = queueState.items[0];
     if (!snapshot || snapshot.length < 2 || !mergedHead) return;
-    useSilanQueueStore.getState().setMergedUndoSnapshot(queueScopeKey, null);
     setError(null);
-    const first = snapshot[0]!;
+    const { editHead, enqueueTail } = buildServerUndoMergeChanges({
+      mergedHead: { id: mergedHead.id, revision: mergedHead.revision },
+      snapshot,
+      modelConfigured,
+      surface: isElectron ? "desktop" : "web",
+      timeZone: resolveSilanClientTimeZone(),
+    });
     const editRes = await mutateQueue({
       environmentId,
       input: {
@@ -419,10 +431,10 @@ export function useSilanComposerQueue({
         conversationId,
         change: {
           action: "edit",
-          queuedMessageId: SilanQueuedMessageId.make(mergedHead.id),
-          expectedRevision: SilanRevision.make(mergedHead.revision),
-          content: first.content,
-          ...(first.attachments ? { attachments: first.attachments } : {}),
+          queuedMessageId: SilanQueuedMessageId.make(editHead.queuedMessageId),
+          expectedRevision: SilanRevision.make(editHead.expectedRevision),
+          content: editHead.content,
+          attachments: editHead.attachments,
         },
       },
     });
@@ -433,23 +445,14 @@ export function useSilanComposerQueue({
       );
       return;
     }
-    const timeZone = resolveSilanClientTimeZone();
-    for (const item of snapshot.slice(1)) {
+    useSilanQueueStore.getState().setMergedUndoSnapshot(queueScopeKey, null);
+    for (const change of enqueueTail) {
       const enqRes = await mutateQueue({
         environmentId,
         input: {
           commandId: SilanCommandId.make(randomUUID()),
           conversationId,
-          change: {
-            action: "enqueue",
-            content: item.content,
-            ...(item.attachments?.length ? { attachments: item.attachments } : {}),
-            clientMetadata: {
-              surface: isElectron ? "desktop" : "web",
-              ...(timeZone === undefined ? {} : { timeZone }),
-            },
-            mode: "queue",
-          },
+          change,
         },
       });
       if (enqRes._tag === "Failure") {

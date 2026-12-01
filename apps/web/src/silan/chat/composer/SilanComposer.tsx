@@ -59,6 +59,7 @@ import { SilanQueueCloud } from "../../../components/silan/SilanQueueCloud";
 import {
   SILAN_QUEUE_MAX_ITEMS,
   formatSilanQueueErrorMessage,
+  mergeWithdrawnQueueItemIntoDraft,
 } from "../../../components/silan/silanQueueCloud.logic";
 import { useSilanQueueStore } from "../../../components/silan/silanQueueStore";
 import {
@@ -265,6 +266,7 @@ export function SilanComposer({
     environmentId,
     conversationId,
     materials: draft.materials,
+    persistedAttachments: draft.attachments,
     pinEnvironment,
     setError,
   });
@@ -289,6 +291,34 @@ export function SilanComposer({
     messageCount,
     modelConfigured,
     onOptimisticMessageChange,
+    onRestoreWithdrawnItem: (item) => {
+      const current = registry.get(draftAtom);
+      const merged = mergeWithdrawnQueueItemIntoDraft({
+        draftText: current.text,
+        draftAttachments: readyChatAttachments,
+        draftMaterials: current.materials ?? [],
+        draftNoteReference: noteReference,
+        item,
+      });
+      silanDrafts.setText(registry, environmentId, conversationId, merged.nextText);
+      if (merged.nextAttachments.length > 0) {
+        silanDrafts.editAttachments(registry, environmentId, conversationId, () => [
+          ...merged.nextAttachments,
+        ]);
+      }
+      if (merged.nextMaterials.length > 0) {
+        silanDrafts.editMaterials(registry, environmentId, conversationId, () => [
+          ...merged.nextMaterials,
+        ]);
+      }
+      if (merged.nextNoteReference && merged.nextNoteReference !== noteReference) {
+        useRightPanelStore.getState().updateSilanNotesPanel(environmentId, {
+          pageId: merged.nextNoteReference.objectId,
+          reference: merged.nextNoteReference,
+        });
+      }
+      textareaRef.current?.focus();
+    },
     onDenied,
     onConflict,
     setError,
@@ -303,7 +333,9 @@ export function SilanComposer({
     clampedOptionIndex,
     visibleMentions,
     applyMenuOption,
+    syncMentionsWithText,
     removeMention,
+    clearAttachedNote,
     clearMentions,
     setActiveOptionIndex,
     setCaretOffset,
@@ -313,6 +345,7 @@ export function SilanComposer({
     conversationId,
     explicitEnvironmentId,
     draft,
+    noteReference,
     openPopover,
     notes,
     bots,
@@ -424,7 +457,7 @@ export function SilanComposer({
       }
       clearMentions();
       updateOverrideState((prev) => resetOnceComposerOverrides(prev));
-      clearLocalAttachments();
+      clearLocalAttachments({ clearPersisted: true });
       setError(null);
       return;
     }
@@ -494,6 +527,7 @@ export function SilanComposer({
         saved,
         sentContent: sent?.content,
         sentMaterials: sent?.runRequest?.materials,
+        sentAttachments: sent?.attachments,
         ...(createdConversationId === undefined ? {} : { createdConversationId }),
         canMoveLocalFollowUp: router.state.location === location,
       });
@@ -587,6 +621,13 @@ export function SilanComposer({
       }
       setError(gt("Could not save the message. Your text is still here."));
     }
+  }
+
+  function discardPending() {
+    if (isSaving.current) return;
+    silanDrafts.discardPending(registry, environmentId, conversationId);
+    setError(null);
+    textareaRef.current?.focus();
   }
 
   const showNonVisionGuard =
@@ -723,6 +764,7 @@ export function SilanComposer({
         setDismissedTriggerKey(null);
         if (openPopover !== null) setOpenPopover(null);
         silanDrafts.setText(registry, environmentId, conversationId, nextValue);
+        syncMentionsWithText(nextValue);
         if (draft.text === "" && nextValue !== "") void pinEnvironment();
       }}
       onSelect={(event) => {
@@ -880,17 +922,26 @@ export function SilanComposer({
         <div data-silan-pill-top="">
           {showPendingBanner ? (
             <div role="status" className="rounded-xl border border-border p-2.5 text-sm">
-              {pendingMessage ? (
-                <>
-                  <T>
-                    A previous message is awaiting confirmation. Retry confirms that exact message;
-                    your edits below are kept separately.
-                  </T>
-                  <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
-                </>
-              ) : (
-                <T>Continue</T>
-              )}
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  {pendingMessage ? (
+                    <>
+                      <T>
+                        A previous message is awaiting confirmation. Retry confirms that exact
+                        message; your edits below are kept separately.
+                      </T>
+                      <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
+                    </>
+                  ) : (
+                    <T>Continue</T>
+                  )}
+                </div>
+                <span className="shrink-0 text-xs">
+                  <InlineButton tone="muted" disabled={saving} onClick={discardPending}>
+                    {gt("Discard")}
+                  </InlineButton>
+                </span>
+              </div>
               {pendingMaterialNames?.length ? (
                 <p className="mt-1 text-xs text-muted-foreground">
                   {pendingMaterialNames.join(", ")}
@@ -913,11 +964,7 @@ export function SilanComposer({
                       type="button"
                       aria-label={gt("Clear selection")}
                       className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
-                      onClick={() =>
-                        useRightPanelStore
-                          .getState()
-                          .updateSilanNotesPanel(environmentId, { reference: null })
-                      }
+                      onClick={() => clearAttachedNote(attachedNote)}
                     >
                       <XIcon aria-hidden="true" className="size-2.5" />
                     </button>

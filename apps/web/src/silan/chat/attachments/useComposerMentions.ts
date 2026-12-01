@@ -5,6 +5,7 @@ import type {
   SilanConversation as Conversation,
   SilanConversationId,
   SilanMemory,
+  SilanObjectRef,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
@@ -13,11 +14,15 @@ import { useContext, useState, type RefObject } from "react";
 
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { navigateToSilanCompanion } from "../../shell/silanCompanionNavigation";
-import { rememberSilanRouteSelection, setSilanActivePanel } from "../../shell/silanShellState";
+import { silanEnvironmentSearch } from "../../shell/silanNavigation";
+import { rememberSilanRouteSelection } from "../../shell/silanShellState";
 import { silanDrafts } from "../../../state/silan";
 import {
+  clearAttachedNoteMention,
   detectSilanComposerTrigger,
   formatShortSilanMonthDay,
+  reconcileComposerMentionsOnTextChange,
+  removeComposerMention,
   shortenSilanMemoryLabel,
 } from "../../../components/silan/SilanConversation.logic";
 import type { SilanComposerPopoverKind } from "../../../components/silan/SilanComposerPillControls";
@@ -28,6 +33,7 @@ export function useComposerMentions({
   conversationId,
   explicitEnvironmentId,
   draft,
+  noteReference,
   openPopover,
   notes,
   bots,
@@ -43,6 +49,7 @@ export function useComposerMentions({
   readonly conversationId: SilanConversationId | null;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly draft: { readonly text: string };
+  readonly noteReference: SilanObjectRef | null;
   readonly openPopover: SilanComposerPopoverKind;
   readonly notes: ReadonlyArray<SilanNotePage>;
   readonly bots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
@@ -223,7 +230,15 @@ export function useComposerMentions({
           );
           return;
         case "remembers":
-          setSilanActivePanel("memory");
+          rememberSilanRouteSelection({
+            explicitEnvironmentId,
+            resolvedEnvironmentId: environmentId,
+            conversationId: conversationId ?? undefined,
+          });
+          void router.navigate({
+            to: "/her",
+            search: silanEnvironmentSearch(explicitEnvironmentId),
+          });
           return;
         case "needs-you":
           rememberSilanRouteSelection({
@@ -233,8 +248,7 @@ export function useComposerMentions({
           });
           void router.navigate({
             to: "/inbox",
-            search:
-              explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
+            search: silanEnvironmentSearch(explicitEnvironmentId),
           });
           return;
         case "notes":
@@ -276,10 +290,52 @@ export function useComposerMentions({
 
   const visibleMentions = selectedMentions.filter((mention) => draft.text.includes(mention.token));
   const clearMentions = () => setSelectedMentions([]);
+  const syncMentionsWithText = (nextText: string) => {
+    if (selectedMentions.length === 0) return;
+    const reconciled = reconcileComposerMentionsOnTextChange({
+      nextText,
+      selectedMentions,
+      noteReference,
+    });
+    if (reconciled.nextMentions.length !== selectedMentions.length) {
+      setSelectedMentions(reconciled.nextMentions);
+    }
+    if (reconciled.noteReferenceChanged) {
+      useRightPanelStore
+        .getState()
+        .updateSilanNotesPanel(environmentId, { reference: reconciled.nextNoteReference });
+    }
+  };
   const removeMention = (mention: ComposerSelectedMention) => {
-    const nextText = draft.text.replace(mention.token, "").replace(/\s{2,}/gu, " ");
-    silanDrafts.setText(registry, environmentId, conversationId, nextText);
-    setSelectedMentions((prev) => prev.filter((item) => item.key !== mention.key));
+    const removed = removeComposerMention({
+      text: draft.text,
+      mention,
+      selectedMentions,
+      noteReference,
+    });
+    silanDrafts.setText(registry, environmentId, conversationId, removed.nextText);
+    setSelectedMentions(removed.nextMentions);
+    if (removed.noteReferenceChanged) {
+      useRightPanelStore
+        .getState()
+        .updateSilanNotesPanel(environmentId, { reference: removed.nextNoteReference });
+    }
+  };
+  const clearAttachedNote = (attachedNote: SilanObjectRef) => {
+    const cleared = clearAttachedNoteMention({
+      text: draft.text,
+      attachedNote,
+      selectedMentions,
+    });
+    if (cleared.nextText !== draft.text) {
+      silanDrafts.setText(registry, environmentId, conversationId, cleared.nextText);
+    }
+    if (cleared.nextMentions.length !== selectedMentions.length) {
+      setSelectedMentions(cleared.nextMentions);
+    }
+    useRightPanelStore
+      .getState()
+      .updateSilanNotesPanel(environmentId, { reference: cleared.nextNoteReference });
   };
 
   return {
@@ -289,7 +345,9 @@ export function useComposerMentions({
     clampedOptionIndex,
     visibleMentions,
     applyMenuOption,
+    syncMentionsWithText,
     removeMention,
+    clearAttachedNote,
     clearMentions,
     setActiveOptionIndex,
     setCaretOffset,

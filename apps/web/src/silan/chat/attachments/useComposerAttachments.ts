@@ -8,6 +8,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import { useContext, useEffect, useRef, useState } from "react";
 
+import { useAssetUrls } from "../../../assets/assetUrls";
 import { randomUUID } from "../../../lib/utils";
 import { attachmentEnvironment } from "../../../state/attachments";
 import { readPreparedConnection } from "../../../state/session";
@@ -25,12 +26,14 @@ export function useComposerAttachments({
   environmentId,
   conversationId,
   materials,
+  persistedAttachments,
   pinEnvironment,
   setError,
 }: {
   readonly environmentId: EnvironmentId;
   readonly conversationId: SilanConversationId | null;
   readonly materials: ReadonlyArray<{ readonly name: string; readonly text: string }> | undefined;
+  readonly persistedAttachments?: ReadonlyArray<ChatAttachment> | undefined;
   readonly pinEnvironment: () => Promise<void>;
   readonly setError: (message: string | null) => void;
 }) {
@@ -146,13 +149,21 @@ export function useComposerAttachments({
     }
 
     if (classified.kind === "image") {
-      const activeImages = localAttachmentsRef.current.filter(
+      const localActiveImages = localAttachmentsRef.current.filter(
         (item) =>
           item.id !== id &&
           item.kind === "image" &&
           (item.status === "ready" || item.status === "uploading"),
       );
-      if (activeImages.length >= SILAN_IMAGE_MAX_COUNT) {
+      const localIds = new Set(
+        localActiveImages
+          .map((item) => item.attachmentId)
+          .filter((value): value is string => value !== undefined),
+      );
+      const persistedActiveImages = (
+        registry.get(silanDrafts.atom(environmentId, conversationId)).attachments ?? []
+      ).filter((att) => att.type === "image" && !localIds.has(att.id));
+      if (localActiveImages.length + persistedActiveImages.length >= SILAN_IMAGE_MAX_COUNT) {
         const countItem: SilanComposerAttachmentItem = {
           id,
           kind: "image",
@@ -171,7 +182,9 @@ export function useComposerAttachments({
         return;
       }
       const totalImageBytes =
-        activeImages.reduce((sum, item) => sum + item.sizeBytes, 0) + file.size;
+        localActiveImages.reduce((sum, item) => sum + item.sizeBytes, 0) +
+        persistedActiveImages.reduce((sum, item) => sum + item.sizeBytes, 0) +
+        file.size;
       if (totalImageBytes > SILAN_IMAGE_MAX_TOTAL_BYTES) {
         const totalItem: SilanComposerAttachmentItem = {
           id,
@@ -357,6 +370,9 @@ export function useComposerAttachments({
           : item,
       ),
     );
+    silanDrafts.editAttachments(registry, environmentId, conversationId, (prev) =>
+      prev.some((item) => item.id === chatAttachment.id) ? prev : [...prev, chatAttachment],
+    );
     if (router.state.location === location) await pinEnvironment();
   }
 
@@ -376,6 +392,19 @@ export function useComposerAttachments({
       }
       return;
     }
+    if (id.startsWith("persisted:")) {
+      const attachmentId = id.slice("persisted:".length);
+      deletePendingAttachmentUpload({
+        registry,
+        remove: attachmentEnvironment.remove,
+        environmentId,
+        attachmentId,
+      });
+      silanDrafts.editAttachments(registry, environmentId, conversationId, (prev) =>
+        prev.filter((item) => item.id !== attachmentId),
+      );
+      return;
+    }
     const controller = uploadControllersRef.current.get(id);
     if (controller) {
       controller.abort();
@@ -389,6 +418,9 @@ export function useComposerAttachments({
         environmentId,
         attachmentId: target.attachmentId,
       });
+      silanDrafts.editAttachments(registry, environmentId, conversationId, (prev) =>
+        prev.filter((item) => item.id !== target.attachmentId),
+      );
     }
     if (target?.previewUrl) {
       URL.revokeObjectURL(target.previewUrl);
@@ -401,6 +433,7 @@ export function useComposerAttachments({
     const imagesToRemove = localAttachmentsRef.current.filter(
       (item) => item.kind === "image" && (item.status === "ready" || item.status === "uploading"),
     );
+    const deletedAttachmentIds = new Set<string>();
     for (const item of imagesToRemove) {
       const controller = uploadControllersRef.current.get(item.id);
       if (controller) {
@@ -408,6 +441,7 @@ export function useComposerAttachments({
         uploadControllersRef.current.delete(item.id);
       }
       if (item.attachmentId) {
+        deletedAttachmentIds.add(item.attachmentId);
         deletePendingAttachmentUpload({
           registry,
           remove: attachmentEnvironment.remove,
@@ -420,6 +454,24 @@ export function useComposerAttachments({
         blobUrlsRef.current.delete(item.previewUrl);
       }
     }
+    const persistedImages = (
+      registry.get(silanDrafts.atom(environmentId, conversationId)).attachments ?? []
+    ).filter((att) => att.type === "image");
+    for (const att of persistedImages) {
+      if (!deletedAttachmentIds.has(att.id)) {
+        deletePendingAttachmentUpload({
+          registry,
+          remove: attachmentEnvironment.remove,
+          environmentId,
+          attachmentId: att.id,
+        });
+      }
+    }
+    if (persistedImages.length > 0) {
+      silanDrafts.editAttachments(registry, environmentId, conversationId, (prev) =>
+        prev.filter((att) => att.type !== "image"),
+      );
+    }
     const removedIds = new Set(imagesToRemove.map((item) => item.id));
     updateLocalAttachments((prev) => prev.filter((item) => !removedIds.has(item.id)));
   }
@@ -431,7 +483,7 @@ export function useComposerAttachments({
     }
   }
 
-  const clearLocalAttachments = () => {
+  const clearLocalAttachments = (options?: { readonly clearPersisted?: boolean }) => {
     updateLocalAttachments((prev) => {
       for (const item of prev) {
         if (item.previewUrl) {
@@ -441,7 +493,45 @@ export function useComposerAttachments({
       }
       return [];
     });
+    if (options?.clearPersisted) {
+      silanDrafts.editAttachments(registry, environmentId, conversationId, () => []);
+    }
   };
+
+  const localAttachmentIds = new Set(
+    localAttachments
+      .map((item) => item.attachmentId)
+      .filter((value): value is string => value !== undefined),
+  );
+  const persistedOnlyAttachments = (persistedAttachments ?? []).filter(
+    (att) => !localAttachmentIds.has(att.id),
+  );
+  const persistedImageAttachments = persistedOnlyAttachments.filter((att) => att.type === "image");
+  const persistedImageUrls = useAssetUrls(
+    environmentId,
+    persistedImageAttachments.map((att) => ({ _tag: "attachment" as const, attachmentId: att.id })),
+  );
+  const persistedImageUrlById = new Map<string, string>();
+  persistedImageAttachments.forEach((att, index) => {
+    const url = persistedImageUrls[index];
+    if (url) persistedImageUrlById.set(att.id, url);
+  });
+  const persistedAttachmentItems: ReadonlyArray<SilanComposerAttachmentItem> =
+    persistedOnlyAttachments.map((att) => {
+      const previewUrl = att.type === "image" ? persistedImageUrlById.get(att.id) : undefined;
+      return {
+        id: `persisted:${att.id}`,
+        kind: att.type === "image" ? "image" : "document",
+        name: att.name,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+        extension: extractFileExtensionBadge(att.name),
+        status: "ready",
+        attachmentId: att.id,
+        chatAttachment: att,
+        ...(previewUrl ? { previewUrl } : {}),
+      };
+    });
 
   const materialAttachmentItems: ReadonlyArray<SilanComposerAttachmentItem> = (materials ?? []).map(
     (material, index) => ({
@@ -456,12 +546,16 @@ export function useComposerAttachments({
     }),
   );
   const allAttachments: ReadonlyArray<SilanComposerAttachmentItem> = [
+    ...persistedAttachmentItems,
     ...localAttachments,
     ...materialAttachmentItems,
   ];
-  const readyChatAttachments: ReadonlyArray<ChatAttachment> = localAttachments
-    .filter((item) => item.status === "ready" && item.chatAttachment !== undefined)
-    .map((item) => item.chatAttachment!);
+  const readyChatAttachments: ReadonlyArray<ChatAttachment> = [
+    ...persistedOnlyAttachments,
+    ...localAttachments
+      .filter((item) => item.status === "ready" && item.chatAttachment !== undefined)
+      .map((item) => item.chatAttachment!),
+  ];
   const hasBlockingAttachments = hasBlockingComposerAttachments(allAttachments);
   const readyImageCount = allAttachments.filter(
     (item) => item.kind === "image" && (item.status === "ready" || item.status === "uploading"),
