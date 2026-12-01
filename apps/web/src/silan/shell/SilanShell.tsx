@@ -169,7 +169,9 @@ function SilanRail() {
     : gt("Toggle main sidebar");
   const silanLabel = "Silan";
   const current = (active: boolean) => (active ? ("page" as const) : undefined);
-  const chatRailActive = isSilanWorkspaceRailActive(pathname);
+  const hasSelectedRailBusyBot =
+    activeCompanion?.kind === "bot" && railBusyBots.some((bot) => bot.id === activeCompanion.botId);
+  const chatRailActive = isSilanWorkspaceRailActive(pathname) && !hasSelectedRailBusyBot;
   const notesRailActive = isNotesPath(pathname);
   const settingsRailActive = isSettingsPath(pathname);
 

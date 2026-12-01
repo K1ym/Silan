@@ -4,11 +4,8 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 
 import { useLeaveAppModal } from "../../components/sidebar/mainAppLocation";
 import { useRightPanelStore } from "../../rightPanelStore";
-import {
-  focusSilanComposer,
-  setSilanActivePanel,
-  useSilanShellEnvironmentState,
-} from "./silanShellState";
+import { parseActiveSilanCompanionRoute } from "./silanCompanionNavigation";
+import * as silanShellState from "./silanShellState";
 
 type Navigate = ReturnType<typeof useNavigate>;
 
@@ -78,6 +75,23 @@ export function resolveSilanRailSettingsAction(settingsActive: boolean): "close"
   return settingsActive ? "close" : "open";
 }
 
+export function shouldRedirectAfterCompanionArchive(input: {
+  readonly pathname: string;
+  readonly archived:
+    | { readonly kind: "bot"; readonly botId: string }
+    | { readonly kind: "group"; readonly groupId: string };
+}): boolean {
+  const active = parseActiveSilanCompanionRoute(input.pathname);
+  if (active === null) return false;
+  if (active.kind === "bot" && input.archived.kind === "bot") {
+    return active.botId === input.archived.botId;
+  }
+  if (active.kind === "group" && input.archived.kind === "group") {
+    return active.groupId === input.archived.groupId;
+  }
+  return false;
+}
+
 /**
  * Shared "return to chat" primitive: navigates to `/` carrying the remembered explicit
  * environment and conversation (leaving Settings cleanly if active), then focuses the composer.
@@ -87,14 +101,14 @@ export function useSilanReturnToChat() {
   const router = useRouter();
   const leaveAppModal = useLeaveAppModal();
   const { onSilanRoute, explicitEnvironmentId, activeConversationId } =
-    useSilanShellEnvironmentState();
+    silanShellState.useSilanShellEnvironmentState();
 
   return (options?: {
     readonly fallbackConversationId?: SilanConversationId | undefined;
     readonly onBeforeNavigate?: (() => void) | undefined;
   }): Promise<void> => {
     options?.onBeforeNavigate?.();
-    setSilanActivePanel(null);
+    silanShellState.setSilanActivePanel(null);
     const target = resolveSilanReturnToChatTarget({
       onSilanRoute,
       explicitEnvironmentId,
@@ -102,7 +116,7 @@ export function useSilanReturnToChat() {
       fallbackConversationId: options?.fallbackConversationId,
     });
     if (target.kind === "focus") {
-      focusSilanComposer();
+      silanShellState.focusSilanComposer();
       return Promise.resolve();
     }
     const targetHref = router.buildLocation({
@@ -118,7 +132,7 @@ export function useSilanReturnToChat() {
         }),
       { targetHref },
     ).then(() => {
-      focusSilanComposer();
+      silanShellState.focusSilanComposer();
     });
   };
 }

@@ -15,7 +15,7 @@ import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import type { SilanBotCategoryId, SilanBotId } from "@t3tools/contracts/silan/bots";
 import type { SilanConversationId, SilanRevision } from "@t3tools/contracts/silan/domain";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { useGT, useLocale } from "gt-react";
 import {
@@ -53,6 +53,7 @@ import {
   parseActiveSilanCompanionRoute,
   parseActiveSilanSpaceId,
 } from "./silanCompanionNavigation";
+import { shouldRedirectAfterCompanionArchive, silanEnvironmentSearch } from "./silanNavigation";
 import {
   focusSilanComposer,
   rememberSilanRouteSelection,
@@ -498,6 +499,11 @@ export function SilanSidebarList() {
     }
     if (child.jump.kind === "conversation") {
       setSilanActivePanel(null);
+      rememberSilanRouteSelection({
+        explicitEnvironmentId,
+        resolvedEnvironmentId: environmentId,
+        conversationId: child.jump.conversationId,
+      });
       void navigate({
         to: "/silan",
         search: {
@@ -740,7 +746,7 @@ export function SilanSidebarList() {
         },
       });
     } else {
-      await mutateBot({
+      const outcome = await mutateBot({
         environmentId,
         input: {
           commandId,
@@ -751,6 +757,20 @@ export function SilanSidebarList() {
           },
         },
       });
+      if (
+        AsyncResult.isSuccess(outcome) &&
+        shouldRedirectAfterCompanionArchive({
+          pathname: router.state.location.pathname,
+          archived: { kind: "bot", botId: bot.id },
+        })
+      ) {
+        closeMobile();
+        void navigate({
+          to: "/bots",
+          search: silanEnvironmentSearch(explicitEnvironmentId),
+          replace: true,
+        });
+      }
     }
     setPendingActionKey(null);
   };
@@ -772,7 +792,7 @@ export function SilanSidebarList() {
   const handleArchiveGroup = async (group: SilanSidebarGroupRow) => {
     if (environmentId === null || !canMutateGroup || pendingActionKey !== null) return;
     setPendingActionKey(`archive-group:${group.id}`);
-    await mutateGroup({
+    const outcome = await mutateGroup({
       environmentId,
       input: {
         commandId: CommandId.make(randomUUID()),
@@ -784,6 +804,20 @@ export function SilanSidebarList() {
       },
     });
     setPendingActionKey(null);
+    if (
+      AsyncResult.isSuccess(outcome) &&
+      shouldRedirectAfterCompanionArchive({
+        pathname: router.state.location.pathname,
+        archived: { kind: "group", groupId: group.id },
+      })
+    ) {
+      closeMobile();
+      void navigate({
+        to: "/bots",
+        search: silanEnvironmentSearch(explicitEnvironmentId),
+        replace: true,
+      });
+    }
   };
 
   const namedCategories = (botRoster?.categories ?? []).map((cat) => ({
@@ -1482,47 +1516,67 @@ export function SilanSidebarList() {
                           </div>
                         );
                       })}
-                      {space.activeChildren.map((child) => (
-                        <button
-                          key={child.key}
-                          type="button"
-                          onClick={() => handleChildJump(child)}
-                          className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-8 pe-3 text-start text-xs leading-4.5 text-muted-foreground outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                        >
-                          {child.actor.kind === "you" ? (
-                            <span
-                              aria-hidden="true"
-                              data-silan-me-badge={child.ringState}
-                              className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
-                            >
-                              {youBadgeLabel}
-                            </span>
-                          ) : (
-                            <SilanCompanionAvatar
-                              avatar={child.actor.avatar}
-                              diameterPx={18}
-                              state={child.ringState}
-                            />
-                          )}
-                          <span className="min-w-0 flex-1 truncate">
-                            {child.jump.kind === "conversation"
-                              ? resolveSilanTopicDisplayTitle({
-                                  title: child.title,
-                                  messages: silanConvState.details.get(child.jump.conversationId)
-                                    ?.messages,
-                                  fallback: gt("New topic"),
-                                })
-                              : child.title || gt("New topic")}
-                          </span>
-                          {child.actor.kind === "you" || child.actor.kind === "work" ? (
-                            child.actor.runnerLabel ? (
-                              <span className="shrink-0 text-xs text-muted-foreground">
-                                {child.actor.runnerLabel}
+                      {space.activeChildren.map((child) => {
+                        const isChildSelected =
+                          child.jump.kind === "conversation"
+                            ? onSilanRoute && activeConversationId === child.jump.conversationId
+                            : child.jump.kind === "bot"
+                              ? activeCompanion?.kind === "bot" &&
+                                activeCompanion.botId === child.jump.botId
+                              : environmentId !== null &&
+                                (pathname === `/${environmentId}/${child.jump.threadId}` ||
+                                  pathname ===
+                                    `/${encodeURIComponent(environmentId)}/${encodeURIComponent(child.jump.threadId)}`);
+                        return (
+                          <button
+                            key={child.key}
+                            type="button"
+                            data-silan-row=""
+                            data-selected={isChildSelected ? "" : undefined}
+                            aria-current={isChildSelected ? "page" : undefined}
+                            onClick={() => handleChildJump(child)}
+                            className={cn(
+                              "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg ps-8 pe-3 text-start text-xs leading-4.5 outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
+                              isChildSelected
+                                ? "font-medium text-foreground"
+                                : "text-muted-foreground",
+                            )}
+                          >
+                            {child.actor.kind === "you" ? (
+                              <span
+                                aria-hidden="true"
+                                data-silan-me-badge={child.ringState}
+                                className="grid size-4.5 shrink-0 place-items-center rounded-full text-3xs leading-none text-foreground select-none"
+                              >
+                                {youBadgeLabel}
                               </span>
-                            ) : null
-                          ) : null}
-                        </button>
-                      ))}
+                            ) : (
+                              <SilanCompanionAvatar
+                                avatar={child.actor.avatar}
+                                diameterPx={18}
+                                state={child.ringState}
+                              />
+                            )}
+                            <span className="min-w-0 flex-1 truncate">
+                              {child.jump.kind === "conversation"
+                                ? resolveSilanTopicDisplayTitle({
+                                    title: child.title,
+                                    messages: silanConvState.details.get(child.jump.conversationId)
+                                      ?.messages,
+                                    fallback: gt("New topic"),
+                                  })
+                                : child.title || gt("New topic")}
+                            </span>
+                            {child.actor.kind === "you" || child.actor.kind === "work" ? (
+                              child.actor.runnerLabel ? (
+                                <span className="shrink-0 text-xs text-muted-foreground">
+                                  {child.actor.runnerLabel}
+                                </span>
+                              ) : null
+                            ) : null}
+                          </button>
+                        );
+                      })}
                     </div>
                   ) : null}
                 </div>

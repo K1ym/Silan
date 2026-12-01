@@ -7,6 +7,7 @@ import {
   resolveSilanCollapsedHomeAction,
   resolveSilanRailSettingsAction,
   resolveSilanReturnToChatTarget,
+  shouldRedirectAfterCompanionArchive,
   silanEnvironmentSearch,
   silanHomeSearch,
   silanSettingsSearch,
@@ -148,5 +149,38 @@ describe("silanNavigation", () => {
         sameAsReturnTarget: false,
       }),
     ).toEqual({ kind: "navigate", replace: true });
+  });
+
+  it("redirects to /bots only when archiving the currently open bot or group", () => {
+    expect(
+      shouldRedirectAfterCompanionArchive({
+        pathname: "/bots/bot-1",
+        archived: { kind: "bot", botId: "bot-1" },
+      }),
+    ).toBe(true);
+    expect(
+      shouldRedirectAfterCompanionArchive({
+        pathname: "/bots/bot-2",
+        archived: { kind: "bot", botId: "bot-1" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldRedirectAfterCompanionArchive({
+        pathname: "/groups/grp-1",
+        archived: { kind: "group", groupId: "grp-1" },
+      }),
+    ).toBe(true);
+    expect(
+      shouldRedirectAfterCompanionArchive({
+        pathname: "/groups/grp-1",
+        archived: { kind: "bot", botId: "grp-1" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldRedirectAfterCompanionArchive({
+        pathname: "/",
+        archived: { kind: "bot", botId: "bot-1" },
+      }),
+    ).toBe(false);
   });
 });
