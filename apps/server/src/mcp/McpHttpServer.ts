@@ -85,8 +85,11 @@ import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
+import * as SilanMemoryHandlers from "./toolkits/silanMemory/handlers.ts";
+import { SilanMemoryToolkit } from "./toolkits/silanMemory/tools.ts";
 import * as SilanNotesHandlers from "./toolkits/silanNotes/handlers.ts";
 import { SilanNotesToolkit } from "./toolkits/silanNotes/tools.ts";
+import { SilanService } from "../silan/runtime/SilanService.ts";
 import * as DeviceHandlers from "./toolkits/device/handlers.ts";
 import {
   DeviceScreenshotTool,
@@ -1431,6 +1434,7 @@ const layerToolExposure = Layer.effect(
           .filter(
             ({ tool }) =>
               !Object.hasOwn(SilanNotesToolkit.tools, tool.name) &&
+              !Object.hasOwn(SilanMemoryToolkit.tools, tool.name) &&
               !Object.hasOwn(ThemeToolkit.tools, tool.name),
           )
           .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" })),
@@ -1450,6 +1454,7 @@ const layerDeferredListing = McpServer.visibility(
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
+      if (Object.hasOwn(SilanMemoryToolkit.tools, target)) return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
       if (headers[MCP_TOOL_EXPOSURE_HEADER] !== "deferred" || providerSessionId === undefined) {
@@ -1470,6 +1475,28 @@ export const layerToolSearch = Layer.mergeAll(
 export const layerSilanNotesToolkit = toolkitRegistration(
   SilanNotesToolkit,
   SilanNotesHandlers.layer,
+);
+
+export const layerSilanMemoryToolkit = toolkitRegistration(
+  SilanMemoryToolkit,
+  SilanMemoryHandlers.layer,
+);
+
+export const layerBotMemoryVisibility = McpServer.visibility(
+  Effect.gen(function* () {
+    const silan = yield* Effect.serviceOption(SilanService);
+    return Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
+      if (!Object.hasOwn(SilanMemoryToolkit.tools, target)) return true;
+      if (Option.isNone(silan)) return false;
+      const scope = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      );
+      if (!scope?.thread || scope.silanOwner !== undefined) return false;
+      if (method !== "tools/list") return true;
+      return yield* silan.value.isBotThread(scope.environmentId, scope.thread.threadId);
+    });
+  }),
+  { global: true },
 );
 
 const layerOwnerNotesVisibility = McpServer.visibility(
@@ -1497,7 +1524,9 @@ export const layer = layerMcpTransport(
     layerTools,
     layerToolSearch,
     layerSilanNotesToolkit,
+    layerSilanMemoryToolkit,
     layerOwnerNotesVisibility,
+    layerBotMemoryVisibility,
     layerThemeDisabledVisibility,
   ),
 );
