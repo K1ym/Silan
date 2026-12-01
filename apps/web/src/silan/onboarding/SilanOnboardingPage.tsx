@@ -34,7 +34,10 @@ import {
   type SilanModelDraft,
   type SilanModelValidationError,
 } from "./silanModelCard.logic";
-import { resolveSilanOnboardingSetupState } from "./silanOnboarding.logic";
+import {
+  resolveSilanOnboardingSetupState,
+  syncSilanOnboardingDraftFromServer,
+} from "./silanOnboarding.logic";
 import "./silanOnboarding.css";
 
 function SilanLanguageSwitch({
@@ -234,7 +237,7 @@ export function SilanOnboardingPage({
         </main>
       ) : (
         <SilanOnboardingSetupStep
-          key={`${environmentId}:${JSON.stringify(serverConfig?.settings.silanModel ?? null)}`}
+          key={environmentId}
           environmentId={environmentId}
           serverConfig={serverConfig}
           isChinese={isChinese}
@@ -297,6 +300,9 @@ function SilanOnboardingSetupStep({
   }, [environmentId, refreshProviders]);
 
   const savedModel = serverConfig?.settings.silanModel ?? null;
+  const serializedSavedModel = JSON.stringify(savedModel);
+  const [prevSerializedSavedModel, setPrevSerializedSavedModel] = useState(serializedSavedModel);
+  const [hasLocalEdits, setHasLocalEdits] = useState(false);
   const [draft, setDraft] = useState<SilanModelDraft>(() =>
     createInitialSilanModelDraft(savedModel),
   );
@@ -307,6 +313,19 @@ function SilanOnboardingSetupStep({
   const [toolsExpanded, setToolsExpanded] = useState(true);
   const finishingRef = useRef(false);
   const modelCardRef = useRef<HTMLDivElement | null>(null);
+
+  if (serializedSavedModel !== prevSerializedSavedModel) {
+    setPrevSerializedSavedModel(serializedSavedModel);
+    const syncedDraft = syncSilanOnboardingDraftFromServer({
+      draft,
+      nextSavedModel: savedModel,
+      hasLocalEdits,
+      autoSavedModel,
+    });
+    if (syncedDraft !== draft) {
+      setDraft(syncedDraft);
+    }
+  }
 
   const setupState = resolveSilanOnboardingSetupState({
     environmentId,
@@ -645,6 +664,7 @@ function SilanOnboardingSetupStep({
                     onDraftChange={(next) => {
                       setSaveError(null);
                       setAutoSavedModel(false);
+                      setHasLocalEdits(true);
                       setDraft(next);
                     }}
                     validationError={validationError}

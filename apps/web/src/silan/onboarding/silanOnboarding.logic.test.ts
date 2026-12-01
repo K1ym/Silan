@@ -11,6 +11,7 @@ import {
   formatShortProviderVersion,
   listSilanReadyProviders,
   resolveSilanOnboardingSetupState,
+  syncSilanOnboardingDraftFromServer,
 } from "./silanOnboarding.logic";
 
 function makeProvider(driver: string, overrides: Partial<ServerProvider> = {}): ServerProvider {
@@ -104,6 +105,55 @@ describe("silanOnboarding.logic", () => {
       },
       connectedOtherComputers: 1,
       customComputerName: "MacBook Pro",
+    });
+  });
+
+  it("syncs server model defaults only when untouched and preserves local edits after auto-save", () => {
+    const saved = {
+      protocol: "chatCompletions" as const,
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-sonnet-5-5",
+      models: ["claude-sonnet-5-5"],
+      apiKey: "••••",
+    };
+
+    const untouched = createInitialSilanModelDraft(null);
+    const hydrated = syncSilanOnboardingDraftFromServer({
+      draft: untouched,
+      nextSavedModel: saved,
+      hasLocalEdits: false,
+      autoSavedModel: false,
+    });
+    expect(hydrated.preset).toBe("anthropic");
+    expect(hydrated.model).toBe("claude-sonnet-5-5");
+    expect(hydrated.models).toEqual(["claude-sonnet-5-5"]);
+
+    const edited = {
+      ...applySilanModelPreset(untouched, "anthropic"),
+      model: "claude-sonnet-5-5",
+      models: ["claude-sonnet-5-5", "claude-haiku-5-5"],
+      keyDraft: "sk-ant-live",
+    };
+    expect(
+      syncSilanOnboardingDraftFromServer({
+        draft: edited,
+        nextSavedModel: saved,
+        hasLocalEdits: true,
+        autoSavedModel: false,
+      }),
+    ).toBe(edited);
+
+    expect(
+      syncSilanOnboardingDraftFromServer({
+        draft: edited,
+        nextSavedModel: saved,
+        hasLocalEdits: true,
+        autoSavedModel: true,
+      }),
+    ).toEqual({
+      ...edited,
+      keyDraft: "",
+      clearKey: false,
     });
   });
 });

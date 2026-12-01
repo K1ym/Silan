@@ -11,7 +11,12 @@ import {
 } from "@t3tools/contracts";
 
 import { welcomeAgentState } from "../../onboarding/welcomePage.logic";
-import { resolveSilanModelDraft, type SilanModelDraft } from "./silanModelCard.logic";
+import {
+  canReuseSavedSilanApiKey,
+  createInitialSilanModelDraft,
+  resolveSilanModelDraft,
+  type SilanModelDraft,
+} from "./silanModelCard.logic";
 
 const COMMON_DISPLAY_LABELS: Readonly<Record<string, string>> = {
   codex: "Codex",
@@ -145,4 +150,27 @@ export function resolveSilanOnboardingSetupState(input: {
     connectedOtherComputers,
     customComputerName,
   };
+}
+
+export function syncSilanOnboardingDraftFromServer(input: {
+  readonly draft: SilanModelDraft;
+  readonly nextSavedModel: ServerSettings["silanModel"];
+  readonly hasLocalEdits: boolean;
+  readonly autoSavedModel: boolean;
+}): SilanModelDraft {
+  if (!input.hasLocalEdits) {
+    return createInitialSilanModelDraft(input.nextSavedModel);
+  }
+  if (
+    input.autoSavedModel &&
+    canReuseSavedSilanApiKey(input.nextSavedModel, input.draft.baseUrl, input.draft.clearKey) &&
+    (input.draft.keyDraft !== "" || input.draft.clearKey)
+  ) {
+    return {
+      ...input.draft,
+      keyDraft: "",
+      clearKey: false,
+    };
+  }
+  return input.draft;
 }

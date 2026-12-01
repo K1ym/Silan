@@ -283,3 +283,58 @@ it("redacts echoed secrets on failed model fetch, offers manual fallback, and pr
   expect(state.updateSilanModel).not.toHaveBeenCalled();
   expect(state.completeOnboarding).toHaveBeenCalledOnce();
 });
+
+it("keeps fetched models and Layer 2 open when auto-save updates serverConfig.settings.silanModel", async () => {
+  setup();
+  const configAtom = state.config as Atom.Writable<Record<string, unknown>>;
+  state.updateSilanModel.mockImplementation(
+    async ({ input }: { input: { model: Record<string, unknown> | null } }) => {
+      const current = appAtomRegistry.get(configAtom);
+      const currentSettings = (current.settings ?? {}) as Record<string, unknown>;
+      appAtomRegistry.set(configAtom, {
+        ...current,
+        silanRuns: { modelConfigured: input.model !== null },
+        settings: {
+          ...currentSettings,
+          silanModel:
+            input.model === null
+              ? null
+              : {
+                  ...input.model,
+                  apiKey: "••••",
+                },
+        },
+      });
+      return AsyncResult.success(undefined);
+    },
+  );
+
+  await using screen = await mountOnboarding("setup");
+
+  await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
+  await userEvent.type(screen.getByLabelText("API key"), "sk-ant-secret-9999");
+  await userEvent.click(screen.getByRole("button", { name: "Connect & fetch models" }));
+
+  await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledOnce());
+  await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit connection or import more models" }),
+  );
+  await expect
+    .element(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }))
+    .toBeInTheDocument();
+
+  // Refreshing the list triggers another auto-save; Layer 2 must remain open with the fetched list intact.
+  await userEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+  await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledTimes(2));
+  await expect
+    .element(screen.getByRole("button", { name: "Hide connection & model list" }))
+    .toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }))
+    .toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }));
+  await expect.element(screen.getByText("(2 imported)")).toBeInTheDocument();
+});
