@@ -1831,7 +1831,7 @@ describe("SilanBotFlows browser interactions", () => {
           avatar: { seed: "eng" },
           summary: "Reviews schema migrations.",
           instructions: "Check every migration.",
-          source: "silanProposed",
+          source: "silanRecruited",
           tenancy: "permanent",
           spaceId: null,
           originText: null,

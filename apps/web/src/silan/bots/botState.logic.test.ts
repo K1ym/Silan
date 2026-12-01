@@ -243,7 +243,7 @@ describe("botState.logic", () => {
       dialog: "dissolve",
     });
     expect(resolveBotDetailDialogState({ dialog: "rename" }, null)).toBe("rename");
-    expect(resolveBotDetailDialogState({ dialog: undefined }, "keep")).toBe("keep");
+    expect(resolveBotDetailDialogState({}, "keep")).toBe("keep");
     expect(
       clearBotDetailDialogSearch({ environmentId: ENV_ID, tab: "skills", dialog: "rename" }),
     ).toEqual({
