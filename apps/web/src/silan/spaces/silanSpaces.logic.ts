@@ -206,10 +206,51 @@ function parseIsoMs(iso: string | null | undefined): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+export type SilanSpaceDialog = "mount" | "edit";
+
 export interface SpaceRouteSearch {
   readonly environmentId?: EnvironmentId;
   readonly tab?: SilanSpaceTab;
-  readonly dialog?: "mount" | "edit";
+  readonly dialog?: SilanSpaceDialog;
+}
+
+export function resolveSpaceActiveTab(tab: SilanSpaceTab | undefined): SilanSpaceTab {
+  if (
+    tab === "overview" ||
+    tab === "topics" ||
+    tab === "notes" ||
+    tab === "companions" ||
+    (SILAN_SPACE_WORKFLOWS_ENABLED && tab === "workflows")
+  ) {
+    return tab;
+  }
+  return "overview";
+}
+
+export function resolveSpaceDialogFromSearch(search: SpaceRouteSearch): SilanSpaceDialog | null {
+  return search.dialog === "mount" || search.dialog === "edit" ? search.dialog : null;
+}
+
+export function patchSpaceRouteSearch(
+  current: SpaceRouteSearch,
+  patch: {
+    readonly tab?: SilanSpaceTab | undefined;
+    readonly dialog?: SilanSpaceDialog | null | undefined;
+  },
+): SpaceRouteSearch {
+  const nextTabRaw = "tab" in patch ? patch.tab : current.tab;
+  const resolvedTab = nextTabRaw === undefined ? "overview" : resolveSpaceActiveTab(nextTabRaw);
+  const nextTab = resolvedTab === "overview" ? undefined : resolvedTab;
+
+  const nextDialogRaw = "dialog" in patch ? patch.dialog : current.dialog;
+  const nextDialog =
+    nextDialogRaw === "mount" || nextDialogRaw === "edit" ? nextDialogRaw : undefined;
+
+  return {
+    ...(current.environmentId === undefined ? {} : { environmentId: current.environmentId }),
+    ...(nextTab === undefined ? {} : { tab: nextTab }),
+    ...(nextDialog === undefined ? {} : { dialog: nextDialog }),
+  };
 }
 
 export function validateSpaceRouteSearch(search: Record<string, unknown>): SpaceRouteSearch {

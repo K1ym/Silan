@@ -19,11 +19,14 @@ import {
   EMPTY_SILAN_SPACE_PREFS,
   filterMountableProjects,
   partitionSilanSidebarSpacesAndTopics,
+  patchSpaceRouteSearch,
   resolveConversationSpaceProposal,
   resolveSilanSeedSpaceInitialTitle,
   resolveSilanSpaceSealTone,
   resolveSilanTopicDisplayTitle,
+  resolveSpaceActiveTab,
   resolveSpaceDelegationMountState,
+  resolveSpaceDialogFromSearch,
   shortenSilanDisplayPath,
   SILAN_SPACE_SEAL_TONES,
   SILAN_SPACE_WORKFLOWS_ENABLED,
@@ -116,6 +119,50 @@ describe("silanSpaces.logic", () => {
       dialog: "mount",
     });
     expect(validateSpaceRouteSearch({ tab: "companions" })).toEqual({
+      tab: "companions",
+    });
+    expect(validateSpaceRouteSearch({ tab: "unknown", dialog: "invalid" })).toEqual({});
+
+    // A27: active tab resolution & URL sync patching
+    expect(resolveSpaceActiveTab(undefined)).toBe("overview");
+    expect(resolveSpaceActiveTab("topics")).toBe("topics");
+    expect(resolveSpaceActiveTab("notes")).toBe("notes");
+    expect(resolveSpaceActiveTab("companions")).toBe("companions");
+    expect(resolveSpaceActiveTab("workflows")).toBe("overview");
+
+    expect(patchSpaceRouteSearch({ environmentId: envId }, { tab: "notes" })).toEqual({
+      environmentId: envId,
+      tab: "notes",
+    });
+    expect(
+      patchSpaceRouteSearch({ environmentId: envId, tab: "notes" }, { tab: "overview" }),
+    ).toEqual({
+      environmentId: envId,
+    });
+    expect(
+      patchSpaceRouteSearch({ environmentId: envId, tab: "topics" }, { tab: "workflows" }),
+    ).toEqual({
+      environmentId: envId,
+    });
+
+    // A09: URL-controlled dialog resolution & clearing while preserving tab and environment
+    expect(resolveSpaceDialogFromSearch({})).toBeNull();
+    expect(resolveSpaceDialogFromSearch({ dialog: "mount" })).toBe("mount");
+    expect(resolveSpaceDialogFromSearch({ dialog: "edit" })).toBe("edit");
+    expect(
+      patchSpaceRouteSearch({ environmentId: envId, tab: "companions" }, { dialog: "mount" }),
+    ).toEqual({
+      environmentId: envId,
+      tab: "companions",
+      dialog: "mount",
+    });
+    expect(
+      patchSpaceRouteSearch(
+        { environmentId: envId, tab: "companions", dialog: "mount" },
+        { dialog: null },
+      ),
+    ).toEqual({
+      environmentId: envId,
       tab: "companions",
     });
 

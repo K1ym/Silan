@@ -17,7 +17,7 @@ function SpaceDetailRouteView() {
   ) {
     return <HostedEmptyState />;
   }
-  return <SilanSpacePage spaceId={spaceId} search={search} />;
+  return <SilanSpacePage key={spaceId} spaceId={spaceId} search={search} />;
 }
 
 export const Route = createFileRoute("/_chat/spaces/$spaceId")({

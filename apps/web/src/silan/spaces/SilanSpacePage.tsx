@@ -57,10 +57,14 @@ import { SilanCreateSpaceDialog, SilanSpaceMountDialog } from "./SilanSpaceMount
 import { SilanSpaceSeal } from "./SilanSpaceSeal";
 import {
   isNoteEditedBySilan,
+  patchSpaceRouteSearch,
+  resolveSpaceActiveTab,
   resolveSpaceDelegationMountState,
+  resolveSpaceDialogFromSearch,
   shortenSilanDisplayPath,
   SILAN_SPACE_WORKFLOWS_ENABLED,
   type SilanMountShareTarget,
+  type SilanSpaceDialog,
   type SilanSpaceStatus,
   type SilanSpaceTab,
   type SilanSpaceWorkflowStub,
@@ -310,9 +314,35 @@ export function SilanSpacePage({
 
   const space = spaces.find((s) => s.id === spaceId) ?? null;
 
-  const [activeTab, setActiveTab] = useState<SilanSpaceTab>(search.tab ?? "overview");
-  const [mountDialogOpen, setMountDialogOpen] = useState(search.dialog === "mount");
-  const [editMetaOpen, setEditMetaOpen] = useState(search.dialog === "edit");
+  const activeTab = resolveSpaceActiveTab(search.tab);
+  const activeDialog = resolveSpaceDialogFromSearch(search);
+  const mountDialogOpen = activeDialog === "mount";
+  const editMetaOpen = activeDialog === "edit";
+
+  const updateSpaceSearch = (patch: {
+    readonly tab?: SilanSpaceTab | undefined;
+    readonly dialog?: SilanSpaceDialog | null | undefined;
+  }) => {
+    void navigate({
+      to: "/spaces/$spaceId",
+      params: { spaceId },
+      replace: true,
+      search: patchSpaceRouteSearch(search, patch),
+    });
+  };
+
+  const setActiveTab = (tab: SilanSpaceTab) => {
+    updateSpaceSearch({ tab });
+  };
+
+  const setMountDialogOpen = (open: boolean) => {
+    updateSpaceSearch({ dialog: open ? "mount" : null });
+  };
+
+  const setEditMetaOpen = (open: boolean) => {
+    updateSpaceSearch({ dialog: open ? "edit" : null });
+  };
+
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState("");
   const [editingProgress, setEditingProgress] = useState(false);
