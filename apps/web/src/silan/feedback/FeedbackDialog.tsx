@@ -458,26 +458,14 @@ export function FeedbackDialog({
               </div>
 
               {view.isUnconfiguredFailure ? (
-                <div className="w-full sm:hidden">
-                  <Button
-                    type="button"
-                    size="default"
-                    variant="secondary"
-                    className="w-full"
-                    onClick={requestClose}
-                  >
+                <div className="grid w-full sm:hidden">
+                  <Button type="button" size="default" variant="secondary" onClick={requestClose}>
                     <T>Close</T>
                   </Button>
                 </div>
               ) : (
-                <div className="max-sm:w-full">
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="default"
-                    className="max-sm:h-9 max-sm:w-full"
-                    disabled={!view.canSubmit}
-                  >
+                <div className="max-sm:grid max-sm:w-full">
+                  <Button type="submit" size="sm" variant="default" disabled={!view.canSubmit}>
                     {state.status === "submitting" ? (
                       <T>Sending…</T>
                     ) : view.canRetry ? (
