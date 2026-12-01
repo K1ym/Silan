@@ -20,7 +20,7 @@ import type {
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
-import { T, useGT } from "gt-react";
+import { msg, T, useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -35,12 +35,14 @@ import { useEffect, useRef, useState } from "react";
 
 import { formatShortSilanMonthDay } from "../../components/silan/SilanConversation.logic";
 import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
-import { InlineButton } from "../../components/ui/button";
+import { showSilanUndoToast } from "../../components/silan/silanUndoToast";
+import { Button, InlineButton } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { SidebarInset } from "../../components/ui/sidebar";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
+import { m } from "../../i18n/messages";
 import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
@@ -53,10 +55,15 @@ import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
+  buildSilanHerRecordMemoryChange,
   buildSilanHerUnblockChange,
+  createSilanHerDeferredForgetController,
   filterSilanHerWorks,
+  handleSilanHerSearchKey,
   parseSilanHerSpaceFilter,
   projectSilanHerAboutView,
+  resolveSilanHerDefaultRecordScope,
+  resolveSilanHerStarterPrefill,
   resolveSilanWorkTimestamp,
   type SilanHerAboutItem,
   type SilanHerBlockedItem,
@@ -225,19 +232,82 @@ function SilanHerConnectedView({
   const spaceFilter = parseSilanHerSpaceFilter(activeSpaceRaw);
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [recordOpen, setRecordOpen] = useState(false);
+  const [recordDraft, setRecordDraft] = useState("");
+  const [recordScopeId, setRecordScopeId] = useState<SilanSpaceId | null>(null);
+  const [recordFocusNonce, setRecordFocusNonce] = useState(0);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [blockedExpanded, setBlockedExpanded] = useState(false);
+  const [hiddenForgetKeys, setHiddenForgetKeys] = useState<ReadonlySet<string>>(() => new Set());
+
+  const [deferredForget] = useState(() =>
+    createSilanHerDeferredForgetController({
+      commitForget: async (payload) => {
+        if (payload.kind === "memory") {
+          const res = await mutateMemory({
+            environmentId,
+            input: {
+              commandId: CommandId.make(randomUUID()),
+              change: payload.change,
+            },
+          });
+          memoriesQuery.refresh();
+          if (res._tag === "Failure") {
+            throw new Error(m(msg("Could not forget memory.")));
+          }
+          return;
+        }
+        const res = await mutateUnderstanding({
+          environmentId,
+          input: {
+            commandId: CommandId.make(randomUUID()),
+            change: payload.change,
+          },
+        });
+        understandingsQuery.refresh();
+        if (res._tag === "Failure") {
+          throw new Error(m(msg("Could not forget understanding.")));
+        }
+      },
+      openUndoToast: ({ itemKind, onUndo, onCommit }) =>
+        showSilanUndoToast({
+          message:
+            itemKind === "memory"
+              ? m(msg("Memory forgotten", { $context: "silan her undo toast" }))
+              : m(msg("Understanding forgotten", { $context: "silan her undo toast" })),
+          commitErrorTitle:
+            itemKind === "memory"
+              ? m(msg("Could not forget memory."))
+              : m(msg("Could not forget understanding.")),
+          durationMs: 5_000,
+          onUndo,
+          onCommit,
+        }),
+      onChange: setHiddenForgetKeys,
+    }),
+  );
 
   const focusedRowRef = useRef<HTMLDivElement | null>(null);
+  const recordInputRef = useRef<HTMLInputElement | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls focused row into view when arriving from a chat citation link
   useEffect(() => {
     if (!search.focus) return;
     focusedRowRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [search.focus]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses record input and places caret at end after drawer opens or prefill updates
+  useEffect(() => {
+    if (!recordOpen || recordFocusNonce === 0) return;
+    const input = recordInputRef.current;
+    if (!input) return;
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }, [recordOpen, recordFocusNonce]);
 
   const conversationTitles = new Map<SilanConversationId, string>();
   for (const conv of silanEnvState.conversations) {
@@ -251,6 +321,26 @@ function SilanHerConnectedView({
   const matters = mattersQuery.data?.entries ?? [];
   const works = worksQuery.data?.works ?? [];
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes committed forget keys once refreshed query data omits them
+  useEffect(() => {
+    const presentKeys = new Set<string>();
+    for (const memory of memories) {
+      if (memory.status !== "superseded") {
+        presentKeys.add(`memory:${memory.id}`);
+      }
+    }
+    for (const entry of understandings) {
+      if (
+        !entry.blocked &&
+        entry.understanding.status !== "superseded" &&
+        entry.understanding.status !== "retracted"
+      ) {
+        presentKeys.add(`understanding:${entry.understanding.id}`);
+      }
+    }
+    deferredForget.pruneRemoved(presentKeys);
+  }, [deferredForget, memories, understandings]);
+
   const view = projectSilanHerAboutView({
     memories,
     understandings,
@@ -261,6 +351,7 @@ function SilanHerConnectedView({
     spaceFilter,
     searchQuery,
     focus: search.focus,
+    hiddenKeys: hiddenForgetKeys,
   });
 
   const updateUrlSearch = (patch: Partial<SilanHerSearch>) => {
@@ -350,19 +441,49 @@ function SilanHerConnectedView({
     return true;
   };
 
-  const handleQuickRecord = async () => {
-    const trimmed = searchQuery.trim();
-    if (!trimmed || !canMutateMemory || busyKey !== null) return;
-    const targetSpaceId: SilanSpaceId | null =
-      spaceFilter.kind === "space" ? spaceFilter.spaceId : null;
-    const ok = await runMemoryAction("quick-record", {
-      action: "record",
-      text: trimmed,
-      kind: "practical",
-      origin: "userStated",
-      ...(targetSpaceId ? { spaceId: targetSpaceId } : {}),
+  const openRecordBar = (options?: {
+    readonly text?: string | undefined;
+    readonly spaceId?: SilanSpaceId | null | undefined;
+  }) => {
+    if (!canMutateMemory) return;
+    if (options && "text" in options) {
+      setRecordDraft(options.text ?? "");
+    }
+    setRecordScopeId(
+      options && "spaceId" in options
+        ? (options.spaceId ?? null)
+        : resolveSilanHerDefaultRecordScope(spaceFilter),
+    );
+    setRecordOpen(true);
+    setRecordFocusNonce((prev) => prev + 1);
+  };
+
+  const closeRecordBar = () => {
+    setRecordOpen(false);
+    setRecordDraft("");
+  };
+
+  const handleToggleRecordBar = () => {
+    if (recordOpen) {
+      closeRecordBar();
+      return;
+    }
+    openRecordBar({
+      text: "",
+      spaceId: resolveSilanHerDefaultRecordScope(spaceFilter),
     });
+  };
+
+  const handleSaveRecordBar = async () => {
+    if (!canMutateMemory || busyKey !== null) return;
+    const change = buildSilanHerRecordMemoryChange({
+      text: recordDraft,
+      spaceId: recordScopeId,
+    });
+    if (!change) return;
+    const ok = await runMemoryAction("record-memory", change);
     if (ok) {
+      closeRecordBar();
       setSearchQuery("");
       if (activeTab !== "about") {
         updateUrlSearch({ tab: "about" });
@@ -463,20 +584,14 @@ function SilanHerConnectedView({
     });
   };
 
-  const handleDeleteItem = async (item: SilanHerAboutItem) => {
-    if (item.itemKind === "memory") {
-      await runMemoryAction(item.key, {
-        action: "forget",
-        memoryId: item.memoryId,
-        expectedRevision: item.revision,
-      });
-      return;
+  const handleForgetItem = (item: SilanHerAboutItem) => {
+    const canAct = item.itemKind === "memory" ? canMutateMemory : canMutateUnderstanding;
+    if (!canAct || busyKey !== null) return;
+    if (editingKey === item.key) {
+      setEditingKey(null);
     }
-    await runUnderstandingAction(item.key, {
-      action: "retract",
-      understandingId: item.understandingId,
-      expectedRevision: item.revision,
-    });
+    setActionError(null);
+    deferredForget.schedule(item);
   };
 
   const handleMoveSpace = async (item: SilanHerAboutItem, nextSpaceId: SilanSpaceId | null) => {
@@ -545,18 +660,25 @@ function SilanHerConnectedView({
   const dateStamp = `${String(now.getMonth() + 1).padStart(2, "0")}·${String(now.getDate()).padStart(2, "0")} · ${periodLabels[period]}`;
   const globalLabel = gt("Global", { $context: "silan her space scope" });
 
-  const starterExamples = [
+  const starterExamples: ReadonlyArray<{
+    readonly text: string;
+    readonly hint: string;
+    readonly scope: "global" | "space";
+  }> = [
     {
       text: gt("Keep weekly reports to bullet points, at most 5 items"),
-      hint: gt("Saved as a global habit"),
+      hint: gt("Global habit · Click to prefill"),
+      scope: "global",
     },
     {
       text: gt("Always check the rollback script before altering tables in this space"),
-      hint: gt("Applies only inside its space"),
+      hint: gt("Applies only in its space · Click to prefill"),
+      scope: "space",
     },
     {
       text: gt("Hold non-urgent updates after 11 PM"),
-      hint: gt("Saved as a global quiet-hours preference"),
+      hint: gt("Global quiet hours · Click to prefill"),
+      scope: "global",
     },
   ];
 
@@ -575,43 +697,48 @@ function SilanHerConnectedView({
     });
   };
 
-  const renderSearchBox = (mobile: boolean) => (
-    <form
-      className={cn(
-        " flex h-8 items-center gap-1.5 rounded-lg bg-silan-mist px-2.5 ring-1 ring-inset ring-border",
-        mobile ? "w-full" : "ms-auto w-64",
-      )}
-      onSubmit={(event) => {
-        event.preventDefault();
-        void handleQuickRecord();
-      }}
-    >
-      <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <input
-        type="search"
-        value={searchQuery}
-        onChange={(event) => setSearchQuery(event.target.value)}
-        placeholder={
-          view.isEmptyAll
-            ? gt("Search memories, or jot one down directly…")
-            : gt("Search memories, or write one for her to keep…")
-        }
-        aria-label={gt("Search memories, or write one for her to keep…")}
-        className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-      />
-      {searchQuery.trim().length > 0 && canMutateMemory ? (
-        <button
-          type="submit"
-          disabled={busyKey !== null}
-          className="inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-0.5 rounded-md bg-silan-action px-2 text-2xs font-medium text-silan-action-foreground transition-colors hover:bg-silan-action-hover disabled:opacity-50"
+  const renderSearchAndRecordToolbar = (mobile: boolean) => (
+    <div className={cn("flex items-center gap-2", mobile ? "w-full" : "ms-auto")}>
+      <div
+        className={cn(
+          "flex h-7 items-center gap-1.5 rounded-lg bg-silan-mist px-2.5 ring-1 ring-inset ring-border",
+          mobile ? "min-w-0 flex-1" : "w-52",
+        )}
+      >
+        <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+          onKeyDown={(event) => {
+            const action = handleSilanHerSearchKey(event.key);
+            if (action === "filter") {
+              event.preventDefault();
+            } else if (action === "clear") {
+              event.preventDefault();
+              setSearchQuery("");
+            }
+          }}
+          placeholder={gt("Filter memories…")}
+          aria-label={gt("Filter memories")}
+          className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+        />
+      </div>
+      {canMutateMemory ? (
+        <Button
+          type="button"
+          variant="default"
+          size="compact"
+          aria-expanded={recordOpen}
+          onClick={handleToggleRecordBar}
         >
-          <PlusIcon className="size-3" aria-hidden="true" />
+          <PlusIcon aria-hidden="true" />
           <span>
-            <T context="silan her quick add">Keep</T>
+            <T context="silan her open record bar">Remember</T>
           </span>
-        </button>
+        </Button>
       ) : null}
-    </form>
+    </div>
   );
 
   return (
@@ -782,13 +909,90 @@ function SilanHerConnectedView({
               <T context="silan her tab">Done</T>
             </button>
 
-            <div className="ms-auto hidden py-1.5 md:block">{renderSearchBox(false)}</div>
+            <div className="ms-auto hidden py-1.5 md:block">
+              {renderSearchAndRecordToolbar(false)}
+            </div>
+          </div>
+
+          {/* Mobile Search + Remember Toolbar & Single-Layer Mist Record Drawer */}
+          <div className="shrink-0 px-3.5 md:px-8 lg:px-14">
+            <div className="pt-3 md:hidden">{renderSearchAndRecordToolbar(true)}</div>
+            {canMutateMemory ? (
+              <div data-silan-her-record-drawer="" data-open={recordOpen ? "true" : "false"}>
+                <div inert={!recordOpen}>
+                  <div className="pt-3">
+                    <form
+                      data-silan-her-record-bar=""
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void handleSaveRecordBar();
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          ref={recordInputRef}
+                          type="text"
+                          data-silan-her-record-input=""
+                          value={recordDraft}
+                          maxLength={400}
+                          onChange={(event) => setRecordDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                              event.preventDefault();
+                              closeRecordBar();
+                            }
+                          }}
+                          placeholder={gt(
+                            "Ask Silan to remember something, like a habit or preference…",
+                          )}
+                          aria-label={gt("New memory")}
+                        />
+                        <select
+                          data-silan-her-scope-select=""
+                          aria-label={gt("Scope", { $context: "silan her record scope" })}
+                          value={recordScopeId ?? ""}
+                          onChange={(event) => {
+                            const next = event.target.value;
+                            setRecordScopeId(next ? (next as SilanSpaceId) : null);
+                          }}
+                        >
+                          <option value="">{globalLabel}</option>
+                          {spaces.map((space) => (
+                            <option key={space.id} value={space.id}>
+                              {gt("Space · {title}", {
+                                title: space.title,
+                                $context: "silan her record scope",
+                              })}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          type="button"
+                          variant="ghost-muted"
+                          size="compact"
+                          disabled={busyKey === "record-memory"}
+                          onClick={closeRecordBar}
+                        >
+                          <T>Cancel</T>
+                        </Button>
+                        <Button
+                          type="submit"
+                          variant="default"
+                          size="compact"
+                          disabled={busyKey !== null || !recordDraft.trim()}
+                        >
+                          <T context="silan her record submit">Save</T>
+                        </Button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           {/* Body */}
           <div className="flex flex-1 flex-col gap-4 px-3.5 py-4 md:gap-4.5 md:px-8 md:pt-4.5 md:pb-7 lg:px-14">
-            <div className="md:hidden">{renderSearchBox(true)}</div>
-
             {actionError ? (
               <SilanPaperCallout tone="danger" role="alert">
                 {actionError}
@@ -798,7 +1002,7 @@ function SilanHerConnectedView({
             {activeTab === "about" && view.isEmptyAll && !searchQuery.trim() ? (
               <div className="flex flex-col gap-3">
                 <p className="text-xs text-muted-foreground">
-                  <T>You can tell me directly in chat, or click one to keep right now:</T>
+                  <T>Pick one to try, edit before saving</T>
                 </p>
                 <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
                   {starterExamples.map((example) => (
@@ -807,7 +1011,14 @@ function SilanHerConnectedView({
                       type="button"
                       disabled={!canMutateMemory || busyKey !== null}
                       onClick={() => {
-                        setSearchQuery(example.text);
+                        openRecordBar(
+                          resolveSilanHerStarterPrefill({
+                            text: example.text,
+                            scope: example.scope,
+                            spaceFilter,
+                            spaces,
+                          }),
+                        );
                       }}
                       className="flex cursor-pointer flex-col items-start gap-1 rounded-xl bg-silan-mist px-4 py-3.5 text-start transition-colors hover:bg-silan-row focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default"
                     >
@@ -952,10 +1163,11 @@ function SilanHerConnectedView({
 
                     {/* Active & Paused Memory / Understanding Rows */}
                     {view.listItems.length > 0 ? (
-                      <div data-silan-her-list="" className="flex flex-col gap-1.5">
+                      <div data-silan-her-list="collapsible" className="flex flex-col">
                         {view.listItems.map((item) => {
                           const isEditing = editingKey === item.key;
                           const isPaused = item.status === "paused";
+                          const isPendingForget = item.isPendingForget;
                           const canAct =
                             item.itemKind === "memory" ? canMutateMemory : canMutateUnderstanding;
                           const isBusy = busyKey === item.key;
@@ -968,127 +1180,112 @@ function SilanHerConnectedView({
                               ? gt("You said")
                               : gt("She noticed");
 
-                          if (isEditing) {
-                            return (
-                              <div
-                                key={item.key}
-                                ref={item.isFocused ? focusedRowRef : undefined}
-                                data-silan-her-row="hit"
-                                className="flex flex-col gap-2"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-xs font-medium text-foreground">
-                                    <T>Revise entry</T>
-                                  </span>
-                                  <ScopeBadge
-                                    spaceId={item.spaceId}
-                                    spaceTitle={item.spaceTitle}
-                                    globalLabel={globalLabel}
-                                  />
-                                </div>
-                                <div data-silan-her-edit-box="" className="px-2.5 py-2">
-                                  <textarea
-                                    rows={2}
-                                    value={editingText}
-                                    maxLength={400}
-                                    autoFocus
-                                    onChange={(event) => setEditingText(event.target.value)}
-                                    onKeyDown={(event) => {
-                                      if (event.key === "Escape") {
-                                        event.preventDefault();
-                                        setEditingKey(null);
-                                      } else if (
-                                        event.key === "Enter" &&
-                                        (event.metaKey || event.ctrlKey)
-                                      ) {
-                                        event.preventDefault();
-                                        void handleSaveInlineRevision(item);
-                                      }
-                                    }}
-                                    aria-label={gt("Memory text")}
-                                    className="w-full resize-none bg-transparent text-xs leading-5 text-foreground focus:outline-none sm:text-sm"
-                                  />
-                                </div>
-                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                  <span className="text-muted-foreground">
-                                    <T>Saved as your own words and used from the next reply</T>
-                                  </span>
-                                  <div className="ms-auto flex items-center gap-2">
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => setEditingKey(null)}
-                                      className="inline-flex h-6.5 cursor-pointer items-center justify-center rounded-md bg-silan-row px-2.5 text-xs font-medium text-foreground hover:bg-silan-row-on disabled:opacity-50"
-                                    >
-                                      <T>Cancel</T>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isBusy || !editingText.trim()}
-                                      onClick={() => void handleSaveInlineRevision(item)}
-                                      className="inline-flex h-6.5 cursor-pointer items-center justify-center rounded-md bg-silan-action px-2.75 text-xs font-medium text-silan-action-foreground hover:bg-silan-action-hover disabled:opacity-50"
-                                    >
-                                      <T>Save revision</T>
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          }
-
-                          if (isPaused) {
-                            return (
-                              <div
-                                key={item.key}
-                                ref={item.isFocused ? focusedRowRef : undefined}
-                                data-silan-her-row="paused"
-                                className="flex flex-wrap items-center justify-between gap-2"
-                              >
-                                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                  <span className="text-sm text-muted-foreground line-through">
-                                    {displayText}
-                                  </span>
-                                  <span className="rounded-full bg-silan-row px-2 py-0.5 text-2xs text-muted-foreground">
-                                    <T>Paused · Not active</T>
-                                  </span>
-                                </div>
-                                <div className="ms-auto flex flex-wrap items-center gap-2.5 text-xs">
-                                  <ScopeBadge
-                                    spaceId={item.spaceId}
-                                    spaceTitle={item.spaceTitle}
-                                    globalLabel={globalLabel}
-                                  />
-                                  {canAct ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy || busyKey !== null}
-                                        onClick={() => void handlePauseOrResume(item, "resume")}
-                                        className="cursor-pointer font-medium text-primary hover:underline disabled:opacity-50"
-                                      >
-                                        <T>Resume</T>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy || busyKey !== null}
-                                        onClick={() => void handleDeleteItem(item)}
-                                        className="cursor-pointer text-destructive-foreground hover:underline disabled:opacity-50"
-                                      >
-                                        <T>Delete</T>
-                                      </button>
-                                    </>
-                                  ) : null}
-                                </div>
-                              </div>
-                            );
-                          }
-
-                          const showQuote =
-                            item.quote !== null && (item.isFocused || item.quote !== displayText);
-
-                          return (
+                          const rowBody = isEditing ? (
                             <div
-                              key={item.key}
+                              ref={item.isFocused ? focusedRowRef : undefined}
+                              data-silan-her-row="hit"
+                              className="flex flex-col gap-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-medium text-foreground">
+                                  <T>Revise entry</T>
+                                </span>
+                                <ScopeBadge
+                                  spaceId={item.spaceId}
+                                  spaceTitle={item.spaceTitle}
+                                  globalLabel={globalLabel}
+                                />
+                              </div>
+                              <div data-silan-her-edit-box="" className="px-2.5 py-2">
+                                <textarea
+                                  rows={2}
+                                  value={editingText}
+                                  maxLength={400}
+                                  autoFocus
+                                  onChange={(event) => setEditingText(event.target.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      setEditingKey(null);
+                                    } else if (
+                                      event.key === "Enter" &&
+                                      (event.metaKey || event.ctrlKey)
+                                    ) {
+                                      event.preventDefault();
+                                      void handleSaveInlineRevision(item);
+                                    }
+                                  }}
+                                  aria-label={gt("Memory text")}
+                                  className="w-full resize-none bg-transparent text-xs leading-5 text-foreground focus:outline-none sm:text-sm"
+                                />
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-muted-foreground">
+                                  <T>Saved as your own words and used from the next reply</T>
+                                </span>
+                                <div className="ms-auto flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setEditingKey(null)}
+                                    className="inline-flex h-6.5 cursor-pointer items-center justify-center rounded-md bg-silan-row px-2.5 text-xs font-medium text-foreground hover:bg-silan-row-on disabled:opacity-50"
+                                  >
+                                    <T>Cancel</T>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy || !editingText.trim()}
+                                    onClick={() => void handleSaveInlineRevision(item)}
+                                    className="inline-flex h-6.5 cursor-pointer items-center justify-center rounded-md bg-silan-action px-2.75 text-xs font-medium text-silan-action-foreground hover:bg-silan-action-hover disabled:opacity-50"
+                                  >
+                                    <T>Save revision</T>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : isPaused ? (
+                            <div
+                              ref={item.isFocused ? focusedRowRef : undefined}
+                              data-silan-her-row="paused"
+                              className="flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <span className="text-sm text-muted-foreground line-through">
+                                  {displayText}
+                                </span>
+                                <span className="rounded-full bg-silan-row px-2 py-0.5 text-2xs text-muted-foreground">
+                                  <T>Paused · Not active</T>
+                                </span>
+                              </div>
+                              <div className="ms-auto flex flex-wrap items-center gap-2.5 text-xs">
+                                <ScopeBadge
+                                  spaceId={item.spaceId}
+                                  spaceTitle={item.spaceTitle}
+                                  globalLabel={globalLabel}
+                                />
+                                {canAct ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || busyKey !== null}
+                                      onClick={() => void handlePauseOrResume(item, "resume")}
+                                      className="cursor-pointer font-medium text-primary hover:underline disabled:opacity-50"
+                                    >
+                                      <T>Resume</T>
+                                    </button>
+                                    <InlineButton
+                                      tone="muted"
+                                      disabled={isBusy || busyKey !== null}
+                                      onClick={() => handleForgetItem(item)}
+                                    >
+                                      <T context="silan her row action">Forget</T>
+                                    </InlineButton>
+                                  </>
+                                ) : null}
+                              </div>
+                            </div>
+                          ) : (
+                            <div
                               ref={item.isFocused ? focusedRowRef : undefined}
                               data-silan-her-row={item.isFocused ? "hit" : ""}
                               className="flex flex-col gap-1.75"
@@ -1116,7 +1313,8 @@ function SilanHerConnectedView({
                                 />
                               </div>
 
-                              {showQuote ? (
+                              {item.quote !== null &&
+                              (item.isFocused || item.quote !== displayText) ? (
                                 <blockquote
                                   data-silan-her-quote=""
                                   className="text-xs leading-5 text-foreground"
@@ -1214,17 +1412,26 @@ function SilanHerConnectedView({
                                       </span>
                                     </button>
 
-                                    <button
-                                      type="button"
+                                    <InlineButton
+                                      tone="muted"
                                       disabled={isBusy || busyKey !== null}
-                                      onClick={() => void handleDeleteItem(item)}
-                                      className="cursor-pointer text-destructive-foreground hover:underline disabled:opacity-50"
+                                      onClick={() => handleForgetItem(item)}
                                     >
-                                      <T>Delete</T>
-                                    </button>
+                                      <T context="silan her row action">Forget</T>
+                                    </InlineButton>
                                   </div>
                                 ) : null}
                               </div>
+                            </div>
+                          );
+
+                          return (
+                            <div
+                              key={item.key}
+                              className="silan-collapse-row"
+                              data-collapsed={isPendingForget ? "true" : undefined}
+                            >
+                              <div inert={isPendingForget}>{rowBody}</div>
                             </div>
                           );
                         })}
@@ -1232,9 +1439,36 @@ function SilanHerConnectedView({
                     ) : view.waitingItems.length === 0 ? (
                       <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
                         <SilanEmptyIllustration id="no-memories" maxWidthPx={156} />
-                        <p>
-                          <T>No matching memories in this view.</T>
-                        </p>
+                        {searchQuery.trim().length > 0 ? (
+                          <>
+                            <p>
+                              {gt("No memories matching “{query}”.", {
+                                query: searchQuery.trim(),
+                              })}
+                            </p>
+                            {canMutateMemory ? (
+                              <Button
+                                type="button"
+                                variant="primary-text"
+                                size="compact"
+                                onClick={() =>
+                                  openRecordBar({
+                                    text: searchQuery.trim(),
+                                    spaceId: resolveSilanHerDefaultRecordScope(spaceFilter),
+                                  })
+                                }
+                              >
+                                <T context="silan her promote search query">
+                                  Save this as a new memory…
+                                </T>
+                              </Button>
+                            ) : null}
+                          </>
+                        ) : (
+                          <p>
+                            <T>No matching memories in this view.</T>
+                          </p>
+                        )}
                       </div>
                     ) : null}
                   </>

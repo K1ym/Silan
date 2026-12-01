@@ -110,6 +110,83 @@
   padding: 0.5rem 0.75rem;
 }
 
+[data-silan-her-list="collapsible"] {
+  padding: 0.3125rem 0.75rem;
+}
+
+[data-silan-her-list="collapsible"] > .silan-collapse-row > div {
+  padding-block: 0.1875rem;
+}
+
+[data-silan-her-record-drawer] {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--silan-dur-drawer, 160ms)
+      var(--silan-ease-drawer, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity var(--silan-dur-enter, 150ms) var(--silan-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+[data-silan-her-record-drawer][data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+[data-silan-her-record-drawer] > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+[data-silan-her-record-bar] {
+  border-radius: 0.75rem;
+  background: var(--color-silan-mist);
+  padding: 0.75rem 0.875rem;
+}
+
+[data-silan-her-record-input] {
+  height: 2rem;
+  min-width: 12rem;
+  flex: 1 1 14rem;
+  border-radius: 0.5rem;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+  padding-inline: 0.625rem;
+  font-size: 0.8125rem;
+  color: var(--foreground);
+  outline: none;
+  transition: box-shadow var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-her-record-input]::placeholder {
+  color: var(--muted-foreground);
+}
+
+[data-silan-her-record-input]:focus {
+  box-shadow: inset 0 0 0 1.5px var(--primary);
+}
+
+[data-silan-her-scope-select] {
+  height: 2rem;
+  max-width: 13rem;
+  border-radius: 0.5rem;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+  padding-inline: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  outline: none;
+  cursor: pointer;
+  transition:
+    box-shadow var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-her-scope-select]:focus {
+  box-shadow: inset 0 0 0 1.5px var(--primary);
+  color: var(--foreground);
+}
+
 [data-silan-her-row] {
   border-radius: 0.5rem;
   background: var(--background);
@@ -159,6 +236,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  [data-silan-her-record-drawer] {
+    transition: none;
+  }
+
   [data-silan-her-space-chip],
   [data-silan-her-tab] {
     transition:

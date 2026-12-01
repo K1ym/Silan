@@ -18,6 +18,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { SidebarProvider } from "../../components/ui/sidebar";
+import { ToastProvider } from "../../components/ui/toast";
 import { render } from "../../../test/render";
 
 const { ENV_ID, CONV_ID, commandCalls, mockData } = vi.hoisted(() => ({
@@ -195,7 +196,7 @@ vi.mock("../../state/use-atom-command", () => ({
 import { SilanHerPage } from "./SilanHerPage";
 
 describe("SilanHerPage", () => {
-  it("supports candidate confirmation, citation focus highlight, inline revision, space move, pause/resume, and quick-keep", async () => {
+  it("supports candidate confirmation, citation focus highlight, inline revision, space move, pause/resume, search-vs-record split, and deferred forget", async () => {
     const memReleaseId = SilanMemoryId.make("1".repeat(32));
     const memPausedId = SilanMemoryId.make("2".repeat(32));
     const undCandidateId = SilanUnderstandingId.make("3".repeat(32));
@@ -320,9 +321,11 @@ describe("SilanHerPage", () => {
     });
 
     await using screen = await render(
-      <SidebarProvider>
-        <SilanHerPage search={{ focus: `memory:${memReleaseId}` }} />
-      </SidebarProvider>,
+      <ToastProvider>
+        <SidebarProvider>
+          <SilanHerPage search={{ focus: `memory:${memReleaseId}` }} />
+        </SidebarProvider>
+      </ToastProvider>,
       { router: `/her?focus=memory:${memReleaseId}` },
     );
 
@@ -397,12 +400,30 @@ describe("SilanHerPage", () => {
       },
     });
 
-    // Quick-record a new memory from the search/keep input
-    const searchInputs = page.getByRole("searchbox", {
-      name: "Search memories, or write one for her to keep…",
-    });
-    await userEvent.type(searchInputs.first(), "Hold non-urgent items after 11 PM");
-    await userEvent.click(page.getByRole("button", { name: "Keep" }).first());
+    // Search only filters: pressing Enter in search NEVER records a new memory
+    const callsBeforeSearch = commandCalls.length;
+    const searchInput = page.getByRole("searchbox", { name: "Filter memories" }).first();
+    await userEvent.type(searchInput, "Hold non-urgent items after 11 PM{Enter}");
+    expect(commandCalls).toHaveLength(callsBeforeSearch);
+
+    // No-match state offers explicit promote action that opens & focuses the record bar at end
+    const promoteButton = screen.getByRole("button", { name: "Save this as a new memory…" });
+    await expect.element(promoteButton).toBeVisible();
+    await userEvent.click(promoteButton);
+
+    const recordInput = screen.getByRole("textbox", { name: "New memory" });
+    await expect.element(recordInput).toBeVisible();
+    await expect.element(recordInput).toHaveFocus();
+    await expect.element(recordInput).toHaveValue("Hold non-urgent items after 11 PM");
+    const rawRecordEl = recordInput.element() as HTMLInputElement;
+    expect(rawRecordEl.selectionStart).toBe(rawRecordEl.value.length);
+    expect(rawRecordEl.selectionEnd).toBe(rawRecordEl.value.length);
+
+    // Selecting a space scope and pressing Enter inside the record bar saves explicitly
+    const scopeSelect = screen.getByRole("combobox", { name: "Scope" });
+    await userEvent.selectOptions(scopeSelect, SPACE_RELEASE);
+    await userEvent.click(recordInput);
+    await userEvent.keyboard("{Enter}");
     expect(commandCalls.at(-1)).toMatchObject({
       label: "mutateMemory",
       payload: {
@@ -412,6 +433,38 @@ describe("SilanHerPage", () => {
             action: "record",
             origin: "userStated",
             text: "Hold non-urgent items after 11 PM",
+            spaceId: SPACE_RELEASE,
+          },
+        },
+      },
+    });
+
+    // Deferred forget: immediate collapse + Undo restores without server request; dismiss commits
+    const callsBeforeForget = commandCalls.length;
+    const forgetButtons = screen.getByRole("button", { name: "Forget" });
+    await userEvent.click(forgetButtons.first());
+    expect(commandCalls).toHaveLength(callsBeforeForget);
+    await expect.element(page.getByText("Memory forgotten")).toBeVisible();
+    expect(document.querySelector('[data-collapsed="true"]')).not.toBeNull();
+
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    expect(commandCalls).toHaveLength(callsBeforeForget);
+
+    await userEvent.click(forgetButtons.first());
+    expect(commandCalls).toHaveLength(callsBeforeForget);
+    await expect.element(page.getByText("Memory forgotten")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Dismiss notification" }).first());
+    await vi.waitFor(() => {
+      expect(commandCalls).toHaveLength(callsBeforeForget + 1);
+    });
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "mutateMemory",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "forget",
+            memoryId: memReleaseId,
           },
         },
       },
@@ -437,5 +490,36 @@ describe("SilanHerPage", () => {
         },
       },
     });
+  });
+
+  it("prefills and focuses the end of the record bar when clicking an empty-state example card without saving", async () => {
+    setup();
+
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider>
+          <SilanHerPage search={{}} />
+        </SidebarProvider>
+      </ToastProvider>,
+      { router: "/her" },
+    );
+
+    await expect.element(screen.getByText("Pick one to try, edit before saving")).toBeVisible();
+
+    const exampleText = "Keep weekly reports to bullet points, at most 5 items";
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(exampleText) }));
+
+    // Clicking a starter card must NOT record immediately and must NOT pollute search
+    expect(commandCalls).toHaveLength(0);
+    const searchInput = page.getByRole("searchbox", { name: "Filter memories" }).first();
+    await expect.element(searchInput).toHaveValue("");
+
+    const recordInput = screen.getByRole("textbox", { name: "New memory" });
+    await expect.element(recordInput).toBeVisible();
+    await expect.element(recordInput).toHaveFocus();
+    await expect.element(recordInput).toHaveValue(exampleText);
+    const rawRecordEl = recordInput.element() as HTMLInputElement;
+    expect(rawRecordEl.selectionStart).toBe(exampleText.length);
+    expect(rawRecordEl.selectionEnd).toBe(exampleText.length);
   });
 });

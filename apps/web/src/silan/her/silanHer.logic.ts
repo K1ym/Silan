@@ -16,6 +16,7 @@ import type {
 } from "@t3tools/contracts/silan/domain";
 import type {
   SilanListUnderstandingResult,
+  SilanMemoryChange,
   SilanUnderstandingChange,
 } from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
@@ -69,6 +70,50 @@ export function parseSilanHerSpaceFilter(raw: string | undefined): SilanHerSpace
   return { kind: "space", spaceId: raw as SilanSpaceId };
 }
 
+export function handleSilanHerSearchKey(key: string): "filter" | "clear" | "ignore" {
+  if (key === "Enter") return "filter";
+  if (key === "Escape") return "clear";
+  return "ignore";
+}
+
+export function resolveSilanHerDefaultRecordScope(
+  spaceFilter: SilanHerSpaceFilter,
+): SilanSpaceId | null {
+  return spaceFilter.kind === "space" ? spaceFilter.spaceId : null;
+}
+
+export function buildSilanHerRecordMemoryChange(input: {
+  readonly text: string;
+  readonly spaceId: SilanSpaceId | null;
+}): SilanMemoryChange | null {
+  const trimmed = input.text.trim();
+  if (!trimmed) return null;
+  return {
+    action: "record",
+    text: trimmed,
+    kind: "practical",
+    origin: "userStated",
+    ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+  };
+}
+
+export function resolveSilanHerStarterPrefill(input: {
+  readonly text: string;
+  readonly scope: "global" | "space";
+  readonly spaceFilter: SilanHerSpaceFilter;
+  readonly spaces: ReadonlyArray<Pick<SilanSpaceEntry, "id">>;
+}): {
+  readonly text: string;
+  readonly spaceId: SilanSpaceId | null;
+} {
+  if (input.scope === "global") {
+    return { text: input.text, spaceId: null };
+  }
+  const spaceId =
+    input.spaceFilter.kind === "space" ? input.spaceFilter.spaceId : (input.spaces[0]?.id ?? null);
+  return { text: input.text, spaceId };
+}
+
 function resolveMemorySpaceId(memory: Pick<SilanMemory, "reference">): SilanSpaceId | null {
   return memory.reference?.kind === "space" ? memory.reference.id : null;
 }
@@ -93,6 +138,7 @@ export type SilanHerAboutItem =
       readonly canInlineEdit: boolean;
       readonly canBlockCategory: false;
       readonly isFocused: boolean;
+      readonly isPendingForget: boolean;
     }
   | {
       readonly itemKind: "understanding";
@@ -117,6 +163,7 @@ export type SilanHerAboutItem =
       readonly canInlineEdit: boolean;
       readonly canBlockCategory: boolean;
       readonly isFocused: boolean;
+      readonly isPendingForget: boolean;
     };
 
 export interface SilanHerBlockedItem {
@@ -142,6 +189,114 @@ export function buildSilanHerUnblockChange(
     action: "unblock",
     understandingId: item.understandingId,
     expectedRevision: item.revision,
+  };
+}
+
+type SilanHerForgetPayload =
+  | {
+      readonly kind: "memory";
+      readonly key: string;
+      readonly change: SilanMemoryChange;
+    }
+  | {
+      readonly kind: "understanding";
+      readonly key: string;
+      readonly change: SilanUnderstandingChange;
+    };
+
+function buildSilanHerForgetPayload(item: SilanHerAboutItem): SilanHerForgetPayload {
+  if (item.itemKind === "memory") {
+    return {
+      kind: "memory",
+      key: item.key,
+      change: {
+        action: "forget",
+        memoryId: item.memoryId,
+        expectedRevision: item.revision,
+      },
+    };
+  }
+  return {
+    kind: "understanding",
+    key: item.key,
+    change: {
+      action: "retract",
+      understandingId: item.understandingId,
+      expectedRevision: item.revision,
+    },
+  };
+}
+
+interface SilanHerDeferredForgetController {
+  readonly getHiddenKeys: () => ReadonlySet<string>;
+  readonly isHidden: (key: string) => boolean;
+  readonly schedule: (item: SilanHerAboutItem) => boolean;
+  readonly pruneRemoved: (presentKeys: ReadonlySet<string>) => void;
+}
+
+export function createSilanHerDeferredForgetController(deps: {
+  readonly commitForget: (payload: SilanHerForgetPayload) => Promise<void>;
+  readonly openUndoToast: (args: {
+    readonly key: string;
+    readonly itemKind: SilanHerAboutItem["itemKind"];
+    readonly onUndo: () => void;
+    readonly onCommit: () => Promise<void>;
+  }) => { readonly dismiss: () => void };
+  readonly onChange?: ((hiddenKeys: ReadonlySet<string>) => void) | undefined;
+}): SilanHerDeferredForgetController {
+  const pendingKeys = new Set<string>();
+  const committedKeys = new Set<string>();
+
+  const snapshot = (): ReadonlySet<string> => new Set([...pendingKeys, ...committedKeys]);
+  const emit = () => {
+    deps.onChange?.(snapshot());
+  };
+
+  return {
+    getHiddenKeys: snapshot,
+    isHidden: (key) => pendingKeys.has(key) || committedKeys.has(key),
+    schedule: (item) => {
+      if (pendingKeys.has(item.key) || committedKeys.has(item.key)) {
+        return false;
+      }
+      pendingKeys.add(item.key);
+      emit();
+
+      const payload = buildSilanHerForgetPayload(item);
+      deps.openUndoToast({
+        key: item.key,
+        itemKind: item.itemKind,
+        onUndo: () => {
+          if (!pendingKeys.has(item.key)) return;
+          pendingKeys.delete(item.key);
+          emit();
+        },
+        onCommit: async () => {
+          if (!pendingKeys.has(item.key)) return;
+          pendingKeys.delete(item.key);
+          committedKeys.add(item.key);
+          emit();
+          try {
+            await deps.commitForget(payload);
+          } catch (error) {
+            committedKeys.delete(item.key);
+            emit();
+            throw error;
+          }
+        },
+      });
+      return true;
+    },
+    pruneRemoved: (presentKeys) => {
+      let changed = false;
+      for (const key of committedKeys) {
+        if (!presentKeys.has(key)) {
+          committedKeys.delete(key);
+          changed = true;
+        }
+      }
+      if (changed) emit();
+    },
   };
 }
 
@@ -210,6 +365,7 @@ export function projectSilanHerAboutView(input: {
   readonly spaceFilter: SilanHerSpaceFilter;
   readonly searchQuery: string;
   readonly focus?: string | undefined;
+  readonly hiddenKeys?: ReadonlySet<string> | undefined;
 }): {
   readonly stats: SilanHerHeroStats;
   readonly isEmptyAll: boolean;
@@ -229,6 +385,7 @@ export function projectSilanHerAboutView(input: {
 
   for (const memory of input.memories) {
     if (memory.status === "superseded") continue;
+    const key = `memory:${memory.id}`;
     const spaceId = resolveMemorySpaceId(memory);
     const spaceTitle = spaceId ? (spaceTitleById.get(spaceId) ?? null) : null;
     const fromTopicTitle = memory.conversationId
@@ -236,7 +393,7 @@ export function projectSilanHerAboutView(input: {
       : null;
     allItems.push({
       itemKind: "memory",
-      key: `memory:${memory.id}`,
+      key,
       memoryId: memory.id,
       revision: memory.revision,
       memoryKind: memory.kind,
@@ -253,6 +410,7 @@ export function projectSilanHerAboutView(input: {
       canInlineEdit: memory.status !== "candidate",
       canBlockCategory: false,
       isFocused: matchesFocusTarget(input.focus, "memory", memory.id),
+      isPendingForget: input.hiddenKeys?.has(key) ?? false,
     });
   }
 
@@ -283,10 +441,11 @@ export function projectSilanHerAboutView(input: {
     }
     if (understanding.status === "superseded" || understanding.status === "retracted") continue;
     if (expired && understanding.status === "candidate") continue;
+    const key = `understanding:${understanding.id}`;
     const isRule = Boolean(understanding.ruleKey && understanding.ruleValue);
     allItems.push({
       itemKind: "understanding",
-      key: `understanding:${understanding.id}`,
+      key,
       understandingId: understanding.id,
       revision: understanding.revision,
       scope: understanding.scope,
@@ -309,6 +468,7 @@ export function projectSilanHerAboutView(input: {
         isRule || understanding.inferenceCategory || understanding.status === "candidate",
       ),
       isFocused: matchesFocusTarget(input.focus, "understanding", understanding.id),
+      isPendingForget: input.hiddenKeys?.has(key) ?? false,
     });
   }
 
@@ -320,6 +480,7 @@ export function projectSilanHerAboutView(input: {
   const candidateBySpace = new Map<SilanSpaceId, number>();
 
   for (const item of allItems) {
+    if (item.isPendingForget) continue;
     if (item.status === "candidate") {
       waitingCount += 1;
       if (item.spaceId) {
@@ -429,7 +590,10 @@ export function projectSilanHerAboutView(input: {
 
   const heroLeadTexts = allItems
     .filter(
-      (item) => item.status === "active" && !(item.itemKind === "understanding" && item.ruleKey),
+      (item) =>
+        !item.isPendingForget &&
+        item.status === "active" &&
+        !(item.itemKind === "understanding" && item.ruleKey),
     )
     .slice(0, 2)
     .map((item) => item.text);
