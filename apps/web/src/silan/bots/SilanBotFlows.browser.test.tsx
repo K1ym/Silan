@@ -1,6 +1,6 @@
 import "../../index.css";
 
-import { EnvironmentId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import {
   SilanBotError,
   SilanBotGroupId,
@@ -132,6 +132,7 @@ const mockState = vi.hoisted(() => ({
   silanRunTexts: new Map<string, string>(),
   serverConfig: null as Record<string, unknown> | null,
   launchFailure: null as unknown,
+  startTurnFailure: null as unknown,
   reset() {
     mockState.calls = [];
     mockState.roster = null;
@@ -141,6 +142,7 @@ const mockState = vi.hoisted(() => ({
     mockState.silanRunTexts = new Map();
     mockState.serverConfig = null;
     mockState.launchFailure = null;
+    mockState.startTurnFailure = null;
   },
 }));
 
@@ -398,6 +400,9 @@ vi.mock("../../state/use-atom-command", () => ({
 vi.mock("../../state/use-orchestration-command", () => ({
   useOrchestrationCommand: () => async (value: unknown) => {
     mockState.calls.push({ label: "orchestration:startTurn", value });
+    if (mockState.startTurnFailure !== null) {
+      return AsyncResult.fail(mockState.startTurnFailure);
+    }
     return AsyncResult.success({});
   },
 }));
@@ -1886,5 +1891,84 @@ describe("SilanBotFlows browser interactions", () => {
 
     await expect.element(page.getByRole("alert")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Draft with Silan" })).toBeEnabled();
+  });
+
+  it("keeps direct Bot message draft and renders inline error when send fails", async () => {
+    await setup();
+    mockState.startTurnFailure = new Error("Connection dropped");
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Owns migrations.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [
+        {
+          threadId: ThreadId.make("thread-direct-1"),
+          botId: BOT_A,
+          projectId: PROJ_EREMION,
+          roleInTask: "lead",
+          parentThreadId: null,
+          delegationDepth: 0,
+          effectiveAccess: "workspaceWrite",
+          workId: null,
+          groupId: null,
+          conversationId: null,
+          headline: "Direct chat",
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+        },
+      ],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID, tab: "chat" }} />
+      </SidebarProvider>,
+      { router: "/bots/bot-a" },
+    );
+
+    const composer = screen.container.querySelector(
+      "textarea[data-silan-composer-input]",
+    ) as HTMLTextAreaElement;
+    await userEvent.click(composer);
+    await userEvent.type(composer, "Keep this important draft");
+    await userEvent.click(screen.getByRole("button", { name: "Send to Bot" }));
+
+    await expect.element(screen.getByRole("alert")).toHaveTextContent("Connection dropped");
+    expect(composer.value).toBe("Keep this important draft");
   });
 });

@@ -1154,6 +1154,7 @@ export function SilanBotPage({
   const [selectedThreadKey, setSelectedThreadKey] = useState<string>("");
   const [preferredSpaceId, setPreferredSpaceId] = useState<SilanSpaceId | null>(null);
   const [composerText, setComposerText] = useState<string>("");
+  const [composerError, setComposerError] = useState<string | null>(null);
   const [sending, setSending] = useState<boolean>(false);
   const [updatingRunner, setUpdatingRunner] = useState<boolean>(false);
   const [runnerNotice, setRunnerNotice] = useState<string | null>(null);
@@ -1541,10 +1542,10 @@ export function SilanBotPage({
     if (!trimmed || sending) return;
 
     setSending(true);
-    setPageError(null);
+    setComposerError(null);
 
     if (activeDirectAssignment) {
-      await startThreadTurn({
+      const turnRes = await startThreadTurn({
         environmentId,
         input: {
           threadId: activeDirectAssignment.threadId,
@@ -1562,13 +1563,18 @@ export function SilanBotPage({
         },
       });
       setSending(false);
+      const err = extractBotCommandErrorMessage(turnRes, gt);
+      if (err !== null) {
+        setComposerError(err);
+        return;
+      }
       setComposerText("");
       return;
     }
 
     if (launchTarget.kind === "pureResearchOnly") {
       setSending(false);
-      setPageError(
+      setComposerError(
         gt(
           '"{space}" is a pure research space with no mounted repository. Mount a repository or join a code space to launch a direct task thread.',
           { space: launchTarget.spaceTitle },
@@ -1579,7 +1585,7 @@ export function SilanBotPage({
 
     if (launchTarget.kind === "none") {
       setSending(false);
-      setPageError(
+      setComposerError(
         gt("Join a space with a mounted repository before assigning a direct code task."),
       );
       return;
@@ -1611,7 +1617,7 @@ export function SilanBotPage({
     setSending(false);
     const err = extractBotCommandErrorMessage(res, gt);
     if (err !== null) {
-      setPageError(err);
+      setComposerError(err);
       return;
     }
     if (AsyncResult.isSuccess(res)) {
@@ -2337,11 +2343,19 @@ export function SilanBotPage({
         {activeTab === "chat" && bot.lifecycle !== "proposed" ? (
           <div className="shrink-0 bg-background pb-4 sm:pb-6">
             <div data-silan-bot-lane="">
+              {composerError ? (
+                <p role="alert" className="mb-2 text-xs text-destructive">
+                  {composerError}
+                </p>
+              ) : null}
               <SilanComposerBox
                 textareaRef={composerRef}
                 disabled={isPausedOrHeld}
                 value={composerText}
-                onChange={setComposerText}
+                onChange={(next) => {
+                  setComposerText(next);
+                  if (composerError !== null) setComposerError(null);
+                }}
                 onSubmit={() => {
                   void handleSendDirectMessage();
                 }}
