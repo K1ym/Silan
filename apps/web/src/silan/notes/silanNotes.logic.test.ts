@@ -17,6 +17,7 @@ import {
   computeSelectionToolbarPosition,
   computeSiblingDropOrder,
   extractNoteTocEntries,
+  isSilanRunTargetingNote,
   resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
   resolveSilanNotesUrlSync,
@@ -537,5 +538,92 @@ describe("silanNotes.logic", () => {
     });
     expect(below.placement).toBe("below");
     expect(below.top).toBeGreaterThanOrEqual(124 + 8);
+  });
+
+  it("reports Silan as writing only when an active run targets the current note pageId", () => {
+    const pageA = SilanWorkObjectId.make("note-a");
+    const pageB = SilanWorkObjectId.make("note-b");
+
+    // Unrelated running conversation must not show "She's writing" on any note.
+    expect(
+      isSilanRunTargetingNote({
+        pageId: pageA,
+        run: { status: "running", activity: [] },
+      }),
+    ).toBe(false);
+
+    // Running turn targeting a different note must not show on pageA.
+    expect(
+      isSilanRunTargetingNote({
+        pageId: pageA,
+        run: {
+          status: "running",
+          activity: [
+            {
+              kind: "note",
+              tool: "appendToNote",
+              objectId: pageB,
+              revision: SilanRevision.make(2),
+            },
+          ],
+        },
+        inputMessageNoteObjectId: pageB,
+      }),
+    ).toBe(false);
+
+    // Running turn with note activity for pageA -> true.
+    expect(
+      isSilanRunTargetingNote({
+        pageId: pageA,
+        run: {
+          status: "running",
+          activity: [
+            {
+              kind: "note",
+              tool: "appendToNote",
+              objectId: pageA,
+              revision: SilanRevision.make(3),
+            },
+          ],
+        },
+      }),
+    ).toBe(true);
+
+    // Running turn whose input message references pageA -> true.
+    expect(
+      isSilanRunTargetingNote({
+        pageId: pageA,
+        run: { status: "running", activity: [] },
+        inputMessageNoteObjectId: pageA,
+      }),
+    ).toBe(true);
+
+    // Running turn with an in-flight note write tool targeting pageA -> true.
+    expect(
+      isSilanRunTargetingNote({
+        pageId: pageA,
+        run: { status: "running", activity: [] },
+        activeTools: [{ tool: "appendToNote", target: pageA }],
+      }),
+    ).toBe(true);
+
+    // Completed run targeting pageA -> false.
+    expect(
+      isSilanRunTargetingNote({
+        pageId: pageA,
+        run: {
+          status: "completed",
+          activity: [
+            {
+              kind: "note",
+              tool: "appendToNote",
+              objectId: pageA,
+              revision: SilanRevision.make(3),
+            },
+          ],
+        },
+        inputMessageNoteObjectId: pageA,
+      }),
+    ).toBe(false);
   });
 });

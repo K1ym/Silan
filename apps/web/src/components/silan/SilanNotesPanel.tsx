@@ -1,5 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { silanRunForStop } from "@t3tools/client-runtime/state/silan";
+import { silanRunForStop, type SilanActiveTool } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import {
   SilanBotId,
@@ -58,6 +58,7 @@ import {
   buildNoteBreadcrumbSegments,
   extractNoteTocEntries,
   isNotePinned,
+  isSilanRunTargetingNote,
   resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
   SILAN_NOTE_PINNED_PROP,
@@ -102,6 +103,7 @@ const validId = Schema.is(SilanWorkObjectId);
 const unloadGuards = new WeakSet<object>();
 const foldsByEditor = new WeakMap<object, ReturnType<typeof createReadingFolds>>();
 const emptyRunsAtom = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
+const emptyActiveToolsAtom = Atom.make<ReadonlyArray<SilanActiveTool>>([]);
 
 function loadReadingFolds(environmentId: EnvironmentId) {
   const key = (pageId: string) => `t3code:silan-note-folds:${environmentId}:${pageId}`;
@@ -194,10 +196,6 @@ export default function SilanNotesPanel({
     (rememberedConvId
       ? silanState.conversations.find((item) => item.id === rememberedConvId)
       : undefined) ?? silanState.conversations[0];
-  const runsMap = useAtomValue(
-    activeConversation ? silan.runs(environmentId)(activeConversation.id) : emptyRunsAtom,
-  );
-  const activeRunningRun = silanRunForStop(runsMap);
 
   const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
   const botRoster = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value : null;
@@ -216,6 +214,82 @@ export default function SilanNotesPanel({
   const loadStatus = pageId ? editor.pageLoadStatus(pageId) : "idle";
   const viewportRef = useRef<HTMLDivElement>(null);
   const [activeReviewBlockId, setActiveReviewBlockId] = useState<string | null>(null);
+
+  const notesPanelRef = silanNotesPanelRef(environmentId);
+  const notesRightPanelState = useRightPanelStore((store) =>
+    selectThreadRightPanelState(store.byThreadKey, notesPanelRef),
+  );
+  const sideChatConversationId: SilanConversationId | null = (() => {
+    if (!pageId) return null;
+    const activeSurface = notesRightPanelState.surfaces.find(
+      (surface) => surface.id === notesRightPanelState.activeSurfaceId,
+    );
+    if (
+      activeSurface?.kind === "silan-chat" &&
+      activeSurface.conversationId &&
+      activeSurface.notePageId === pageId
+    ) {
+      return activeSurface.conversationId;
+    }
+    const matching = notesRightPanelState.surfaces.find(
+      (surface) =>
+        surface.kind === "silan-chat" &&
+        surface.conversationId != null &&
+        surface.notePageId === pageId,
+    );
+    return matching?.kind === "silan-chat" ? (matching.conversationId ?? null) : null;
+  })();
+
+  const sideChatRunsMap = useAtomValue(
+    sideChatConversationId ? silan.runs(environmentId)(sideChatConversationId) : emptyRunsAtom,
+  );
+  const mainRunsMap = useAtomValue(
+    activeConversation ? silan.runs(environmentId)(activeConversation.id) : emptyRunsAtom,
+  );
+  const sideChatRunningRun = silanRunForStop(sideChatRunsMap);
+  const mainRunningRun = silanRunForStop(mainRunsMap);
+  const hasRunActiveTools = "runActiveTools" in silan && typeof silan.runActiveTools === "function";
+  const sideChatActiveTools = useAtomValue(
+    sideChatConversationId && sideChatRunningRun && hasRunActiveTools
+      ? silan.runActiveTools(environmentId)(sideChatConversationId)(sideChatRunningRun.id)
+      : emptyActiveToolsAtom,
+  );
+  const mainActiveTools = useAtomValue(
+    activeConversation && mainRunningRun && hasRunActiveTools
+      ? silan.runActiveTools(environmentId)(activeConversation.id)(mainRunningRun.id)
+      : emptyActiveToolsAtom,
+  );
+  const inputNoteObjectIdFor = (
+    conversationId: SilanConversationId | undefined,
+    run: SilanRunSummary | undefined,
+  ): SilanWorkObjectId | undefined => {
+    if (!conversationId || !run) return undefined;
+    const message = silanState.details
+      .get(conversationId)
+      ?.messages.find((item) => item.id === run.inputMessageId);
+    return message?.clientMetadata?.noteReference?.objectId;
+  };
+  const writingTarget =
+    sideChatConversationId &&
+    sideChatRunningRun &&
+    isSilanRunTargetingNote({
+      pageId,
+      run: sideChatRunningRun,
+      inputMessageNoteObjectId: inputNoteObjectIdFor(sideChatConversationId, sideChatRunningRun),
+      activeTools: sideChatActiveTools,
+      boundToPage: true,
+    })
+      ? { conversationId: sideChatConversationId, run: sideChatRunningRun }
+      : activeConversation &&
+          mainRunningRun &&
+          isSilanRunTargetingNote({
+            pageId,
+            run: mainRunningRun,
+            inputMessageNoteObjectId: inputNoteObjectIdFor(activeConversation.id, mainRunningRun),
+            activeTools: mainActiveTools,
+          })
+        ? { conversationId: activeConversation.id, run: mainRunningRun }
+        : null;
 
   const choosePage = useStableCallback((id: string) => {
     setActiveReviewBlockId(null);
@@ -270,10 +344,6 @@ export default function SilanNotesPanel({
   const otherBreadcrumbLabel = gt("Other (quick notes)", {
     $context: "silan notes other section label",
   });
-  const notesPanelRef = silanNotesPanelRef(environmentId);
-  const notesRightPanelState = useRightPanelStore((store) =>
-    selectThreadRightPanelState(store.byThreadKey, notesPanelRef),
-  );
 
   const activeNoteSpaceId = pageId
     ? resolveNoteEffectiveSpaceId({
@@ -443,15 +513,15 @@ export default function SilanNotesPanel({
           untitledLabel={untitledLabel}
           canWrite={canWrite && online}
           unreviewedCount={unreviewedSilanBlockIds.length}
-          isSilanWriting={Boolean(activeRunningRun)}
+          isSilanWriting={writingTarget !== null}
           onStopSilanWriting={() => {
-            if (!activeConversation || !activeRunningRun) return;
+            if (!writingTarget) return;
             void stopRun({
               environmentId,
               input: {
                 commandId: CommandId.make(randomUUID()),
-                conversationId: activeConversation.id,
-                runId: activeRunningRun.id,
+                conversationId: writingTarget.conversationId,
+                runId: writingTarget.run.id,
               },
             });
           }}

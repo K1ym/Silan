@@ -41,6 +41,7 @@ vi.mock(import("../../state/silan"), async () => {
     silan: {
       stateAtom: () => EffectAtom.make(emptySilanState),
       runs: () => () => EffectAtom.make(new Map()),
+      runActiveTools: () => () => () => EffectAtom.make([]),
       botRosterAtom: () =>
         EffectAtom.make(
           AsyncResult.success({

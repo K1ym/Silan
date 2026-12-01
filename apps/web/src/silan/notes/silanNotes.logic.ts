@@ -4,6 +4,7 @@ import type {
   SilanNoteBlockData,
   SilanNotePage,
 } from "@t3tools/contracts/silan/notes";
+import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanNoteLiveBlock } from "@t3tools/client-runtime/state/silanNotes";
 import { inlinePlainText } from "@t3tools/notes/core/inline-content";
 import { documentOrder, ordersBetween } from "@t3tools/notes/editor/editor-commands";
@@ -669,6 +670,57 @@ export function computeSelectionToolbarPosition(input: {
       ? Math.min(input.viewportHeight - input.height - margin, input.anchor.bottom + gap)
       : Math.max(margin, input.anchor.top - input.height - gap);
   return { left, top, placement };
+}
+
+const SILAN_NOTE_WRITE_TOOLS = new Set([
+  "appendToNote",
+  "updateNote",
+  "moveNote",
+  "setNoteLifecycle",
+  "updateNoteBlocks",
+  "deleteNoteBlocks",
+  "moveNoteBlocks",
+]);
+
+/**
+ * True only when an active run is actually working on `pageId` (via its input note
+ * reference, active note-write tool, recorded note activity, or a side chat bound to
+ * this page), so unrelated chat runs never trigger "She's writing" on Notes.
+ */
+export function isSilanRunTargetingNote(input: {
+  readonly pageId: SilanWorkObjectId | null;
+  readonly run: Pick<SilanRunSummary, "status" | "steering" | "activity"> | undefined;
+  readonly inputMessageNoteObjectId?: SilanWorkObjectId | null | undefined;
+  readonly activeTools?:
+    | ReadonlyArray<{ readonly tool: string; readonly target?: string }>
+    | undefined;
+  readonly boundToPage?: boolean | undefined;
+}): boolean {
+  if (!input.pageId || !input.run) return false;
+  const active =
+    input.run.status === "running" ||
+    (input.run.status === "queued" && input.run.steering !== "pending");
+  if (!active) return false;
+  if (input.inputMessageNoteObjectId === input.pageId) return true;
+  if (
+    input.activeTools?.some(
+      (tool) => SILAN_NOTE_WRITE_TOOLS.has(tool.tool) && tool.target === input.pageId,
+    )
+  ) {
+    return true;
+  }
+  if (
+    input.run.activity?.some(
+      (entry) =>
+        (entry.kind === "note" && entry.objectId === input.pageId) ||
+        (entry.kind === "tool" &&
+          SILAN_NOTE_WRITE_TOOLS.has(entry.tool) &&
+          entry.target === input.pageId),
+    )
+  ) {
+    return true;
+  }
+  return Boolean(input.boundToPage && input.inputMessageNoteObjectId == null);
 }
 
 export type SilanSelectionRewritePreset = "tighten" | "tone" | "custom";
