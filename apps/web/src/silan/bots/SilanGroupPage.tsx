@@ -108,7 +108,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
-import { SidebarInset } from "../../components/ui/sidebar";
+import { SidebarInset, useSidebarInsetBackground } from "../../components/ui/sidebar";
 import { Textarea } from "../../components/ui/textarea";
 import { Toggle } from "../../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
@@ -1677,7 +1677,11 @@ export function SilanGroupPage({
 
   const [localDialog, setLocalDialog] = useState<BotGroupDialog | null>(null);
   const dissolveDismissedByCompletionRef = useRef(false);
-  const { activeDialog, openManagePanel } = resolveBotGroupOverlayState(search, localDialog);
+  // Kept alive behind Settings: URL-driven dialogs and panels must not open over it.
+  const { background } = useSidebarInsetBackground();
+  const overlayState = resolveBotGroupOverlayState(search, localDialog);
+  const activeDialog = background ? null : overlayState.activeDialog;
+  const openManagePanel = background ? false : overlayState.openManagePanel;
   const dissolveDialogOpen = activeDialog === "dissolve";
   const renameDialogOpen = activeDialog === "rename";
   const addMemberDialogOpen = activeDialog === "addMember";
@@ -3599,7 +3603,7 @@ export function SilanGroupPage({
               ) : null}
             </div>
 
-            {hostRef ? (
+            {hostRef && !background ? (
               <SilanGroupDetailsCard
                 hostRef={hostRef}
                 anchor={groupDetailsAnchorRef}

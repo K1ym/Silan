@@ -681,6 +681,11 @@ html[data-theme-id="silan-white"] {
     visibility 0s linear 0s;
 }
 
+/* A page kept alive behind Settings hides its paper with the hidden attribute. */
+[data-silan-nested-shell] > [data-silan-right-paper][hidden] {
+  display: none;
+}
+
 [data-silan-nested-shell] > [data-silan-right-paper][data-open="false"] {
   position: absolute;
   top: var(--silan-shell-pad);

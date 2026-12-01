@@ -67,6 +67,7 @@ import { RightPanelTabs } from "../RightPanelTabs";
 import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
 import { Button } from "../ui/button";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
+import { useSidebarInsetBackground } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { resolveSilanRightPanelOpenAction } from "./SilanRightPanel.logic";
 import { shouldCloseSilanRightPaperOnEscape } from "./SilanRightPanelHost.logic";
@@ -211,6 +212,8 @@ export function SilanRightPanelHost({
   const messages = useMessages();
   const location = useLocation();
   const navigate = useNavigate();
+  // Kept alive behind Settings: stay mounted but hidden, without shortcuts or portals.
+  const { background } = useSidebarInsetBackground();
   const isPortrait = useMediaQuery(SILAN_RIGHT_PANEL_PORTRAIT_MEDIA_QUERY);
   const isUltraNarrow = useMediaQuery("(max-width: 639px)");
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -247,9 +250,12 @@ export function SilanRightPanelHost({
     if (!isPortrait || !maximized || !panelState.isOpen) {
       return;
     }
-    const mainPaper = document.querySelector<HTMLElement>(
-      '[data-silan-nested-shell] > [data-slot="sidebar-inset"]',
-    );
+    const mainPaper =
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '[data-silan-nested-shell] > [data-slot="sidebar-inset"]',
+        ),
+      ].find((candidate) => !candidate.classList.contains("hidden!")) ?? null;
     if (!mainPaper) {
       return;
     }
@@ -394,13 +400,14 @@ export function SilanRightPanelHost({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes right-panel keyboard shortcuts and wide-screen Escape close for Silan hosts
   useEffect(() => {
+    if (background) return;
     window.addEventListener("keydown", onWindowKeyDown, true);
     window.addEventListener("keydown", onWindowEscapeKeyDown);
     return () => {
       window.removeEventListener("keydown", onWindowKeyDown, true);
       window.removeEventListener("keydown", onWindowEscapeKeyDown);
     };
-  }, []);
+  }, [background]);
 
   const activateSurface = useStableCallback((surface: RightPanelSurface) => {
     useRightPanelStore.getState().activateSurface(hostRef, surface.id);
@@ -488,11 +495,15 @@ export function SilanRightPanelHost({
 
   const handleOpenFullPage = () => {
     if (!activeSurface) return;
+    // Carry the machine only when the URL already names one, so the local default stays implicit.
+    const explicitEnvironmentId = validateSilanSearch(
+      location.search as Record<string, unknown>,
+    ).environmentId;
     if (activeSurface.kind === "silan-note") {
       handleClosePanel({ restoreFocus: false });
       void openSilanNote(navigate, {
         environmentId,
-        explicitEnvironmentId: environmentId,
+        explicitEnvironmentId,
         pageId: activeSurface.pageId,
       });
       return;
@@ -502,7 +513,7 @@ export function SilanRightPanelHost({
       void navigate({
         to: "/",
         search: silanHomeSearch({
-          explicitEnvironmentId: environmentId,
+          explicitEnvironmentId,
           conversationId: activeSurface.conversationId ?? undefined,
         }),
       });
@@ -734,7 +745,7 @@ export function SilanRightPanelHost({
         : undefined;
     return (
       <Sheet
-        open={panelState.isOpen}
+        open={panelState.isOpen && !background}
         onOpenChange={(open) => {
           if (!open) handleClosePanel();
         }}
@@ -788,6 +799,8 @@ export function SilanRightPanelHost({
   return (
     <aside
       data-silan-right-paper=""
+      hidden={background || undefined}
+      inert={background || undefined}
       data-open={panelState.isOpen ? "true" : "false"}
       data-maximized={maximized ? "true" : "false"}
       aria-label={gt("Workspace panel")}

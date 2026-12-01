@@ -36,7 +36,7 @@ import {
 import { Input } from "../../components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
-import { SidebarInset } from "../../components/ui/sidebar";
+import { SidebarInset, useSidebarInsetBackground } from "../../components/ui/sidebar";
 import { Textarea } from "../../components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
@@ -397,7 +397,9 @@ export function SilanSpacePage({
   const space = spaces.find((s) => s.id === spaceId) ?? null;
 
   const activeTab = resolveSpaceActiveTab(search.tab);
-  const activeDialog = resolveSpaceDialogFromSearch(search);
+  // Kept alive behind Settings: URL-driven dialogs must not portal over it.
+  const { background } = useSidebarInsetBackground();
+  const activeDialog = background ? null : resolveSpaceDialogFromSearch(search);
   const mountDialogOpen = activeDialog === "mount";
   const editMetaOpen = activeDialog === "edit";
 

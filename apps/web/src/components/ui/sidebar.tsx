@@ -667,15 +667,28 @@ function SidebarInput({ className, ...props }: Omit<InputProps, "unstyled" | "va
   );
 }
 
-function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
+/**
+ * Lets a keep-alive host hide a page that stays mounted behind a modal route without
+ * wrapping it: a wrapper would break the shell's `> [data-slot="sidebar-inset"]` rules.
+ */
+const SidebarInsetBackgroundContext = React.createContext({ background: false, hidden: false });
+
+function useSidebarInsetBackground() {
+  return React.use(SidebarInsetBackgroundContext);
+}
+
+function SidebarInset({ className, inert, ...props }: React.ComponentProps<"main">) {
+  const backgroundState = React.use(SidebarInsetBackgroundContext);
   return (
     <main
       className={cn(
         "relative flex min-w-0 w-full flex-1 flex-col bg-background surface-grain",
         "md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ms-2 md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-silan-overlay",
         className,
+        backgroundState.hidden && "hidden!",
       )}
       data-slot="sidebar-inset"
+      inert={inert ?? (backgroundState.background || undefined)}
       {...props}
     />
   );
@@ -918,6 +931,8 @@ export {
   SidebarGroup,
   SidebarHeader,
   SidebarInset,
+  SidebarInsetBackgroundContext,
+  useSidebarInsetBackground,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,

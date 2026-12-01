@@ -11,6 +11,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import { startMainAppLocationTracking } from "../components/sidebar/mainAppLocation";
+import { SidebarInset, SidebarInsetBackgroundContext } from "../components/ui/sidebar";
 import { useShownThreadRouteTarget } from "./useShownThreadRouteTarget";
 
 function StatefulSilanStub({ label }: { readonly label: string }) {
@@ -33,21 +34,20 @@ function ShownThread() {
         : shownSilanTarget.kind === "group"
           ? `group:${shownSilanTarget.groupId}`
           : `space:${shownSilanTarget.spaceId}`;
+  // Mirrors routes/_chat.tsx: no wrapper between the shell and the kept page's inset.
   return (
-    <>
+    <div data-silan-nested-shell="">
       <output>{label}</output>
       <output aria-label="shown-silan">{silanKey}</output>
       {shownSilanTarget ? (
-        <div
-          data-testid="silan-keep-alive"
-          className={modalOpen ? "hidden" : "contents"}
-          inert={modalOpen}
-        >
-          <StatefulSilanStub key={silanKey} label={silanKey} />
-        </div>
+        <SidebarInsetBackgroundContext value={{ background: modalOpen, hidden: modalOpen }}>
+          <SidebarInset data-testid="silan-keep-alive">
+            <StatefulSilanStub key={silanKey} label={silanKey} />
+          </SidebarInset>
+        </SidebarInsetBackgroundContext>
       ) : null}
       {modalOpen || !shownSilanTarget ? <Outlet /> : null}
-    </>
+    </div>
   );
 }
 
@@ -142,11 +142,15 @@ describe("useShownThreadRouteTarget", () => {
     await expect.element(shownSilan).toHaveTextContent("bot:bot-1");
     const wrapper = screen.container.querySelector<HTMLElement>('[data-testid="silan-keep-alive"]');
     expect(wrapper).not.toBeNull();
+    // Shell styles use `> [data-slot="sidebar-inset"]`, so the kept page's inset must stay a direct child.
+    expect(wrapper?.getAttribute("data-slot")).toBe("sidebar-inset");
+    expect(wrapper?.parentElement?.hasAttribute("data-silan-nested-shell")).toBe(true);
     expect(wrapper?.inert).toBe(true);
-    expect(wrapper?.className).toContain("hidden");
+    expect(wrapper?.classList.contains("hidden!")).toBe(true);
 
     await act(() => router.navigate({ to: "/bots/$botId", params: { botId: "bot-1" } }));
     expect(wrapper?.inert).toBe(false);
+    expect(wrapper?.classList.contains("hidden!")).toBe(false);
     await expect
       .element(screen.getByRole("textbox", { name: "draft-bot:bot-1" }))
       .toHaveValue("unsent bot message");

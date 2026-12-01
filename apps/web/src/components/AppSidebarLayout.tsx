@@ -495,7 +495,13 @@ function SilanShellFlipMotion({
     let restingLeft = 0;
     let unsubscribe: (() => void) | null = null;
     const attach = () => {
-      const next = wrapper.querySelector<HTMLElement>(":scope > [data-slot='sidebar-inset']");
+      // A page kept alive behind Settings leaves a hidden inset beside the visible one.
+      const insets = wrapper.querySelectorAll<HTMLElement>(":scope > [data-slot='sidebar-inset']");
+      for (const candidate of insets) {
+        children.observe(candidate, { attributes: true, attributeFilter: ["class"] });
+      }
+      const next =
+        [...insets].find((candidate) => !candidate.classList.contains("hidden!")) ?? null;
       if (next === inset) return;
       unsubscribe?.();
       unsubscribe = null;
@@ -518,9 +524,9 @@ function SilanShellFlipMotion({
         });
       });
     };
-    attach();
     const children = new MutationObserver(attach);
     children.observe(wrapper, { childList: true });
+    attach();
     return () => {
       children.disconnect();
       unsubscribe?.();

@@ -62,7 +62,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
-import { SidebarInset } from "../../components/ui/sidebar";
+import { SidebarInset, useSidebarInsetBackground } from "../../components/ui/sidebar";
 import { Textarea } from "../../components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
@@ -1433,7 +1433,9 @@ export function SilanBotPage({
   const [customizeProposalOpen, setCustomizeProposalOpen] = useState<boolean>(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const activeDialog = resolveBotDetailDialogState(search, localDialog);
+  // Kept alive behind Settings: URL-driven dialogs must not portal over it.
+  const { background } = useSidebarInsetBackground();
+  const activeDialog = background ? null : resolveBotDetailDialogState(search, localDialog);
   const keepDialogOpen = activeDialog === "keep";
   const renameDialogOpen = activeDialog === "rename";
 
