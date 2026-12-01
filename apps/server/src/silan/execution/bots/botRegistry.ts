@@ -608,6 +608,24 @@ export function makeBotRegistry(
                   spaceMemberships: yield* shared.readSpaceMembershipsForBot(owner, bot.id),
                 };
               }
+              case "unarchive": {
+                if (current.lifecycle !== "archived") return yield* fail("invalidTransition");
+                // Archiving drops silan_bot_runner_overrides rows; unarchive does not recreate them.
+                const bot: SilanBot = {
+                  ...current,
+                  revision: nextRevision(current.revision),
+                  lifecycle: "active",
+                  leaveAt: null,
+                  holds: [],
+                  updatedAt: now,
+                };
+                yield* shared.writeBotRow(bot, 0);
+                return {
+                  bot,
+                  memberships: yield* shared.readMembershipsForBot(owner, bot.id),
+                  spaceMemberships: yield* shared.readSpaceMembershipsForBot(owner, bot.id),
+                };
+              }
               case "reorder": {
                 if (change.categoryId !== null) {
                   const cats = yield* shared.readCategories(owner);

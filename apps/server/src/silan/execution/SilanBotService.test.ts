@@ -310,6 +310,246 @@ it.effect(
     }).pipe(Effect.provide(basePersistenceLayer)),
 );
 
+it.effect("unarchives archived Bots and Bot groups while rejecting non-archived transitions", () =>
+  Effect.gen(function* () {
+    const silan = yield* SilanService.SilanService;
+    const sql = yield* SqlClient.SqlClient;
+    yield* registerOwner;
+
+    const created = yield* silan.mutateBot(owner, {
+      commandId: CommandId.make("cmd-unarchive-bot-create"),
+      change: {
+        action: "create",
+        name: "可恢复搭档",
+        summary: "用于验证归档与恢复流程",
+        defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+      },
+    });
+
+    // Active -> unarchive must be rejected with invalidTransition.
+    const activeUnarchiveErr = yield* silan
+      .mutateBot(owner, {
+        commandId: CommandId.make("cmd-unarchive-bot-active"),
+        change: {
+          action: "unarchive",
+          botId: created.bot.id,
+          expectedRevision: created.bot.revision,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(activeUnarchiveErr).toMatchObject({
+      _tag: "SilanBotError",
+      reason: "invalidTransition",
+    });
+
+    // Proposed -> unarchive must be rejected with invalidTransition.
+    const proposed = yield* silan.mutateBot(owner, {
+      commandId: CommandId.make("cmd-unarchive-bot-propose"),
+      change: {
+        action: "propose",
+        name: "待审核搭档",
+        summary: "提案状态不可直接恢复",
+        defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+        proposal: {
+          rationale: "验证提案状态限制",
+          suggestedMemberships: [],
+        },
+      },
+    });
+    const proposedUnarchiveErr = yield* silan
+      .mutateBot(owner, {
+        commandId: CommandId.make("cmd-unarchive-bot-proposed"),
+        change: {
+          action: "unarchive",
+          botId: proposed.bot.id,
+          expectedRevision: proposed.bot.revision,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(proposedUnarchiveErr).toMatchObject({
+      _tag: "SilanBotError",
+      reason: "invalidTransition",
+    });
+
+    // Pause bot (adds manual hold) and record non-zero failure count; paused -> unarchive rejected.
+    const paused = yield* silan.mutateBot(owner, {
+      commandId: CommandId.make("cmd-unarchive-bot-pause"),
+      change: {
+        action: "pause",
+        botId: created.bot.id,
+        expectedRevision: created.bot.revision,
+        detail: "manual hold before archive",
+      },
+    });
+    expect(paused.bot.lifecycle).toBe("paused");
+    expect(paused.bot.holds).toHaveLength(1);
+    yield* sql`
+      UPDATE silan_bots
+      SET consecutive_failures = 2
+      WHERE environment_id = ${environmentId} AND bot_id = ${created.bot.id}
+    `;
+    const pausedUnarchiveErr = yield* silan
+      .mutateBot(owner, {
+        commandId: CommandId.make("cmd-unarchive-bot-paused"),
+        change: {
+          action: "unarchive",
+          botId: paused.bot.id,
+          expectedRevision: paused.bot.revision,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(pausedUnarchiveErr).toMatchObject({
+      _tag: "SilanBotError",
+      reason: "invalidTransition",
+    });
+
+    // Create a group and attach a runner override so archive deletes it.
+    const groupCreated = yield* silan.mutateBotGroup(owner, {
+      commandId: CommandId.make("cmd-unarchive-grp-create"),
+      change: {
+        action: "create",
+        title: "可恢复群聊",
+        members: [{ botId: created.bot.id, role: "helper" }],
+      },
+    });
+    yield* silan.setBotRunnerOverride(owner, {
+      commandId: CommandId.make("cmd-unarchive-override"),
+      scope: { kind: "group", groupId: groupCreated.group.id },
+      botId: created.bot.id,
+      runner: { instanceId: runnerInstance, model: "gpt-5-mini" },
+    });
+
+    // Archive bot: hidden from active roster, visible when includeArchived: true, overrides cleared.
+    const archived = yield* silan.mutateBot(owner, {
+      commandId: CommandId.make("cmd-unarchive-bot-archive"),
+      change: {
+        action: "archive",
+        botId: paused.bot.id,
+        expectedRevision: paused.bot.revision,
+      },
+    });
+    expect(archived.bot.lifecycle).toBe("archived");
+    const rosterAfterBotArchive = yield* silan.getBotRoster(owner);
+    expect(rosterAfterBotArchive.bots.some((bot) => bot.id === created.bot.id)).toBe(false);
+    const rosterWithArchived = yield* silan.getBotRoster(owner, { includeArchived: true });
+    expect(rosterWithArchived.bots.some((bot) => bot.id === created.bot.id)).toBe(true);
+    expect(rosterWithArchived.runnerOverrides ?? []).toEqual([]);
+
+    // Stale revision on unarchive fails with revisionConflict.
+    const staleBotUnarchiveErr = yield* silan
+      .mutateBot(owner, {
+        commandId: CommandId.make("cmd-unarchive-bot-stale"),
+        change: {
+          action: "unarchive",
+          botId: archived.bot.id,
+          expectedRevision: paused.bot.revision,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(staleBotUnarchiveErr).toMatchObject({
+      _tag: "SilanBotError",
+      reason: "revisionConflict",
+    });
+
+    // Archived -> active succeeds, bumps revision, clears holds & consecutive_failures, does not recreate overrides.
+    const unarchiveBotInput = {
+      commandId: CommandId.make("cmd-unarchive-bot-ok"),
+      change: {
+        action: "unarchive" as const,
+        botId: archived.bot.id,
+        expectedRevision: archived.bot.revision,
+      },
+    };
+    const restored = yield* silan.mutateBot(owner, unarchiveBotInput);
+    expect(restored.bot.lifecycle).toBe("active");
+    expect(restored.bot.revision).toBe(archived.bot.revision + 1);
+    expect(restored.bot.holds).toEqual([]);
+    const [failureRow] = yield* sql<{ readonly consecutiveFailures: number }>`
+      SELECT consecutive_failures AS consecutiveFailures
+      FROM silan_bots
+      WHERE environment_id = ${environmentId} AND bot_id = ${created.bot.id}
+    `;
+    expect(failureRow?.consecutiveFailures).toBe(0);
+    const rosterAfterBotRestore = yield* silan.getBotRoster(owner);
+    expect(rosterAfterBotRestore.bots.some((bot) => bot.id === created.bot.id)).toBe(true);
+    expect(rosterAfterBotRestore.runnerOverrides ?? []).toEqual([]);
+    const replayedBotRestore = yield* silan.mutateBot(owner, unarchiveBotInput);
+    assert.deepStrictEqual(replayedBotRestore, restored);
+
+    // Bot group: active -> unarchive rejected with invalidTransition.
+    const activeGroupUnarchiveErr = yield* silan
+      .mutateBotGroup(owner, {
+        commandId: CommandId.make("cmd-unarchive-grp-active"),
+        change: {
+          action: "unarchive",
+          groupId: groupCreated.group.id,
+          expectedRevision: groupCreated.group.revision,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(activeGroupUnarchiveErr).toMatchObject({
+      _tag: "SilanBotError",
+      reason: "invalidTransition",
+    });
+
+    // Archive group -> hidden from active roster, visible when includeArchived: true.
+    const archivedGroup = yield* silan.mutateBotGroup(owner, {
+      commandId: CommandId.make("cmd-unarchive-grp-archive"),
+      change: {
+        action: "archive",
+        groupId: groupCreated.group.id,
+        expectedRevision: groupCreated.group.revision,
+      },
+    });
+    expect(archivedGroup.group.lifecycle).toBe("archived");
+    const rosterAfterGroupArchive = yield* silan.getBotRoster(owner);
+    expect(rosterAfterGroupArchive.groups.some((g) => g.id === groupCreated.group.id)).toBe(false);
+    const rosterWithArchivedGroup = yield* silan.getBotRoster(owner, { includeArchived: true });
+    expect(rosterWithArchivedGroup.groups.some((g) => g.id === groupCreated.group.id)).toBe(true);
+
+    // Stale revision on group unarchive fails with revisionConflict.
+    const staleGroupUnarchiveErr = yield* silan
+      .mutateBotGroup(owner, {
+        commandId: CommandId.make("cmd-unarchive-grp-stale"),
+        change: {
+          action: "unarchive",
+          groupId: archivedGroup.group.id,
+          expectedRevision: groupCreated.group.revision,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(staleGroupUnarchiveErr).toMatchObject({
+      _tag: "SilanBotError",
+      reason: "revisionConflict",
+    });
+
+    // Archived -> active succeeds, bumps revision, and restores group to active roster.
+    const unarchiveGroupInput = {
+      commandId: CommandId.make("cmd-unarchive-grp-ok"),
+      change: {
+        action: "unarchive" as const,
+        groupId: archivedGroup.group.id,
+        expectedRevision: archivedGroup.group.revision,
+      },
+    };
+    const restoredGroup = yield* silan.mutateBotGroup(owner, unarchiveGroupInput);
+    expect(restoredGroup.group.lifecycle).toBe("active");
+    expect(restoredGroup.group.revision).toBe(archivedGroup.group.revision + 1);
+    const rosterAfterGroupRestore = yield* silan.getBotRoster(owner);
+    expect(rosterAfterGroupRestore.groups.some((g) => g.id === groupCreated.group.id)).toBe(true);
+    const replayedGroupRestore = yield* silan.mutateBotGroup(owner, unarchiveGroupInput);
+    assert.deepStrictEqual(replayedGroupRestore, restoredGroup);
+  }).pipe(
+    Effect.provide(
+      Silan.layerServices.pipe(
+        Layer.provide(unconfiguredModelLayer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+      ),
+    ),
+  ),
+);
+
 it.effect(
   "attributes Bot-appended skill note blocks with botAuthorId and clears attribution when edited by the user",
   () =>

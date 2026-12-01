@@ -190,6 +190,25 @@ export function makeBotGroups(
             return { group };
           }
 
+          if (change.action === "unarchive") {
+            if (current.lifecycle !== "archived") return yield* fail("invalidTransition");
+            const group: SilanBotGroup = {
+              ...current,
+              revision: nextRevision(current.revision),
+              lifecycle: "active",
+              updatedAt: now,
+            };
+            yield* sql`
+                UPDATE silan_bot_groups
+                SET revision = ${group.revision}, lifecycle = ${group.lifecycle},
+                  group_json = ${encodeGroup(group)}, updated_at = ${now}
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND group_id = ${group.id}
+              `;
+            return { group };
+          }
+
           const nextSpaceId =
             change.spaceId !== undefined ? change.spaceId : (current.spaceId ?? null);
           if (change.spaceId !== undefined && change.spaceId !== null) {

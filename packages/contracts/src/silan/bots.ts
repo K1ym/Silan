@@ -545,6 +545,10 @@ export const SilanBotChange = Schema.Union([
     ...botTarget,
   }),
   Schema.Struct({
+    action: Schema.Literal("unarchive"),
+    ...botTarget,
+  }),
+  Schema.Struct({
     action: Schema.Literal("reorder"),
     ...botTarget,
     categoryId: Schema.NullOr(SilanBotCategoryId),
@@ -726,6 +730,11 @@ export const SilanBotGroupChange = Schema.Union([
   }),
   Schema.Struct({
     action: Schema.Literal("archive"),
+    groupId: SilanBotGroupId,
+    expectedRevision: SilanRevision,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("unarchive"),
     groupId: SilanBotGroupId,
     expectedRevision: SilanRevision,
   }),
