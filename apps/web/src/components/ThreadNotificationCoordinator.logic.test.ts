@@ -1,13 +1,18 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { SilanBotGroupId, SilanBotId } from "@t3tools/contracts/silan/bots";
 import { SilanConversationId } from "@t3tools/contracts/silan/domain";
+import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
+  loadThreadNotificationTarget,
+  NOTIFICATION_OWNERSHIP_LOAD_TIMEOUT_MS,
   RELEASED_COMPLETION_GRACE_MS,
+  resolveNotificationReturnOrigin,
   resolveThreadNotificationTarget,
+  type SilanNotificationOwnershipSource,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 
@@ -343,5 +348,264 @@ describe("resolveThreadNotificationTarget", () => {
         works: [{ conversationId: convId, delegation: { threadId } as never }],
       }),
     ).toEqual({ kind: "thread", environmentId: envId, threadId });
+  });
+});
+
+describe("resolveNotificationReturnOrigin", () => {
+  const primaryEnv = EnvironmentId.make("local-1");
+  const remoteEnv = EnvironmentId.make("remote-1");
+  const convId = SilanConversationId.make("c".repeat(32));
+  const botId = SilanBotId.make("b".repeat(32));
+  const groupId = SilanBotGroupId.make("g".repeat(32));
+  const routeMemory = {
+    explicitEnvironmentId: remoteEnv,
+    conversationByEnvironment: new Map([[remoteEnv, convId]]),
+  };
+
+  it.each([
+    [
+      "space route with explicit environment",
+      "/spaces/space-42",
+      { environmentId: remoteEnv },
+      { kind: "space", explicitEnvironmentId: remoteEnv, spaceId: "space-42" },
+    ],
+    [
+      "space route on primary environment",
+      "/spaces/space-42",
+      {},
+      { kind: "space", explicitEnvironmentId: undefined, spaceId: "space-42" },
+    ],
+    [
+      "inbox route with space filter and explicit environment",
+      "/inbox",
+      { environmentId: remoteEnv, space: "space-42" },
+      { kind: "inbox", explicitEnvironmentId: remoteEnv, space: "space-42" },
+    ],
+    [
+      "inbox route without space filter",
+      "/inbox",
+      {},
+      { kind: "inbox", explicitEnvironmentId: undefined },
+    ],
+    [
+      "bot route",
+      `/bots/${botId}`,
+      { environmentId: remoteEnv },
+      { kind: "bot", explicitEnvironmentId: remoteEnv, botId },
+    ],
+    [
+      "group route",
+      `/groups/${groupId}`,
+      {},
+      { kind: "group", explicitEnvironmentId: undefined, groupId },
+    ],
+    [
+      "non-Silan thread route uses route memory",
+      "/local-1/thread-9",
+      {},
+      { kind: "topic", explicitEnvironmentId: remoteEnv, conversationId: convId },
+    ],
+  ])("resolves %s", (_label, pathname, search, expected) => {
+    expect(
+      resolveNotificationReturnOrigin({
+        pathname,
+        search,
+        routeMemory,
+        primaryEnvironmentId: primaryEnv,
+      }),
+    ).toEqual(expected);
+  });
+});
+
+describe("loadThreadNotificationTarget", () => {
+  const remoteEnv = EnvironmentId.make("remote-1");
+  const threadId = ThreadId.make("thread-remote");
+  const convId = SilanConversationId.make("c".repeat(32));
+  const botId = SilanBotId.make("b".repeat(32));
+
+  function makeOwnershipSource() {
+    let available = true;
+    let worksLoaded = false;
+    let works: ReadonlyArray<{
+      readonly conversationId: SilanConversationId;
+      readonly delegation: { readonly threadId: ThreadId };
+    }> = [];
+    let roster: AsyncResult.AsyncResult<
+      {
+        readonly threadAssignments: ReadonlyArray<{
+          readonly threadId: ThreadId;
+          readonly botId: SilanBotId;
+          readonly groupId: SilanBotGroupId | null;
+          readonly conversationId: SilanConversationId | null;
+        }>;
+        readonly pendingDecisions: ReadonlyArray<{ readonly threadId: ThreadId }>;
+      },
+      unknown
+    > = AsyncResult.initial(true);
+    const listeners = new Set<() => void>();
+    const unsubscribeSpy = vi.fn();
+    const emit = () => {
+      for (const listener of listeners) listener();
+    };
+    const source: SilanNotificationOwnershipSource = {
+      isAvailable: () => available,
+      readWorks: () => works as never,
+      readBotRoster: () => roster,
+      readWorksLoaded: () => worksLoaded,
+      subscribe: (onUpdate) => {
+        listeners.add(onUpdate);
+        return () => {
+          listeners.delete(onUpdate);
+          unsubscribeSpy();
+        };
+      },
+    };
+    return {
+      source,
+      unsubscribeSpy,
+      setAvailable(next: boolean) {
+        available = next;
+        emit();
+      },
+      setWorks(next: typeof works, loaded = true) {
+        works = next;
+        worksLoaded = loaded;
+        emit();
+      },
+      setRoster(next: typeof roster) {
+        roster = next;
+        emit();
+      },
+    };
+  }
+
+  it("primes cold remote atoms and resolves to silan-topic when works load", async () => {
+    const harness = makeOwnershipSource();
+    const pending = loadThreadNotificationTarget({
+      environmentId: remoteEnv,
+      threadId,
+      status: "ready",
+      explicitEnvironmentId: remoteEnv,
+      silanEnabled: true,
+      ownership: harness.source,
+    });
+    expect(pending).toBeInstanceOf(Promise);
+
+    harness.setWorks([{ conversationId: convId, delegation: { threadId } }]);
+    await expect(pending).resolves.toEqual({
+      kind: "silan-topic",
+      explicitEnvironmentId: remoteEnv,
+      conversationId: convId,
+    });
+    expect(harness.unsubscribeSpy).toHaveBeenCalledOnce();
+  });
+
+  it("primes cold remote atoms and resolves to silan-bot when bot roster loads", async () => {
+    const harness = makeOwnershipSource();
+    const pending = loadThreadNotificationTarget({
+      environmentId: remoteEnv,
+      threadId,
+      status: "ready",
+      explicitEnvironmentId: remoteEnv,
+      silanEnabled: true,
+      ownership: harness.source,
+    });
+    expect(pending).toBeInstanceOf(Promise);
+
+    harness.setRoster(
+      AsyncResult.success({
+        threadAssignments: [{ threadId, botId, groupId: null, conversationId: null }],
+        pendingDecisions: [],
+      }),
+    );
+    await expect(pending).resolves.toEqual({
+      kind: "silan-bot",
+      explicitEnvironmentId: remoteEnv,
+      botId,
+    });
+    expect(harness.unsubscribeSpy).toHaveBeenCalledOnce();
+  });
+
+  it("falls back cleanly to the raw thread as soon as both remote atoms settle without a match", async () => {
+    const harness = makeOwnershipSource();
+    const pending = loadThreadNotificationTarget({
+      environmentId: remoteEnv,
+      threadId,
+      status: "ready",
+      explicitEnvironmentId: remoteEnv,
+      silanEnabled: true,
+      ownership: harness.source,
+    });
+    expect(pending).toBeInstanceOf(Promise);
+
+    harness.setWorks([], true);
+    harness.setRoster(AsyncResult.success({ threadAssignments: [], pendingDecisions: [] }));
+    await expect(pending).resolves.toEqual({
+      kind: "thread",
+      environmentId: remoteEnv,
+      threadId,
+    });
+    expect(harness.unsubscribeSpy).toHaveBeenCalledOnce();
+  });
+
+  it("falls back cleanly on timeout or disconnect without hanging", async () => {
+    using _timers = fakeTimers();
+    const timedOut = makeOwnershipSource();
+    const pendingTimeout = loadThreadNotificationTarget({
+      environmentId: remoteEnv,
+      threadId,
+      status: "ready",
+      explicitEnvironmentId: remoteEnv,
+      silanEnabled: true,
+      ownership: timedOut.source,
+    });
+    vi.advanceTimersByTime(NOTIFICATION_OWNERSHIP_LOAD_TIMEOUT_MS);
+    await expect(pendingTimeout).resolves.toEqual({
+      kind: "thread",
+      environmentId: remoteEnv,
+      threadId,
+    });
+    expect(timedOut.unsubscribeSpy).toHaveBeenCalledOnce();
+
+    const disconnected = makeOwnershipSource();
+    const pendingDisconnect = loadThreadNotificationTarget({
+      environmentId: remoteEnv,
+      threadId,
+      status: "ready",
+      explicitEnvironmentId: remoteEnv,
+      silanEnabled: true,
+      ownership: disconnected.source,
+    });
+    disconnected.setAvailable(false);
+    await expect(pendingDisconnect).resolves.toEqual({
+      kind: "thread",
+      environmentId: remoteEnv,
+      threadId,
+    });
+  });
+
+  it("resolves synchronously when Silan is disabled or approval routes straight to inbox", () => {
+    const harness = makeOwnershipSource();
+    expect(
+      loadThreadNotificationTarget({
+        environmentId: remoteEnv,
+        threadId,
+        status: "ready",
+        explicitEnvironmentId: remoteEnv,
+        silanEnabled: false,
+        ownership: harness.source,
+      }),
+    ).toEqual({ kind: "thread", environmentId: remoteEnv, threadId });
+
+    expect(
+      loadThreadNotificationTarget({
+        environmentId: remoteEnv,
+        threadId,
+        status: "approval",
+        explicitEnvironmentId: remoteEnv,
+        silanEnabled: true,
+        ownership: harness.source,
+      }),
+    ).toEqual({ kind: "silan-inbox", explicitEnvironmentId: remoteEnv });
   });
 });

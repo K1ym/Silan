@@ -11,7 +11,16 @@ import type {
 } from "@t3tools/contracts/silan/bots";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
+import { AsyncResult } from "effect/reactivity";
 
+import { validateSilanInboxSearch } from "../silan/inbox/silanInbox.logic";
+import {
+  isSilanCompanionPath,
+  parseActiveSilanCompanionRoute,
+  parseActiveSilanSpaceId,
+} from "../silan/shell/silanCompanionNavigation";
+import type { SilanThreadReturnOrigin } from "../silan/shell/silanThreadReturn";
+import { isSilanEntryPath, validateSilanSearch } from "./silan/SilanConversation.logic";
 import type { SidebarThreadStatus } from "./Sidebar.logic";
 
 export type ThreadNotificationKind = "input" | "completion";
@@ -98,6 +107,167 @@ export function resolveThreadNotificationTarget(input: {
     };
   }
   return { kind: "thread", environmentId: input.environmentId, threadId: input.threadId };
+}
+
+export const NOTIFICATION_OWNERSHIP_LOAD_TIMEOUT_MS = 1_500;
+
+export interface SilanNotificationOwnershipSource {
+  readonly isAvailable: () => boolean;
+  readonly readWorks: () => ReadonlyArray<Pick<SilanWork, "conversationId" | "delegation">>;
+  readonly readBotRoster: () => AsyncResult.AsyncResult<
+    {
+      readonly threadAssignments: ReadonlyArray<
+        Pick<SilanBotThreadAssignment, "threadId" | "botId" | "groupId" | "conversationId">
+      >;
+      readonly pendingDecisions: ReadonlyArray<Pick<SilanBotDecision, "threadId">>;
+    },
+    unknown
+  >;
+  readonly readWorksLoaded: () => boolean;
+  readonly subscribe: (onUpdate: () => void) => () => void;
+}
+
+export function resolveNotificationReturnOrigin(input: {
+  readonly pathname: string;
+  readonly search: Record<string, unknown>;
+  readonly routeMemory: {
+    readonly explicitEnvironmentId: EnvironmentId | undefined;
+    readonly conversationByEnvironment: ReadonlyMap<EnvironmentId, SilanConversationId>;
+  };
+  readonly primaryEnvironmentId: EnvironmentId | null;
+}): SilanThreadReturnOrigin {
+  const parsedSearch = validateSilanSearch(input.search);
+  const onSilanSurface =
+    isSilanEntryPath(input.pathname) ||
+    input.pathname === "/notes" ||
+    input.pathname === "/notes/" ||
+    input.pathname === "/her" ||
+    input.pathname === "/her/" ||
+    input.pathname === "/inbox" ||
+    input.pathname === "/inbox/" ||
+    isSilanCompanionPath(input.pathname);
+  const currentExplicitEnv = onSilanSurface
+    ? parsedSearch.environmentId
+    : input.routeMemory.explicitEnvironmentId;
+  const activeSpaceId = parseActiveSilanSpaceId(input.pathname);
+  if (activeSpaceId !== null) {
+    return {
+      kind: "space",
+      explicitEnvironmentId: currentExplicitEnv,
+      spaceId: activeSpaceId,
+    };
+  }
+  if (input.pathname === "/inbox" || input.pathname === "/inbox/") {
+    const inboxSpace = validateSilanInboxSearch(input.search).space;
+    return {
+      kind: "inbox",
+      explicitEnvironmentId: currentExplicitEnv,
+      ...(inboxSpace === undefined ? {} : { space: inboxSpace }),
+    };
+  }
+  const companion = parseActiveSilanCompanionRoute(input.pathname);
+  if (companion?.kind === "group") {
+    return {
+      kind: "group",
+      explicitEnvironmentId: currentExplicitEnv,
+      groupId: companion.groupId as SilanBotGroupId,
+    };
+  }
+  if (companion?.kind === "bot") {
+    return {
+      kind: "bot",
+      explicitEnvironmentId: currentExplicitEnv,
+      botId: companion.botId as SilanBotId,
+    };
+  }
+  const resolvedEnv = currentExplicitEnv ?? input.primaryEnvironmentId;
+  const conversationId =
+    isSilanEntryPath(input.pathname) && parsedSearch.conversationId !== undefined
+      ? parsedSearch.conversationId
+      : resolvedEnv !== null
+        ? input.routeMemory.conversationByEnvironment.get(resolvedEnv)
+        : undefined;
+  return {
+    kind: "topic",
+    explicitEnvironmentId: currentExplicitEnv,
+    ...(conversationId === undefined ? {} : { conversationId }),
+  };
+}
+
+/**
+ * Resolves a notification click destination, priming the notification environment's
+ * Silan ownership atoms when it is not the active machine and falling back cleanly.
+ */
+export function loadThreadNotificationTarget(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly status: SidebarThreadStatus;
+  readonly explicitEnvironmentId: EnvironmentId | undefined;
+  readonly silanEnabled: boolean;
+  readonly ownership: SilanNotificationOwnershipSource;
+  readonly timeoutMs?: number | undefined;
+}): ThreadNotificationDestination | Promise<ThreadNotificationDestination> {
+  if (!input.silanEnabled) {
+    return { kind: "thread", environmentId: input.environmentId, threadId: input.threadId };
+  }
+
+  const evaluate = (): ThreadNotificationDestination => {
+    const botRosterResult = input.ownership.readBotRoster();
+    const botRoster = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value : null;
+    return resolveThreadNotificationTarget({
+      environmentId: input.environmentId,
+      threadId: input.threadId,
+      status: input.status,
+      explicitEnvironmentId: input.explicitEnvironmentId,
+      silanEnabled: input.silanEnabled,
+      works: input.ownership.readWorks(),
+      ...(botRoster === null
+        ? {}
+        : {
+            threadAssignments: botRoster.threadAssignments,
+            pendingDecisions: botRoster.pendingDecisions,
+          }),
+    });
+  };
+
+  const isSettled = (): boolean => {
+    if (!input.ownership.isAvailable()) return true;
+    const roster = input.ownership.readBotRoster();
+    const rosterSettled = !AsyncResult.isInitial(roster) && !roster.waiting;
+    return rosterSettled && input.ownership.readWorksLoaded();
+  };
+
+  const immediate = evaluate();
+  if (immediate.kind !== "thread" || isSettled()) {
+    return immediate;
+  }
+
+  return new Promise<ThreadNotificationDestination>((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: () => void = () => {};
+    const finish = (destination: ThreadNotificationDestination) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(destination);
+    };
+    const check = () => {
+      const destination = evaluate();
+      if (destination.kind !== "thread" || isSettled()) {
+        finish(destination);
+      }
+    };
+    unsubscribe = input.ownership.subscribe(check);
+    check();
+    if (!done) {
+      timer = setTimeout(
+        () => finish(evaluate()),
+        input.timeoutMs ?? NOTIFICATION_OWNERSHIP_LOAD_TIMEOUT_MS,
+      );
+    }
+  });
 }
 
 export interface ThreadNotificationObservation {

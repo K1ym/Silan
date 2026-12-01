@@ -1,11 +1,17 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { SilanBotId } from "@t3tools/contracts/silan/bots";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import {
+  resetSilanThreadReturnStateForTests,
+  silanThreadReturnByThreadKeyAtom,
+} from "../silan/shell/silanThreadReturn";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
@@ -18,6 +24,7 @@ const state = vi.hoisted(() => ({
   sound: vi.fn(),
   badge: vi.fn(),
   settingsListeners: new Set<() => void>(),
+  serverConfigs: new Map<string, { silanConversations?: boolean; silanWork?: boolean }>(),
 }));
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
@@ -83,11 +90,62 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   unlockNotificationAudio: vi.fn(),
   setNotificationBadge: state.badge,
 }));
+vi.mock(import("../state/primaryEnvironment"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const { EnvironmentId } = await import("@t3tools/contracts");
+  return {
+    ...actual,
+    primaryEnvironmentIdAtom: Atom.make(EnvironmentId.make("one")),
+  };
+});
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: ((id: string) => configAtom(id)) as never,
+    },
+  };
+});
+vi.mock(import("../state/silan"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    silan: {
+      ...actual.silan,
+      workCapability: ((id: string) => workCapabilityAtom(id)) as never,
+      readinessAtom: ((id: string) => readinessAtom(id)) as never,
+      listAtom: ((id: string) => listAtom(id)) as never,
+      stateAtom: ((id: string) => silanStateAtom(id)) as never,
+      environmentWorksAtom: ((id: string) => worksAtom(id)) as never,
+      botRosterAtom: ((id: string) => rosterAtom(id)) as never,
+    },
+  };
+});
 
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+const configAtom = Atom.family((id: string) =>
+  Atom.make(() => state.serverConfigs.get(id) ?? null),
+);
+const workCapabilityAtom = Atom.family((id: string) =>
+  Atom.make(() => state.serverConfigs.get(id)?.silanWork === true),
+);
+const readinessAtom = Atom.family((_id: string) =>
+  Atom.make(() => ({ status: "ready" as const, modelConfigured: true })),
+);
+const listAtom = Atom.family((_id: string) =>
+  Atom.make<AsyncResult.AsyncResult<unknown, unknown>>(AsyncResult.initial(true)),
+);
+const silanStateAtom = Atom.family((_id: string) => Atom.make({ conversations: [] }));
+const worksAtom = Atom.family((_id: string) => Atom.make<ReadonlyArray<unknown>>([]));
+const rosterAtom = Atom.family((_id: string) =>
+  Atom.make<AsyncResult.AsyncResult<unknown, unknown>>(AsyncResult.initial(true)),
+);
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
@@ -199,6 +257,8 @@ function setup() {
   state.mode = "notifications";
   state.inApp = false;
   state.settingsListeners.clear();
+  state.serverConfigs.clear();
+  resetSilanThreadReturnStateForTests();
   registry.set(environmentIdsAtom, ["one", "two"]);
   state.shells.set("one", shell());
   state.shells.set("two", shell());
@@ -216,8 +276,9 @@ function setup() {
   );
   const routeListeners = new Set<() => void>();
   const route = { params: {} as Record<string, string> };
+  const location = { pathname: "/", search: {} as Record<string, unknown> };
   const router = {
-    state: { matches: [route] },
+    state: { matches: [route], location },
     navigate: state.navigate,
     subscribe: (_event: string, listener: () => void) => {
       routeListeners.add(listener);
@@ -225,10 +286,15 @@ function setup() {
     },
   } as unknown as AnyRouter;
   return {
+    registry: testRegistry,
     start: () => {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
+    setLocation: (pathname: string, search: Record<string, unknown> = {}) => {
+      location.pathname = pathname;
+      location.search = search;
+    },
     openThread: (environmentId: string, threadId: string) => {
       route.params = { environmentId, threadId };
       for (const listener of routeListeners) listener();
@@ -453,3 +519,86 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   app.changeSettings();
   expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
 });
+
+it("primes cold remote Silan ownership atoms on click instead of falling back to the raw thread page", async () => {
+  await using app = setup();
+  const remoteEnv = EnvironmentId.make("two");
+  const botId = SilanBotId.make("b".repeat(32));
+  state.serverConfigs.set("two", { silanConversations: true, silanWork: true });
+  app.registry.set(rosterAtom("two"), AsyncResult.initial(true));
+  app.registry.set(listAtom("two"), AsyncResult.initial(true));
+  app.registry.set(worksAtom("two"), []);
+  state.shells.set("two", shell({ id: "remote-bot-thread" }));
+  app.start();
+
+  state.shells.set(
+    "two",
+    shell({
+      id: "remote-bot-thread",
+      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:01:00Z" },
+    }),
+  );
+  const notification = TestNotification.sent[0]!;
+  notification.dispatchEvent(new Event("click"));
+
+  // Simulate the remote bot roster loading after the coordinator primes it.
+  app.registry.set(
+    rosterAtom("two"),
+    AsyncResult.success({
+      threadAssignments: [
+        {
+          threadId: ThreadId.make("remote-bot-thread"),
+          botId,
+          groupId: null,
+          conversationId: null,
+        },
+      ],
+      pendingDecisions: [],
+    }),
+  );
+
+  await vi.waitFor(() => {
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/bots/$botId",
+      params: { botId },
+      search: { environmentId: remoteEnv },
+    });
+  });
+});
+
+it.each([
+  {
+    label: "space page",
+    pathname: "/spaces/space-42",
+    search: { environmentId: "two" },
+    expected: {
+      kind: "space",
+      explicitEnvironmentId: EnvironmentId.make("two"),
+      spaceId: "space-42",
+    },
+  },
+  {
+    label: "inbox page with space filter",
+    pathname: "/inbox",
+    search: { environmentId: "two", space: "space-42" },
+    expected: {
+      kind: "inbox",
+      explicitEnvironmentId: EnvironmentId.make("two"),
+      space: "space-42",
+    },
+  },
+])(
+  "records $label as the thread return origin when opening a raw thread notification",
+  async ({ pathname, search, expected }) => {
+    await using app = setup();
+    app.setLocation(pathname, search);
+    app.start();
+
+    state.shells.set("one", shell({ hasPendingUserInput: true }));
+    TestNotification.sent[0]!.dispatchEvent(new Event("click"));
+
+    expect(appAtomRegistry.get(silanThreadReturnByThreadKeyAtom).get("one:thread")).toEqual(
+      expected,
+    );
+  },
+);

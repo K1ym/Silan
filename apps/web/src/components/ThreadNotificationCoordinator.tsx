@@ -10,7 +10,6 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
-import type { SilanBotGroupId, SilanBotId } from "@t3tools/contracts/silan/bots";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -24,10 +23,6 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
-import {
-  isSilanCompanionPath,
-  parseActiveSilanCompanionRoute,
-} from "../silan/shell/silanCompanionNavigation";
 import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanSearch";
 import { readSilanRouteMemory, rememberSilanRouteSelection } from "../silan/shell/silanShellState";
 import {
@@ -49,12 +44,14 @@ import {
   unlockNotificationAudio,
 } from "../threadNotifications";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
-import { isSilanEntryPath, validateSilanSearch } from "./silan/SilanConversation.logic";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
-  resolveThreadNotificationTarget,
+  loadThreadNotificationTarget,
+  resolveNotificationReturnOrigin,
+  type SilanNotificationOwnershipSource,
+  type ThreadNotificationDestination,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -89,6 +86,36 @@ export function startThreadNotifications(
     { environmentId: EnvironmentId; threadId: ThreadId; notification: Notification }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
+  const primedOwnership = new Map<EnvironmentId, () => void>();
+  let disposed = false;
+  let openRequestSeq = 0;
+
+  const releaseUnusedPrimedOwnership = () => {
+    const needed = new Set<EnvironmentId>();
+    for (const entry of pending.values()) needed.add(entry.environmentId);
+    for (const key of openToasts.keys()) needed.add(parseThreadKey(key).environmentId);
+    for (const [environmentId, stop] of primedOwnership) {
+      if (needed.has(environmentId)) continue;
+      stop();
+      primedOwnership.delete(environmentId);
+    }
+  };
+  const primeEnvironmentOwnership = (environmentId: EnvironmentId) => {
+    if (primedOwnership.has(environmentId)) return;
+    const serverConfig = registry.get(serverEnvironment.configValueAtom(environmentId));
+    if (
+      serverConfig?.silanConversations !== true ||
+      !registry.get(silan.workCapability(environmentId))
+    ) {
+      return;
+    }
+    const unsubWorks = registry.subscribe(silan.environmentWorksAtom(environmentId), () => {});
+    const unsubRoster = registry.subscribe(silan.botRosterAtom(environmentId), () => {});
+    primedOwnership.set(environmentId, () => {
+      unsubWorks();
+      unsubRoster();
+    });
+  };
 
   const trackNotification = (
     environmentId: EnvironmentId,
@@ -97,6 +124,7 @@ export function startThreadNotifications(
   ) => {
     pending.get(notification.tag)?.notification.close();
     pending.set(notification.tag, { environmentId, threadId, notification });
+    primeEnvironmentOwnership(environmentId);
     setNotificationBadge(pending.size);
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
@@ -105,6 +133,7 @@ export function startThreadNotifications(
     const remaining = (openToasts.get(key) ?? []).filter((id) => id !== toastId);
     if (remaining.length === 0) openToasts.delete(key);
     else openToasts.set(key, remaining);
+    releaseUnusedPrimedOwnership();
   };
   const closeToasts = (shouldClose: (key: string) => boolean) => {
     for (const [key, toastIds] of openToasts) {
@@ -112,6 +141,7 @@ export function startThreadNotifications(
       for (const toastId of toastIds) toastManager.close(toastId);
       openToasts.delete(key);
     }
+    releaseUnusedPrimedOwnership();
   };
   const activeThread = () =>
     (router.state.matches.at(-1)?.params ?? {}) as {
@@ -139,87 +169,74 @@ export function startThreadNotifications(
       entry.notification.close();
       pending.delete(tag);
     }
-    if (count !== pending.size) setNotificationBadge(pending.size);
+    if (count !== pending.size) {
+      setNotificationBadge(pending.size);
+      releaseUnusedPrimedOwnership();
+    }
   };
   const clearPending = () => {
     for (const { notification } of pending.values()) notification.close();
     pending.clear();
     setNotificationBadge(0);
+    releaseUnusedPrimedOwnership();
   };
 
-  const readCurrentReturnOrigin = (): SilanThreadReturnOrigin => {
-    const pathname = router.state.location?.pathname ?? "";
-    const rawSearch = (router.state.location?.search ?? {}) as Record<string, unknown>;
-    const routeMemory = readSilanRouteMemory();
-    const parsedSearch = validateSilanSearch(rawSearch);
-    const onSilanSurface =
-      isSilanEntryPath(pathname) ||
-      pathname === "/notes" ||
-      pathname === "/her" ||
-      pathname === "/inbox" ||
-      isSilanCompanionPath(pathname);
-    const currentExplicitEnv = onSilanSurface
-      ? parsedSearch.environmentId
-      : routeMemory.explicitEnvironmentId;
-    const companion = parseActiveSilanCompanionRoute(pathname);
-    if (companion?.kind === "group") {
-      return {
-        kind: "group",
-        explicitEnvironmentId: currentExplicitEnv,
-        groupId: companion.groupId as SilanBotGroupId,
-      };
-    }
-    if (companion?.kind === "bot") {
-      return {
-        kind: "bot",
-        explicitEnvironmentId: currentExplicitEnv,
-        botId: companion.botId as SilanBotId,
-      };
-    }
-    const resolvedEnv = currentExplicitEnv ?? registry.get(primaryEnvironmentIdAtom);
-    const conversationId =
-      isSilanEntryPath(pathname) && parsedSearch.conversationId !== undefined
-        ? parsedSearch.conversationId
-        : resolvedEnv !== null
-          ? routeMemory.conversationByEnvironment.get(resolvedEnv)
-          : undefined;
+  const readCurrentReturnOrigin = (): SilanThreadReturnOrigin =>
+    resolveNotificationReturnOrigin({
+      pathname: router.state.location?.pathname ?? "",
+      search: (router.state.location?.search ?? {}) as Record<string, unknown>,
+      routeMemory: readSilanRouteMemory(),
+      primaryEnvironmentId: registry.get(primaryEnvironmentIdAtom),
+    });
+
+  const createOwnershipSource = (
+    environmentId: EnvironmentId,
+  ): SilanNotificationOwnershipSource => {
+    const isAvailable = () => {
+      if (!registry.get(silan.workCapability(environmentId))) return false;
+      const status = registry.get(silan.readinessAtom(environmentId)).status;
+      return status === "ready" || status === "loading";
+    };
+    const readWorksLoaded = () => {
+      if (!isAvailable()) return true;
+      if (registry.get(silan.readinessAtom(environmentId)).status !== "ready") return false;
+      const listResult = registry.get(silan.listAtom(environmentId));
+      if (AsyncResult.isInitial(listResult) || listResult.waiting) return false;
+      if (AsyncResult.isFailure(listResult)) return true;
+      let inspected = 0;
+      for (const conversation of registry.get(silan.stateAtom(environmentId)).conversations) {
+        if (conversation.lifecycle !== "active") continue;
+        inspected += 1;
+        if (inspected > 6) break;
+        const workResult = registry.get(silan.workAtom(environmentId, conversation.id));
+        if (AsyncResult.isInitial(workResult) || workResult.waiting) return false;
+      }
+      return true;
+    };
     return {
-      kind: "topic",
-      explicitEnvironmentId: currentExplicitEnv,
-      ...(conversationId === undefined ? {} : { conversationId }),
+      isAvailable,
+      readWorks: () => registry.get(silan.environmentWorksAtom(environmentId)),
+      readBotRoster: () => registry.get(silan.botRosterAtom(environmentId)),
+      readWorksLoaded,
+      subscribe: (onUpdate) => {
+        const unsubs = [
+          registry.subscribe(silan.readinessAtom(environmentId), onUpdate),
+          registry.subscribe(silan.listAtom(environmentId), onUpdate),
+          registry.subscribe(silan.environmentWorksAtom(environmentId), onUpdate),
+          registry.subscribe(silan.botRosterAtom(environmentId), onUpdate),
+        ];
+        return () => {
+          for (const unsub of unsubs) unsub();
+        };
+      },
     };
   };
 
-  const openNotificationTarget = (environmentId: EnvironmentId, state: NotificationState) => {
-    const primaryEnvironmentId = registry.get(primaryEnvironmentIdAtom);
-    const explicitEnvironmentId =
-      primaryEnvironmentId !== null && environmentId === primaryEnvironmentId
-        ? undefined
-        : environmentId;
-    const serverConfig = registry.get(serverEnvironment.configValueAtom(environmentId));
-    const silanEnabled = serverConfig?.silanConversations === true;
-    const works = silanEnabled ? registry.get(silan.environmentWorksAtom(environmentId)) : [];
-    const botRosterResult = silanEnabled ? registry.get(silan.botRosterAtom(environmentId)) : null;
-    const botRoster =
-      botRosterResult !== null && AsyncResult.isSuccess(botRosterResult)
-        ? botRosterResult.value
-        : null;
-
-    const destination = resolveThreadNotificationTarget({
-      environmentId,
-      threadId: state.thread.id,
-      status: state.status,
-      explicitEnvironmentId,
-      silanEnabled,
-      works,
-      ...(botRoster === null
-        ? {}
-        : {
-            threadAssignments: botRoster.threadAssignments,
-            pendingDecisions: botRoster.pendingDecisions,
-          }),
-    });
-
+  const navigateToDestination = (
+    environmentId: EnvironmentId,
+    destination: ThreadNotificationDestination,
+    returnOrigin: SilanThreadReturnOrigin,
+  ) => {
     switch (destination.kind) {
       case "silan-inbox":
         void router.navigate({
@@ -258,13 +275,44 @@ export function startThreadNotifications(
       case "thread":
         rememberSilanThreadReturnOrigin(
           scopeThreadRef(destination.environmentId, destination.threadId),
-          readCurrentReturnOrigin(),
+          returnOrigin,
         );
         void router.navigate({
           to: "/$environmentId/$threadId",
           params: { environmentId: destination.environmentId, threadId: destination.threadId },
         });
     }
+  };
+
+  const openNotificationTarget = (environmentId: EnvironmentId, state: NotificationState) => {
+    const primaryEnvironmentId = registry.get(primaryEnvironmentIdAtom);
+    const explicitEnvironmentId =
+      primaryEnvironmentId !== null && environmentId === primaryEnvironmentId
+        ? undefined
+        : environmentId;
+    const serverConfig = registry.get(serverEnvironment.configValueAtom(environmentId));
+    const silanEnabled = serverConfig?.silanConversations === true;
+    const returnOrigin = readCurrentReturnOrigin();
+    const requestSeq = ++openRequestSeq;
+
+    const resolved = loadThreadNotificationTarget({
+      environmentId,
+      threadId: state.thread.id,
+      status: state.status,
+      explicitEnvironmentId,
+      silanEnabled,
+      ownership: createOwnershipSource(environmentId),
+    });
+
+    if (resolved instanceof Promise) {
+      void resolved.then((destination) => {
+        if (disposed || requestSeq !== openRequestSeq) return;
+        navigateToDestination(environmentId, destination, returnOrigin);
+      });
+      return;
+    }
+
+    navigateToDestination(environmentId, resolved, returnOrigin);
   };
 
   const present = (
@@ -334,6 +382,7 @@ export function startThreadNotifications(
         },
       });
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
+      primeEnvironmentOwnership(environmentId);
       return;
     }
     if (
@@ -516,7 +565,10 @@ export function startThreadNotifications(
       entry.notification.close();
       pending.delete(tag);
     }
-    if (count !== pending.size) setNotificationBadge(pending.size);
+    if (count !== pending.size) {
+      setNotificationBadge(pending.size);
+      releaseUnusedPrimedOwnership();
+    }
   };
 
   // Listeners that only exist for some notification modes, rebuilt when the mode changes.
@@ -572,6 +624,7 @@ export function startThreadNotifications(
   onSettings();
 
   return () => {
+    disposed = true;
     unsubscribeSettings();
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
@@ -580,5 +633,7 @@ export function startThreadNotifications(
     watched.clear();
     stopModeListeners();
     closeToasts(() => true);
+    for (const stop of primedOwnership.values()) stop();
+    primedOwnership.clear();
   };
 }
