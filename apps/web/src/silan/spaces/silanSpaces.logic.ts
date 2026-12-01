@@ -259,6 +259,78 @@ export type SilanSpaceMutationOutcome =
   | { readonly ok: true }
   | { readonly ok: false; readonly message?: string; readonly failure?: unknown };
 
+export type SilanSpaceCreateOutcome =
+  | { readonly ok: true; readonly spaceId: SilanSpaceId }
+  | {
+      readonly ok: false;
+      readonly spaceId?: SilanSpaceId;
+      readonly message?: string;
+      readonly failure?: unknown;
+    };
+
+export async function applySpaceCreationMounts(input: {
+  readonly spaceId: SilanSpaceId;
+  readonly canMutateSpaceMount: boolean;
+  readonly mountProjectIds?: ReadonlyArray<ProjectId> | undefined;
+  readonly localMounts?: ReadonlyArray<SilanLocalMountDraft> | undefined;
+  readonly attachProject: (args: {
+    readonly spaceId: SilanSpaceId;
+    readonly projectId: ProjectId;
+    readonly isDefault: boolean;
+    readonly sortOrder: number;
+  }) => Promise<{ readonly _tag: "Success" | "Failure" }>;
+  readonly createAndAttachProject: (args: {
+    readonly spaceId: SilanSpaceId;
+    readonly workspaceRoot: string;
+    readonly title?: string;
+    readonly isDefault: boolean;
+    readonly sortOrder: number;
+  }) => Promise<{ readonly _tag: "Success" | "Failure" }>;
+}): Promise<SilanSpaceMutationOutcome> {
+  const uniqueProjectIds = input.mountProjectIds ? [...new Set(input.mountProjectIds)] : [];
+  const normalizedLocalMounts = (input.localMounts ?? [])
+    .map((mount) => ({
+      workspaceRoot: mount.workspaceRoot.trim().slice(0, 1_024),
+      title: mount.title?.trim().slice(0, 256),
+    }))
+    .filter((mount) => mount.workspaceRoot.length > 0);
+
+  if (uniqueProjectIds.length === 0 && normalizedLocalMounts.length === 0) {
+    return { ok: true };
+  }
+  if (!input.canMutateSpaceMount) {
+    return { ok: false };
+  }
+
+  for (const [index, projectId] of uniqueProjectIds.entries()) {
+    const res = await input.attachProject({
+      spaceId: input.spaceId,
+      projectId,
+      isDefault: index === 0,
+      sortOrder: index,
+    });
+    if (res._tag === "Failure") {
+      return { ok: false, failure: res };
+    }
+  }
+
+  const startOrder = uniqueProjectIds.length;
+  for (const [offset, mount] of normalizedLocalMounts.entries()) {
+    const res = await input.createAndAttachProject({
+      spaceId: input.spaceId,
+      workspaceRoot: mount.workspaceRoot,
+      ...(mount.title ? { title: mount.title } : {}),
+      isDefault: startOrder === 0 && offset === 0,
+      sortOrder: startOrder + offset,
+    });
+    if (res._tag === "Failure") {
+      return { ok: false, failure: res };
+    }
+  }
+
+  return { ok: true };
+}
+
 export type SilanSpaceDialogSubmitResult = void | boolean | SilanSpaceMutationOutcome;
 
 export async function executeSpaceDialogSubmit(input: {

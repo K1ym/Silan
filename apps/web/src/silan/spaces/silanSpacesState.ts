@@ -18,10 +18,12 @@ import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   applyProposalReceiptToPrefs,
+  applySpaceCreationMounts,
   buildSilanSpacesView,
   computeMountSharingMap,
   EMPTY_SILAN_SPACE_PREFS,
   type SilanLocalMountDraft,
+  type SilanSpaceCreateOutcome,
   type SilanSpaceLocalPrefs,
   type SilanSpaceMutationOutcome,
   type SilanSpaceProgress,
@@ -158,8 +160,8 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
     readonly mountProjectIds?: ReadonlyArray<ProjectId>;
     readonly localMounts?: ReadonlyArray<SilanLocalMountDraft>;
     readonly whereWeAre?: string;
-  }): Promise<SilanSpaceId | null> => {
-    if (environmentId === null || !canMutateSpace) return null;
+  }): Promise<SilanSpaceCreateOutcome> => {
+    if (environmentId === null || !canMutateSpace) return { ok: false };
     const cleanTitle = input.title.trim().slice(0, 256) || "未命名空间";
     const cleanGoal = toBoundedGoal(input.goal, cleanTitle);
     const seedConvId = input.conversationIds?.[0];
@@ -183,7 +185,9 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
       },
     });
 
-    if (created._tag !== "Success") return null;
+    if (created._tag !== "Success") {
+      return { ok: false, failure: created };
+    }
     const spaceId = created.value.space.id;
 
     if (input.botIds && input.botIds.length > 0) {
@@ -212,51 +216,41 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
       }
     }
 
-    if (canMutateSpaceMount && input.mountProjectIds && input.mountProjectIds.length > 0) {
-      const uniqueIds = [...new Set(input.mountProjectIds)];
-      for (const [index, projectId] of uniqueIds.entries()) {
-        await mutateSpaceMount({
+    const mountOutcome = await applySpaceCreationMounts({
+      spaceId,
+      canMutateSpaceMount,
+      mountProjectIds: input.mountProjectIds,
+      localMounts: input.localMounts,
+      attachProject: (args) =>
+        mutateSpaceMount({
           environmentId,
           input: {
             commandId: CommandId.make(randomUUID()),
             change: {
               action: "attachProject",
-              spaceId,
-              projectId,
-              isDefault: index === 0,
-              sortOrder: index,
+              ...args,
             },
           },
-        });
-      }
-    }
-
-    if (canMutateSpaceMount && input.localMounts && input.localMounts.length > 0) {
-      const startOrder = input.mountProjectIds ? new Set(input.mountProjectIds).size : 0;
-      for (const [offset, mount] of input.localMounts.entries()) {
-        const workspaceRoot = mount.workspaceRoot.trim().slice(0, 1_024);
-        if (!workspaceRoot) continue;
-        const title = mount.title?.trim().slice(0, 256);
-        await mutateSpaceMount({
+        }),
+      createAndAttachProject: (args) =>
+        mutateSpaceMount({
           environmentId,
           input: {
             commandId: CommandId.make(randomUUID()),
             change: {
               action: "createAndAttachProject",
-              spaceId,
-              workspaceRoot,
-              ...(title ? { title } : {}),
-              isDefault: startOrder === 0 && offset === 0,
-              sortOrder: startOrder + offset,
+              ...args,
             },
           },
-        });
-      }
-    }
+        }),
+    });
 
     spacesQuery.refresh();
     mountableProjectsQuery.refresh();
-    return spaceId;
+    if (!mountOutcome.ok) {
+      return { ...mountOutcome, spaceId };
+    }
+    return { ok: true, spaceId };
   };
 
   const assignConversationToSpace = async (
@@ -572,13 +566,14 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
     }>;
     readonly mountProjectIds: ReadonlyArray<ProjectId>;
     readonly localMounts?: ReadonlyArray<SilanLocalMountDraft>;
-  }): Promise<SilanSpaceId | null> => {
-    if (environmentId === null || !canMutateSpace) return null;
+  }): Promise<SilanSpaceCreateOutcome> => {
+    if (environmentId === null || !canMutateSpace) return { ok: false };
     const cleanTitle = input.title.trim().slice(0, 256) || "未命名空间";
     const cleanGoal = toBoundedGoal(input.goal, cleanTitle);
     const nowIso = new Date().toISOString();
 
     let resolvedSpaceId: SilanSpaceId | null = null;
+    let spaceFailure: unknown;
 
     if (input.candidateSpace) {
       const latestEntry =
@@ -602,6 +597,8 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
         });
         if (confirmed._tag === "Success") {
           resolvedSpaceId = confirmed.value.space.id;
+        } else {
+          spaceFailure = confirmed;
         }
       } else {
         const reopened = await mutateSpace({
@@ -644,57 +641,56 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
               });
             }
           }
+        } else {
+          spaceFailure = reopened;
         }
       }
     } else {
-      resolvedSpaceId = await createSpace({
+      const createdOutcome = await createSpace({
         title: cleanTitle,
         goal: cleanGoal,
         ...(input.includeConversationId ? { conversationIds: [input.includeConversationId] } : {}),
       });
+      if (!createdOutcome.ok) return createdOutcome;
+      resolvedSpaceId = createdOutcome.spaceId;
     }
 
-    if (!resolvedSpaceId) return null;
+    if (!resolvedSpaceId) {
+      return spaceFailure !== undefined ? { ok: false, failure: spaceFailure } : { ok: false };
+    }
 
-    if (canMutateSpaceMount && input.mountProjectIds.length > 0) {
-      for (const [index, projectId] of [...new Set(input.mountProjectIds)].entries()) {
-        await mutateSpaceMount({
+    const mountOutcome = await applySpaceCreationMounts({
+      spaceId: resolvedSpaceId,
+      canMutateSpaceMount,
+      mountProjectIds: input.mountProjectIds,
+      localMounts: input.localMounts,
+      attachProject: (args) =>
+        mutateSpaceMount({
           environmentId,
           input: {
             commandId: CommandId.make(randomUUID()),
             change: {
               action: "attachProject",
-              spaceId: resolvedSpaceId,
-              projectId,
-              isDefault: index === 0,
-              sortOrder: index,
+              ...args,
             },
           },
-        });
-      }
-    }
-
-    if (canMutateSpaceMount && input.localMounts && input.localMounts.length > 0) {
-      const startOrder = new Set(input.mountProjectIds).size;
-      for (const [offset, mount] of input.localMounts.entries()) {
-        const workspaceRoot = mount.workspaceRoot.trim().slice(0, 1_024);
-        if (!workspaceRoot) continue;
-        const title = mount.title?.trim().slice(0, 256);
-        await mutateSpaceMount({
+        }),
+      createAndAttachProject: (args) =>
+        mutateSpaceMount({
           environmentId,
           input: {
             commandId: CommandId.make(randomUUID()),
             change: {
               action: "createAndAttachProject",
-              spaceId: resolvedSpaceId,
-              workspaceRoot,
-              ...(title ? { title } : {}),
-              isDefault: startOrder === 0 && offset === 0,
-              sortOrder: startOrder + offset,
+              ...args,
             },
           },
-        });
-      }
+        }),
+    });
+    if (!mountOutcome.ok) {
+      spacesQuery.refresh();
+      mountableProjectsQuery.refresh();
+      return { ...mountOutcome, spaceId: resolvedSpaceId };
     }
 
     if (input.notesToLink.length > 0) {
@@ -732,7 +728,7 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
 
     spacesQuery.refresh();
     mountableProjectsQuery.refresh();
-    return resolvedSpaceId;
+    return { ok: true, spaceId: resolvedSpaceId };
   };
 
   const dismissProposal = async (proposalKey: string, candidateSpace?: SilanSpaceEntry) => {

@@ -142,6 +142,8 @@ const mockState = vi.hoisted(() => {
     skillNoteData: null as Record<string, unknown> | null,
     launchFailure: null as unknown,
     startTurnFailure: null as unknown,
+    mutateSpaceFailure: null as unknown,
+    mutateSpaceMountFailure: null as unknown,
     serverQueueEnabled: false,
     serverQueuedMessages: [] as ReadonlyArray<ContractSilanQueuedMessage>,
     setSilanRuns(next: Map<string, SilanRunSummary>) {
@@ -165,6 +167,8 @@ const mockState = vi.hoisted(() => {
       state.skillNoteData = null;
       state.launchFailure = null;
       state.startTurnFailure = null;
+      state.mutateSpaceFailure = null;
+      state.mutateSpaceMountFailure = null;
       state.serverQueueEnabled = false;
       state.serverQueuedMessages = [];
     },
@@ -251,6 +255,7 @@ vi.mock("../../state/silan", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../state/silan")>();
   const { AsyncResult: EffectAsyncResult, Atom: EffectAtom } = await import("effect/reactivity");
   const stableNullErrorAtom = EffectAtom.make(null);
+  const stableTrueAtom = EffectAtom.make(true);
   const stableDetailAtom = EffectAtom.make(EffectAsyncResult.success(undefined));
   const stateAtomByDetails = new WeakMap<
     Map<string, Record<string, unknown>>,
@@ -334,6 +339,19 @@ vi.mock("../../state/silan", async (importOriginal) => {
           queuedMessagesAtom = EffectAtom.make(mockState.serverQueuedMessages);
         }
         return queuedMessagesAtom as never;
+      },
+      spacesCapability: () => stableTrueAtom,
+      mutateSpace: {
+        ...actual.silan.mutateSpace,
+        permissionAtom: () => stableTrueAtom,
+      },
+      mutateSpaceMount: {
+        ...actual.silan.mutateSpaceMount,
+        permissionAtom: () => stableTrueAtom,
+      },
+      setConversationSpace: {
+        ...actual.silan.setConversationSpace,
+        permissionAtom: () => stableTrueAtom,
       },
       readinessAtom: () => {
         const configured =
@@ -469,6 +487,22 @@ vi.mock("../../state/use-atom-command", () => ({
         return AsyncResult.success({
           conversation: { id: SilanConversationId.make("conv-grp-created") },
         });
+      }
+      if (command.label === silan.mutateSpace.label) {
+        if (mockState.mutateSpaceFailure !== null) {
+          return AsyncResult.fail(mockState.mutateSpaceFailure);
+        }
+        const change = (value as { input?: { change?: { spaceId?: SilanSpaceId } } })?.input
+          ?.change;
+        return AsyncResult.success({
+          space: { id: change?.spaceId ?? SilanSpaceId.make("space-created"), revision: 1 },
+        });
+      }
+      if (command.label === silan.mutateSpaceMount.label) {
+        if (mockState.mutateSpaceMountFailure !== null) {
+          return AsyncResult.fail(mockState.mutateSpaceMountFailure);
+        }
+        return AsyncResult.success({});
       }
       return AsyncResult.success({});
     };
@@ -1752,6 +1786,7 @@ describe("SilanBotFlows browser interactions", () => {
   it("opens Bot and Group dialogs from URL search on the current page and clears params on close", async () => {
     await setup();
     const botExtra = SilanBotId.make("bot-extra");
+    const botCrossSpaceTemp = SilanBotId.make("bot-cross-space-temp");
     mockState.roster = {
       bots: [
         {
@@ -1807,6 +1842,36 @@ describe("SilanBotFlows browser interactions", () => {
           categoryId: null,
           pinnedAt: null,
           sortOrder: 1,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+        {
+          id: botCrossSpaceTemp,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Other Space Helper",
+          avatar: { seed: "ops" },
+          summary: "Bound to another space.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "temporary",
+          spaceId: SPACE_RESEARCH,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 2,
           proposal: null,
           createdAt: NOW as never,
           updatedAt: NOW as never,
@@ -1876,9 +1941,24 @@ describe("SilanBotFlows browser interactions", () => {
     );
     await expect.element(page.getByRole("heading", { name: "Add Bot to Group" })).toBeVisible();
     await expect.element(page.getByRole("button", { name: /Reviewer/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: /Other Space Helper/ }))
+      .not.toBeInTheDocument();
     await userEvent.click(page.getByRole("button", { name: "Cancel" }));
     await vi.waitFor(() => {
       expect(groupScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
+    });
+
+    // S3: dissolving a Group opened via ?dialog=dissolve navigates to /bots and does not bounce back.
+    await groupScreen.rerender(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID, dialog: "dissolve" }} />
+      </SidebarProvider>,
+    );
+    await expect.element(page.getByRole("button", { name: "Dissolve Group" })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Dissolve Group" }));
+    await vi.waitFor(() => {
+      expect(groupScreen.router?.state.location.pathname).toBe("/bots");
     });
   });
 
@@ -1949,7 +2029,7 @@ describe("SilanBotFlows browser interactions", () => {
     expect(backSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("starts a Silan run for Draft with Silan and recovers when the draft run fails", async () => {
+  it("starts a Silan run for Draft with Silan and recovers on failure, completion without proposal, or proposal decision", async () => {
     await setup();
     mockState.roster = {
       bots: [],
@@ -1962,7 +2042,7 @@ describe("SilanBotFlows browser interactions", () => {
       sequence: 1,
     };
 
-    await using _screen = await render(
+    await using screen = await render(
       <CreateBotDialog
         open
         onOpenChange={() => {}}
@@ -2001,6 +2081,94 @@ describe("SilanBotFlows browser interactions", () => {
 
     await expect.element(page.getByRole("alert")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Draft with Silan" })).toBeEnabled();
+
+    // S4: completed run without a proposal exits drafting and offers a link to that conversation.
+    const completedRun: SilanRunSummary = {
+      id: SilanRunId.make("run-draft-done"),
+      inputMessageId: SilanMessageId.make("msg-draft-2"),
+      status: "completed",
+      failure: null,
+      materialNames: [],
+    };
+    mockState.setSilanRuns(new Map([[completedRun.inputMessageId, completedRun]]));
+    await expect.element(page.getByText("Drafting with Silan…")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText("Silan replied without creating a Bot draft."))
+      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Draft with Silan" })).toBeEnabled();
+    const viewInChatLink = page.getByRole("link", { name: "View in chat" });
+    await expect.element(viewInChatLink).toBeVisible();
+    expect(viewInChatLink.element().getAttribute("href")).toContain(
+      "conversationId=conv-grp-created",
+    );
+
+    // S4: deciding on the produced proposal clears pending draft instead of returning to Drafting.
+    const proposedBot: SilanBotRosterEntry = {
+      id: BOT_A,
+      environmentId: ENV_ID,
+      ownerScope: SCOPE_ID,
+      revision: SilanRevision.make(1),
+      name: "Migration Auditor",
+      avatar: { seed: "eng" },
+      summary: "Audits schema migrations.",
+      instructions: "",
+      source: "silanRecruited",
+      tenancy: "permanent",
+      spaceId: null,
+      originText: null,
+      leaveAt: null,
+      lifecycle: "proposed",
+      holds: [],
+      reportsTo: { kind: "silan" },
+      defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      budgetPolicy: { maxConsecutiveFailures: 3 },
+      skillNoteId: null,
+      categoryId: null,
+      pinnedAt: null,
+      sortOrder: 0,
+      proposal: {
+        rationale: "Drafted by Silan",
+        sourceConversationId: SilanConversationId.make("conv-grp-created"),
+        suggestedMemberships: [],
+      },
+      createdAt: NOW as never,
+      updatedAt: NOW as never,
+      activity: { state: "idle" },
+      memberships: [],
+      spaceMemberships: [],
+    };
+    mockState.setSilanRuns(new Map());
+    mockState.roster = { ...mockState.roster!, bots: [proposedBot] };
+    await screen.rerender(
+      <CreateBotDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        categories={[]}
+        providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        initialTab="silan"
+      />,
+    );
+    await expect.element(page.getByTestId(`in-chat-bot-draft-${BOT_A}`)).toBeVisible();
+
+    // Flip lifecycle to active (as after Enable) and verify it does not get stuck in Drafting.
+    mockState.roster = {
+      ...mockState.roster!,
+      bots: [{ ...proposedBot, lifecycle: "active" }],
+    };
+    await screen.rerender(
+      <CreateBotDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        categories={[]}
+        providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        initialTab="silan"
+      />,
+    );
+    await expect.element(page.getByText("Drafting with Silan…")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Draft with Silan" })).toBeEnabled();
+    await expect.element(page.getByRole("link", { name: "View in chat" })).not.toBeInTheDocument();
   });
 
   it("keeps direct Bot message draft and renders inline error when send fails", async () => {
@@ -2691,5 +2859,197 @@ describe("SilanBotFlows browser interactions", () => {
       );
       expect(screen.router?.state.location.pathname).toBe(`/groups/${GROUP_ID}`);
     });
+  });
+
+  it("restores withdrawn Group queued text into the composer and cancels server items on mixed merge", async () => {
+    await setup();
+    const convId = SilanConversationId.make("conv-grp-mixed-queue");
+    const runId = SilanRunId.make("run-grp-mixed");
+    const msgId = SilanMessageId.make("msg-grp-mixed");
+    mockState.serverQueueEnabled = true;
+    mockState.serverQueuedMessages = [
+      {
+        id: SilanQueuedMessageId.make("q-srv-1"),
+        conversationId: convId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        authorPrincipalId: OWNER_ID,
+        revision: SilanRevision.make(1),
+        position: 1 as never,
+        content: "@Silan check rollout status",
+        materialNames: [],
+        createdAt: NOW as never,
+        updatedAt: NOW as never,
+      },
+    ];
+    mockState.silanRuns = new Map([
+      [
+        msgId,
+        {
+          id: runId,
+          inputMessageId: msgId,
+          status: "running",
+          failure: null,
+          materialNames: [],
+        },
+      ],
+    ]);
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Owns migrations.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [{ ...makeGroup(), conversationId: convId }],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    const scopeKey = `group:${ENV_ID}:${GROUP_ID}`;
+    useSilanQueueStore.getState().replaceItemsFromServer(scopeKey, []);
+    useSilanQueueStore.getState().setMergedUndoSnapshot(scopeKey, null);
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
+
+    // Enqueue a local @Engineer item alongside the server @Silan item.
+    useSilanQueueStore.getState().enqueue(scopeKey, {
+      id: "local-bot-1",
+      content: "@Engineer verify migration script",
+      target: {
+        kind: "bot",
+        label: "@Engineer",
+        name: "Engineer",
+        botId: BOT_A,
+        avatarSeed: "eng",
+      },
+    });
+    useSilanQueueStore.getState().toggleExpanded(scopeKey, true);
+
+    // G4 mixed merge: cancels server item, produces 1 merged local item, preserves undo snapshot across re-sync.
+    await userEvent.click(screen.getByRole("button", { name: /Merge/i }));
+    await vi.waitFor(() => {
+      const cancelCall = mockState.calls.find(
+        (c) =>
+          c.label === silan.mutateQueue.label &&
+          (
+            c.value as {
+              input?: { change?: { action?: string; queuedMessageId?: string } };
+            }
+          )?.input?.change?.action === "cancel",
+      );
+      expect(cancelCall).toBeDefined();
+    });
+    // Force a re-render while serverQueuedMessages still holds the cancelled id (simulating pre-push sync).
+    mockState.serverQueuedMessages = [...mockState.serverQueuedMessages];
+    await screen.rerender(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+    );
+    await vi.waitFor(() => {
+      const state = useSilanQueueStore.getState().byScope[scopeKey];
+      expect(state?.items).toHaveLength(1);
+      expect(state?.items[0]?.content).toContain("@Silan check rollout status");
+      expect(state?.items[0]?.content).toContain("@Engineer verify migration script");
+      expect(state?.mergedUndoSnapshot).toHaveLength(2);
+    });
+
+    // G4 withdraw: withdrawing restores queued text into the group composer.
+    await userEvent.click(screen.getByRole("button", { name: "Withdraw" }));
+    const composer = screen.container.querySelector(
+      "textarea[data-silan-composer-input]",
+    ) as HTMLTextAreaElement;
+    await vi.waitFor(() => {
+      expect(composer.value).toContain("@Silan check rollout status");
+      expect(composer.value).toContain("@Engineer verify migration script");
+    });
+  });
+
+  it("keeps CreateSpaceDialog open with an inline error when space creation or local mount fails", async () => {
+    await setup();
+    mockState.roster = {
+      bots: [],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+    mockState.mutateSpaceFailure = new Error("Space creation rejected");
+
+    await using _screen = await render(
+      <CreateBotDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        categories={[]}
+        providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        initialTab="template"
+      />,
+      { router: "/bots" },
+    );
+
+    // Open "+ New space…" from the Space selector inside CreateBotDialog.
+    await userEvent.click(page.getByRole("combobox", { name: "Space" }));
+    await userEvent.click(page.getByRole("option", { name: "+ New space…" }));
+    await expect.element(page.getByRole("heading", { name: "Open a space" })).toBeVisible();
+
+    const spaceTitleInput = page.getByPlaceholder(
+      "e.g. Q4 pricing experiment, Firmware serial protocol…",
+    );
+    await userEvent.type(spaceTitleInput, "Release Space");
+    await userEvent.click(page.getByRole("button", { name: "Open space" }));
+
+    // G9: mutateSpace failure keeps dialog open and renders inline alert.
+    await expect.element(page.getByRole("heading", { name: "Open a space" })).toBeVisible();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Space creation rejected");
+
+    // G9: mutateSpaceMount failure on invalid local path also keeps dialog open with mount error.
+    mockState.mutateSpaceFailure = null;
+    mockState.mutateSpaceMountFailure = new Error("Local path does not exist");
+    await userEvent.click(page.getByRole("button", { name: "Choose local folder" }));
+    await userEvent.type(page.getByRole("textbox", { name: "Local workspace path" }), "/bad/path");
+    await userEvent.click(page.getByRole("button", { name: "Open space" }));
+
+    await expect.element(page.getByRole("heading", { name: "Open a space" })).toBeVisible();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Local path does not exist");
   });
 });

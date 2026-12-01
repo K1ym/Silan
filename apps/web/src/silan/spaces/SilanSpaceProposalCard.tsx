@@ -30,6 +30,7 @@ import {
   type SilanLocalMountDraft,
   type SilanMountShareTarget,
   type SilanResolvedSpaceProposal,
+  type SilanSpaceCreateOutcome,
 } from "./silanSpaces.logic";
 import { useSilanSpacesState } from "./silanSpacesState";
 
@@ -116,7 +117,7 @@ function SilanSpaceProposalCard({
     }>;
     readonly mountProjectIds: ReadonlyArray<ProjectId>;
     readonly localMounts?: ReadonlyArray<SilanLocalMountDraft>;
-  }) => Promise<SilanSpaceId | null>;
+  }) => Promise<SilanSpaceCreateOutcome>;
   readonly onDismiss: (proposalKey: string, candidateSpace?: SilanSpaceEntry) => Promise<void>;
   readonly onUndoDismiss: (proposalKey: string) => void;
 }) {
@@ -429,7 +430,7 @@ function SilanSpaceProposalCard({
           mountableProjects={mountableProjects}
           mountSharingMap={mountSharingMap}
           onSubmit={async (values) => {
-            const spaceId = await onAccept({
+            const outcome = await onAccept({
               proposalKey: proposal.proposalKey,
               ...(proposal.candidateSpace ? { candidateSpace: proposal.candidateSpace } : {}),
               title: values.title,
@@ -439,9 +440,9 @@ function SilanSpaceProposalCard({
               mountProjectIds: values.mountProjectIds,
               localMounts: values.localMounts,
             });
-            if (!spaceId) return false;
-            openSpaceRoute(spaceId);
-            return true;
+            if (!outcome.ok) return outcome;
+            openSpaceRoute(outcome.spaceId);
+            return { ok: true };
           }}
         />
       ) : null}

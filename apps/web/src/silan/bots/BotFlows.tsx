@@ -81,7 +81,7 @@ import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { silanEnvironmentSearch } from "../shell/silanSearch";
+import { silanEnvironmentSearch, silanHomeSearch } from "../shell/silanSearch";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { SilanCreateSpaceDialog, useSilanSpacesState } from "../spaces";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
@@ -532,18 +532,18 @@ function CreateSpaceDialogForBot({
       mountableProjects={mountableProjects}
       mountSharingMap={mountSharingMap}
       onSubmit={async (values) => {
-        const createdId = await createSpace({
+        const result = await createSpace({
           title: values.title,
           goal: values.goal,
           mountProjectIds: values.mountProjectIds,
           localMounts: values.localMounts,
         });
-        if (!createdId) return;
+        if (!result.ok) return result;
         onCreated({
-          spaceId: createdId,
-          title: values.title.trim() || createdId,
+          spaceId: result.spaceId,
+          title: values.title.trim() || result.spaceId,
         });
-        onOpenChange(false);
+        return { ok: true };
       }}
     />
   );
@@ -696,17 +696,41 @@ export function CreateBotDialog({
     useState<SilanConversationId | null>(null);
   const [draftTimedOutConversationId, setDraftTimedOutConversationId] =
     useState<SilanConversationId | null>(null);
+  const [seenDraftProposal, setSeenDraftProposal] = useState<{
+    readonly conversationId: SilanConversationId;
+    readonly botId: SilanBotId;
+  } | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [drafting, setDrafting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const generatedProposalBot = pendingDraftConversationId
+  const matchedDraftBot = pendingDraftConversationId
     ? ((botWorkspace.roster?.bots ?? []).find(
-        (bot) =>
-          bot.lifecycle === "proposed" &&
-          bot.proposal?.sourceConversationId === pendingDraftConversationId,
+        (bot) => bot.proposal?.sourceConversationId === pendingDraftConversationId,
       ) ?? null)
     : null;
+  const generatedProposalBot =
+    matchedDraftBot && matchedDraftBot.lifecycle === "proposed" ? matchedDraftBot : null;
+
+  if (pendingDraftConversationId !== null && generatedProposalBot !== null) {
+    if (
+      seenDraftProposal?.conversationId !== pendingDraftConversationId ||
+      seenDraftProposal.botId !== generatedProposalBot.id
+    ) {
+      setSeenDraftProposal({
+        conversationId: pendingDraftConversationId,
+        botId: generatedProposalBot.id,
+      });
+    }
+  } else if (
+    pendingDraftConversationId !== null &&
+    generatedProposalBot === null &&
+    (seenDraftProposal?.conversationId === pendingDraftConversationId || matchedDraftBot !== null)
+  ) {
+    setPendingDraftConversationId(null);
+    setDraftTimedOutConversationId(null);
+    setSeenDraftProposal(null);
+  }
 
   const draftRuns = useAtomValue(
     pendingDraftConversationId !== null
@@ -723,6 +747,11 @@ export function CreateBotDialog({
       ? evaluateBotDraftRunOutcome(draftRuns)
       : ({ status: "pending" } as const);
   const draftFailed = draftRunOutcome.status === "failed" || Boolean(draftRunStreamError);
+  const draftCompletedWithoutProposal =
+    pendingDraftConversationId !== null &&
+    generatedProposalBot === null &&
+    draftRunOutcome.status === "completed" &&
+    !draftRunStreamError;
   const draftTimedOut =
     pendingDraftConversationId !== null &&
     draftTimedOutConversationId === pendingDraftConversationId;
@@ -730,6 +759,7 @@ export function CreateBotDialog({
     pendingDraftConversationId !== null &&
     generatedProposalBot === null &&
     !draftFailed &&
+    !draftCompletedWithoutProposal &&
     !draftTimedOut;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bounds the waiting state for Silan's draft run with a timeout so the dialog never stays permanently disabled
@@ -882,6 +912,7 @@ export function CreateBotDialog({
     setErrorMessage(null);
     setPendingDraftConversationId(null);
     setDraftTimedOutConversationId(null);
+    setSeenDraftProposal(null);
 
     if (activeConversation) {
       const pending = makeSilanPendingMessage({
@@ -1831,15 +1862,19 @@ export function CreateBotDialog({
                       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                         {waitingForDraft ? (
                           <span role="status">{gt("Drafting with Silan…")}</span>
+                        ) : draftCompletedWithoutProposal ? (
+                          <span role="status">
+                            {gt("Silan replied without creating a Bot draft.")}
+                          </span>
                         ) : (
                           <span />
                         )}
                         <Link
-                          to="/silan"
-                          search={{
-                            environmentId,
+                          to="/"
+                          search={silanHomeSearch({
+                            explicitEnvironmentId: environmentId,
                             conversationId: pendingDraftConversationId,
-                          }}
+                          })}
                           onClick={() => {
                             onNavigateAway?.();
                             onOpenChange(false);

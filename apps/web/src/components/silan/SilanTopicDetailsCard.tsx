@@ -1211,16 +1211,15 @@ export function SilanTopicDetailsCard({
           initialTitle={conversationTitle ?? ""}
           mountableProjects={mountableProjects}
           mountSharingMap={mountSharingMap}
-          onSubmit={async (values) => {
-            const createdId = await createSpace({
+          onSubmit={(values) =>
+            createSpace({
               title: values.title,
               goal: values.goal,
               conversationIds: [conversationId],
               mountProjectIds: values.mountProjectIds,
               localMounts: values.localMounts,
-            });
-            return createdId !== null;
-          }}
+            })
+          }
         />
       ) : null}
     </>

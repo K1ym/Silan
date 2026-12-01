@@ -2037,18 +2037,16 @@ export function SilanSidebarList() {
           mountableProjects={mountableProjects}
           mountSharingMap={mountSharingMap}
           onSubmit={async (values) => {
-            const createdId = await createSpace({
+            const result = await createSpace({
               title: values.title,
               goal: values.goal,
               mountProjectIds: values.mountProjectIds,
               localMounts: values.localMounts,
               ...(createSpaceSeedConvId ? { conversationIds: [createSpaceSeedConvId] } : {}),
             });
-            setCreateSpaceOpen(false);
-            setCreateSpaceSeedConvId(null);
-            if (createdId) {
-              goToSpace(createdId);
-            }
+            if (!result.ok) return result;
+            goToSpace(result.spaceId);
+            return { ok: true };
           }}
         />
       ) : null}

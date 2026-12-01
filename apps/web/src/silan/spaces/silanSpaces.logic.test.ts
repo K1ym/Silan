@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   applyProposalReceiptToPrefs,
+  applySpaceCreationMounts,
   buildSilanSpacesView,
   computeMountSharingMap,
   EMPTY_SILAN_SPACE_PREFS,
@@ -708,5 +709,74 @@ describe("silanSpaces.logic", () => {
       stagedLocalMounts: stagedFirst.stagedLocalMounts,
     });
     expect(stagedDup.stagedLocalMounts).toHaveLength(1);
+  });
+
+  it("surfaces mount attachment failures instead of reporting success during space creation", async () => {
+    const spaceId = SilanSpaceId.make("space-new");
+    const projA = ProjectId.make("proj-a");
+    const failure = { _tag: "Failure" as const, cause: new Error("Invalid path") };
+
+    // Missing mount permission when mounts were requested fails instead of silently dropping mounts.
+    await expect(
+      applySpaceCreationMounts({
+        spaceId,
+        canMutateSpaceMount: false,
+        localMounts: [{ workspaceRoot: "/work/invalid", title: "invalid" }],
+        attachProject: async () => ({ _tag: "Success" }),
+        createAndAttachProject: async () => ({ _tag: "Success" }),
+      }),
+    ).resolves.toEqual({ ok: false });
+
+    // Local mount failure stops and returns the failure outcome.
+    const createLocalCalls: Array<unknown> = [];
+    await expect(
+      applySpaceCreationMounts({
+        spaceId,
+        canMutateSpaceMount: true,
+        mountProjectIds: [projA],
+        localMounts: [{ workspaceRoot: "/work/missing", title: "missing" }],
+        attachProject: async () => ({ _tag: "Success" }),
+        createAndAttachProject: async (args) => {
+          createLocalCalls.push(args);
+          return failure;
+        },
+      }),
+    ).resolves.toEqual({ ok: false, failure });
+    expect(createLocalCalls).toEqual([
+      {
+        spaceId,
+        workspaceRoot: "/work/missing",
+        title: "missing",
+        isDefault: false,
+        sortOrder: 1,
+      },
+    ]);
+
+    // Existing mount failure stops before local mounts run.
+    const attachFail = { _tag: "Failure" as const, cause: new Error("Project not found") };
+    const createLocalSpy = vi.fn(async () => ({ _tag: "Success" as const }));
+    await expect(
+      applySpaceCreationMounts({
+        spaceId,
+        canMutateSpaceMount: true,
+        mountProjectIds: [projA],
+        localMounts: [{ workspaceRoot: "/work/repo", title: "repo" }],
+        attachProject: async () => attachFail,
+        createAndAttachProject: createLocalSpy,
+      }),
+    ).resolves.toEqual({ ok: false, failure: attachFail });
+    expect(createLocalSpy).not.toHaveBeenCalled();
+
+    // All mounts succeeding returns ok: true.
+    await expect(
+      applySpaceCreationMounts({
+        spaceId,
+        canMutateSpaceMount: true,
+        mountProjectIds: [projA],
+        localMounts: [{ workspaceRoot: "/work/repo", title: "repo" }],
+        attachProject: async () => ({ _tag: "Success" }),
+        createAndAttachProject: async () => ({ _tag: "Success" }),
+      }),
+    ).resolves.toEqual({ ok: true });
   });
 });
