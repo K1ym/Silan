@@ -1,5 +1,10 @@
-import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
-import { SilanBotId } from "@t3tools/contracts/silan/bots";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import { SilanBotGroupId, SilanBotId } from "@t3tools/contracts/silan/bots";
 import {
   SilanConversationId,
   SilanPrincipalId,
@@ -184,5 +189,83 @@ describe("silanPalette.logic", () => {
       spaceId: SPACE_ID,
       title: "Silan 1 公开发布",
     });
+  });
+
+  it("includes active groups, Inbox, Her remembers, and New topic, and hides environment actions when unconnected", () => {
+    const activeGroupId = SilanBotGroupId.make("g".repeat(32));
+    const archivedGroupId = SilanBotGroupId.make("h".repeat(32));
+    const baseInput = {
+      scope: "all" as const,
+      canMutateSpace: false,
+      hasMovableConversation: false,
+      spaces: [],
+      conversations: [],
+      notes: [],
+      bots: [],
+      botGroups: [
+        {
+          id: activeGroupId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(1),
+          title: "Release Squad",
+          goal: "Ship v1 cleanly",
+          projectId: ProjectId.make("proj-1"),
+          conversationId: null,
+          lead: { kind: "silan" as const },
+          members: [{ botId: BOT_ID, role: "helper" as const }],
+          lifecycle: "active" as const,
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-20T00:00:00.000Z",
+        },
+        {
+          id: archivedGroupId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(1),
+          title: "Release Squad Archived",
+          goal: null,
+          projectId: ProjectId.make("proj-1"),
+          conversationId: null,
+          lead: { kind: "silan" as const },
+          members: [{ botId: BOT_ID, role: "helper" as const }],
+          lifecycle: "archived" as const,
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-20T00:00:00.000Z",
+        },
+      ],
+      settings: [],
+    };
+
+    const groupRows = buildSilanPaletteSearchGroups({ ...baseInput, rawQuery: "Release Squad" })
+      .flatMap((group) => group.rows)
+      .filter((row) => row.kind === "group");
+    expect(groupRows).toEqual([
+      {
+        kind: "group",
+        key: `group:${activeGroupId}`,
+        groupId: activeGroupId,
+        title: "Release Squad",
+        goal: "Ship v1 cleanly",
+        memberCount: 1,
+      },
+    ]);
+
+    expect(
+      buildSilanPaletteSearchGroups({ ...baseInput, rawQuery: "inbox" }).flatMap((g) => g.rows),
+    ).toContainEqual({ kind: "open-inbox", key: "act:open-inbox" });
+    expect(
+      buildSilanPaletteSearchGroups({ ...baseInput, rawQuery: "她记得" }).flatMap((g) => g.rows),
+    ).toContainEqual({ kind: "open-her", key: "act:open-her" });
+    expect(
+      buildSilanPaletteSearchGroups({ ...baseInput, rawQuery: "新话题" }).flatMap((g) => g.rows),
+    ).toContainEqual({ kind: "new-topic", key: "act:new-topic" });
+
+    const unconnectedRows = buildSilanPaletteSearchGroups({
+      ...baseInput,
+      hasEnvironment: false,
+      rawQuery: "",
+    }).flatMap((group) => group.rows);
+    expect(unconnectedRows).toEqual([]);
   });
 });

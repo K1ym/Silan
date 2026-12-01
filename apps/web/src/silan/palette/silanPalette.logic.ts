@@ -1,4 +1,9 @@
-import type { SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
+import type {
+  SilanBotGroup,
+  SilanBotGroupId,
+  SilanBotId,
+  SilanBotRosterEntry,
+} from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation,
   SilanConversationId,
@@ -154,6 +159,26 @@ export type SilanPaletteRow =
       readonly status: "idle" | "work" | "wait" | "err";
     }
   | {
+      readonly kind: "group";
+      readonly key: string;
+      readonly groupId: SilanBotGroupId;
+      readonly title: string;
+      readonly goal: string | null;
+      readonly memberCount: number;
+    }
+  | {
+      readonly kind: "new-topic";
+      readonly key: string;
+    }
+  | {
+      readonly kind: "open-inbox";
+      readonly key: string;
+    }
+  | {
+      readonly kind: "open-her";
+      readonly key: string;
+    }
+  | {
       readonly kind: "setting";
       readonly key: string;
       readonly to: SettingsPath;
@@ -180,6 +205,7 @@ export type SilanPaletteRow =
 
 export interface SilanPaletteGroup {
   readonly id:
+    | "quick-actions"
     | "space-actions"
     | "bot-actions"
     | "bot-templates"
@@ -201,15 +227,20 @@ export function buildSilanPaletteSearchGroups(input: {
   readonly rawQuery: string;
   readonly canMutateSpace: boolean;
   readonly hasMovableConversation: boolean;
+  readonly hasEnvironment?: boolean | undefined;
+  readonly canViewInbox?: boolean | undefined;
+  readonly canViewMemory?: boolean | undefined;
   readonly spaces: ReadonlyArray<SilanSpaceEntry>;
   readonly conversations: ReadonlyArray<SilanConversation>;
   readonly notes: ReadonlyArray<SilanNotePage>;
   readonly bots: ReadonlyArray<SilanBotRosterEntry>;
+  readonly botGroups?: ReadonlyArray<SilanBotGroup> | undefined;
   readonly settings: ReadonlyArray<SilanPaletteSettingsCandidate>;
   readonly waitingBySpaceId?: ReadonlyMap<SilanSpaceId, number> | undefined;
 }): ReadonlyArray<SilanPaletteGroup> {
   const trimmed = input.rawQuery.trim();
   const q = trimmed.toLowerCase();
+  const hasEnvironment = input.hasEnvironment !== false;
 
   const spaceTitleById = new Map<SilanSpaceId, string>();
   for (const space of input.spaces) {
@@ -237,7 +268,70 @@ export function buildSilanPaletteSearchGroups(input: {
 
   const groups: SilanPaletteGroup[] = [];
 
-  if (input.canMutateSpace && (input.scope === "all" || input.scope === "spaces")) {
+  if (hasEnvironment && (input.scope === "all" || input.scope === "topics")) {
+    const quickActionRows: SilanPaletteRow[] = [];
+    const newTopicMatches =
+      !q ||
+      matchesQueryTerms(
+        q,
+        "new topic",
+        "new conversation",
+        "new chat",
+        "start topic",
+        "新话题",
+        "新建话题",
+        "新对话",
+      );
+    if (newTopicMatches) {
+      quickActionRows.push({ kind: "new-topic", key: "act:new-topic" });
+    }
+    if (input.scope === "all") {
+      if (
+        input.canViewInbox !== false &&
+        (!q ||
+          matchesQueryTerms(
+            q,
+            "inbox",
+            "needs you",
+            "approval",
+            "approvals",
+            "pending",
+            "收件箱",
+            "需要你",
+            "审批",
+            "待办",
+            "待确认",
+          ))
+      ) {
+        quickActionRows.push({ kind: "open-inbox", key: "act:open-inbox" });
+      }
+      if (
+        input.canViewMemory !== false &&
+        (!q ||
+          matchesQueryTerms(
+            q,
+            "her",
+            "remembers",
+            "memory",
+            "memories",
+            "she remembers",
+            "她记得",
+            "记忆",
+          ))
+      ) {
+        quickActionRows.push({ kind: "open-her", key: "act:open-her" });
+      }
+    }
+    if (quickActionRows.length > 0) {
+      groups.push({ id: "quick-actions", rows: quickActionRows });
+    }
+  }
+
+  if (
+    hasEnvironment &&
+    input.canMutateSpace &&
+    (input.scope === "all" || input.scope === "spaces")
+  ) {
     const actionRows: SilanPaletteRow[] = [
       {
         kind: "create-space",
@@ -270,7 +364,10 @@ export function buildSilanPaletteSearchGroups(input: {
       "让 silan 生成",
     );
 
-  if (input.scope === "bots" || (input.scope === "all" && q.length > 0 && botActionMatchesQuery)) {
+  if (
+    hasEnvironment &&
+    (input.scope === "bots" || (input.scope === "all" && q.length > 0 && botActionMatchesQuery))
+  ) {
     groups.push({
       id: "bot-actions",
       rows: [
@@ -278,14 +375,14 @@ export function buildSilanPaletteSearchGroups(input: {
         { kind: "draft-bot", key: "act:draft-bot" },
       ],
     });
-  } else if (input.scope === "all" && q.length === 0) {
+  } else if (hasEnvironment && input.scope === "all" && q.length === 0) {
     groups.push({
       id: "bot-actions",
       rows: [{ kind: "create-bot", key: "act:create-bot" }],
     });
   }
 
-  if (input.scope === "bots" || input.scope === "all") {
+  if (hasEnvironment && (input.scope === "bots" || input.scope === "all")) {
     const matchedTemplates = matchBotTemplatesByQuery(q);
     const shouldShowTemplates = input.scope === "bots" || q.length > 0;
     if (shouldShowTemplates && matchedTemplates.length > 0) {
@@ -380,7 +477,7 @@ export function buildSilanPaletteSearchGroups(input: {
 
   if (input.scope === "all" || input.scope === "bots" || input.scope === "settings") {
     const botSettingRows: SilanPaletteRow[] = [];
-    if (input.scope === "all" || input.scope === "bots") {
+    if (hasEnvironment && (input.scope === "all" || input.scope === "bots")) {
       let addedBots = 0;
       const botCap = input.scope === "bots" ? 20 : 3;
       for (const bot of input.bots) {
@@ -406,6 +503,23 @@ export function buildSilanPaletteSearchGroups(input: {
         });
         addedBots += 1;
         if (addedBots >= botCap) break;
+      }
+
+      let addedGroups = 0;
+      const groupCap = input.scope === "bots" ? 20 : 3;
+      for (const group of input.botGroups ?? []) {
+        if (group.lifecycle !== "active") continue;
+        if (!matchesQueryTerms(q, group.title, group.goal)) continue;
+        botSettingRows.push({
+          kind: "group",
+          key: `group:${group.id}`,
+          groupId: group.id,
+          title: group.title,
+          goal: group.goal,
+          memberCount: group.members.length,
+        });
+        addedGroups += 1;
+        if (addedGroups >= groupCap) break;
       }
     }
 

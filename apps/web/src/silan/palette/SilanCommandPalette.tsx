@@ -8,16 +8,20 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { decodeMsg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   ArrowRightIcon,
+  BookIcon,
   BotIcon,
   ChevronRightIcon,
   FileTextIcon,
+  InboxIcon,
   MessageCircleIcon,
   MessageSquareIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
+  SquarePenIcon,
+  UsersIcon,
 } from "lucide-react";
-import { useContext, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 import type { CommandPaletteOpenIntent } from "../../components/CommandPalette.logic";
 import {
@@ -25,7 +29,6 @@ import {
   settingsForThisPlatform,
 } from "../../components/settings/settingsSearch";
 import { useAvailableSettingsSearchItems } from "../../components/settings/useAvailableSettingsSearchItems";
-import { validateSilanSearch } from "../../components/silan/SilanConversation.logic";
 import { toastManager } from "../../components/ui/toast";
 import { cn, randomUUID } from "../../lib/utils";
 import { silanTopicPanelRef, useRightPanelStore } from "../../rightPanelStore";
@@ -39,6 +42,7 @@ import { silanOwnerUnderstandingQueryAtom } from "../her/silanHerQueries";
 import { GlideMenu } from "../settings/GlideMenu";
 import { parseActiveSilanSpaceId } from "../shell/silanCompanionNavigation";
 import {
+  focusSilanComposer,
   rememberSilanRouteSelection,
   setSilanActivePanel,
   useSilanShellEnvironmentState,
@@ -58,7 +62,7 @@ import {
 } from "./silanPalette.logic";
 import { mutateSilanSpaceCommand, setSilanConversationSpaceCommand } from "./silanPaletteCommands";
 import "./silanPalette.css";
-import { openSilanNote } from "../shell/silanNavigation";
+import { openSilanNote, silanEnvironmentSearch, silanHomeSearch } from "../shell/silanNavigation";
 
 type PaletteSubmode = "search" | "move" | "create-space" | "create-and-move";
 
@@ -93,6 +97,7 @@ function HighlightedText({ text, query }: { readonly text: string; readonly quer
 export function SilanCommandPaletteDialog(props: {
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly setOpen: (open: boolean) => void;
+  readonly escapeHandlerRef?: RefObject<(() => boolean) | null>;
 }) {
   const gt = useGT();
   const locale = useLocale();
@@ -105,11 +110,7 @@ export function SilanCommandPaletteDialog(props: {
   const shell = useSilanShellEnvironmentState();
   const environmentId: EnvironmentId | null = shell.environmentId;
   const activeConversationId = shell.activeConversationId;
-
-  const explicitEnvParam = (() => {
-    const parsed = validateSilanSearch(location.search as Record<string, unknown>);
-    return parsed.environmentId;
-  })();
+  const explicitEnvParam = shell.explicitEnvironmentId;
 
   const [submode, setSubmode] = useState<PaletteSubmode>("search");
   const [scope, setScope] = useState<SilanPaletteScope>("all");
@@ -128,6 +129,18 @@ export function SilanCommandPaletteDialog(props: {
     environmentId === null
       ? noPermissionAtom
       : setSilanConversationSpaceCommand.permissionAtom(environmentId),
+  );
+  const canViewMatters = useAtomValue(
+    environmentId === null ? noPermissionAtom : silan.mattersCapability(environmentId),
+  );
+  const canViewWork = useAtomValue(
+    environmentId === null
+      ? noPermissionAtom
+      : (silan.workCapability?.(environmentId) ?? noPermissionAtom),
+  );
+  const canViewInbox = canViewWork || canViewMatters;
+  const canViewMemory = useAtomValue(
+    environmentId === null ? noPermissionAtom : silan.memoryCapability(environmentId),
   );
   const notesSupported = useAtomValue(
     environmentId === null ? noPermissionAtom : silan.notesCapability(environmentId),
@@ -163,6 +176,7 @@ export function SilanCommandPaletteDialog(props: {
 
   const botWorkspace = useSilanBotWorkspace(environmentId);
   const bots = botWorkspace.roster?.bots ?? [];
+  const botGroups = botWorkspace.roster?.groups ?? [];
 
   const understandingsQuery = useEnvironmentQuery(
     environmentId !== null && understandingSupported
@@ -233,10 +247,14 @@ export function SilanCommandPaletteDialog(props: {
       rawQuery: query,
       canMutateSpace,
       hasMovableConversation,
+      hasEnvironment: environmentId !== null,
+      canViewInbox,
+      canViewMemory,
       spaces,
       conversations,
       notes,
       bots,
+      botGroups,
       settings: settingsCandidates,
       waitingBySpaceId,
     });
@@ -265,6 +283,8 @@ export function SilanCommandPaletteDialog(props: {
 
   const groupHeading = (groupId: SilanPaletteGroup["id"]): string => {
     switch (groupId) {
+      case "quick-actions":
+        return gt("Actions");
       case "space-actions":
         return gt("Space actions");
       case "bot-actions":
@@ -344,7 +364,7 @@ export function SilanCommandPaletteDialog(props: {
         await navigate({
           to: "/spaces/$spaceId",
           params: { spaceId: res.value.space.id },
-          search: explicitEnvParam ? { environmentId: explicitEnvParam } : {},
+          search: silanEnvironmentSearch(explicitEnvParam),
         });
       }
     } else {
@@ -422,7 +442,7 @@ export function SilanCommandPaletteDialog(props: {
         await navigate({
           to: "/spaces/$spaceId",
           params: { spaceId: row.spaceId },
-          search: explicitEnvParam ? { environmentId: explicitEnvParam } : {},
+          search: silanEnvironmentSearch(explicitEnvParam),
         });
         return;
       }
@@ -436,11 +456,11 @@ export function SilanCommandPaletteDialog(props: {
         setSilanActivePanel(null);
         props.setOpen(false);
         await navigate({
-          to: "/silan",
-          search: {
-            ...(explicitEnvParam ? { environmentId: explicitEnvParam } : {}),
+          to: "/",
+          search: silanHomeSearch({
+            explicitEnvironmentId: explicitEnvParam,
             conversationId: row.conversationId,
-          },
+          }),
         });
         return;
       }
@@ -455,13 +475,13 @@ export function SilanCommandPaletteDialog(props: {
             ...(row.title ? { title: row.title } : {}),
           });
           props.setOpen(false);
-          if (location.pathname !== "/silan") {
+          if (location.pathname !== "/" && location.pathname !== "/silan") {
             await navigate({
-              to: "/silan",
-              search: {
-                ...(explicitEnvParam ? { environmentId: explicitEnvParam } : {}),
-                ...(activeConversationId ? { conversationId: activeConversationId } : {}),
-              },
+              to: "/",
+              search: silanHomeSearch({
+                explicitEnvironmentId: explicitEnvParam,
+                conversationId: activeConversationId,
+              }),
             });
           }
           return;
@@ -481,7 +501,7 @@ export function SilanCommandPaletteDialog(props: {
         await navigate({
           to: "/bots",
           search: {
-            ...(explicitEnvParam ? { environmentId: explicitEnvParam } : {}),
+            ...silanEnvironmentSearch(explicitEnvParam),
             flow: "create",
             ...(currentSpaceId ? { spaceId: currentSpaceId } : {}),
           },
@@ -494,7 +514,7 @@ export function SilanCommandPaletteDialog(props: {
         await navigate({
           to: "/bots",
           search: {
-            ...(explicitEnvParam ? { environmentId: explicitEnvParam } : {}),
+            ...silanEnvironmentSearch(explicitEnvParam),
             flow: "draft",
             ...(currentSpaceId ? { spaceId: currentSpaceId } : {}),
           },
@@ -507,7 +527,7 @@ export function SilanCommandPaletteDialog(props: {
         await navigate({
           to: "/bots",
           search: {
-            ...(explicitEnvParam ? { environmentId: explicitEnvParam } : {}),
+            ...silanEnvironmentSearch(explicitEnvParam),
             flow: "create",
             templateId: row.templateId,
             ...(currentSpaceId ? { spaceId: currentSpaceId } : {}),
@@ -520,7 +540,51 @@ export function SilanCommandPaletteDialog(props: {
         await navigate({
           to: "/bots/$botId",
           params: { botId: row.botId },
-          search: explicitEnvParam ? { environmentId: explicitEnvParam } : {},
+          search: silanEnvironmentSearch(explicitEnvParam),
+        });
+        return;
+      }
+      case "group": {
+        props.setOpen(false);
+        await navigate({
+          to: "/groups/$groupId",
+          params: { groupId: row.groupId },
+          search: silanEnvironmentSearch(explicitEnvParam),
+        });
+        return;
+      }
+      case "new-topic": {
+        setSilanActivePanel(null);
+        rememberSilanRouteSelection({
+          explicitEnvironmentId: explicitEnvParam,
+          resolvedEnvironmentId: environmentId,
+          conversationId: undefined,
+        });
+        props.setOpen(false);
+        await navigate({
+          to: "/",
+          search: silanHomeSearch({ explicitEnvironmentId: explicitEnvParam }),
+        });
+        if (typeof requestAnimationFrame === "function") {
+          focusSilanComposer();
+        }
+        return;
+      }
+      case "open-inbox": {
+        setSilanActivePanel(null);
+        props.setOpen(false);
+        await navigate({
+          to: "/inbox",
+          search: silanEnvironmentSearch(explicitEnvParam),
+        });
+        return;
+      }
+      case "open-her": {
+        setSilanActivePanel(null);
+        props.setOpen(false);
+        await navigate({
+          to: "/her",
+          search: silanEnvironmentSearch(explicitEnvParam),
         });
         return;
       }
@@ -528,6 +592,7 @@ export function SilanCommandPaletteDialog(props: {
         props.setOpen(false);
         await navigate({
           to: row.to,
+          ...(explicitEnvParam ? { search: { machine: explicitEnvParam } } : {}),
           ...(row.targetId ? { hash: row.targetId, hashScrollIntoView: false } : {}),
           replace: location.pathname === row.to,
         });
@@ -563,8 +628,32 @@ export function SilanCommandPaletteDialog(props: {
     focusInput();
   };
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers Escape submode return with parent CommandDialog while mounted
+  useEffect(() => {
+    const ref = props.escapeHandlerRef;
+    if (!ref) return;
+    ref.current = () => {
+      if (submode === "search") return false;
+      setSubmode("search");
+      setQuery("");
+      setActiveIndex(0);
+      inputRef.current?.focus();
+      return true;
+    };
+    return () => {
+      ref.current = null;
+    };
+  }, [props.escapeHandlerRef, submode]);
+
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
+
+    if (event.key === "Escape" && submode !== "search") {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBackToSearch();
+      return;
+    }
 
     if (event.key === "Tab" && submode === "search") {
       event.preventDefault();
@@ -1077,6 +1166,74 @@ function PaletteRowContent(input: {
               <T>Bot</T>
             </span>
             <span className="hidden sm:inline">{botStatusLabel(row.status)}</span>
+          </span>
+        </>
+      );
+
+    case "group":
+      return (
+        <>
+          <UsersIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="shrink-0">
+            <HighlightedText text={row.title} query={query} />
+          </span>
+          {row.goal ? (
+            <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
+              <HighlightedText text={row.goal} query={query} />
+            </span>
+          ) : null}
+          <span className="ms-auto shrink-0 text-xs text-muted-foreground">
+            {gt("Group", { $context: "silan group breadcrumb" })}
+          </span>
+        </>
+      );
+
+    case "new-topic":
+      return (
+        <>
+          <span
+            data-silan-palette-act-icon="cobalt"
+            className="grid size-5.5 shrink-0 place-items-center rounded-md"
+          >
+            <SquarePenIcon className="size-3.5" aria-hidden="true" />
+          </span>
+          <span className="min-w-0 truncate font-medium">
+            <HighlightedText text={gt("New topic")} query={query} />
+          </span>
+          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+            <kbd data-silan-palette-kbd="">↵</kbd>
+          </span>
+        </>
+      );
+
+    case "open-inbox":
+      return (
+        <>
+          <InboxIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="min-w-0 truncate">
+            <HighlightedText
+              text={gt("Needs you", { $context: "silan sidebar header button" })}
+              query={query}
+            />
+          </span>
+          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+            <kbd data-silan-palette-kbd="">↵</kbd>
+          </span>
+        </>
+      );
+
+    case "open-her":
+      return (
+        <>
+          <BookIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="min-w-0 truncate">
+            <HighlightedText
+              text={gt("Remembers", { $context: "silan sidebar header button" })}
+              query={query}
+            />
+          </span>
+          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+            <kbd data-silan-palette-kbd="">↵</kbd>
           </span>
         </>
       );

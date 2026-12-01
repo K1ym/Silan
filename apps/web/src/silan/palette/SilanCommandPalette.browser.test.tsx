@@ -1,5 +1,15 @@
-import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
-import { SilanBotId, type SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import {
+  SilanBotGroupId,
+  SilanBotId,
+  type SilanBotGroup,
+  type SilanBotRosterEntry,
+} from "@t3tools/contracts/silan/bots";
 import {
   SilanConversationId,
   SilanPrincipalId,
@@ -29,6 +39,7 @@ const {
   CONV_ID,
   NOTE_ID,
   BOT_ID,
+  GROUP_ID,
   INITIAL_CONVERSATION,
   commandCalls,
   mockState,
@@ -59,13 +70,16 @@ const {
     CONV_ID: convId,
     NOTE_ID: "d".repeat(32) as SilanWorkObjectId,
     BOT_ID: "e".repeat(32) as SilanBotId,
+    GROUP_ID: "f".repeat(32) as SilanBotGroupId,
     INITIAL_CONVERSATION: initialConversation,
     commandCalls: [] as Array<{ readonly label: string; readonly payload: unknown }>,
     mockState: {
+      explicitEnvironmentId: undefined as EnvironmentId | undefined,
       spaces: [] as ReadonlyArray<SilanSpaceEntry>,
       conversations: [initialConversation] as ReadonlyArray<SilanConversation>,
       notes: [] as ReadonlyArray<SilanNotePage>,
       bots: [] as ReadonlyArray<SilanBotRosterEntry>,
+      groups: [] as ReadonlyArray<SilanBotGroup>,
     },
   };
 });
@@ -101,7 +115,7 @@ vi.mock("../shell/silanShellState", async (original) => {
     ...actual,
     useSilanShellEnvironmentState: () => ({
       environmentId: ENV_ID,
-      explicitEnvironmentId: undefined,
+      explicitEnvironmentId: mockState.explicitEnvironmentId,
       activeConversationId: CONV_ID,
       works: [],
     }),
@@ -125,6 +139,9 @@ vi.mock("../../state/silan", async () => {
   });
   return {
     silan: {
+      mattersCapability: () => trueAtom,
+      workCapability: () => trueAtom,
+      memoryCapability: () => trueAtom,
       notesCapability: () => trueAtom,
       understandingCapability: () => trueAtom,
       stateAtom: () => stateAtom,
@@ -171,7 +188,7 @@ vi.mock("../bots/botOperations", () => ({
     roster: {
       bots: mockState.bots,
       categories: [],
-      groups: [],
+      groups: mockState.groups,
       projects: [],
     },
     isPending: false,
@@ -268,6 +285,7 @@ vi.mock("../../state/use-atom-command", () => ({
 
 function setup() {
   commandCalls.length = 0;
+  mockState.explicitEnvironmentId = undefined;
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
   mockState.spaces = [
@@ -358,6 +376,23 @@ function setup() {
       updatedAt: "2026-11-20T00:00:00.000Z",
     } as never,
   ];
+  mockState.groups = [
+    {
+      id: GROUP_ID,
+      environmentId: ENV_ID,
+      ownerScope: OWNER_SCOPE,
+      revision: SilanRevision.make(1),
+      title: "Launch War Room",
+      goal: "Coordinate release checks",
+      projectId: ProjectId.make("proj-1"),
+      conversationId: null,
+      lead: { kind: "silan" },
+      members: [{ botId: BOT_ID, role: "helper" }],
+      lifecycle: "active",
+      createdAt: "2026-11-20T00:00:00.000Z",
+      updatedAt: "2026-11-20T00:00:00.000Z",
+    },
+  ];
 }
 
 describe("SilanCommandPalette", () => {
@@ -427,6 +462,62 @@ describe("SilanCommandPalette", () => {
           pageId: NOTE_ID,
         }),
       );
+    });
+  });
+
+  it("returns to search on Escape in submodes, searches groups/Inbox/Remembers/New topic, and preserves shell explicitEnvironmentId", async () => {
+    setup();
+    const remoteId = EnvironmentId.make("env-remote");
+    mockState.explicitEnvironmentId = remoteId;
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>, {
+      router: "/settings/appearance",
+    });
+
+    openCommandPalette({});
+    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
+
+    // Esc in Move-to-space submode returns to search without closing
+    await page.getByRole("option", { name: /Move current topic to space/i }).click();
+    await expect.element(page.getByPlaceholder("Choose or create a space…")).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
+
+    // Esc in New-space submode returns to search without closing
+    await page.getByRole("option", { name: /New space/i }).click();
+    await expect.element(page.getByPlaceholder("Space name")).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
+
+    // Selecting a group navigates with shell.explicitEnvironmentId even from /settings/appearance
+    await userEvent.fill(page.getByPlaceholder("Search…"), "Launch War Room");
+    await page.getByRole("option", { name: /^Launch War Room/ }).click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe(`/groups/${GROUP_ID}`);
+      expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });
+    });
+
+    // Searching Inbox and Remembers navigates with shell.explicitEnvironmentId
+    openCommandPalette({ query: "inbox" });
+    await page.getByRole("option", { name: /Needs you/i }).click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/inbox");
+      expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });
+    });
+
+    openCommandPalette({ query: "remembers" });
+    await page.getByRole("option", { name: /^Remembers/i }).click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/her");
+      expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });
+    });
+
+    openCommandPalette({ query: "new topic" });
+    await page.getByRole("option", { name: /^New topic/i }).click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/");
+      expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });
     });
   });
 });

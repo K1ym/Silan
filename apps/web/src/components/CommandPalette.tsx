@@ -96,6 +96,7 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { silanShortcutSearch } from "./silan/SilanConversation.logic";
@@ -332,6 +333,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   const openChildSearch = (mode: "files" | "content", context: CommandPaletteReturnContext) =>
     dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
+  const silanEscapeRef = useRef<(() => boolean) | null>(null);
 
   return (
     <ComposerHandleContext value={composerHandleRef}>
@@ -339,10 +341,16 @@ export function CommandPalette({ children }: { children: ReactNode }) {
       <CommandDialog
         open={state.open}
         onOpenChange={(open, eventDetails) => {
-          if (!open && eventDetails.reason === "escape-key" && state.mode !== "command") {
-            eventDetails.cancel();
-            dispatchCommandPalette({ _tag: "BackToCommand" });
-            return;
+          if (!open && eventDetails.reason === "escape-key") {
+            if (state.mode !== "command") {
+              eventDetails.cancel();
+              dispatchCommandPalette({ _tag: "BackToCommand" });
+              return;
+            }
+            if (silanEscapeRef.current?.()) {
+              eventDetails.cancel();
+              return;
+            }
           }
           setOpen(open);
         }}
@@ -357,6 +365,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
           setOpen={setOpen}
           openChildSearch={openChildSearch}
           initialContext={state.restoredSearch}
+          silanEscapeRef={silanEscapeRef}
         />
       </CommandDialog>
     </ComposerHandleContext>
@@ -373,6 +382,7 @@ function CommandPaletteDialog(props: {
     context: CommandPaletteReturnContext,
   ) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
+  readonly silanEscapeRef: RefObject<(() => boolean) | null>;
 }) {
   const gt = useGT();
   const composerHandleRef = useComposerHandleContext();
@@ -428,6 +438,7 @@ function CommandPaletteDialog(props: {
           key={props.session}
           openIntent={props.openIntent}
           setOpen={props.setOpen}
+          escapeHandlerRef={props.silanEscapeRef}
         />
       ) : (
         <OpenCommandPaletteDialog
