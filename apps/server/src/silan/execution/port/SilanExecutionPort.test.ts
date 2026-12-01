@@ -867,7 +867,7 @@ it.effect(
             execute: (input) => {
               if (input.args.includes("refs/remotes/origin/HEAD")) {
                 return Effect.succeed({
-                  exitCode: 0,
+                  exitCode: ChildProcessSpawner.ExitCode(0),
                   stdout: "origin/main\n",
                   stderr: "",
                   stdoutTruncated: false,
@@ -875,7 +875,7 @@ it.effect(
                 });
               }
               return Effect.succeed({
-                exitCode: 1,
+                exitCode: ChildProcessSpawner.ExitCode(1),
                 stdout: "",
                 stderr: "",
                 stdoutTruncated: false,
