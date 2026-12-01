@@ -96,6 +96,10 @@ export const SilanSpaceMount = Schema.Struct({
   sortOrder: Schema.Finite,
   repoTitle: Schema.NullOr(Schema.String),
   workspaceRoot: Schema.NullOr(Schema.String),
+  repoRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  currentBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  defaultBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  needsRelink: Schema.optionalKey(Schema.Boolean),
   status: SilanSpaceMountStatus,
   missing: Schema.Boolean,
   createdAt: IsoDateTime,
@@ -252,8 +256,18 @@ export const SilanSpaceMountChange = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("rebindMount"),
     ...mountTarget,
-    projectId: ProjectId,
-  }),
+    projectId: Schema.optionalKey(ProjectId),
+    workspaceRoot: Schema.optionalKey(boundedTrimmed(1_024)),
+    title: Schema.optionalKey(boundedTrimmed(256)),
+    createWorkspaceRootIfMissing: Schema.optionalKey(Schema.Boolean),
+  }).check(
+    Schema.makeFilter(
+      ({ projectId, workspaceRoot }) =>
+        projectId !== undefined ||
+        workspaceRoot !== undefined ||
+        "Expected either projectId or workspaceRoot",
+    ),
+  ),
 ]);
 export type SilanSpaceMountChange = typeof SilanSpaceMountChange.Type;
 

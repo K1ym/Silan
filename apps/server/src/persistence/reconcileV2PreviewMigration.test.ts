@@ -113,6 +113,7 @@ describe("V2 preview upgrade", () => {
         [125, "SilanUnifiedMemory"],
         [126, "SilanNoteFiles"],
         [127, "SilanMemoryGrantsAndAudit"],
+        [128, "SilanSpaceMountPathsAndConversations"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -280,6 +281,7 @@ describe("V2 preview upgrade", () => {
         [125, "SilanUnifiedMemory"],
         [126, "SilanNoteFiles"],
         [127, "SilanMemoryGrantsAndAudit"],
+        [128, "SilanSpaceMountPathsAndConversations"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -398,6 +400,7 @@ it.effect(
         [125, "SilanUnifiedMemory"],
         [126, "SilanNoteFiles"],
         [127, "SilanMemoryGrantsAndAudit"],
+        [128, "SilanSpaceMountPathsAndConversations"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -406,6 +409,93 @@ it.effect(
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('silan_spaces', 'silan_space_mounts') ORDER BY name`,
         [{ name: "silan_space_mounts" }, { name: "silan_spaces" }],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "backfills SpaceMount paths from projection_projects in migration 128 and marks missing projects for relink",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 127 });
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')
+      `;
+      yield* sql`
+        INSERT INTO silan_spaces (
+          environment_id, owner_scope, space_id, author_principal_id, revision,
+          title, goal, origin, status, adopted, created_at, updated_at
+        ) VALUES (
+          'env', 'owner', 'space-1', 'owner', 1,
+          'Work Space', 'Backfill mounts', 'userStated', 'active', 1,
+          '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+        ) VALUES
+          ('proj-alive', 'Alive Repo', '/repos/alive', '[]', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', NULL),
+          ('proj-deleted', 'Deleted Repo', '/repos/deleted', '[]', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z')
+      `;
+      yield* sql`
+        INSERT INTO silan_space_mounts (
+          environment_id, owner_scope, mount_id, space_id, revision, kind, project_id,
+          label, is_default, sort_order, created_at, updated_at
+        ) VALUES
+          ('env', 'owner', 'mount-alive', 'space-1', 1, 'project', 'proj-alive', 'Main', 1, 10, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'),
+          ('env', 'owner', 'mount-deleted', 'space-1', 1, 'project', 'proj-deleted', NULL, 0, 20, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'),
+          ('env', 'owner', 'mount-gone', 'space-1', 1, 'project', 'proj-missing', NULL, 0, 30, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')
+      `;
+
+      assert.deepEqual(yield* runMigrations(), [[128, "SilanSpaceMountPathsAndConversations"]]);
+
+      assert.deepEqual(
+        yield* sql`
+          SELECT mount_id, workspace_root, repo_title, repo_root, current_branch, default_branch, needs_relink
+          FROM silan_space_mounts
+          ORDER BY sort_order ASC
+        `,
+        [
+          {
+            mount_id: "mount-alive",
+            workspace_root: "/repos/alive",
+            repo_title: "Alive Repo",
+            repo_root: null,
+            current_branch: null,
+            default_branch: null,
+            needs_relink: 0,
+          },
+          {
+            mount_id: "mount-deleted",
+            workspace_root: null,
+            repo_title: null,
+            repo_root: null,
+            current_branch: null,
+            default_branch: null,
+            needs_relink: 1,
+          },
+          {
+            mount_id: "mount-gone",
+            workspace_root: null,
+            repo_title: null,
+            repo_root: null,
+            current_branch: null,
+            default_branch: null,
+            needs_relink: 1,
+          },
+        ],
+      );
+
+      const convCols = yield* sql<{ readonly name: string }>`
+        SELECT name FROM pragma_table_info('silan_conversations')
+        WHERE name IN ('mount_id', 'forked_from_conversation_id', 'forked_from_message_id', 'forked_from_run_id')
+        ORDER BY name
+      `;
+      assert.deepEqual(
+        convCols.map((c) => c.name),
+        ["forked_from_conversation_id", "forked_from_message_id", "forked_from_run_id", "mount_id"],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

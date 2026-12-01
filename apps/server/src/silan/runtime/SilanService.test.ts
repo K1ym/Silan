@@ -1187,8 +1187,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.memoryId);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedSilanMigrations(db)?.at(-1), {
-        id: 127,
-        name: "SilanMemoryGrantsAndAudit",
+        id: 128,
+        name: "SilanSpaceMountPathsAndConversations",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );

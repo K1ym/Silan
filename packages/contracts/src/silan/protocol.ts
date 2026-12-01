@@ -75,6 +75,7 @@ import {
   SilanRevision,
   SilanScopeId,
   SilanSpaceId,
+  SilanSpaceMountId,
   SilanSpaceStatus,
   SilanRunId,
   SilanWorkObjectId,
@@ -615,6 +616,7 @@ export const SilanCreateConversationInput = Schema.Struct({
   commandId: SilanCommandId,
   conversationId: Schema.optionalKey(SilanConversationId),
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  mountId: Schema.optionalKey(Schema.NullOr(SilanSpaceMountId)),
   title: Schema.optionalKey(SilanConversationTitle),
   initialMessage: Schema.optionalKey(Schema.Struct(userMessageFields).check(hasUserMessageBody)),
 });
@@ -1308,6 +1310,7 @@ export class SilanValidationError extends Schema.TaggedError<SilanValidationErro
       "conversationExists",
       "conversationArchived",
       "spaceNotFound",
+      "invalidMount",
       "runNotFound",
       "messageNotFound",
       "customTitle",
@@ -1327,6 +1330,8 @@ export class SilanValidationError extends Schema.TaggedError<SilanValidationErro
         return "The Silan conversation is archived.";
       case "spaceNotFound":
         return "The Silan space was not found.";
+      case "invalidMount":
+        return "The selected mount does not belong to this space.";
       case "messageNotFound":
         return "The Silan message was not found in this conversation.";
       case "runNotFound":

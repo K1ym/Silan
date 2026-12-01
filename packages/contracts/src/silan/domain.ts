@@ -92,10 +92,19 @@ export const SilanConversationTitle = TrimmedNonEmptyString.check(
   Schema.isMaxLength(256),
 );
 
+export const SilanConversationForkOrigin = Schema.Struct({
+  conversationId: SilanConversationId,
+  messageId: Schema.optionalKey(SilanMessageId),
+  runId: Schema.optionalKey(SilanRunId),
+});
+export type SilanConversationForkOrigin = typeof SilanConversationForkOrigin.Type;
+
 export const SilanConversation = Schema.Struct({
   ...silanRecordFields,
   id: SilanConversationId,
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  mountId: Schema.optionalKey(Schema.NullOr(SilanSpaceMountId)),
+  forkedFrom: Schema.optionalKey(Schema.NullOr(SilanConversationForkOrigin)),
   createdByPrincipalId: SilanPrincipalId,
   title: Schema.NullOr(SilanConversationTitle),
   messageCount: NonNegativeInt,
