@@ -533,21 +533,54 @@ export function makeConversationStore(
               createdAt: now,
               updatedAt: now,
             };
-            const [inserted] = yield* sql`
-              INSERT INTO silan_conversations (
-                environment_id, owner_scope, conversation_id, space_id, mount_id,
-                created_by_principal_id, title, lifecycle,
-                revision, message_count, last_message_at, created_sequence, created_at, updated_at
-              ) VALUES (
-                ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
-                ${conversation.spaceId ?? null}, ${conversation.mountId ?? null},
-                ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
-                ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
-                ${sequence}, ${now}, ${now}
-              )
-              ON CONFLICT (environment_id, conversation_id) DO NOTHING
-              RETURNING conversation_id
-            `;
+            // Keep omitted space_id/mount_id out of the column list so pre-119/128 schema seeds still insert cleanly.
+            const [inserted] =
+              conversation.spaceId !== null && conversation.spaceId !== undefined
+                ? conversation.mountId !== null && conversation.mountId !== undefined
+                  ? yield* sql`
+                      INSERT INTO silan_conversations (
+                        environment_id, owner_scope, conversation_id, space_id, mount_id,
+                        created_by_principal_id, title, lifecycle,
+                        revision, message_count, last_message_at, created_sequence, created_at, updated_at
+                      ) VALUES (
+                        ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
+                        ${conversation.spaceId}, ${conversation.mountId},
+                        ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
+                        ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
+                        ${sequence}, ${now}, ${now}
+                      )
+                      ON CONFLICT (environment_id, conversation_id) DO NOTHING
+                      RETURNING conversation_id
+                    `
+                  : yield* sql`
+                      INSERT INTO silan_conversations (
+                        environment_id, owner_scope, conversation_id, space_id,
+                        created_by_principal_id, title, lifecycle,
+                        revision, message_count, last_message_at, created_sequence, created_at, updated_at
+                      ) VALUES (
+                        ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
+                        ${conversation.spaceId},
+                        ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
+                        ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
+                        ${sequence}, ${now}, ${now}
+                      )
+                      ON CONFLICT (environment_id, conversation_id) DO NOTHING
+                      RETURNING conversation_id
+                    `
+                : yield* sql`
+                    INSERT INTO silan_conversations (
+                      environment_id, owner_scope, conversation_id,
+                      created_by_principal_id, title, lifecycle,
+                      revision, message_count, last_message_at, created_sequence, created_at, updated_at
+                    ) VALUES (
+                      ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
+                      ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
+                      ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
+                      ${sequence}, ${now}, ${now}
+                    )
+                    ON CONFLICT (environment_id, conversation_id) DO NOTHING
+                    RETURNING conversation_id
+                  `;
             if (!inserted) return yield* new SilanValidationError({ reason: "conversationExists" });
             if (!input.initialMessage) return { conversation };
             const preparedMessage = yield* prepared;
