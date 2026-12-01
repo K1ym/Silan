@@ -630,7 +630,7 @@ export function PreviewView({
                 actionProps: revealAction,
                 data: {
                   secondaryActionProps: {
-                    children: pathCopied ? gt("Copied!") : gt("Copy path"),
+                    children: pathCopied ? gt("Copied") : gt("Copy path"),
                     disabled: pathCopied,
                     onClick: copyPath,
                   },
@@ -699,7 +699,7 @@ export function PreviewView({
               title,
               description,
               actionProps: {
-                children: imageCopied ? gt("Copied!") : gt("Copy image"),
+                children: imageCopied ? gt("Copied") : gt("Copy image"),
                 disabled: imageCopied,
                 onClick: copyImage,
               },
@@ -708,7 +708,7 @@ export function PreviewView({
                   {
                     id: "copy-path",
                     props: {
-                      children: pathCopied ? gt("Copied!") : gt("Copy path"),
+                      children: pathCopied ? gt("Copied") : gt("Copy path"),
                       disabled: pathCopied,
                       onClick: copyPath,
                     },
