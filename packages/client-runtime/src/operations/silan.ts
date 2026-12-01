@@ -16,6 +16,7 @@ import {
   type SilanQueuedMessage,
   type SilanRunId,
   type SilanSpaceId,
+  type SilanSpaceMountId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import {
@@ -160,6 +161,7 @@ export function makeSilanPendingMessage(input: {
   readonly timeZone?: string | null;
   readonly uiLocale?: string | null;
   readonly spaceId?: SilanSpaceId | null | undefined;
+  readonly mountId?: SilanSpaceMountId | null | undefined;
   readonly runRequest?: SilanRunRequest;
   readonly noteReference?: SilanObjectRef;
 }): SilanPendingMessage | null {
@@ -187,6 +189,7 @@ export function makeSilanPendingMessage(input: {
           commandId,
           conversationId: SilanConversationId.make(input.commandId),
           ...(input.spaceId !== undefined ? { spaceId: input.spaceId } : {}),
+          ...(input.mountId !== undefined ? { mountId: input.mountId } : {}),
           initialMessage: message,
         },
       }

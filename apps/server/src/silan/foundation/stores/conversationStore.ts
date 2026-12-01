@@ -1,6 +1,7 @@
 import { type ChatAttachment } from "@t3tools/contracts";
 import {
   type SilanConversation,
+  type SilanConversationForkOrigin,
   SilanConversationId,
   type SilanConversationMessage,
   type SilanMessageClientMetadata,
@@ -8,6 +9,7 @@ import {
   SilanRevision,
   type SilanRunId,
   type SilanSpaceId,
+  type SilanSpaceMountId,
 } from "@t3tools/contracts/silan/domain";
 import {
   SilanAccessDeniedError,
@@ -127,6 +129,11 @@ export interface SilanConversationSpaceHelpers {
   readonly ensureSpaceExists: (
     owner: SilanOwner,
     spaceId: SilanSpaceId | null | undefined,
+  ) => Effect.Effect<void, SilanValidationError | SqlError.SqlError>;
+  readonly ensureSpaceMountBelongsToSpace: (
+    owner: SilanOwner,
+    spaceId: SilanSpaceId | null | undefined,
+    mountId: SilanSpaceMountId | null | undefined,
   ) => Effect.Effect<void, SilanValidationError | SqlError.SqlError>;
 }
 
@@ -398,11 +405,29 @@ export function makeConversationStore(
             WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
               AND conversation_id = ${source.id} AND lifecycle = 'active' AND ordinal <= ${ordinal}
           `;
+            const inheritedMountId =
+              source.spaceId && source.mountId
+                ? (yield* sql`
+                    SELECT 1 FROM silan_space_mounts
+                    WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                      AND space_id = ${source.spaceId} AND mount_id = ${source.mountId}
+                    LIMIT 1
+                  `).length > 0
+                  ? source.mountId
+                  : null
+                : null;
+            const forkedFrom: SilanConversationForkOrigin = {
+              conversationId: source.id,
+              messageId: input.messageId,
+              ...(input.includeReply && boundary ? { runId: boundary.runId } : {}),
+            };
             const conversation: SilanConversation = {
               environmentId: owner.environmentId,
               ownerScope: owner.ownerScope,
               id,
               spaceId: source.spaceId ?? null,
+              mountId: inheritedMountId,
+              forkedFrom,
               createdByPrincipalId: owner.principalId,
               title: source.title,
               lifecycle: "active",
@@ -414,11 +439,18 @@ export function makeConversationStore(
             };
             yield* sql`
             INSERT INTO silan_conversations (
-              environment_id, owner_scope, conversation_id, space_id, created_by_principal_id, title, lifecycle,
+              environment_id, owner_scope, conversation_id, space_id, mount_id,
+              forked_from_conversation_id, forked_from_message_id, forked_from_run_id,
+              created_by_principal_id, title, lifecycle,
               revision, message_count, last_message_at, created_sequence, created_at, updated_at
-            ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${id}, ${conversation.spaceId ?? null}, ${owner.principalId},
+            ) VALUES (
+              ${owner.environmentId}, ${owner.ownerScope}, ${id}, ${conversation.spaceId ?? null},
+              ${conversation.mountId ?? null},
+              ${forkedFrom.conversationId}, ${forkedFrom.messageId ?? null}, ${forkedFrom.runId ?? null},
+              ${owner.principalId},
               ${conversation.title}, 'active', 1, ${conversation.messageCount},
-              ${conversation.lastMessageAt}, ${sequence}, ${now}, ${now})
+              ${conversation.lastMessageAt}, ${sequence}, ${now}, ${now}
+            )
           `;
             yield* sql`
             INSERT INTO silan_conversation_messages (
@@ -451,6 +483,7 @@ export function makeConversationStore(
         input.commandId,
         input.conversationId,
         input.spaceId ?? undefined,
+        input.mountId ?? undefined,
         input.title,
         input.initialMessage?.content,
         input.initialMessage?.clientMetadata?.clientMessageId,
@@ -474,6 +507,7 @@ export function makeConversationStore(
           input.title,
           input.initialMessage && messageFingerprint(input.initialMessage),
           ...(input.spaceId === undefined ? [] : [["space", input.spaceId]]),
+          ...(input.mountId === undefined ? [] : [["mount", input.mountId]]),
         ],
         createReceiptJson,
         (result) => result.conversation.revision,
@@ -481,12 +515,15 @@ export function makeConversationStore(
         (now, eventSequence, prepared) =>
           Effect.gen(function* () {
             yield* spaceHelpers.ensureSpaceExists(owner, input.spaceId);
+            yield* spaceHelpers.ensureSpaceMountBelongsToSpace(owner, input.spaceId, input.mountId);
             const sequence = yield* eventSequence;
             const conversation: SilanConversation = {
               id: conversationId,
               environmentId: owner.environmentId,
               ownerScope: owner.ownerScope,
               spaceId: input.spaceId ?? null,
+              mountId: input.mountId ?? null,
+              forkedFrom: null,
               createdByPrincipalId: owner.principalId,
               title: input.title ?? null,
               lifecycle: "active",
@@ -496,34 +533,21 @@ export function makeConversationStore(
               createdAt: now,
               updatedAt: now,
             };
-            const [inserted] =
-              conversation.spaceId !== null && conversation.spaceId !== undefined
-                ? yield* sql`
-          INSERT INTO silan_conversations (
-            environment_id, owner_scope, conversation_id, space_id, created_by_principal_id, title, lifecycle,
-            revision, message_count, last_message_at, created_sequence, created_at, updated_at
-          ) VALUES (
-            ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
-            ${conversation.spaceId}, ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
-            ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
-            ${sequence}, ${now}, ${now}
-          )
-          ON CONFLICT (environment_id, conversation_id) DO NOTHING
-          RETURNING conversation_id
-        `
-                : yield* sql`
-          INSERT INTO silan_conversations (
-            environment_id, owner_scope, conversation_id, created_by_principal_id, title, lifecycle,
-            revision, message_count, last_message_at, created_sequence, created_at, updated_at
-          ) VALUES (
-            ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
-            ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
-            ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
-            ${sequence}, ${now}, ${now}
-          )
-          ON CONFLICT (environment_id, conversation_id) DO NOTHING
-          RETURNING conversation_id
-        `;
+            const [inserted] = yield* sql`
+              INSERT INTO silan_conversations (
+                environment_id, owner_scope, conversation_id, space_id, mount_id,
+                created_by_principal_id, title, lifecycle,
+                revision, message_count, last_message_at, created_sequence, created_at, updated_at
+              ) VALUES (
+                ${conversation.environmentId}, ${conversation.ownerScope}, ${conversation.id},
+                ${conversation.spaceId ?? null}, ${conversation.mountId ?? null},
+                ${conversation.createdByPrincipalId}, ${conversation.title}, ${conversation.lifecycle},
+                ${conversation.revision}, ${conversation.messageCount}, ${conversation.lastMessageAt},
+                ${sequence}, ${now}, ${now}
+              )
+              ON CONFLICT (environment_id, conversation_id) DO NOTHING
+              RETURNING conversation_id
+            `;
             if (!inserted) return yield* new SilanValidationError({ reason: "conversationExists" });
             if (!input.initialMessage) return { conversation };
             const preparedMessage = yield* prepared;

@@ -2,7 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { emptySilanState, resolveSilanSidebarProjects } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
-import type { SilanConversationId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanConversationId,
+  SilanSpaceMountId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import type { SilanListNotesInput, SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -434,7 +438,7 @@ export function SilanSpacePage({
   const [blockedDraft, setBlockedDraft] = useState("");
   const [nextStepDraft, setNextStepDraft] = useState("");
 
-  const [selectedMountId, setSelectedMountId] = useState<ProjectId | null>(null);
+  const [selectedMountId, setSelectedMountId] = useState<SilanSpaceMountId | null>(null);
 
   const loadState = resolveSpacePageLoadState({
     selectionStatus: selection.status,
@@ -558,11 +562,15 @@ export function SilanSpacePage({
   );
 
   const delegationMountState = resolveSpaceDelegationMountState(space.mountProjectIds);
-  const effectiveMountId =
-    selectedMountId && space.mountProjectIds.includes(selectedMountId)
-      ? selectedMountId
-      : (space.mountProjectIds[0] ?? null);
-  const effectiveMount = resolvedMounts.find((m) => m.projectId === effectiveMountId) ?? null;
+  const defaultResolvedMount =
+    resolvedMounts.find((m) => m.mount.isDefault && !m.mount.missing) ??
+    resolvedMounts.find((m) => !m.mount.missing) ??
+    resolvedMounts[0] ??
+    null;
+  const effectiveMount =
+    (selectedMountId ? resolvedMounts.find((m) => m.mount.id === selectedMountId) : undefined) ??
+    defaultResolvedMount;
+  const effectiveMountId = effectiveMount?.mount.id ?? null;
 
   const statusLabels: Record<SilanSpaceStatus, string> = {
     active: gt("Active", { $context: "silan space status" }),
@@ -1350,6 +1358,9 @@ export function SilanSpacePage({
           explicitEnvironmentId={search.environmentId}
           conversationId={null}
           draftSpaceId={space.id}
+          draftMountId={
+            effectiveMount && !effectiveMount.mount.missing ? effectiveMount.mount.id : null
+          }
           conversation={null}
           modelConfigured={selection.status === "ready" && selection.modelConfigured}
           noteReference={null}
@@ -1394,9 +1405,9 @@ export function SilanSpacePage({
                 </MenuTrigger>
                 <MenuPopup align="end" side="top">
                   {resolvedMounts.map((m) => (
-                    <MenuItem key={m.projectId} onClick={() => setSelectedMountId(m.projectId)}>
+                    <MenuItem key={m.mount.id} onClick={() => setSelectedMountId(m.mount.id)}>
                       <span>{m.title}</span>
-                      {m.projectId === effectiveMountId ? (
+                      {m.mount.id === effectiveMountId ? (
                         <CheckIcon className="ms-auto size-3.5" />
                       ) : null}
                     </MenuItem>

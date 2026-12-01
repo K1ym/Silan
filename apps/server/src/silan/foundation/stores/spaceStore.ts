@@ -3,6 +3,7 @@ import {
   type SilanConversationId,
   SilanRevision,
   type SilanSpaceId,
+  type SilanSpaceMountId,
 } from "@t3tools/contracts/silan/domain";
 import {
   type SilanMutationError,
@@ -16,9 +17,9 @@ import * as Schema from "effect/Schema";
 import type * as SqlError from "effect/sql/SqlError";
 
 import {
-  conversationFromRow,
-  decodeProvenance,
+  decodeConversationRow,
   type Committed,
+  type ConversationRow,
   type SilanOwner,
   type SilanSharedStore,
   type SilanStoreDeps,
@@ -60,6 +61,26 @@ export function makeSpaceStore(deps: SilanStoreDeps, shared: SilanSharedStore) {
     if (!row) return yield* new SilanValidationError({ reason: "spaceNotFound" });
   });
 
+  const ensureSpaceMountBelongsToSpace = Effect.fn("SilanStore.ensureSpaceMountBelongsToSpace")(
+    function* (
+      owner: SilanOwner,
+      spaceId: SilanSpaceId | null | undefined,
+      mountId: SilanSpaceMountId | null | undefined,
+    ) {
+      if (mountId === undefined || mountId === null) return;
+      if (spaceId === undefined || spaceId === null) {
+        return yield* new SilanValidationError({ reason: "invalidMount" });
+      }
+      const [row] = yield* sql`
+        SELECT 1 FROM silan_space_mounts
+        WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+          AND space_id = ${spaceId} AND mount_id = ${mountId}
+        LIMIT 1
+      `;
+      if (!row) return yield* new SilanValidationError({ reason: "invalidMount" });
+    },
+  );
+
   const readSpaceTitle = Effect.fn("SilanStore.readSpaceTitle")(function* (
     owner: SilanOwner,
     spaceId: SilanSpaceId,
@@ -81,27 +102,25 @@ export function makeSpaceStore(deps: SilanStoreDeps, shared: SilanSharedStore) {
     spaceId: SilanSpaceId | null,
     now: string,
   ) {
-    const [row] = yield* sql<{ readonly provenanceJson: string | null }>`
+    const [row] = yield* sql<ConversationRow>`
       SELECT ${shared.conversationColumns} FROM silan_conversations c
       WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
         AND c.conversation_id = ${conversationId}
     `;
     if (!row) return undefined;
-    const current = conversationFromRow({
-      ...row,
-      ...(row.provenanceJson === null ? {} : { provenance: decodeProvenance(row.provenanceJson) }),
-    });
+    const current = decodeConversationRow(row);
     if (current.lifecycle === "archived") return undefined;
     if ((current.spaceId ?? null) === spaceId) return current;
     const updated: SilanConversation = {
       ...current,
       spaceId,
+      mountId: null,
       revision: SilanRevision.make(current.revision + 1),
       updatedAt: now < current.updatedAt ? current.updatedAt : now,
     };
     yield* sql`
       UPDATE silan_conversations
-      SET space_id = ${spaceId}, revision = ${updated.revision}, updated_at = ${updated.updatedAt}
+      SET space_id = ${spaceId}, mount_id = NULL, revision = ${updated.revision}, updated_at = ${updated.updatedAt}
       WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
         AND conversation_id = ${current.id}
     `;
@@ -144,12 +163,13 @@ export function makeSpaceStore(deps: SilanStoreDeps, shared: SilanSharedStore) {
             const conversation: SilanConversation = {
               ...current,
               spaceId: input.spaceId,
+              mountId: null,
               revision: SilanRevision.make(current.revision + 1),
               updatedAt: now < current.updatedAt ? current.updatedAt : now,
             };
             yield* sql`
               UPDATE silan_conversations
-              SET space_id = ${input.spaceId}, revision = ${conversation.revision},
+              SET space_id = ${input.spaceId}, mount_id = NULL, revision = ${conversation.revision},
                 updated_at = ${conversation.updatedAt}
               WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
                 AND conversation_id = ${current.id}
@@ -169,6 +189,7 @@ export function makeSpaceStore(deps: SilanStoreDeps, shared: SilanSharedStore) {
 
   return {
     ensureSpaceExists,
+    ensureSpaceMountBelongsToSpace,
     public: publicStore,
   };
 }

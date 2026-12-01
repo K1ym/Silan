@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
 import {
   AuthSessionId,
@@ -16,6 +17,7 @@ import {
   SilanRunId,
   SilanScopeId,
   SilanSpaceId,
+  SilanSpaceMountId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import {
@@ -28,8 +30,10 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -43,6 +47,7 @@ import {
   ProjectNotFoundError,
   ProjectService,
 } from "../../project/ProjectService.ts";
+import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
 import {
   SilanExecutionError,
   SilanExecutionPort,
@@ -554,7 +559,7 @@ it.effect(
         new Set(candidatesAfter.projects.find((p) => p.projectId === "proj-web")?.mountedSpaceIds),
       ).toEqual(new Set([spaceA.id, spaceB.id]));
 
-      // 4. Underlying T3 project deleted -> Space stays healthy and mount surfaces missing: true.
+      // 4. Underlying T3 project deleted -> SpaceMount owns its persisted path and stays ready.
       yield* projects.delete({
         commandId: CommandId.make("del-proj-api"),
         projectId: ProjectId.make("proj-api"),
@@ -567,26 +572,31 @@ it.effect(
       expect(apiMountInA).toMatchObject({
         projectId: "proj-api",
         label: "后端",
-        status: "missing",
-        missing: true,
-        repoTitle: null,
-        workspaceRoot: null,
+        status: "ready",
+        missing: false,
+        needsRelink: false,
+        repoTitle: "API Server",
+        workspaceRoot: "/workspace/api",
       });
       expect(webMountInA).toMatchObject({
         projectId: "proj-web",
         status: "ready",
         missing: false,
+        needsRelink: false,
         repoTitle: "Web App",
         workspaceRoot: "/workspace/web",
       });
 
       const listedSpaces = yield* silan.listSpaces(owner, {});
       const listedB = listedSpaces.entries.find((s) => s.id === spaceB.id);
-      expect(listedB?.mounts.find((m) => m.projectId === "proj-api")?.missing).toBe(true);
+      expect(listedB?.mounts.find((m) => m.projectId === "proj-api")).toMatchObject({
+        missing: false,
+        workspaceRoot: "/workspace/api",
+      });
 
-      // Detaching the missing default mount cleanly removes it and promotes remaining mount to default.
+      // Detaching the default mount cleanly removes it and promotes remaining mount to default.
       const detached = yield* silan.mutateSpaceMount(owner, {
-        commandId: CommandId.make("detach-missing-api"),
+        commandId: CommandId.make("detach-api"),
         change: {
           action: "detachMount",
           spaceId: spaceA.id,
@@ -2889,5 +2899,399 @@ it.effect(
         expect(genericErr).toMatchObject({ _tag: "SilanSpaceError", reason: "projectFailed" });
       }).pipe(Effect.provide(makePortLayer(true, bootstrapBehavior)));
     });
+  },
+);
+
+it.effect(
+  "persists local path and git branch metadata on SpaceMount without ProjectService, rejects invalid local paths, and supports rebinding needsRelink mounts",
+  () => {
+    const spaceOwner = {
+      environmentId,
+      ownerScope: SilanScopeId.make("owner:standalone-mount"),
+      principalId: SilanPrincipalId.make("principal:standalone-mount"),
+    };
+    let getProjectCalls = 0;
+    const makeStandaloneLayer = () => {
+      const portLayer = Layer.mock(SilanExecutionPort)({
+        available: {
+          providerAdapters: false,
+          providerRegistry: false,
+          attachments: false,
+          projects: false,
+          gitWorktrees: false,
+          gitWorkflow: true,
+          threadLaunch: false,
+          orchestration: false,
+        },
+        getProject: () =>
+          Effect.sync(() => {
+            getProjectCalls += 1;
+            return Option.none();
+          }),
+        inspectGitDirectory: (cwd) =>
+          Effect.succeed({
+            repoRoot: cwd,
+            currentBranch: "feat/own-paths",
+            defaultBranch: "main",
+          }),
+      });
+      return silanSpacesLayer.pipe(
+        Layer.provideMerge(SilanStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
+        Layer.provideMerge(Layer.merge(SilanRunStore.layer, SilanOutbox.layer)),
+        Layer.provide(portLayer),
+        Layer.provideMerge(WorkspacePaths.layer),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provideMerge(NodeServices.layer),
+      );
+    };
+
+    return Effect.gen(function* () {
+      const spaces = yield* SilanSpaces;
+      const sql = yield* SqlClient.SqlClient;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "silan-mount-own-" });
+      const repoDir = path.join(tmpDir, "my-repo");
+      const filePath = path.join(tmpDir, "not-a-dir.txt");
+      yield* fs.makeDirectory(repoDir, { recursive: true });
+      yield* fs.writeFileString(filePath, "hello");
+
+      const space = (yield* spaces.mutate(
+        Effect.succeed(spaceOwner),
+        {
+          commandId: CommandId.make("own-space"),
+          change: { action: "create", title: "Own Paths", goal: "Mount without ProjectService" },
+        },
+        "client",
+      )).result.space;
+
+      // Missing directory -> typed invalidWorkspace error.
+      const missingErr = yield* Effect.flip(
+        spaces.mutateMount(Effect.succeed(spaceOwner), {
+          commandId: CommandId.make("own-mount-missing"),
+          change: {
+            action: "createAndAttachProject",
+            spaceId: space.id,
+            workspaceRoot: path.join(tmpDir, "does-not-exist"),
+          },
+        }),
+      );
+      expect(missingErr).toMatchObject({ _tag: "SilanSpaceError", reason: "invalidWorkspace" });
+      expect(missingErr.detail).toBeTruthy();
+
+      // File instead of directory -> typed invalidWorkspace error.
+      const fileErr = yield* Effect.flip(
+        spaces.mutateMount(Effect.succeed(spaceOwner), {
+          commandId: CommandId.make("own-mount-file"),
+          change: {
+            action: "createAndAttachProject",
+            spaceId: space.id,
+            workspaceRoot: filePath,
+          },
+        }),
+      );
+      expect(fileErr).toMatchObject({ _tag: "SilanSpaceError", reason: "invalidWorkspace" });
+
+      // Valid local directory mounts directly without T3 ProjectService and persists git metadata.
+      const mounted = yield* spaces.mutateMount(Effect.succeed(spaceOwner), {
+        commandId: CommandId.make("own-mount-ok"),
+        change: {
+          action: "createAndAttachProject",
+          spaceId: space.id,
+          workspaceRoot: repoDir,
+          title: "My Repo",
+          label: "主仓库",
+        },
+      });
+      const expectedRealRoot = yield* fs.realPath(repoDir);
+      expect(mounted.result.mount).toMatchObject({
+        workspaceRoot: expectedRealRoot,
+        repoTitle: "My Repo",
+        repoRoot: expectedRealRoot,
+        currentBranch: "feat/own-paths",
+        defaultBranch: "main",
+        needsRelink: false,
+        status: "ready",
+        missing: false,
+      });
+
+      // Reading mounts never calls execution.getProject.
+      const fetched = yield* spaces.get(spaceOwner, { spaceId: space.id });
+      expect(fetched.mounts).toHaveLength(1);
+      expect(fetched.mounts[0]?.workspaceRoot).toBe(expectedRealRoot);
+      expect(getProjectCalls).toBe(0);
+
+      // Simulate a pre-128 migrated row whose project was gone (workspace_root NULL, needs_relink 1).
+      const orphanMountId = SilanSpaceMountId.make("mount-orphan");
+      const now = "2026-11-30T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO silan_space_mounts (
+          environment_id, owner_scope, mount_id, space_id, revision, kind, project_id,
+          label, workspace_root, repo_title, needs_relink, is_default, sort_order, created_at, updated_at
+        ) VALUES (
+          ${spaceOwner.environmentId}, ${spaceOwner.ownerScope}, ${orphanMountId}, ${space.id},
+          1, 'project', 'proj-gone', 'Old', NULL, NULL, 1, 0, 20, ${now}, ${now}
+        )
+      `;
+      const withOrphan = yield* spaces.getMountById(spaceOwner, orphanMountId);
+      expect(withOrphan).toMatchObject({
+        id: orphanMountId,
+        workspaceRoot: null,
+        repoTitle: null,
+        needsRelink: true,
+        status: "missing",
+        missing: true,
+      });
+
+      // Rebinding by local workspaceRoot restores the mount and clears needsRelink.
+      const relinkDir = path.join(tmpDir, "relinked-repo");
+      yield* fs.makeDirectory(relinkDir, { recursive: true });
+      const relinked = yield* spaces.mutateMount(Effect.succeed(spaceOwner), {
+        commandId: CommandId.make("own-relink"),
+        change: {
+          action: "rebindMount",
+          spaceId: space.id,
+          mountId: orphanMountId,
+          expectedRevision: SilanRevision.make(1),
+          workspaceRoot: relinkDir,
+          title: "Relinked Repo",
+        },
+      });
+      const expectedRelinkRoot = yield* fs.realPath(relinkDir);
+      expect(relinked.result.mount).toMatchObject({
+        id: orphanMountId,
+        workspaceRoot: expectedRelinkRoot,
+        repoTitle: "Relinked Repo",
+        repoRoot: expectedRelinkRoot,
+        currentBranch: "feat/own-paths",
+        defaultBranch: "main",
+        needsRelink: false,
+        status: "ready",
+        missing: false,
+      });
+    }).pipe(Effect.provide(makeStandaloneLayer()));
+  },
+);
+
+it.effect(
+  "validates conversation mountId against its space, picks that mount for work, and persists forkedFrom on forkConversation",
+  () => {
+    let nextTool:
+      | { readonly name: string; readonly arguments: Record<string, unknown> }
+      | undefined;
+    const toolOutputs: Array<string> = [];
+
+    const scriptedModelLayer = Layer.succeed(SilanModelDriver, {
+      binding: Effect.succeed({
+        selection: { instanceId: "openai" as never, model: "gpt-test" },
+        stream: (request: SilanModelRequest) => {
+          const lastTool = [...request.messages].reverse().find((msg) => msg.role === "tool");
+          if (lastTool && lastTool.role === "tool") {
+            toolOutputs.push(lastTool.content);
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              { type: "textDelta", text: "Done." },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          }
+          if (nextTool) {
+            const call = nextTool;
+            nextTool = undefined;
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: "gpt-test" },
+              {
+                type: "toolCallCompleted",
+                index: 0,
+                toolCallId: "call-mount-1",
+                toolName: call.name,
+                arguments: call.arguments as never,
+              },
+              { type: "completed", finishReason: "tool_calls" },
+            ]);
+          }
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            { type: "responseStarted", model: "gpt-test" },
+            { type: "textDelta", text: "Reply from source" },
+            { type: "completed", finishReason: "stop" },
+          ]);
+        },
+      }),
+    });
+
+    return Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      yield* registerOwner;
+
+      const spaceA = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("b19-space-a"),
+        change: { action: "create", title: "Space A", goal: "Multi-mount space" },
+      })).space;
+      const spaceB = (yield* silan.mutateSpace(owner, {
+        commandId: CommandId.make("b19-space-b"),
+        change: { action: "create", title: "Space B", goal: "Foreign space" },
+      })).space;
+
+      const mountWebA = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("b19-mount-web-a"),
+        change: {
+          action: "attachProject",
+          spaceId: spaceA.id,
+          projectId: ProjectId.make("proj-web"),
+          label: "Web",
+        },
+      })).mount!;
+      const mountApiA = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("b19-mount-api-a"),
+        change: {
+          action: "attachProject",
+          spaceId: spaceA.id,
+          projectId: ProjectId.make("proj-api"),
+          label: "API",
+        },
+      })).mount!;
+      const mountForeignB = (yield* silan.mutateSpaceMount(owner, {
+        commandId: CommandId.make("b19-mount-b"),
+        change: {
+          action: "attachProject",
+          spaceId: spaceB.id,
+          projectId: ProjectId.make("proj-web"),
+        },
+      })).mount!;
+
+      // Foreign-space mountId is rejected.
+      const foreignErr = yield* Effect.flip(
+        silan.createConversation(owner, {
+          commandId: CommandId.make("b19-conv-foreign"),
+          spaceId: spaceA.id,
+          mountId: mountForeignB.id,
+          initialMessage: { content: "Wrong space mount" },
+        }),
+      );
+      expect(foreignErr).toMatchObject({ _tag: "SilanValidationError", reason: "invalidMount" });
+
+      // mountId without spaceId is rejected.
+      const noSpaceErr = yield* Effect.flip(
+        silan.createConversation(owner, {
+          commandId: CommandId.make("b19-conv-nospace"),
+          mountId: mountApiA.id,
+          initialMessage: { content: "No space" },
+        }),
+      );
+      expect(noSpaceErr).toMatchObject({ _tag: "SilanValidationError", reason: "invalidMount" });
+
+      // Valid mountId persists on conversation and disambiguates multi-mount proposeWork.
+      nextTool = {
+        name: "proposeWork",
+        arguments: {
+          title: "Fix API handler",
+          goal: "Update the API endpoint",
+          askUser: true,
+          approvalReason: "Confirm API update",
+          categories: ["read", "write"],
+          budget: 1,
+          expiresInMinutes: 30,
+          target: "mountedRepo",
+          acceptance: [
+            {
+              description: "README exists",
+              check: { kind: "fileExists", path: "README.md" },
+            },
+          ],
+        },
+      };
+      const created = yield* silan.createConversation(owner, {
+        commandId: CommandId.make("b19-conv-api"),
+        spaceId: spaceA.id,
+        mountId: mountApiA.id,
+        title: "API topic",
+        initialMessage: {
+          content: "Fix API handler",
+          runRequest: { materials: [] },
+        },
+      });
+      expect(created.conversation.mountId).toBe(mountApiA.id);
+      expect(created.conversation.forkedFrom).toBeNull();
+      expect(mountWebA.id).not.toBe(mountApiA.id);
+
+      yield* runtime.drain("foreground");
+      const workRes = JSON.parse(toolOutputs.at(-1) ?? "{}") as {
+        workId?: string;
+        spaceId?: string;
+        mountId?: string;
+        projectId?: string;
+      };
+      expect(workRes).toMatchObject({
+        spaceId: spaceA.id,
+        mountId: mountApiA.id,
+        projectId: "proj-api",
+      });
+
+      const fetched = yield* silan.getConversation(owner, {
+        conversationId: created.conversation.id,
+        includeRuns: true,
+      });
+      expect(fetched.conversation.mountId).toBe(mountApiA.id);
+      expect(fetched.conversation.forkedFrom).toBeNull();
+
+      // I24: forkConversation persists forkedFrom without runId (includeReply omitted) and with runId (includeReply: true).
+      assert.ok(created.message);
+      assert.ok(created.runId);
+
+      const forkUserOnly = yield* silan.forkConversation(owner, {
+        commandId: CommandId.make("i24-fork-user"),
+        conversationId: created.conversation.id,
+        messageId: created.message.id,
+      });
+      expect(forkUserOnly.conversation.mountId).toBe(mountApiA.id);
+      expect(forkUserOnly.conversation.forkedFrom).toEqual({
+        conversationId: created.conversation.id,
+        messageId: created.message.id,
+      });
+
+      const forkWithReply = yield* silan.forkConversation(owner, {
+        commandId: CommandId.make("i24-fork-reply"),
+        conversationId: created.conversation.id,
+        messageId: created.message.id,
+        includeReply: true,
+      });
+      expect(forkWithReply.conversation.mountId).toBe(mountApiA.id);
+      expect(forkWithReply.conversation.forkedFrom).toEqual({
+        conversationId: created.conversation.id,
+        messageId: created.message.id,
+        runId: created.runId,
+      });
+
+      const listed = yield* silan.listConversations(owner, { spaceId: spaceA.id });
+      const listedFork = listed.conversations.find((c) => c.id === forkWithReply.conversation.id);
+      expect(listedFork?.forkedFrom).toEqual({
+        conversationId: created.conversation.id,
+        messageId: created.message.id,
+        runId: created.runId,
+      });
+      expect(listedFork?.mountId).toBe(mountApiA.id);
+
+      // Moving a conversation to another space clears its old mountId.
+      const moved = yield* silan.setConversationSpace(owner, {
+        commandId: CommandId.make("b19-move-space"),
+        conversationId: created.conversation.id,
+        expectedRevision: created.conversation.revision,
+        spaceId: spaceB.id,
+      });
+      expect(moved.conversation.spaceId).toBe(spaceB.id);
+      expect(moved.conversation.mountId).toBeNull();
+    }).pipe(
+      Effect.provide(
+        makeTestLayer(
+          makeStatefulProjectServiceLayer([
+            { id: "proj-web", title: "Web App", workspaceRoot: "/workspace/web" },
+            { id: "proj-api", title: "API Server", workspaceRoot: "/workspace/api" },
+          ]),
+          scriptedModelLayer,
+        ),
+      ),
+    );
   },
 );

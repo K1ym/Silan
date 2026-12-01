@@ -205,7 +205,7 @@ export const decodeNoteReference = Schema.decodeUnknownOption(SilanObjectRef, {
 export const decodeRunRequest = Schema.decodeUnknownOption(SilanRunRequest, {
   onExcessProperty: "error",
 });
-export const conversationFromRow = Schema.decodeUnknownSync(SilanConversation);
+const conversationFromRow = Schema.decodeUnknownSync(SilanConversation);
 const messageFromRow = Schema.decodeUnknownSync(SilanConversationMessage);
 export const decodeRunMaterials = Schema.decodeSync(
   Schema.fromJsonString(
@@ -224,9 +224,38 @@ export const decodeAttachments = Schema.decodeSync(Schema.fromJsonString(SilanMe
 export const encodeProvenance = Schema.encodeSync(
   Schema.fromJsonString(SilanConversation.fields.provenance.schema),
 );
-export const decodeProvenance = Schema.decodeSync(
+const decodeProvenance = Schema.decodeSync(
   Schema.fromJsonString(SilanConversation.fields.provenance.schema),
 );
+
+export type ConversationRow = {
+  readonly provenanceJson: string | null;
+  readonly forkedFromConversationId: string | null;
+  readonly forkedFromMessageId: string | null;
+  readonly forkedFromRunId: string | null;
+};
+
+export function decodeConversationRow(row: ConversationRow) {
+  const {
+    provenanceJson,
+    forkedFromConversationId,
+    forkedFromMessageId,
+    forkedFromRunId,
+    ...rest
+  } = row;
+  return conversationFromRow({
+    ...rest,
+    ...(provenanceJson === null ? {} : { provenance: decodeProvenance(provenanceJson) }),
+    forkedFrom:
+      forkedFromConversationId === null
+        ? null
+        : {
+            conversationId: forkedFromConversationId,
+            ...(forkedFromMessageId === null ? {} : { messageId: forkedFromMessageId }),
+            ...(forkedFromRunId === null ? {} : { runId: forkedFromRunId }),
+          },
+  });
+}
 
 export function decodeMessageRow(row: MessageRow) {
   return messageFromRow({
@@ -303,7 +332,11 @@ export function makeSharedStore(deps: SilanStoreDeps) {
 
   const conversationColumns = sql`
     c.environment_id AS environmentId, c.owner_scope AS ownerScope, c.conversation_id AS id,
-    c.space_id AS spaceId, c.created_by_principal_id AS createdByPrincipalId, c.title AS title,
+    c.space_id AS spaceId, c.mount_id AS mountId,
+    c.forked_from_conversation_id AS forkedFromConversationId,
+    c.forked_from_message_id AS forkedFromMessageId,
+    c.forked_from_run_id AS forkedFromRunId,
+    c.created_by_principal_id AS createdByPrincipalId, c.title AS title,
     c.lifecycle AS lifecycle, c.revision AS revision, c.message_count AS messageCount,
     c.last_message_at AS lastMessageAt, c.created_at AS createdAt, c.updated_at AS updatedAt,
     c.provenance_json AS provenanceJson
@@ -406,16 +439,13 @@ export function makeSharedStore(deps: SilanStoreDeps) {
     owner: SilanOwner,
     conversationId: SilanConversationId,
   ) {
-    const [row] = yield* sql<{ readonly provenanceJson: string | null }>`
+    const [row] = yield* sql<ConversationRow>`
       SELECT ${conversationColumns} FROM silan_conversations c
       WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
         AND c.conversation_id = ${conversationId}
     `;
     if (!row) return yield* new SilanConversationNotFoundError({ conversationId });
-    return conversationFromRow({
-      ...row,
-      ...(row.provenanceJson === null ? {} : { provenance: decodeProvenance(row.provenanceJson) }),
-    });
+    return decodeConversationRow(row);
   });
 
   const withReceipt = Effect.fn("SilanStore.withReceipt")(function* <

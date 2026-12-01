@@ -31,12 +31,12 @@ import type {
 } from "../SilanRunStore.ts";
 import {
   CURSOR_ISO_UTC_PATTERN,
-  conversationFromRow,
   decodeAttachments,
   decodeClientMetadata,
+  decodeConversationRow,
   decodeMessageRow,
-  decodeProvenance,
   decodeRunMaterials,
+  type ConversationRow,
   type MessageRow,
   type SilanCaller,
   type SilanFindConversationsInput,
@@ -284,11 +284,12 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
                 : input.spaceId === null
                   ? sql`AND c.space_id IS NULL`
                   : sql`AND c.space_id = ${input.spaceId}`;
-            const rows = yield* sql<{
-              readonly id: SilanConversationId;
-              readonly provenanceJson: string | null;
-              readonly snapshotUpdatedAt: string;
-            }>`
+            const rows = yield* sql<
+              ConversationRow & {
+                readonly id: SilanConversationId;
+                readonly snapshotUpdatedAt: string;
+              }
+            >`
               SELECT ${shared.conversationColumns}, ${snapshotUpdatedAt} AS snapshotUpdatedAt
               FROM silan_conversations c
               WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
@@ -300,12 +301,7 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
             `;
             const pageRows = rows.slice(0, limit);
             const conversations = pageRows.map(({ snapshotUpdatedAt: _ignored, ...row }) =>
-              conversationFromRow({
-                ...row,
-                ...(row.provenanceJson === null
-                  ? {}
-                  : { provenance: decodeProvenance(row.provenanceJson) }),
-              }),
+              decodeConversationRow(row),
             );
             const lastRow = pageRows.at(-1);
             return {

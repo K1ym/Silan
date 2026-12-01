@@ -1158,14 +1158,15 @@ const make = Effect.gen(function* () {
     scope: SilanRunScope,
     messageId: SilanMessageId,
   ) {
-    const [row] = yield* sql<{ readonly ordinal: number }>`
-      SELECT max(m.ordinal) AS ordinal FROM silan_runs AS r
+    const [row] = yield* sql<{ readonly ordinal: number; readonly runId: SilanRunId }>`
+      SELECT max(m.ordinal) AS ordinal, r.run_id AS runId FROM silan_runs AS r
       JOIN silan_conversation_messages AS m ON m.environment_id = r.environment_id
         AND m.conversation_id = r.conversation_id AND m.lifecycle = 'active'
       LEFT JOIN silan_runs AS s ON s.input_message_id = m.message_id AND s.steering_run_id = r.run_id
       WHERE r.environment_id = ${scope.environmentId} AND r.owner_scope = ${scope.ownerScope}
         AND r.conversation_id = ${scope.conversationId} AND r.input_message_id = ${messageId} AND r.text != ''
         AND (m.message_id = ${messageId} OR s.status = 'completed')
+      GROUP BY r.run_id
       HAVING count(*) > 0
     `;
     return row;

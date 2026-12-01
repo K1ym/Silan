@@ -7,6 +7,7 @@ import {
   SilanPrincipalId,
   SilanRevision,
   SilanSpaceId,
+  SilanSpaceMountId,
   SilanWorkObjectId,
   SilanScopeId,
   type SilanConversation,
@@ -599,6 +600,20 @@ it("attaches valid client timeZone to pending Silan messages and omits invalid v
     timeZone: "UTC",
   });
   expect(imageOnly?._tag).toBe("Create");
+
+  const withMount = makeSilanPendingMessage({
+    conversation: null,
+    text: "Start in chosen mount",
+    surface: "web",
+    commandId: "with-mount",
+    spaceId: SilanSpaceId.make("space-1"),
+    mountId: SilanSpaceMountId.make("mount-api"),
+  });
+  expect(withMount?._tag).toBe("Create");
+  if (withMount?._tag === "Create") {
+    expect(withMount.input.spaceId).toBe("space-1");
+    expect(withMount.input.mountId).toBe("mount-api");
+  }
   if (imageOnly?._tag === "Create") {
     expect(imageOnly.input.title).toBeUndefined();
     expect(imageOnly.input.initialMessage?.content).toBe("");

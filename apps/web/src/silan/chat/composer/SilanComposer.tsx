@@ -13,6 +13,7 @@ import {
   type SilanMemory,
   type SilanRunId,
   type SilanSpaceId,
+  type SilanSpaceMountId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
@@ -87,6 +88,7 @@ export function SilanComposer({
   explicitEnvironmentId,
   conversationId,
   draftSpaceId,
+  draftMountId,
   conversation,
   messageCount = 0,
   onOptimisticMessageChange,
@@ -112,6 +114,7 @@ export function SilanComposer({
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | null;
   readonly draftSpaceId: SilanSpaceId | null;
+  readonly draftMountId?: SilanSpaceMountId | null | undefined;
   readonly conversation: Conversation | null;
   readonly messageCount?: number | undefined;
   readonly onOptimisticMessageChange?:
@@ -496,6 +499,9 @@ export function SilanComposer({
             surface: isElectron ? "desktop" : "web",
             commandId: randomUUID(),
             ...(conversation === null && draftSpaceId ? { spaceId: draftSpaceId } : {}),
+            ...(conversation === null && draftSpaceId && draftMountId
+              ? { mountId: draftMountId }
+              : {}),
             ...(noteReference ? { noteReference } : {}),
             ...(modelConfigured
               ? {
@@ -613,13 +619,17 @@ export function SilanComposer({
       failure &&
       typeof failure === "object" &&
       "reason" in failure &&
-      (failure.reason === "invalidNoteReference" || failure.reason === "invalidAttachments")
+      (failure.reason === "invalidNoteReference" ||
+        failure.reason === "invalidAttachments" ||
+        failure.reason === "invalidMount")
     ) {
       settleDraft(false);
       setError(
         failure.reason === "invalidAttachments"
           ? gt("One or more attachments expired or could not be used. Remove and re-attach them.")
-          : gt("The selected note or blocks are unavailable."),
+          : failure.reason === "invalidMount"
+            ? gt("The selected mount is no longer available in this space.")
+            : gt("The selected note or blocks are unavailable."),
       );
     } else {
       if (

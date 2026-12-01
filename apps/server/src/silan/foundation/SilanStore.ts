@@ -77,6 +77,7 @@ const make = Effect.gen(function* () {
   const workAndBots = makeWorkAndBotStore(shared);
   const conversations = makeConversationStore(deps, shared, {
     ensureSpaceExists: spaces.ensureSpaceExists,
+    ensureSpaceMountBelongsToSpace: spaces.ensureSpaceMountBelongsToSpace,
   });
 
   return SilanStore.of({

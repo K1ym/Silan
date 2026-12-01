@@ -13993,6 +13993,7 @@
   "689ab94fee8577c9": "Shorten the message to send it to the model.",
   "c4279a6ef5b30dd0": "Choose a UTF-8 text file up to 32 KB.",
   "d1ce0a4415a7dc87": "One or more attachments expired or could not be used. Remove and re-attach them.",
+  "cab0788792603f63": "The selected mount is no longer available in this space.",
   "a8a803041924e39f": "The selected note or blocks are unavailable.",
   "0aba00cf4e9e45b3": "Could not save the message. Your text is still here.",
   "3e6d8611f3ffe764": "Wait for upload or remove failed files to send",
