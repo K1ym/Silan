@@ -371,6 +371,31 @@ it.effect("unarchives archived Bots and Bot groups while rejecting non-archived 
       reason: "invalidTransition",
     });
 
+    // Rejected proposal (stored archived) -> unarchive must be rejected too.
+    const rejected = yield* silan.mutateBot(owner, {
+      commandId: CommandId.make("cmd-unarchive-bot-reject"),
+      change: {
+        action: "rejectProposal",
+        botId: proposed.bot.id,
+        expectedRevision: proposed.bot.revision,
+      },
+    });
+    expect(rejected.bot.lifecycle).toBe("archived");
+    const rejectedUnarchiveErr = yield* silan
+      .mutateBot(owner, {
+        commandId: CommandId.make("cmd-unarchive-bot-rejected"),
+        change: {
+          action: "unarchive",
+          botId: rejected.bot.id,
+          expectedRevision: rejected.bot.revision,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(rejectedUnarchiveErr).toMatchObject({
+      _tag: "SilanBotError",
+      reason: "invalidTransition",
+    });
+
     // Pause bot (adds manual hold) and record non-zero failure count; paused -> unarchive rejected.
     const paused = yield* silan.mutateBot(owner, {
       commandId: CommandId.make("cmd-unarchive-bot-pause"),
