@@ -426,6 +426,7 @@ const exportCursor = Schema.Struct({
   revision: SilanRevision,
   offset: NonNegativeInt,
   lossOffset: NonNegativeInt,
+  blockOffset: Schema.optionalKey(NonNegativeInt),
 });
 export const SilanExportNoteMarkdownInput = Schema.Struct({
   objectId: SilanWorkObjectId,
@@ -434,11 +435,17 @@ export const SilanExportNoteMarkdownInput = Schema.Struct({
   cursor: Schema.optionalKey(exportCursor),
   limitBytes: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 4, maximum: 8192 }))),
 });
+const exportNoteBlock = Schema.Struct({
+  id: SilanNoteBlockId,
+  kind: Schema.String,
+  text: Schema.String,
+});
 export const SilanExportNoteMarkdownResult = Schema.Struct({
   objectId: SilanWorkObjectId,
   title,
   revision: SilanRevision,
   markdown: Schema.String,
+  blocks: Schema.optionalKey(Schema.Array(exportNoteBlock)),
   losses: Schema.Array(
     Schema.Struct({
       blockId: Schema.optionalKey(SilanNoteBlockId),

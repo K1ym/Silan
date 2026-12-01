@@ -8290,11 +8290,16 @@ it.effect("round trips structured Notes through committed append-only operations
       expectedRevision: SilanRevision.make(3),
     });
     assert.equal(selected.markdown, "# 中文标题\n插入");
+    assert.deepEqual(selected.blocks, [
+      { id: heading.id, kind: "heading1", text: "中文标题" },
+      { id: added.createdBlockIds![0]!, kind: "text", text: "插入" },
+    ]);
     const exported = yield* service.exportNoteMarkdown(owner, { objectId, limitBytes: 64 });
     assert.isAtMost(new TextEncoder().encode(exported.markdown).length, 64);
     assert.isNotNull(exported.nextCursor);
     let cursor: SilanExportNoteMarkdownResult["nextCursor"] = exported.nextCursor;
     let full = exported.markdown;
+    const pagedBlockIds = (exported.blocks ?? []).map(({ id }) => id);
     while (cursor) {
       const next: SilanExportNoteMarkdownResult = yield* service.exportNoteMarkdown(owner, {
         objectId,
@@ -8302,8 +8307,10 @@ it.effect("round trips structured Notes through committed append-only operations
         limitBytes: 64,
       });
       full += next.markdown;
+      pagedBlockIds.push(...(next.blocks ?? []).map(({ id }) => id));
       cursor = next.nextCursor;
     }
+    assert.includeMembers(pagedBlockIds, [heading.id, added.createdBlockIds![0]!]);
     for (const fragment of [
       "# 中文标题",
       "- [x] 子任务",
@@ -10938,6 +10945,119 @@ it.effect(
         });
         const oversizeRun = afterOversize.runs?.find((r) => r.id === second.runId);
         assert.include(oversizeRun, { status: "failed", failure: "invalidResponse" });
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "returns block ids from readNote so updateNoteBlocks edits one block without touching siblings",
+  () =>
+    Effect.gen(function* () {
+      const objectId = SilanWorkObjectId.make("note-edit-one-block");
+      const lines = [
+        "周一：上午架构设计、下午核心开发",
+        "周二：上午接口联调、下午代码审查",
+        "周三：上午文档整理、下午技术调研",
+        "周四：上午性能优化、下午回归测试",
+        "周五：上午整理周报、下午清理待办",
+      ];
+      let step = 0;
+      const driver = makeSilanLayer((request) => {
+        step += 1;
+        if (step === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "find-schedule",
+              toolName: "findNotes",
+              arguments: { query: "每周节奏" },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (step === 2) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "read-schedule",
+              toolName: "readNote",
+              arguments: { objectId },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (step === 3) {
+          const toolMsg = request.messages.findLast((m) => m.role === "tool");
+          const read = JSON.parse(toolMsg!.content) as {
+            revision: number;
+            blocks?: ReadonlyArray<{ id: string; kind: string; text: string }>;
+          };
+          const friday = read.blocks?.find((block) => block.text.startsWith("周五"));
+          assert.ok(friday, "readNote must return block ids so updateNoteBlocks can target Friday");
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "edit-friday",
+              toolName: "updateNoteBlocks",
+              arguments: {
+                objectId,
+                expectedRevision: read.revision,
+                blocks: [{ blockId: friday!.id, text: "周五：上午复盘、下午自由学习" }],
+              },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        return reply("Updated Friday.");
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+        yield* service.mutateNotes(owner, {
+          commandId: CommandId.make("seed-schedule"),
+          mutations: [
+            {
+              action: "create",
+              objectId,
+              title: "每周节奏",
+              blocks: lines.map((text, index) => ({
+                action: "put" as const,
+                block: {
+                  id: `day-${index}`,
+                  kind: "text" as const,
+                  parent_id: null,
+                  order: (index + 1) * 1024,
+                  content: [{ text }],
+                },
+              })),
+            },
+          ],
+        });
+        yield* service.createConversation(owner, createInput);
+        yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("edit-friday-msg"),
+          content: "把「每周节奏」里周五那一行改成「上午复盘、下午自由学习」，其他行不要动。",
+        });
+        yield* runtime.drain("foreground");
+        const exported = yield* service.exportNoteMarkdown(owner, { objectId });
+        assert.deepEqual(
+          exported.blocks?.map((b) => [b.id, b.text]),
+          [
+            ["day-0", lines[0]],
+            ["day-1", lines[1]],
+            ["day-2", lines[2]],
+            ["day-3", lines[3]],
+            ["day-4", "周五：上午复盘、下午自由学习"],
+          ],
+        );
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
     }),
 );

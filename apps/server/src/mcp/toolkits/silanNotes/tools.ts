@@ -43,7 +43,7 @@ export const SilanNotesToolkit = Toolkit.make(
   Tool.make("t3_notes_export_markdown", {
     ...read,
     description:
-      "Export a Notes page or selected blocks as Markdown with loss reports. Continue with nextCursor.",
+      "Export a Notes page or selected blocks as Markdown together with ordered blocks ({id, kind, text}) and loss reports. Continue with nextCursor.",
     parameters: SilanExportNoteMarkdownInput,
     success: SilanExportNoteMarkdownResult,
   })
@@ -99,7 +99,7 @@ export const SilanNotesToolkit = Toolkit.make(
   Tool.make("t3_notes_update_blocks", {
     ...write,
     description:
-      "Rewrite existing blocks of a Notes page in place by blockId at expectedRevision: text or one-block markdown, kind, checked, language, color or icon.",
+      "Rewrite existing blocks of a Notes page in place by blockId (from t3_notes_export_markdown's blocks array) at expectedRevision: text or one-block markdown, kind, checked, language, color or icon.",
     parameters: SilanUpdateNoteBlocksInput,
   })
     .annotate(Tool.Idempotent, true)

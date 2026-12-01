@@ -215,6 +215,7 @@ const cursorProperties = {
   revision: revisionProperty,
   offset: { type: "integer", minimum: 0 },
   lossOffset: { type: "integer", minimum: 0 },
+  blockOffset: { type: "integer", minimum: 0 },
 };
 const noteBlockKinds = SilanCreateNoteBlockInput.fields.kind.schema.literals;
 const noteBlockColors = SilanNoteBlockPatch.fields.color.schema.literals;
@@ -805,7 +806,7 @@ const toolInventory = [
     name: "readNote",
     access: "readOnly",
     description:
-      "Read a page or selected blocks as Markdown. Supply the reference revision and block IDs when reading a selection. Continue with nextCursor.",
+      "Read a page or selected blocks as Markdown together with ordered blocks ({id, kind, text}) for block-level edits (updateNoteBlocks, deleteNoteBlocks, moveNoteBlocks). Supply the reference revision and block IDs when reading a selection. Continue with nextCursor.",
     parameters: {
       type: "object",
       properties: {
@@ -910,7 +911,7 @@ const toolInventory = [
     name: "updateNoteBlocks",
     access: "write",
     description:
-      "Rewrite existing blocks of a Notes page in place by blockId: set text (or one-block markdown), kind, checked, language, color or icon. Block ids stay stable; siblings are untouched.",
+      "Rewrite existing blocks of a Notes page in place by blockId (from readNote's blocks array or createNote/appendToNote blockIds): set text (or one-block markdown), kind, checked, language, color or icon. Block ids stay stable; siblings are untouched.",
     parameters: {
       type: "object",
       properties: {

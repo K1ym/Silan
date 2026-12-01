@@ -46,7 +46,8 @@ import {
   type SilanAccessDeniedError,
   SilanRevisionConflictError,
 } from "@t3tools/contracts/silan/protocol";
-import { newPage, normalizeBlockTree } from "@t3tools/notes/core/block-tree";
+import { blocksInOrder, newPage, normalizeBlockTree } from "@t3tools/notes/core/block-tree";
+import { inlinePlainText } from "@t3tools/notes/core/inline-content";
 import type { Block, BlockMutation, HistoryPart, NotePage } from "@t3tools/notes/core/types";
 import {
   createBlock as createModelBlock,
@@ -118,8 +119,17 @@ const decodeMoveBlocks = Schema.decodeUnknownResult(SilanMoveNoteBlocksInput, st
 const maxPageBlocks = 1024;
 const maxImportBlocks = 256;
 const lossLimit = 16;
+const maxExportBlockTextBytes = 240;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+function utf8Prefix(value: string, maxBytes: number) {
+  const data = encoder.encode(value);
+  if (data.length <= maxBytes) return value;
+  let end = maxBytes;
+  while (end > 0 && ((data[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+  return decoder.decode(data.subarray(0, end));
+}
 const validMutation = Schema.is(SilanMutateNotesInput);
 const validBlock = Schema.is(SilanNoteBlockData);
 const pageFields = Object.keys(SilanNotePageFields.fields) as Array<keyof SilanNotePageFields>;
@@ -493,27 +503,56 @@ const make = Effect.gen(function* () {
       ({ blockId, reason }) => `[Notes export loss: ${reason}${blockId ? ` (${blockId})` : ""}]`,
     );
     const body = encoder.encode([rendered.markdown, ...markers].filter(Boolean).join("\n"));
+    const blockTextCap = Math.min(maxExportBlockTextBytes, limitBytes);
+    const allBlocks = Array.from(blocksInOrder(page.block_tree), (block) => {
+      const rawText = inlinePlainText(block.content) || block.name || "";
+      return {
+        id: SilanNoteBlockId.make(block.id),
+        kind: block.kind,
+        text: utf8Prefix(rawText, blockTextCap),
+      };
+    });
     const offset = cursor?.offset ?? 0;
     const lossOffset = cursor?.lossOffset ?? 0;
-    if (offset > body.length || lossOffset > losses.length || (body[offset]! & 0xc0) === 0x80)
+    const blockOffset = cursor?.blockOffset ?? 0;
+    if (
+      offset > body.length ||
+      lossOffset > losses.length ||
+      blockOffset > allBlocks.length ||
+      (body[offset]! & 0xc0) === 0x80
+    )
       return yield* new SilanNoteError({ objectId, reason: "invalidCursor" });
     let end = Math.min(offset + limitBytes, body.length);
     while ((body[end]! & 0xc0) === 0x80) end--;
     const nextLoss = Math.min(lossOffset + lossLimit, losses.length);
+    const pageBlocks: Array<(typeof allBlocks)[number]> = [];
+    let nextBlock = blockOffset;
+    let blockBytes = 2;
+    while (nextBlock < allBlocks.length) {
+      const entry = allBlocks[nextBlock]!;
+      const entryBytes =
+        encoder.encode(JSON.stringify(entry)).byteLength + (pageBlocks.length > 0 ? 1 : 0);
+      if (pageBlocks.length > 0 && blockBytes + entryBytes > limitBytes) break;
+      pageBlocks.push(entry);
+      blockBytes += entryBytes;
+      nextBlock += 1;
+    }
     return {
       objectId,
       title: page.title,
       revision: object.revision,
       markdown: decoder.decode(body.subarray(offset, end)),
+      blocks: pageBlocks,
       losses: losses.slice(lossOffset, nextLoss),
       nextCursor:
-        end < body.length || nextLoss < losses.length
+        end < body.length || nextLoss < losses.length || nextBlock < allBlocks.length
           ? {
               objectId,
               ...(blockIds ? { blockIds } : {}),
               revision: object.revision,
               offset: end,
               lossOffset: nextLoss,
+              blockOffset: nextBlock,
             }
           : null,
     };
