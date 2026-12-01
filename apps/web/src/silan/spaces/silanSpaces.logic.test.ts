@@ -18,6 +18,7 @@ import {
   computeMountSharingMap,
   EMPTY_SILAN_SPACE_PREFS,
   executeSpaceDialogSubmit,
+  filterLinkableSpaceItems,
   filterMountableProjects,
   partitionSilanSidebarSpacesAndTopics,
   patchSpaceRouteSearch,
@@ -30,8 +31,10 @@ import {
   resolveSpaceDialogFromSearch,
   resolveSpacePageLoadState,
   shortenSilanDisplayPath,
+  shouldSubmitSpaceTitleOnKeyDown,
   SILAN_SPACE_SEAL_TONES,
   SILAN_SPACE_WORKFLOWS_ENABLED,
+  stageCreateSpaceLocalFolder,
   validateSpaceRouteSearch,
 } from "./silanSpaces.logic";
 import { getSilanSpaceMonogram } from "./silanSpacesQuery";
@@ -584,5 +587,126 @@ describe("silanSpaces.logic", () => {
       }),
     ).resolves.toEqual({ ok: false, error: "Space name already exists." });
     expect(onCloseRejected).not.toHaveBeenCalled();
+  });
+
+  it("filters linkable space topics and notes without truncating past 8 items", () => {
+    const items = Array.from({ length: 12 }, (_, index) => ({
+      id: `item-${index + 1}`,
+      title:
+        index === 9
+          ? "Q4 Pricing Notes"
+          : index === 10
+            ? "固件串口协议排查"
+            : index === 11
+              ? ""
+              : `Topic ${index + 1}`,
+    }));
+    const getLabel = (item: (typeof items)[number]) => item.title.trim() || "Untitled";
+
+    // Empty / whitespace query returns all 12 items with no 8-item cap.
+    expect(filterLinkableSpaceItems(items, "", getLabel)).toHaveLength(12);
+    expect(filterLinkableSpaceItems(items, "   ", getLabel)).toHaveLength(12);
+
+    // Matches items past index 8 case-insensitively and with surrounding whitespace.
+    expect(filterLinkableSpaceItems(items, "  pricing  ", getLabel).map((item) => item.id)).toEqual(
+      ["item-10"],
+    );
+    expect(filterLinkableSpaceItems(items, "串口", getLabel).map((item) => item.id)).toEqual([
+      "item-11",
+    ]);
+    expect(filterLinkableSpaceItems(items, "untitled", getLabel).map((item) => item.id)).toEqual([
+      "item-12",
+    ]);
+    expect(filterLinkableSpaceItems(items, "nonexistent", getLabel)).toEqual([]);
+  });
+
+  it("submits create-space on Enter only when title is non-empty and stages local folders without duplicates", () => {
+    expect(
+      shouldSubmitSpaceTitleOnKeyDown({
+        key: "Enter",
+        title: "Q4 pricing",
+        submitting: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSubmitSpaceTitleOnKeyDown({
+        key: "Enter",
+        title: "   ",
+        submitting: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSubmitSpaceTitleOnKeyDown({
+        key: "Enter",
+        isComposing: true,
+        title: "固件",
+        submitting: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSubmitSpaceTitleOnKeyDown({
+        key: "Enter",
+        keyCode: 229,
+        title: "固件",
+        submitting: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSubmitSpaceTitleOnKeyDown({
+        key: "Enter",
+        shiftKey: true,
+        title: "Q4 pricing",
+        submitting: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSubmitSpaceTitleOnKeyDown({
+        key: "Enter",
+        title: "Q4 pricing",
+        submitting: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSubmitSpaceTitleOnKeyDown({
+        key: "Escape",
+        title: "Q4 pricing",
+        submitting: false,
+      }),
+    ).toBe(false);
+
+    const existingId = ProjectId.make("proj-existing");
+    const mountableProjects = [{ projectId: existingId, workspaceRoot: "/work/silan" }];
+
+    // Staging an existing mountable project selects it rather than duplicating.
+    const matchedExisting = stageCreateSpaceLocalFolder({
+      rawPath: " /work/silan/ ",
+      inferredTitle: "silan",
+      mountableProjects,
+      selectedProjectIds: new Set(),
+      stagedLocalMounts: [],
+    });
+    expect([...matchedExisting.selectedProjectIds]).toEqual([existingId]);
+    expect(matchedExisting.stagedLocalMounts).toEqual([]);
+
+    // Staging a new local folder adds it once and ignores trailing-slash duplicates.
+    const stagedFirst = stageCreateSpaceLocalFolder({
+      rawPath: "/work/new-repo/",
+      inferredTitle: "new-repo",
+      mountableProjects,
+      selectedProjectIds: matchedExisting.selectedProjectIds,
+      stagedLocalMounts: [],
+    });
+    expect(stagedFirst.stagedLocalMounts).toEqual([
+      { workspaceRoot: "/work/new-repo/", title: "new-repo" },
+    ]);
+
+    const stagedDup = stageCreateSpaceLocalFolder({
+      rawPath: "/work/new-repo",
+      inferredTitle: "new-repo",
+      mountableProjects,
+      selectedProjectIds: stagedFirst.selectedProjectIds,
+      stagedLocalMounts: stagedFirst.stagedLocalMounts,
+    });
+    expect(stagedDup.stagedLocalMounts).toHaveLength(1);
   });
 });

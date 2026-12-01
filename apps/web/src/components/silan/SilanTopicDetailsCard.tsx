@@ -1143,6 +1143,7 @@ export function SilanTopicDetailsCard({
               goal: values.goal,
               conversationIds: [conversationId],
               mountProjectIds: values.mountProjectIds,
+              localMounts: values.localMounts,
             });
             return createdId !== null;
           }}

@@ -27,6 +27,7 @@ import { SilanCreateSpaceDialog } from "./SilanSpaceMountDialog";
 import { SilanSpaceSeal } from "./SilanSpaceSeal";
 import {
   resolveConversationSpaceProposal,
+  type SilanLocalMountDraft,
   type SilanMountShareTarget,
   type SilanResolvedSpaceProposal,
 } from "./silanSpaces.logic";
@@ -114,6 +115,7 @@ function SilanSpaceProposalCard({
       readonly revision: SilanRevision;
     }>;
     readonly mountProjectIds: ReadonlyArray<ProjectId>;
+    readonly localMounts?: ReadonlyArray<SilanLocalMountDraft>;
   }) => Promise<SilanSpaceId | null>;
   readonly onDismiss: (proposalKey: string, candidateSpace?: SilanSpaceEntry) => Promise<void>;
   readonly onUndoDismiss: (proposalKey: string) => void;
@@ -435,6 +437,7 @@ function SilanSpaceProposalCard({
               ...(includeTopic ? { includeConversationId: proposal.conversationId } : {}),
               notesToLink: resolveNotesToLink(),
               mountProjectIds: values.mountProjectIds,
+              localMounts: values.localMounts,
             });
             if (!spaceId) return false;
             openSpaceRoute(spaceId);

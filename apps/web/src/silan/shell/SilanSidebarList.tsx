@@ -1740,6 +1740,7 @@ export function SilanSidebarList() {
               title: values.title,
               goal: values.goal,
               mountProjectIds: values.mountProjectIds,
+              localMounts: values.localMounts,
               ...(createSpaceSeedConvId ? { conversationIds: [createSpaceSeedConvId] } : {}),
             });
             setCreateSpaceOpen(false);

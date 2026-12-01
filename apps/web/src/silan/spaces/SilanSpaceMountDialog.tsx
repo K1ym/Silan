@@ -35,6 +35,9 @@ import {
   executeSpaceDialogSubmit,
   filterMountableProjects,
   shortenSilanDisplayPath,
+  shouldSubmitSpaceTitleOnKeyDown,
+  stageCreateSpaceLocalFolder,
+  type SilanLocalMountDraft,
   type SilanMountShareTarget,
   type SilanSpaceDialogSubmitResult,
 } from "./silanSpaces.logic";
@@ -541,6 +544,7 @@ export function SilanCreateSpaceDialog({
     readonly title: string;
     readonly goal: string;
     readonly mountProjectIds: ReadonlyArray<ProjectId>;
+    readonly localMounts: ReadonlyArray<SilanLocalMountDraft>;
   }) => SilanSpaceDialogSubmitResult | Promise<SilanSpaceDialogSubmitResult>;
 }) {
   const gt = useGT();
@@ -550,6 +554,11 @@ export function SilanCreateSpaceDialog({
   const [selectedMounts, setSelectedMounts] = useState<ReadonlySet<ProjectId>>(
     () => new Set(initialMountProjectIds),
   );
+  const [stagedLocalMounts, setStagedLocalMounts] = useState<ReadonlyArray<SilanLocalMountDraft>>(
+    [],
+  );
+  const [showLocalPathInput, setShowLocalPathInput] = useState(false);
+  const [localPathDraft, setLocalPathDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -562,8 +571,57 @@ export function SilanCreateSpaceDialog({
     });
   };
 
+  const stageLocalFolderPath = (rawPath: string) => {
+    const trimmed = rawPath.trim();
+    if (!trimmed) return;
+    const next = stageCreateSpaceLocalFolder({
+      rawPath: trimmed,
+      inferredTitle: inferProjectTitleFromPath(trimmed),
+      mountableProjects,
+      selectedProjectIds: selectedMounts,
+      stagedLocalMounts,
+    });
+    setSelectedMounts(next.selectedProjectIds);
+    setStagedLocalMounts(next.stagedLocalMounts);
+    setLocalPathDraft("");
+    setShowLocalPathInput(false);
+  };
+
+  const handleChooseLocalFolder = async () => {
+    const picker = typeof window !== "undefined" ? window.desktopBridge?.pickFolder : undefined;
+    if (picker) {
+      const picked = await picker();
+      if (picked) {
+        stageLocalFolderPath(picked);
+      }
+      return;
+    }
+    setShowLocalPathInput(true);
+  };
+
+  const removeStagedLocalMount = (workspaceRoot: string) => {
+    setStagedLocalMounts((prev) => prev.filter((item) => item.workspaceRoot !== workspaceRoot));
+  };
+
   const handleSave = async () => {
     if (submitting || !title.trim()) return;
+    let nextSelectedMounts = selectedMounts;
+    let nextLocalMounts = stagedLocalMounts;
+    if (localPathDraft.trim()) {
+      const staged = stageCreateSpaceLocalFolder({
+        rawPath: localPathDraft.trim(),
+        inferredTitle: inferProjectTitleFromPath(localPathDraft.trim()),
+        mountableProjects,
+        selectedProjectIds: selectedMounts,
+        stagedLocalMounts,
+      });
+      nextSelectedMounts = staged.selectedProjectIds;
+      nextLocalMounts = staged.stagedLocalMounts;
+      setSelectedMounts(nextSelectedMounts);
+      setStagedLocalMounts(nextLocalMounts);
+      setLocalPathDraft("");
+      setShowLocalPathInput(false);
+    }
     setSubmitting(true);
     setErrorMessage(null);
     const outcome = await executeSpaceDialogSubmit({
@@ -571,7 +629,8 @@ export function SilanCreateSpaceDialog({
         onSubmit({
           title: title.trim(),
           goal: goal.trim(),
-          mountProjectIds: [...selectedMounts],
+          mountProjectIds: [...nextSelectedMounts],
+          localMounts: nextLocalMounts,
         }),
       onClose: () => onOpenChange(false),
       fallbackError: isEdit ? gt("Could not save space changes.") : gt("Could not create space."),
@@ -614,6 +673,22 @@ export function SilanCreateSpaceDialog({
                   maxLength={120}
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      shouldSubmitSpaceTitleOnKeyDown({
+                        key: event.key,
+                        isComposing: event.nativeEvent.isComposing,
+                        keyCode: event.keyCode,
+                        shiftKey: event.shiftKey,
+                        altKey: event.altKey,
+                        title,
+                        submitting,
+                      })
+                    ) {
+                      event.preventDefault();
+                      void handleSave();
+                    }
+                  }}
                   placeholder={gt("e.g. Q4 pricing experiment, Firmware serial protocol…")}
                 />
               </div>
@@ -632,18 +707,59 @@ export function SilanCreateSpaceDialog({
               />
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-foreground">
                   <T>Mounts (optional)</T>
                 </span>
-                <span className="text-muted-foreground">
-                  <T>Leave empty for research, writing, or planning spaces</T>
-                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => void handleChooseLocalFolder()}
+                >
+                  <FolderOpenIcon className="size-3.5" />
+                  <T>Choose local folder</T>
+                </Button>
               </div>
-              {mountableProjects.length === 0 ? (
+              {showLocalPathInput ? (
+                <div className="flex items-center gap-2">
+                  <Input
+                    autoFocus
+                    size="sm"
+                    value={localPathDraft}
+                    onChange={(event) => setLocalPathDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.nativeEvent.isComposing &&
+                        event.keyCode !== 229
+                      ) {
+                        event.preventDefault();
+                        stageLocalFolderPath(localPathDraft);
+                      } else if (event.key === "Escape") {
+                        event.stopPropagation();
+                        setShowLocalPathInput(false);
+                        setLocalPathDraft("");
+                      }
+                    }}
+                    placeholder="/Users/you/code/my-repo"
+                    aria-label={gt("Local workspace path")}
+                  />
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    disabled={!localPathDraft.trim()}
+                    onClick={() => stageLocalFolderPath(localPathDraft)}
+                  >
+                    <T>Add</T>
+                  </Button>
+                </div>
+              ) : null}
+              {mountableProjects.length === 0 && stagedLocalMounts.length === 0 ? (
                 <p className="rounded-lg bg-silan-mist px-3 py-2 text-xs text-muted-foreground">
-                  <T>No existing mounts yet. You can mount a repository later anytime.</T>
+                  <T>Leave empty for research, writing, or planning spaces.</T>
                 </p>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
@@ -670,6 +786,27 @@ export function SilanCreateSpaceDialog({
                       </button>
                     );
                   })}
+                  {stagedLocalMounts.map((mount) => (
+                    <Tooltip key={mount.workspaceRoot}>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            onClick={() => removeStagedLocalMount(mount.workspaceRoot)}
+                            aria-label={gt("Remove folder {name}", {
+                              name: mount.title || mount.workspaceRoot,
+                            })}
+                            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-primary/50 bg-silan-accent-surface px-2.5 text-xs font-medium text-primary transition-colors hover:opacity-85"
+                          />
+                        }
+                      >
+                        <FolderOpenIcon aria-hidden="true" className="size-3 shrink-0" />
+                        <span>{mount.title || shortenSilanDisplayPath(mount.workspaceRoot)}</span>
+                        <XIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+                      </TooltipTrigger>
+                      <TooltipPopup side="bottom">{mount.workspaceRoot}</TooltipPopup>
+                    </Tooltip>
+                  ))}
                 </div>
               )}
             </div>

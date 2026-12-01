@@ -16,10 +16,8 @@ import {
   FolderGit2Icon,
   FolderIcon,
   MessageCircleIcon,
-  PauseIcon,
   PencilIcon,
   PinIcon,
-  PlayIcon,
   PlusIcon,
   XIcon,
 } from "lucide-react";
@@ -27,6 +25,14 @@ import { useState } from "react";
 
 import { SilanComposer } from "../../components/silan/SilanConversation";
 import { Button, InlineButton } from "../../components/ui/button";
+import {
+  Combobox,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxSearchInput,
+  ComboboxTrigger,
+} from "../../components/ui/combobox";
 import { Input } from "../../components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
@@ -52,6 +58,7 @@ import { SilanCompanionAvatar } from "../silanAvatars";
 import { SilanCreateSpaceDialog, SilanSpaceMountDialog } from "./SilanSpaceMountDialog";
 import { SilanSpaceSeal } from "./SilanSpaceSeal";
 import {
+  filterLinkableSpaceItems,
   isNoteEditedBySilan,
   patchSpaceRouteSearch,
   resolveSpaceActiveTab,
@@ -80,6 +87,88 @@ const emptyEnvironmentWorksAtom = Atom.make<
 >([]);
 const emptyNotesInput: SilanListNotesInput = { lifecycle: "active" };
 
+function SpaceLinkPicker<T>({
+  items,
+  getId,
+  getLabel,
+  triggerLabel,
+  triggerAriaLabel,
+  searchPlaceholder,
+  emptyLabel,
+  noMatchLabel,
+  onSelect,
+  align = "end",
+}: {
+  readonly items: ReadonlyArray<T>;
+  readonly getId: (item: T) => string;
+  readonly getLabel: (item: T) => string;
+  readonly triggerLabel: string;
+  readonly triggerAriaLabel: string;
+  readonly searchPlaceholder: string;
+  readonly emptyLabel: string;
+  readonly noMatchLabel: string;
+  readonly onSelect: (item: T) => void;
+  readonly align?: "start" | "end";
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const filtered = filterLinkableSpaceItems(items, query, getLabel);
+  const ids = filtered.map(getId);
+
+  return (
+    <Combobox
+      items={ids}
+      filteredItems={ids}
+      filter={null}
+      autoHighlight
+      value={null}
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (!nextOpen) setQuery("");
+      }}
+      onValueChange={(selectedId) => {
+        if (!selectedId) return;
+        const match = items.find((item) => getId(item) === selectedId);
+        if (match) {
+          onSelect(match);
+          setOpen(false);
+          setQuery("");
+        }
+      }}
+    >
+      <ComboboxTrigger
+        render={
+          <Button size="xs" variant="ghost" aria-label={triggerAriaLabel}>
+            <span>{triggerLabel}</span>
+          </Button>
+        }
+      />
+      <ComboboxPopup align={align} side="bottom" className="w-72">
+        <ComboboxSearchInput
+          aria-label={searchPlaceholder}
+          placeholder={searchPlaceholder}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <ComboboxList className="max-h-64">
+          {filtered.length === 0 ? (
+            <p className="px-2.5 py-2 text-xs text-muted-foreground">
+              {query.trim().length > 0 ? noMatchLabel : emptyLabel}
+            </p>
+          ) : (
+            filtered.map((item, index) => (
+              <ComboboxItem key={ids[index]} hideIndicator index={index} value={ids[index]}>
+                <span className="min-w-0 flex-1 truncate">{getLabel(item)}</span>
+              </ComboboxItem>
+            ))
+          )}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>
+  );
+}
+
 function SpaceMountItemRow({
   environmentId,
   projectId,
@@ -88,7 +177,6 @@ function SpaceMountItemRow({
   missing,
   siblingSpaces,
   onNavigateSpace,
-  onManageMounts,
   onUnmount,
 }: {
   readonly environmentId: EnvironmentId;
@@ -98,7 +186,6 @@ function SpaceMountItemRow({
   readonly missing: boolean;
   readonly siblingSpaces: ReadonlyArray<SilanMountShareTarget>;
   readonly onNavigateSpace: (spaceId: string) => void;
-  readonly onManageMounts: () => void;
   readonly onUnmount: () => void;
 }) {
   const gt = useGT();
@@ -184,10 +271,6 @@ function SpaceMountItemRow({
           <EllipsisIcon strokeWidth={1.5} />
         </MenuTrigger>
         <MenuPopup align="end">
-          <MenuItem onClick={onManageMounts}>
-            <T>Manage mounts…</T>
-          </MenuItem>
-          <MenuSeparator />
           <MenuItem variant="destructive" onClick={onUnmount}>
             <T>Unmount from this space</T>
           </MenuItem>
@@ -578,52 +661,63 @@ export function SilanSpacePage({
       : []),
   ];
 
+  const focusSpaceComposer = () => {
+    const el = document.querySelector<HTMLTextAreaElement>("[data-silan-composer-input]");
+    el?.focus();
+  };
+
   const renderTopicsCard = (limit?: number) => {
     const shownTopics = limit ? spaceTopics.slice(0, limit) : spaceTopics;
+    const renderLinkTopicPicker = (align: "start" | "end") => (
+      <SpaceLinkPicker
+        items={looseTopics}
+        getId={(topic) => topic.id}
+        getLabel={(topic) => topic.title || gt("Untitled topic")}
+        triggerLabel={gt("Add existing")}
+        triggerAriaLabel={gt("Move existing topic into space")}
+        searchPlaceholder={gt("Search topics…")}
+        emptyLabel={gt("No unlinked topics available.")}
+        noMatchLabel={gt("No matching topics.")}
+        align={align}
+        onSelect={(topic) => void assignConversationToSpace(topic.id, space.id)}
+      />
+    );
     return (
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-medium text-muted-foreground">
             <T>Topics</T>
           </h2>
-          <div className="flex items-center gap-1">
-            {looseTopics.length > 0 ? (
-              <Menu>
-                <MenuTrigger
-                  render={<Button size="xs" variant="ghost" />}
-                  aria-label={gt("Move existing topic into space")}
-                >
-                  <span>{gt("Add existing")}</span>
-                </MenuTrigger>
-                <MenuPopup align="end">
-                  {looseTopics.slice(0, 8).map((topic) => (
-                    <MenuItem
-                      key={topic.id}
-                      onClick={() => void assignConversationToSpace(topic.id, space.id)}
-                    >
-                      {topic.title || gt("Untitled topic")}
-                    </MenuItem>
-                  ))}
-                </MenuPopup>
-              </Menu>
-            ) : null}
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => {
-                const el = document.querySelector<HTMLTextAreaElement>(
-                  "[data-silan-composer-input]",
-                );
-                el?.focus();
-              }}
-            >
-              <PlusIcon />
-              <T>New topic</T>
-            </Button>
-          </div>
+          {shownTopics.length > 0 ? (
+            <div className="flex items-center gap-1">
+              {looseTopics.length > 0 ? renderLinkTopicPicker("end") : null}
+              <Button size="xs" variant="ghost" onClick={focusSpaceComposer}>
+                <PlusIcon />
+                <T>New topic</T>
+              </Button>
+            </div>
+          ) : null}
         </div>
 
-        {shownTopics.length === 0 ? null : (
+        {shownTopics.length === 0 ? (
+          <div
+            data-silan-space-empty-topics=""
+            className="space-y-2.5 rounded-xl bg-silan-mist px-4 py-3.5 text-xs text-muted-foreground"
+          >
+            <p>
+              <T>
+                No topics in this space yet. Start a new one below or pull in an existing topic.
+              </T>
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="xs" variant="secondary" onClick={focusSpaceComposer}>
+                <PlusIcon />
+                <T>New topic</T>
+              </Button>
+              {renderLinkTopicPicker("start")}
+            </div>
+          </div>
+        ) : (
           <div className="-mx-2.5 space-y-0.5">
             {shownTopics.map((topic) => (
               <div
@@ -680,38 +774,54 @@ export function SilanSpacePage({
 
   const renderNotesCard = (limit?: number) => {
     const shownNotes = limit ? spaceNotes.slice(0, limit) : spaceNotes;
+    const renderLinkNotePicker = (align: "start" | "end") => (
+      <SpaceLinkPicker
+        items={unlinkedNotes}
+        getId={(page) => page.id}
+        getLabel={(page) => page.title.trim() || gt("Untitled note")}
+        triggerLabel={gt("Link note")}
+        triggerAriaLabel={gt("Link existing note")}
+        searchPlaceholder={gt("Search notes…")}
+        emptyLabel={gt("No other notes to link.")}
+        noMatchLabel={gt("No matching notes.")}
+        align={align}
+        onSelect={(page) => void handleLinkNote(page, space.id)}
+      />
+    );
     return (
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-medium text-muted-foreground">
             <T>Notes</T>
           </h2>
-          <div className="flex items-center gap-1">
-            {unlinkedNotes.length > 0 ? (
-              <Menu>
-                <MenuTrigger
-                  render={<Button size="xs" variant="ghost" />}
-                  aria-label={gt("Link existing note")}
-                >
-                  <span>{gt("Link note")}</span>
-                </MenuTrigger>
-                <MenuPopup align="end">
-                  {unlinkedNotes.slice(0, 8).map((page) => (
-                    <MenuItem key={page.id} onClick={() => void handleLinkNote(page, space.id)}>
-                      {page.title.trim() || gt("Untitled note")}
-                    </MenuItem>
-                  ))}
-                </MenuPopup>
-              </Menu>
-            ) : null}
-            <Button size="xs" variant="ghost" onClick={() => void handleCreateSpaceNote()}>
-              <PlusIcon />
-              <T>New note</T>
-            </Button>
-          </div>
+          {shownNotes.length > 0 ? (
+            <div className="flex items-center gap-1">
+              {unlinkedNotes.length > 0 ? renderLinkNotePicker("end") : null}
+              <Button size="xs" variant="ghost" onClick={() => void handleCreateSpaceNote()}>
+                <PlusIcon />
+                <T>New note</T>
+              </Button>
+            </div>
+          ) : null}
         </div>
 
-        {shownNotes.length === 0 ? null : (
+        {shownNotes.length === 0 ? (
+          <div
+            data-silan-space-empty-notes=""
+            className="space-y-2.5 rounded-xl bg-silan-mist px-4 py-3.5 text-xs text-muted-foreground"
+          >
+            <p>
+              <T>No notes in this space yet. Create a new note or link an existing one.</T>
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="xs" variant="secondary" onClick={() => void handleCreateSpaceNote()}>
+                <PlusIcon />
+                <T>New note</T>
+              </Button>
+              {renderLinkNotePicker("start")}
+            </div>
+          </div>
+        ) : (
           <div className="-mx-2.5 space-y-0.5">
             {shownNotes.map((page) => {
               const editedBySilan = isNoteEditedBySilan(page);
@@ -909,7 +1019,7 @@ export function SilanSpacePage({
         {resolvedMounts.length === 0 ? (
           <div
             data-silan-space-zero-mounts=""
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-silan-mist px-4 py-3 text-xs text-muted-foreground"
+            className="rounded-xl bg-silan-mist px-4 py-3 text-xs text-muted-foreground"
           >
             <span>
               <T>
@@ -917,9 +1027,6 @@ export function SilanSpacePage({
                 whenever a companion needs to inspect or edit files.
               </T>
             </span>
-            <InlineButton onClick={() => setMountDialogOpen(true)}>
-              <T>Add mount…</T>
-            </InlineButton>
           </div>
         ) : (
           <div className="space-y-2">
@@ -945,7 +1052,6 @@ export function SilanSpacePage({
                         : {}),
                     })
                   }
-                  onManageMounts={() => setMountDialogOpen(true)}
                   onUnmount={() => void unmountFromSpace(space.id, item.projectId)}
                 />
               );
@@ -964,19 +1070,6 @@ export function SilanSpacePage({
     >
       <WorkspacePageHeader electron={isElectron}>
         <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1.5">
-          <Button
-            size="xs"
-            variant="ghost"
-            className="max-sm:hidden"
-            onClick={() => setMountDialogOpen(true)}
-          >
-            <FolderGit2Icon className="size-3.5" />
-            <span>
-              {resolvedMounts.length > 0
-                ? gt("Mounts · {count}", { count: resolvedMounts.length })
-                : gt("Mount…")}
-            </span>
-          </Button>
           <Menu>
             <MenuTrigger
               render={<Button size="icon-sm" variant="ghost" aria-label={gt("Space options")} />}
@@ -991,26 +1084,6 @@ export function SilanSpacePage({
               <MenuItem onClick={() => void updateSpaceMeta(space.id, { pinned: !space.pinned })}>
                 <PinIcon className="size-3.5" />
                 {space.pinned ? <T>Unpin space</T> : <T>Pin space</T>}
-              </MenuItem>
-              <MenuItem onClick={() => setMountDialogOpen(true)}>
-                <FolderGit2Icon className="size-3.5" />
-                <T>Manage mounts…</T>
-              </MenuItem>
-              <MenuSeparator />
-              {space.status === "active" ? (
-                <MenuItem onClick={() => void setSpaceStatus(space.id, "paused")}>
-                  <PauseIcon className="size-3.5" />
-                  <T>Pause space</T>
-                </MenuItem>
-              ) : (
-                <MenuItem onClick={() => void setSpaceStatus(space.id, "active")}>
-                  <PlayIcon className="size-3.5" />
-                  <T>Resume space</T>
-                </MenuItem>
-              )}
-              <MenuItem onClick={() => void setSpaceStatus(space.id, "completed")}>
-                <CheckIcon className="size-3.5" />
-                <T>Mark completed</T>
               </MenuItem>
             </MenuPopup>
           </Menu>
@@ -1363,7 +1436,13 @@ export function SilanSpacePage({
               goal: values.goal,
             });
             if (!metaOutcome.ok) return metaOutcome;
-            return setSpaceMounts(space.id, values.mountProjectIds);
+            const mountsOutcome = await setSpaceMounts(space.id, values.mountProjectIds);
+            if (!mountsOutcome.ok) return mountsOutcome;
+            for (const localMount of values.localMounts) {
+              const localOutcome = await createAndAttachLocalMount(space.id, localMount);
+              if (!localOutcome.ok) return localOutcome;
+            }
+            return { ok: true };
           }}
         />
       ) : null}

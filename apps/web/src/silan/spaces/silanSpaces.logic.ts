@@ -703,6 +703,100 @@ export function filterMountableProjects(
   );
 }
 
+export function filterLinkableSpaceItems<T>(
+  items: ReadonlyArray<T>,
+  query: string,
+  getLabel: (item: T) => string,
+): ReadonlyArray<T> {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return items;
+  return items.filter((item) => getLabel(item).toLowerCase().includes(normalized));
+}
+
+export interface SilanLocalMountDraft {
+  readonly workspaceRoot: string;
+  readonly title: string;
+}
+
+export function shouldSubmitSpaceTitleOnKeyDown(input: {
+  readonly key: string;
+  readonly isComposing?: boolean | undefined;
+  readonly keyCode?: number | undefined;
+  readonly shiftKey?: boolean | undefined;
+  readonly altKey?: boolean | undefined;
+  readonly title: string;
+  readonly submitting: boolean;
+}): boolean {
+  if (input.key !== "Enter") return false;
+  if (input.isComposing || input.keyCode === 229) return false;
+  if (input.shiftKey || input.altKey) return false;
+  if (input.submitting) return false;
+  return input.title.trim().length > 0;
+}
+
+function normalizeMountPathKey(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/\\/gu, "/");
+  if (trimmed === "/") return "/";
+  return trimmed.replace(/\/+$/u, "");
+}
+
+export function stageCreateSpaceLocalFolder(input: {
+  readonly rawPath: string;
+  readonly inferredTitle: string;
+  readonly mountableProjects: ReadonlyArray<{
+    readonly projectId: ProjectId;
+    readonly workspaceRoot: string;
+  }>;
+  readonly selectedProjectIds: ReadonlySet<ProjectId>;
+  readonly stagedLocalMounts: ReadonlyArray<SilanLocalMountDraft>;
+}): {
+  readonly selectedProjectIds: ReadonlySet<ProjectId>;
+  readonly stagedLocalMounts: ReadonlyArray<SilanLocalMountDraft>;
+} {
+  const trimmedPath = input.rawPath.trim();
+  if (!trimmedPath) {
+    return {
+      selectedProjectIds: input.selectedProjectIds,
+      stagedLocalMounts: input.stagedLocalMounts,
+    };
+  }
+  const targetKey = normalizeMountPathKey(trimmedPath);
+  const existingProject = input.mountableProjects.find(
+    (project) => normalizeMountPathKey(project.workspaceRoot) === targetKey,
+  );
+  if (existingProject) {
+    if (input.selectedProjectIds.has(existingProject.projectId)) {
+      return {
+        selectedProjectIds: input.selectedProjectIds,
+        stagedLocalMounts: input.stagedLocalMounts,
+      };
+    }
+    const nextSelected = new Set(input.selectedProjectIds);
+    nextSelected.add(existingProject.projectId);
+    return {
+      selectedProjectIds: nextSelected,
+      stagedLocalMounts: input.stagedLocalMounts,
+    };
+  }
+  if (
+    input.stagedLocalMounts.some(
+      (mount) => normalizeMountPathKey(mount.workspaceRoot) === targetKey,
+    )
+  ) {
+    return {
+      selectedProjectIds: input.selectedProjectIds,
+      stagedLocalMounts: input.stagedLocalMounts,
+    };
+  }
+  return {
+    selectedProjectIds: input.selectedProjectIds,
+    stagedLocalMounts: [
+      ...input.stagedLocalMounts,
+      { workspaceRoot: trimmedPath, title: input.inferredTitle },
+    ],
+  };
+}
+
 export function isNoteEditedBySilan(page: Pick<SilanNotePage, "updatedBy">): boolean {
   return page.updatedBy.actor === "silan";
 }

@@ -21,6 +21,7 @@ import {
   buildSilanSpacesView,
   computeMountSharingMap,
   EMPTY_SILAN_SPACE_PREFS,
+  type SilanLocalMountDraft,
   type SilanSpaceLocalPrefs,
   type SilanSpaceMutationOutcome,
   type SilanSpaceProgress,
@@ -155,6 +156,7 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
     readonly conversationIds?: ReadonlyArray<SilanConversationId>;
     readonly botIds?: ReadonlyArray<SilanBotId>;
     readonly mountProjectIds?: ReadonlyArray<ProjectId>;
+    readonly localMounts?: ReadonlyArray<SilanLocalMountDraft>;
     readonly whereWeAre?: string;
   }): Promise<SilanSpaceId | null> => {
     if (environmentId === null || !canMutateSpace) return null;
@@ -223,6 +225,29 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
               projectId,
               isDefault: index === 0,
               sortOrder: index,
+            },
+          },
+        });
+      }
+    }
+
+    if (canMutateSpaceMount && input.localMounts && input.localMounts.length > 0) {
+      const startOrder = input.mountProjectIds ? new Set(input.mountProjectIds).size : 0;
+      for (const [offset, mount] of input.localMounts.entries()) {
+        const workspaceRoot = mount.workspaceRoot.trim().slice(0, 1_024);
+        if (!workspaceRoot) continue;
+        const title = mount.title?.trim().slice(0, 256);
+        await mutateSpaceMount({
+          environmentId,
+          input: {
+            commandId: CommandId.make(randomUUID()),
+            change: {
+              action: "createAndAttachProject",
+              spaceId,
+              workspaceRoot,
+              ...(title ? { title } : {}),
+              isDefault: startOrder === 0 && offset === 0,
+              sortOrder: startOrder + offset,
             },
           },
         });
@@ -546,6 +571,7 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
       readonly revision: SilanRevision;
     }>;
     readonly mountProjectIds: ReadonlyArray<ProjectId>;
+    readonly localMounts?: ReadonlyArray<SilanLocalMountDraft>;
   }): Promise<SilanSpaceId | null> => {
     if (environmentId === null || !canMutateSpace) return null;
     const cleanTitle = input.title.trim().slice(0, 256) || "未命名空间";
@@ -642,6 +668,29 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
               projectId,
               isDefault: index === 0,
               sortOrder: index,
+            },
+          },
+        });
+      }
+    }
+
+    if (canMutateSpaceMount && input.localMounts && input.localMounts.length > 0) {
+      const startOrder = new Set(input.mountProjectIds).size;
+      for (const [offset, mount] of input.localMounts.entries()) {
+        const workspaceRoot = mount.workspaceRoot.trim().slice(0, 1_024);
+        if (!workspaceRoot) continue;
+        const title = mount.title?.trim().slice(0, 256);
+        await mutateSpaceMount({
+          environmentId,
+          input: {
+            commandId: CommandId.make(randomUUID()),
+            change: {
+              action: "createAndAttachProject",
+              spaceId: resolvedSpaceId,
+              workspaceRoot,
+              ...(title ? { title } : {}),
+              isDefault: startOrder === 0 && offset === 0,
+              sortOrder: startOrder + offset,
             },
           },
         });
