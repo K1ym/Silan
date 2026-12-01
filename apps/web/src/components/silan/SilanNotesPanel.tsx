@@ -60,17 +60,24 @@ import {
   extractNoteTocEntries,
   isNotePinned,
   isSilanRunTargetingNote,
+  mergeRestoredSilanBlockAuthors,
   resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
   SILAN_NOTE_PINNED_PROP,
   withNotePropertyPatch,
+  type SilanNoteBlockAuthorRecord,
   type SilanNoteTocEntry,
   type SilanNotesSpaceDescriptor,
 } from "../../silan/notes/silanNotes.logic";
 import {
+  deleteSilanAuthoredBlockWithUndo,
+  runSilanNoteSoftLifecycleAction,
+} from "../../silan/notes/silanNotesGuards";
+import {
   requestSilanNoteTitleFocus,
   subscribeSilanNoteTitleFocus,
   takePendingSilanNoteTitleFocus,
+  useSilanNotesRestoredAuthors,
   useSilanNotesReviewed,
 } from "../../silan/notes/silanNotesStorage";
 import { openSilanNote } from "../../silan/shell/silanNavigation";
@@ -212,6 +219,10 @@ export default function SilanNotesPanel({
   }
 
   const { reviewed, markBlocksReviewed } = useSilanNotesReviewed(environmentId);
+  const restoredAuthorsByPage = useSilanNotesRestoredAuthors(environmentId);
+  const [collapsingBlockIds, setCollapsingBlockIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const { copyToClipboard: copyMarkdownToClipboard, isCopied: markdownCopied } = useCopyToClipboard(
     { timeout: 2000 },
   );
@@ -366,13 +377,40 @@ export default function SilanNotesPanel({
   const activeSpace =
     activeNoteSpaceId !== null ? (spacesById.get(activeNoteSpaceId) ?? null) : null;
 
-  const { byBlockId: authorshipByBlockId, unreviewedSilanBlockIds } = resolveSilanNoteAuthorship({
+  const mergedBlockAuthors = mergeRestoredSilanBlockAuthors({
     page,
-    summary: pageSummary,
     blockAuthors: pageId ? snapshot.blockAuthors.get(pageId) : undefined,
-    reviewedByBlockId: pageId ? reviewed[pageId] : undefined,
-    botNamesById,
+    restoredAuthors: pageId ? restoredAuthorsByPage[pageId] : undefined,
   });
+
+  const { byBlockId: rawAuthorshipByBlockId, unreviewedSilanBlockIds: rawUnreviewedBlockIds } =
+    resolveSilanNoteAuthorship({
+      page,
+      summary: pageSummary,
+      blockAuthors: mergedBlockAuthors,
+      reviewedByBlockId: pageId ? reviewed[pageId] : undefined,
+      botNamesById,
+    });
+  const authorshipByBlockId =
+    collapsingBlockIds.size === 0
+      ? rawAuthorshipByBlockId
+      : new Map(
+          [...rawAuthorshipByBlockId].filter(([blockId]) => !collapsingBlockIds.has(blockId)),
+        );
+  const unreviewedSilanBlockIds =
+    collapsingBlockIds.size === 0
+      ? rawUnreviewedBlockIds
+      : rawUnreviewedBlockIds.filter((blockId) => !collapsingBlockIds.has(blockId));
+
+  const handleBlockCollapseChange = (blockId: string, collapsing: boolean) => {
+    setCollapsingBlockIds((prev) => {
+      if (collapsing ? prev.has(blockId) : !prev.has(blockId)) return prev;
+      const next = new Set(prev);
+      if (collapsing) next.add(blockId);
+      else next.delete(blockId);
+      return next;
+    });
+  };
 
   const tocEntries = page && !isSidePanel ? extractNoteTocEntries(page, untitledLabel) : [];
 
@@ -598,10 +636,22 @@ export default function SilanNotesPanel({
             copyMarkdownToClipboard(md.markdown, undefined);
           }}
           onArchive={() => {
-            if (pageId) void editor.archivePages([pageId]);
+            if (!pageId) return;
+            void runSilanNoteSoftLifecycleAction({
+              editor,
+              action: "archive",
+              ids: [pageId],
+              untitledLabel,
+            });
           }}
           onTrash={() => {
-            if (pageId) void editor.trashPages([pageId]);
+            if (!pageId) return;
+            void runSilanNoteSoftLifecycleAction({
+              editor,
+              action: "trash",
+              ids: [pageId],
+              untitledLabel,
+            });
           }}
         />
       )}
@@ -747,11 +797,14 @@ export default function SilanNotesPanel({
                     canMoveSpace={canWrite && online && !isSidePanel && !isArchivedPreview}
                     readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
                     viewportRef={viewportRef}
+                    blockAuthors={mergedBlockAuthors}
                     authorshipByBlockId={authorshipByBlockId}
                     activeReviewBlockId={activeReviewBlockId}
                     sourceTopicTitle={activeConversation?.title ?? null}
                     activeConversationId={activeConversation?.id}
                     environmentId={environmentId}
+                    canEditPage={editor.canEdit}
+                    onBlockCollapseChange={handleBlockCollapseChange}
                     onMoveToSpace={handleMoveActivePageToSpace}
                     onClearActiveReviewBlock={() => setActiveReviewBlockId(null)}
                     onKeepBlock={(blockId, rev) => {
@@ -821,11 +874,14 @@ function NoteDocumentWithCoEditing({
   canMoveSpace,
   readOnly,
   viewportRef,
+  blockAuthors,
   authorshipByBlockId,
   activeReviewBlockId,
   sourceTopicTitle,
   activeConversationId,
   environmentId,
+  canEditPage,
+  onBlockCollapseChange,
   onMoveToSpace,
   onClearActiveReviewBlock,
   onKeepBlock,
@@ -839,11 +895,14 @@ function NoteDocumentWithCoEditing({
   readonly canMoveSpace: boolean;
   readonly readOnly: boolean;
   readonly viewportRef: RefObject<HTMLDivElement | null>;
+  readonly blockAuthors: ReadonlyMap<string, SilanNoteBlockAuthorRecord> | undefined;
   readonly authorshipByBlockId: ReturnType<typeof resolveSilanNoteAuthorship>["byBlockId"];
   readonly activeReviewBlockId: string | null;
   readonly sourceTopicTitle: string | null;
   readonly activeConversationId: SilanConversationId | undefined;
   readonly environmentId: EnvironmentId;
+  readonly canEditPage: (pageId: string) => boolean;
+  readonly onBlockCollapseChange: (blockId: string, collapsing: boolean) => void;
   readonly onMoveToSpace: (spaceId: SilanSpaceId | null) => void;
   readonly onClearActiveReviewBlock: () => void;
   readonly onKeepBlock: (blockId: string, revision: number) => void;
@@ -868,17 +927,16 @@ function NoteDocumentWithCoEditing({
 
   const handleRevertBlock = (blockId: string) => {
     if (readOnly) return;
-    const hasChild = Object.values(page.block_tree.by_id).some(
-      (candidate) => candidate.parent_id === blockId,
-    );
-    if (!hasChild && Object.keys(page.block_tree.by_id).length > 1) {
-      applyBlockMutations(page.id, [{ action: "delete", blockId }]);
-    } else {
-      const target = page.block_tree.by_id[blockId];
-      if (target) {
-        applyBlockMutations(page.id, [{ action: "put", block: { ...target, content: [] } }]);
-      }
-    }
+    deleteSilanAuthoredBlockWithUndo({
+      environmentId,
+      page,
+      blockId,
+      blockAuthor: blockAuthors?.get(blockId),
+      viewportElement: viewportRef.current,
+      canEditPage,
+      applyBlockMutations,
+      onCollapseChange: onBlockCollapseChange,
+    });
   };
 
   const spaceChipBody = activeSpace ? (
@@ -1380,10 +1438,17 @@ function NotesMainTopBar({
                 )}
               </MenuItem>
               <MenuSeparator />
-              <MenuItem disabled={!canWrite} onClick={onArchive}>
+              <MenuItem
+                disabled={!canWrite || pageSummary?.lifecycle === "archived"}
+                onClick={onArchive}
+              >
                 {gt("Archive")}
               </MenuItem>
-              <MenuItem variant="destructive" disabled={!canWrite} onClick={onTrash}>
+              <MenuItem
+                variant="destructive"
+                disabled={!canWrite || pageSummary?.lifecycle === "trashed"}
+                onClick={onTrash}
+              >
                 {gt("Delete")}
               </MenuItem>
             </MenuPopup>

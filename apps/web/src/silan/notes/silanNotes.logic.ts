@@ -10,7 +10,7 @@ import { inlinePlainText } from "@t3tools/notes/core/inline-content";
 import { documentOrder, ordersBetween } from "@t3tools/notes/editor/editor-commands";
 import { orderedBlocks, pageName } from "@t3tools/notes/core/block-tree";
 import { descendantPageIds, pageAncestry } from "@t3tools/notes/core/page-tree";
-import type { NotePage, PropertyValue } from "@t3tools/notes/core/types";
+import type { Block, BlockMutation, NotePage, PropertyValue } from "@t3tools/notes/core/types";
 
 export const SILAN_NOTE_PINNED_PROP = "silan_pinned";
 export const SILAN_OTHER_SPACE_SECTION_ID = "__other__";
@@ -569,10 +569,116 @@ export function extractNoteTocEntries(
   return [{ id: "__title__", level: 0, text: title }, ...headings];
 }
 
-type SilanNoteBlockAuthorRecord = Pick<
+export type SilanNoteBlockAuthorRecord = Pick<
   SilanNoteLiveBlock,
   "revision" | "createdBy" | "updatedBy" | "botAuthorId"
 >;
+
+export interface SilanRestoredBlockAuthorEntry {
+  readonly contentSignature: string;
+  readonly authorRecord: SilanNoteBlockAuthorRecord;
+}
+
+interface SilanBlockDeleteSnapshot {
+  readonly pageId: string;
+  readonly blockId: string;
+  readonly strategy: "delete" | "clear";
+  readonly block: Block;
+  readonly contentSignature: string;
+  readonly authorRecord: SilanNoteBlockAuthorRecord | null;
+  readonly deleteMutations: readonly BlockMutation[];
+}
+
+function cloneBlock(block: Block): Block {
+  return JSON.parse(JSON.stringify(block)) as Block;
+}
+
+function computeSilanBlockContentSignature(block: Block): string {
+  return JSON.stringify({
+    kind: block.kind,
+    content: block.content,
+    checked: block.checked ?? null,
+    language: block.language ?? null,
+    table: block.table ?? null,
+    file: block.file ?? null,
+    icon: block.icon ?? null,
+    color: block.color ?? null,
+  });
+}
+
+export function captureSilanBlockDeleteSnapshot(input: {
+  readonly page: NotePage;
+  readonly blockId: string;
+  readonly blockAuthor?: SilanNoteBlockAuthorRecord | undefined;
+}): SilanBlockDeleteSnapshot | null {
+  const target = input.page.block_tree.by_id[input.blockId];
+  if (!target) return null;
+  const cloned = cloneBlock(target);
+  const hasChild = Object.values(input.page.block_tree.by_id).some(
+    (candidate) => candidate.parent_id === input.blockId,
+  );
+  const strategy: "delete" | "clear" =
+    !hasChild && Object.keys(input.page.block_tree.by_id).length > 1 ? "delete" : "clear";
+  const deleteMutations: readonly BlockMutation[] =
+    strategy === "delete"
+      ? [{ action: "delete", blockId: input.blockId }]
+      : [{ action: "put", block: { ...cloneBlock(target), content: [] } }];
+  const authorRecord: SilanNoteBlockAuthorRecord | null = input.blockAuthor
+    ? {
+        revision: input.blockAuthor.revision,
+        createdBy: { ...input.blockAuthor.createdBy },
+        updatedBy: { ...input.blockAuthor.updatedBy },
+        ...(input.blockAuthor.botAuthorId !== undefined
+          ? { botAuthorId: input.blockAuthor.botAuthorId }
+          : {}),
+      }
+    : null;
+  return {
+    pageId: input.page.id,
+    blockId: input.blockId,
+    strategy,
+    block: cloned,
+    contentSignature: computeSilanBlockContentSignature(cloned),
+    authorRecord,
+    deleteMutations,
+  };
+}
+
+export function buildRestoreSilanBlockMutations(
+  snapshot: SilanBlockDeleteSnapshot,
+): readonly BlockMutation[] {
+  return [{ action: "put", block: cloneBlock(snapshot.block) }];
+}
+
+export function mergeRestoredSilanBlockAuthors(input: {
+  readonly page: NotePage | undefined;
+  readonly blockAuthors: ReadonlyMap<string, SilanNoteBlockAuthorRecord> | undefined;
+  readonly restoredAuthors: Readonly<Record<string, SilanRestoredBlockAuthorEntry>> | undefined;
+}): ReadonlyMap<string, SilanNoteBlockAuthorRecord> | undefined {
+  if (!input.page || !input.restoredAuthors) return input.blockAuthors;
+  const entries = Object.entries(input.restoredAuthors);
+  if (entries.length === 0) return input.blockAuthors;
+
+  let merged: Map<string, SilanNoteBlockAuthorRecord> | null = null;
+  for (const [blockId, restored] of entries) {
+    const liveBlock = input.page.block_tree.by_id[blockId];
+    if (!liveBlock) continue;
+    if (computeSilanBlockContentSignature(liveBlock) !== restored.contentSignature) continue;
+    const liveAuthor = input.blockAuthors?.get(blockId);
+    if (
+      liveAuthor &&
+      liveAuthor.revision > restored.authorRecord.revision &&
+      (liveAuthor.updatedBy.actor === "silan" || liveAuthor.botAuthorId !== undefined)
+    ) {
+      continue;
+    }
+    if (merged === null) {
+      merged = new Map(input.blockAuthors);
+    }
+    merged.set(blockId, restored.authorRecord);
+  }
+  return merged ?? input.blockAuthors;
+}
 
 export function resolveSilanNoteAuthorship(input: {
   readonly page: NotePage | undefined;
@@ -842,4 +948,87 @@ export function computeInPlaceWritebackBlockChanges(input: {
       write({ ...block, parent_id: orphanHost.id, order: orphanOrders[index]! }),
     ),
   ];
+}
+
+type SilanNoteLifecycleAction = "archive" | "trash" | "permanentlyDelete";
+
+export interface SilanNoteLifecycleGuardPlan {
+  readonly action: SilanNoteLifecycleAction;
+  readonly guard: "soft-undo" | "confirm-dialog";
+  readonly ids: readonly SilanWorkObjectId[];
+  readonly titles: readonly string[];
+  readonly undoDurationMs: number;
+  readonly undoBatches: ReadonlyArray<{
+    readonly command: "restore" | "archive";
+    readonly ids: readonly SilanWorkObjectId[];
+  }>;
+}
+
+const NOTE_LIFECYCLE_UNDO_DURATION_MS = 5_000;
+
+export function planSilanNoteLifecycleGuard(input: {
+  readonly action: SilanNoteLifecycleAction;
+  readonly ids: readonly SilanWorkObjectId[];
+  readonly pages: Readonly<Record<string, NotePage>>;
+  readonly summaries: ReadonlyMap<SilanWorkObjectId, Pick<SilanNotePage, "title" | "lifecycle">>;
+  readonly untitledLabel: string;
+}): SilanNoteLifecycleGuardPlan | null {
+  const uniqueIds = [...new Set(input.ids)];
+  const actionableIds: SilanWorkObjectId[] = [];
+  const titles: string[] = [];
+  const restoreIds: SilanWorkObjectId[] = [];
+  const rearchiveIds: SilanWorkObjectId[] = [];
+
+  for (const id of uniqueIds) {
+    const page = input.pages[id];
+    const summary = input.summaries.get(id);
+    const currentLifecycle = summary?.lifecycle ?? (page?.archived ? "archived" : "active");
+    if (input.action === "archive" && currentLifecycle === "archived") continue;
+    if (input.action === "trash" && currentLifecycle === "trashed") continue;
+    actionableIds.push(id);
+    const resolvedTitle = page?.title.trim() || summary?.title.trim() || input.untitledLabel;
+    titles.push(resolvedTitle);
+    if (input.action === "archive") {
+      restoreIds.push(id);
+    } else if (input.action === "trash") {
+      if (currentLifecycle === "archived") {
+        rearchiveIds.push(id);
+      } else {
+        restoreIds.push(id);
+      }
+    }
+  }
+
+  if (actionableIds.length === 0) return null;
+
+  if (input.action === "permanentlyDelete") {
+    return {
+      action: "permanentlyDelete",
+      guard: "confirm-dialog",
+      ids: actionableIds,
+      titles,
+      undoDurationMs: 0,
+      undoBatches: [],
+    };
+  }
+
+  const undoBatches: Array<{
+    readonly command: "restore" | "archive";
+    readonly ids: readonly SilanWorkObjectId[];
+  }> = [];
+  if (restoreIds.length > 0) {
+    undoBatches.push({ command: "restore", ids: restoreIds });
+  }
+  if (rearchiveIds.length > 0) {
+    undoBatches.push({ command: "archive", ids: rearchiveIds });
+  }
+
+  return {
+    action: input.action,
+    guard: "soft-undo",
+    ids: actionableIds,
+    titles,
+    undoDurationMs: NOTE_LIFECYCLE_UNDO_DURATION_MS,
+    undoBatches,
+  };
 }

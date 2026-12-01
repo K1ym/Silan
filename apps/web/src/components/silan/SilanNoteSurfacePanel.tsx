@@ -28,10 +28,16 @@ import {
 import { SilanNoteAuthorshipLayer } from "../../silan/notes/SilanNoteAuthorshipLayer";
 import { SilanSelectionActions } from "../../silan/notes/SilanSelectionActions";
 import {
+  mergeRestoredSilanBlockAuthors,
   resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
+  type SilanNoteBlockAuthorRecord,
 } from "../../silan/notes/silanNotes.logic";
-import { useSilanNotesReviewed } from "../../silan/notes/silanNotesStorage";
+import { deleteSilanAuthoredBlockWithUndo } from "../../silan/notes/silanNotesGuards";
+import {
+  useSilanNotesRestoredAuthors,
+  useSilanNotesReviewed,
+} from "../../silan/notes/silanNotesStorage";
 import { focusSilanComposer } from "../../silan/shell/silanShellState";
 import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
@@ -102,6 +108,10 @@ export default function SilanNoteSurfacePanel({
     botNamesById.set(bot.id, bot.name);
   }
   const { reviewed, markBlocksReviewed } = useSilanNotesReviewed(environmentId);
+  const restoredAuthorsByPage = useSilanNotesRestoredAuthors(environmentId);
+  const [collapsingBlockIds, setCollapsingBlockIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const { spacesById } = useSilanSpaces(online ? environmentId : null);
   const noteFileStore = useNoteFileStore(online ? environmentId : null);
 
@@ -122,13 +132,40 @@ export default function SilanNoteSurfacePanel({
     validRef(panel?.reference) && panel.reference.objectId === pageId ? panel.reference : null;
   const loadStatus = pageId ? editor.pageLoadStatus(pageId) : "idle";
 
-  const { byBlockId: authorshipByBlockId, unreviewedSilanBlockIds } = resolveSilanNoteAuthorship({
+  const mergedBlockAuthors = mergeRestoredSilanBlockAuthors({
     page,
-    summary: pageSummary,
     blockAuthors: pageId ? snapshot.blockAuthors.get(pageId) : undefined,
-    reviewedByBlockId: pageId ? reviewed[pageId] : undefined,
-    botNamesById,
+    restoredAuthors: pageId ? restoredAuthorsByPage[pageId] : undefined,
   });
+
+  const { byBlockId: rawAuthorshipByBlockId, unreviewedSilanBlockIds: rawUnreviewedBlockIds } =
+    resolveSilanNoteAuthorship({
+      page,
+      summary: pageSummary,
+      blockAuthors: mergedBlockAuthors,
+      reviewedByBlockId: pageId ? reviewed[pageId] : undefined,
+      botNamesById,
+    });
+  const authorshipByBlockId =
+    collapsingBlockIds.size === 0
+      ? rawAuthorshipByBlockId
+      : new Map(
+          [...rawAuthorshipByBlockId].filter(([blockId]) => !collapsingBlockIds.has(blockId)),
+        );
+  const unreviewedSilanBlockIds =
+    collapsingBlockIds.size === 0
+      ? rawUnreviewedBlockIds
+      : rawUnreviewedBlockIds.filter((blockId) => !collapsingBlockIds.has(blockId));
+
+  const handleBlockCollapseChange = (blockId: string, collapsing: boolean) => {
+    setCollapsingBlockIds((prev) => {
+      if (collapsing ? prev.has(blockId) : !prev.has(blockId)) return prev;
+      const next = new Set(prev);
+      if (collapsing) next.add(blockId);
+      else next.delete(blockId);
+      return next;
+    });
+  };
 
   const choosePage = useStableCallback((id: string) => {
     if (!validId(id)) return;
@@ -315,8 +352,11 @@ export default function SilanNoteSurfacePanel({
                   page={page}
                   readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
                   viewportRef={viewportRef}
+                  blockAuthors={mergedBlockAuthors}
                   authorshipByBlockId={authorshipByBlockId}
                   activeReviewBlockId={activeReviewBlockId}
+                  canEditPage={editor.canEdit}
+                  onBlockCollapseChange={handleBlockCollapseChange}
                   onClearActiveReviewBlock={() => setActiveReviewBlockId(null)}
                   onKeepBlock={(blockId, rev) => {
                     markBlocksReviewed(page.id, [{ blockId, revision: rev }]);
@@ -394,8 +434,11 @@ function SidePanelDocumentBody({
   page,
   readOnly,
   viewportRef,
+  blockAuthors,
   authorshipByBlockId,
   activeReviewBlockId,
+  canEditPage,
+  onBlockCollapseChange,
   onClearActiveReviewBlock,
   onKeepBlock,
   onAskSilan,
@@ -406,8 +449,11 @@ function SidePanelDocumentBody({
   >;
   readonly readOnly: boolean;
   readonly viewportRef: React.RefObject<HTMLDivElement | null>;
+  readonly blockAuthors: ReadonlyMap<string, SilanNoteBlockAuthorRecord> | undefined;
   readonly authorshipByBlockId: ReturnType<typeof resolveSilanNoteAuthorship>["byBlockId"];
   readonly activeReviewBlockId: string | null;
+  readonly canEditPage: (pageId: string) => boolean;
+  readonly onBlockCollapseChange: (blockId: string, collapsing: boolean) => void;
   readonly onClearActiveReviewBlock: () => void;
   readonly onKeepBlock: (blockId: string, revision: number) => void;
   readonly onAskSilan: (blockIds: readonly string[], promptText?: string) => void;
@@ -439,17 +485,16 @@ function SidePanelDocumentBody({
         onKeepBlock={onKeepBlock}
         onRevertBlock={(blockId) => {
           if (readOnly) return;
-          const hasChild = Object.values(page.block_tree.by_id).some(
-            (candidate) => candidate.parent_id === blockId,
-          );
-          if (!hasChild && Object.keys(page.block_tree.by_id).length > 1) {
-            applyBlockMutations(page.id, [{ action: "delete", blockId }]);
-          } else {
-            const target = page.block_tree.by_id[blockId];
-            if (target) {
-              applyBlockMutations(page.id, [{ action: "put", block: { ...target, content: [] } }]);
-            }
-          }
+          deleteSilanAuthoredBlockWithUndo({
+            environmentId,
+            page,
+            blockId,
+            blockAuthor: blockAuthors?.get(blockId),
+            viewportElement: viewportRef.current,
+            canEditPage,
+            applyBlockMutations,
+            onCollapseChange: onBlockCollapseChange,
+          });
         }}
       />
     </>

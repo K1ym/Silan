@@ -77,10 +77,10 @@ vi.mock(import("../../state/silan"), async () => {
   };
 });
 
-vi.mock(import("../spaces/silanSpacesQuery"), async (importOriginal) => {
-  const actual = await importOriginal();
+vi.mock(import("../spaces/silanSpacesQuery"), async () => {
+  const { extractSilanProjectMonogram } = await import("@t3tools/client-runtime/state/silan");
   return {
-    ...actual,
+    getSilanSpaceMonogram: (title: string) => extractSilanProjectMonogram(title),
     useSilanSpaces: () => ({
       spaces: mockHarness.spaces,
       spacesById: new Map(mockHarness.spaces.map((entry) => [entry.id, entry])),
@@ -88,13 +88,13 @@ vi.mock(import("../spaces/silanSpacesQuery"), async (importOriginal) => {
       error: null,
       refresh: () => undefined,
     }),
-  };
+  } as never;
 });
 
-vi.mock(import("../shell/silanShellState"), async (importOriginal) => {
-  const actual = await importOriginal();
+vi.mock(import("../shell/silanShellState"), () => {
   return {
-    ...actual,
+    focusSilanComposer: () => undefined,
+    useSilanRememberedConversationId: () => null,
     useSilanShellEnvironmentState: () => ({
       environmentId: mockHarness.environmentId,
       selection: { status: "ready" as const, environmentId: mockHarness.environmentId },
@@ -105,9 +105,14 @@ vi.mock(import("../shell/silanShellState"), async (importOriginal) => {
   } as never;
 });
 
+vi.mock(import("../../state/noteFiles"), () => ({
+  useNoteFileStore: () => null,
+}));
+
 import { SilanNotesEditor } from "@t3tools/client-runtime/state/silanNotes";
 import SilanNotesPanel from "../../components/silan/SilanNotesPanel";
 import { SidebarProvider } from "../../components/ui/sidebar";
+import { ToastProvider } from "../../components/ui/toast";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { SilanNotesSidebar } from "./SilanNotesSidebar";
 
@@ -593,5 +598,126 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await vi.waitFor(() => {
       expect(userEditable.textContent).toContain("In order to prevent rollback issues");
     });
+  });
+
+  it("guards B04 section delete with 5s undo restoring content, order, and Silan authorship mark", async () => {
+    await page.viewport(1400, 860);
+    const { envId } = createTestHarness();
+    const registry = AtomRegistry.make();
+
+    await using screen = await render(
+      <ToastProvider>
+        <RegistryContext value={registry}>
+          <SidebarProvider>
+            <div className="flex h-dvh w-full">
+              <SilanNotesPanel environmentId={envId} online />
+            </div>
+          </SidebarProvider>
+        </RegistryContext>
+      </ToastProvider>,
+      { router: "/notes" },
+    );
+
+    const reviewPill = screen.getByTestId("silan-notes-review-pill");
+    await expect.element(reviewPill.getByText("Silan edited 1 sections")).toBeVisible();
+
+    await userEvent.click(reviewPill.getByRole("button", { name: "Next ↓" }));
+    const authorshipCard = page.getByTestId("silan-note-authorship-card");
+    await expect.element(authorshipCard).toBeVisible();
+
+    await userEvent.click(authorshipCard.getByRole("button", { name: "Delete this section" }));
+
+    await expect.element(page.getByText("Deleted Silan's section")).toBeVisible();
+    await vi.waitFor(() => {
+      expect(screen.container.querySelector('.block[data-block-id="b-silan"]')).toBeNull();
+    });
+    await expect.element(reviewPill).not.toBeInTheDocument();
+
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+
+    await vi.waitFor(() => {
+      const blocks = [...screen.container.querySelectorAll<HTMLElement>(".block[data-block-id]")];
+      const ids = blocks.map((node) => node.dataset.blockId);
+      expect(ids).toEqual(["b-user", "b-h2", "b-silan", "b-bot"]);
+      const restored = blocks.find((node) => node.dataset.blockId === "b-silan");
+      expect(restored?.textContent).toContain("Moved table creation to 118");
+      expect(restored?.getAttribute("data-silan-author")).toBe("silan");
+    });
+    await expect.element(reviewPill.getByText("Silan edited 1 sections")).toBeVisible();
+  });
+
+  it("guards B20 note archive and trash with 5s undo toast and permanent delete with SilanConfirmDialog", async () => {
+    await page.viewport(1360, 860);
+    createTestHarness();
+    const registry = AtomRegistry.make();
+
+    await using screen = await render(
+      <ToastProvider>
+        <RegistryContext value={registry}>
+          <SidebarProvider>
+            <div className="flex h-dvh w-full">
+              <div className="flex w-72 shrink-0 flex-col">
+                <SilanNotesSidebar />
+              </div>
+            </div>
+          </SidebarProvider>
+        </RegistryContext>
+      </ToastProvider>,
+      { router: "/notes" },
+    );
+
+    const sidebar = screen.getByTestId("silan-notes-sidebar");
+    await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
+
+    // Archive via row menu -> 5s undo toast -> Undo restores the note into the active list.
+    await userEvent.click(
+      sidebar.getByRole("button", { name: "More options for Weekend Hangzhou route" }),
+    );
+    await userEvent.click(page.getByRole("menuitem", { name: "Archive" }));
+    await expect.element(page.getByText('Archived "Weekend Hangzhou route"')).toBeVisible();
+    await vi.waitFor(() => {
+      expect(screen.container.querySelector('[data-silan-note-row="note-loose"]')).toBeNull();
+    });
+
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
+
+    // Move to Recently deleted via row menu -> 5s undo toast -> Undo restores the note.
+    await userEvent.click(
+      sidebar.getByRole("button", { name: "More options for Weekend Hangzhou route" }),
+    );
+    await userEvent.click(page.getByRole("menuitem", { name: "Delete" }));
+    await expect
+      .element(page.getByText('Moved "Weekend Hangzhou route" to Recently deleted'))
+      .toBeVisible();
+    await vi.waitFor(() => {
+      expect(screen.container.querySelector('[data-silan-note-row="note-loose"]')).toBeNull();
+    });
+
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
+
+    // Permanent delete from Recently deleted -> SilanConfirmDialog with neutral Cancel + brick-red confirm.
+    await userEvent.click(sidebar.getByRole("button", { name: /^Recently deleted/ }));
+    const trashView = screen.getByTestId("silan-notes-subview-trash");
+    await expect.element(trashView.getByText("Discarded scratch")).toBeVisible();
+    await userEvent.click(trashView.getByRole("button", { name: "Delete permanently" }));
+
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog.getByText('Delete "Discarded scratch" permanently?')).toBeVisible();
+    await expect
+      .element(
+        dialog.getByText(
+          "This permanently removes the note and its version history. It cannot be restored.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+    await userEvent.click(dialog.getByRole("button", { name: "Delete permanently" }));
+    await expect.element(page.getByText('Deleted "Discarded scratch" permanently')).toBeVisible();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(trashView.getByText("Discarded scratch")).not.toBeInTheDocument();
   });
 });

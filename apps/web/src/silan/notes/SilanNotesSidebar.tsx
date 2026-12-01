@@ -20,15 +20,8 @@ import {
 } from "react";
 
 import { validateSilanNotesSearch } from "../../components/silan/SilanConversation.logic";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-} from "../../components/ui/alert-dialog";
+import { SilanConfirmDialog } from "../../components/silan/SilanConfirmDialog";
+import { showSilanUndoToast } from "../../components/silan/silanUndoToast";
 import { Button, InlineButton } from "../../components/ui/button";
 import {
   Menu,
@@ -56,16 +49,23 @@ import {
   buildSilanNotesSidebarModel,
   computeSiblingDropOrder,
   isNotePinned,
+  planSilanNoteLifecycleGuard,
   resolveNewNoteTargetSpaceId,
   resolveNoteEffectiveSpaceId,
   resolveSilanNotesSearchKeyAction,
   searchSilanNotePages,
   SILAN_NOTE_PINNED_PROP,
   withNotePropertyPatch,
+  type SilanNoteLifecycleGuardPlan,
   type SilanNotesSection,
   type SilanNotesSpaceDescriptor,
   type SilanNotesTreeNode,
 } from "./silanNotes.logic";
+import {
+  prefersReducedMotion,
+  runSilanNoteSoftLifecycleAction,
+  SILAN_NOTE_COLLAPSE_MS,
+} from "./silanNotesGuards";
 import { requestSilanNoteTitleFocus, useSilanNotesSidebarPrefs } from "./silanNotesStorage";
 
 const validId = Schema.is(SilanWorkObjectId);
@@ -164,9 +164,69 @@ export function SilanNotesSidebar() {
   const lastClickedIdRef = useRef<SilanWorkObjectId | null>(null);
   const [draggedId, setDraggedId] = useState<SilanWorkObjectId | null>(null);
   const [dropIndicator, setDropIndicator] = useState<SilanNotesDropIndicator | null>(null);
-  const [confirmPermanentDeleteIds, setConfirmPermanentDeleteIds] = useState<
-    readonly SilanWorkObjectId[] | null
-  >(null);
+  const [confirmPermanentDelete, setConfirmPermanentDelete] =
+    useState<SilanNoteLifecycleGuardPlan | null>(null);
+  const [collapsingPageIds, setCollapsingPageIds] = useState<ReadonlySet<SilanWorkObjectId>>(
+    () => new Set(),
+  );
+  const collapseTimersRef = useRef<Map<SilanWorkObjectId, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clear pending row-collapse timers on unmount.
+  useEffect(
+    () => () => {
+      for (const timer of collapseTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      collapseTimersRef.current.clear();
+    },
+    [],
+  );
+
+  const startRowCollapse = (ids: readonly SilanWorkObjectId[]) => {
+    if (prefersReducedMotion() || ids.length === 0) return;
+    setCollapsingPageIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    for (const id of ids) {
+      const existing = collapseTimersRef.current.get(id);
+      if (existing !== undefined) clearTimeout(existing);
+      collapseTimersRef.current.set(
+        id,
+        setTimeout(() => {
+          collapseTimersRef.current.delete(id);
+          setCollapsingPageIds((prev) => {
+            if (!prev.has(id)) return prev;
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+        }, SILAN_NOTE_COLLAPSE_MS),
+      );
+    }
+  };
+
+  const cancelRowCollapse = (ids: readonly SilanWorkObjectId[]) => {
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      const existing = collapseTimersRef.current.get(id);
+      if (existing !== undefined) {
+        clearTimeout(existing);
+        collapseTimersRef.current.delete(id);
+      }
+    }
+    setCollapsingPageIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  };
 
   // Load active, archived, and trashed note lists when online.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch initial note lifecycles for the sidebar.
@@ -187,6 +247,20 @@ export function SilanNotesSidebar() {
   const collapsedSectionSet = new Set(collapsedSections);
   const collapsedPageSet = new Set(collapsedPages);
 
+  // Keep collapsing rows mounted for 140ms so `.silan-collapse-row` animates before leaving the tree.
+  const effectiveTreePages = (() => {
+    if (collapsingPageIds.size === 0) return workspace.pages;
+    let next: Record<string, (typeof workspace.pages)[string]> | null = null;
+    for (const id of collapsingPageIds) {
+      const candidate = workspace.pages[id];
+      if (!candidate || !candidate.archived) continue;
+      if (next === null) next = { ...workspace.pages };
+      const { archived: _archived, ...visiblePage } = candidate;
+      next[id] = visiblePage;
+    }
+    return next ?? workspace.pages;
+  })();
+
   const {
     effectiveFilter,
     sections,
@@ -195,7 +269,7 @@ export function SilanNotesSidebar() {
     otherActiveCount,
     countBySpaceId,
   } = buildSilanNotesSidebarModel({
-    pages: workspace.pages,
+    pages: effectiveTreePages,
     summaries: snapshot.summaries,
     pendingSpaces: snapshot.pendingSpaces,
     spaces: spaceDescriptors,
@@ -612,7 +686,16 @@ export function SilanNotesSidebar() {
                     <InlineButton
                       tone="destructive"
                       disabled={!canWrite}
-                      onClick={() => setConfirmPermanentDeleteIds([item.id])}
+                      onClick={() => {
+                        const plan = planSilanNoteLifecycleGuard({
+                          action: "permanentlyDelete",
+                          ids: [item.id],
+                          pages: workspace.pages,
+                          summaries: snapshot.summaries,
+                          untitledLabel,
+                        });
+                        if (plan) setConfirmPermanentDelete(plan);
+                      }}
                     >
                       {gt("Delete permanently", { $context: "silan notes delete permanently" })}
                     </InlineButton>
@@ -623,39 +706,57 @@ export function SilanNotesSidebar() {
           )}
         </GlideMenu>
 
-        <AlertDialog
-          open={confirmPermanentDeleteIds !== null}
+        <SilanConfirmDialog
+          open={confirmPermanentDelete !== null}
           onOpenChange={(open) => {
-            if (!open) setConfirmPermanentDeleteIds(null);
+            if (!open) setConfirmPermanentDelete(null);
           }}
-        >
-          <AlertDialogPopup>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{gt("Delete permanently?")}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {gt("This note and its history will be removed permanently and cannot be undone.")}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogClose render={<Button size="sm" variant="secondary" />}>
-                {gt("Cancel")}
-              </AlertDialogClose>
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={() => {
-                  const targets = confirmPermanentDeleteIds;
-                  setConfirmPermanentDeleteIds(null);
-                  if (targets && editor) {
-                    void editor.permanentlyDeletePages(targets);
-                  }
-                }}
-              >
-                {gt("Delete permanently", { $context: "silan notes delete permanently" })}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogPopup>
-        </AlertDialog>
+          title={
+            confirmPermanentDelete && confirmPermanentDelete.ids.length === 1
+              ? gt('Delete "{title}" permanently?', {
+                  title: confirmPermanentDelete.titles[0]!,
+                  $context: "silan notes permanent delete title",
+                })
+              : gt("Delete {count} notes permanently?", {
+                  count: confirmPermanentDelete?.ids.length ?? 0,
+                  $context: "silan notes permanent delete title plural",
+                })
+          }
+          consequence={
+            confirmPermanentDelete && confirmPermanentDelete.ids.length > 1
+              ? gt(
+                  "This permanently removes these notes and their version histories. They cannot be restored.",
+                  { $context: "silan notes permanent delete consequence plural" },
+                )
+              : gt(
+                  "This permanently removes the note and its version history. It cannot be restored.",
+                  { $context: "silan notes permanent delete consequence" },
+                )
+          }
+          confirmLabel={gt("Delete permanently", { $context: "silan notes delete permanently" })}
+          pendingLabel={gt("Deleting…", { $context: "silan notes delete permanently pending" })}
+          fallbackError={gt("Could not delete this note. Check the connection and try again.")}
+          onConfirm={async () => {
+            const target = confirmPermanentDelete;
+            if (!target || !editor) return false;
+            const ok = await editor.permanentlyDeletePages(target.ids);
+            if (!ok) return false;
+            showSilanUndoToast({
+              message:
+                target.ids.length === 1
+                  ? gt('Deleted "{title}" permanently', {
+                      title: target.titles[0]!,
+                      $context: "silan notes permanently deleted toast",
+                    })
+                  : gt("Deleted {count} notes permanently", {
+                      count: target.ids.length,
+                      $context: "silan notes permanently deleted plural toast",
+                    }),
+              durationMs: 3_000,
+            });
+            return true;
+          }}
+        />
       </aside>
     );
   }
@@ -974,6 +1075,7 @@ export function SilanNotesSidebar() {
             untitledLabel={untitledLabel}
             activePageId={activePageId}
             selectedSet={selectedSet}
+            collapsingPageIds={collapsingPageIds}
             canWrite={canWrite}
             renamingPageId={renamingPageId}
             renameDraft={renameDraft}
@@ -994,10 +1096,26 @@ export function SilanNotesSidebar() {
             onMoveToSpace={moveNotesToSpace}
             onMoveUnderParent={moveNotesUnderParent}
             onArchive={(id) => {
-              if (editor) void editor.archivePages([id]);
+              if (!editor) return;
+              void runSilanNoteSoftLifecycleAction({
+                editor,
+                action: "archive",
+                ids: [id],
+                untitledLabel,
+                onStartCollapse: startRowCollapse,
+                onCancelCollapse: cancelRowCollapse,
+              });
             }}
             onTrash={(id) => {
-              if (editor) void editor.trashPages([id]);
+              if (!editor) return;
+              void runSilanNoteSoftLifecycleAction({
+                editor,
+                action: "trash",
+                ids: [id],
+                untitledLabel,
+                onStartCollapse: startRowCollapse,
+                onCancelCollapse: cancelRowCollapse,
+              });
             }}
             onDragStartRow={(event, id) => {
               setDraggedId(id);
@@ -1086,7 +1204,15 @@ export function SilanNotesSidebar() {
             onClick={() => {
               const ids = selectedIds;
               setSelectedIds([]);
-              if (editor) void editor.archivePages(ids);
+              if (!editor) return;
+              void runSilanNoteSoftLifecycleAction({
+                editor,
+                action: "archive",
+                ids,
+                untitledLabel,
+                onStartCollapse: startRowCollapse,
+                onCancelCollapse: cancelRowCollapse,
+              });
             }}
           >
             {gt("Archive")}
@@ -1097,7 +1223,15 @@ export function SilanNotesSidebar() {
             onClick={() => {
               const ids = selectedIds;
               setSelectedIds([]);
-              if (editor) void editor.trashPages(ids);
+              if (!editor) return;
+              void runSilanNoteSoftLifecycleAction({
+                editor,
+                action: "trash",
+                ids,
+                untitledLabel,
+                onStartCollapse: startRowCollapse,
+                onCancelCollapse: cancelRowCollapse,
+              });
             }}
           >
             {gt("Delete")}

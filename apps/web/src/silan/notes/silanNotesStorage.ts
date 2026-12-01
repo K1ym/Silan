@@ -1,15 +1,137 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanBotId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanSpaceId,
+} from "@t3tools/contracts/silan/domain";
 import * as Schema from "effect/Schema";
 
-import { useLocalStorage } from "../../hooks/useLocalStorage";
-import type { SilanNotesSpaceFilter } from "./silanNotes.logic";
+import { useLocalStorage, writeLocalStorageValue } from "../../hooks/useLocalStorage";
+import type { SilanNotesSpaceFilter, SilanRestoredBlockAuthorEntry } from "./silanNotes.logic";
 
 const StringArraySchema = Schema.Array(Schema.String);
 const ReviewedMapSchema = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Number));
+const SilanActorSchema = Schema.Literals(["client", "silan"]);
+const StoredRestoredAuthorSchema = Schema.Struct({
+  contentSignature: Schema.String,
+  revision: Schema.Number,
+  createdByPrincipalId: Schema.String,
+  createdByActor: SilanActorSchema,
+  updatedByPrincipalId: Schema.String,
+  updatedByActor: SilanActorSchema,
+  botAuthorId: Schema.optional(Schema.String),
+});
+const RestoredAuthorsMapSchema = Schema.Record(
+  Schema.String,
+  Schema.Record(Schema.String, StoredRestoredAuthorSchema),
+);
+type StoredRestoredAuthorsMap = typeof RestoredAuthorsMapSchema.Type;
+const EMPTY_RESTORED_AUTHORS_MAP: StoredRestoredAuthorsMap = {};
 const isSpaceId = Schema.is(SilanSpaceId);
 const FOCUS_TITLE_EVENT = "silan-notes:focus-title";
 let pendingTitleFocusPageId: string | null = null;
+
+function restoredAuthorsStorageKey(environmentId: EnvironmentId): string {
+  return `t3code:silan-notes-restored-authors:v1:${environmentId}`;
+}
+
+export function recordSilanRestoredBlockAuthor(
+  environmentId: EnvironmentId,
+  pageId: string,
+  blockId: string,
+  entry: SilanRestoredBlockAuthorEntry,
+): void {
+  const key = restoredAuthorsStorageKey(environmentId);
+  writeLocalStorageValue(
+    key,
+    (prev) => ({
+      ...prev,
+      [pageId]: {
+        ...prev[pageId],
+        [blockId]: {
+          contentSignature: entry.contentSignature,
+          revision: entry.authorRecord.revision,
+          createdByPrincipalId: entry.authorRecord.createdBy.principalId,
+          createdByActor: entry.authorRecord.createdBy.actor,
+          updatedByPrincipalId: entry.authorRecord.updatedBy.principalId,
+          updatedByActor: entry.authorRecord.updatedBy.actor,
+          ...(entry.authorRecord.botAuthorId !== undefined
+            ? { botAuthorId: entry.authorRecord.botAuthorId }
+            : {}),
+        },
+      },
+    }),
+    EMPTY_RESTORED_AUTHORS_MAP,
+    RestoredAuthorsMapSchema,
+  );
+}
+
+export function clearSilanRestoredBlockAuthors(
+  environmentId: EnvironmentId,
+  pageId: string,
+  blockIds: readonly string[],
+): void {
+  if (blockIds.length === 0) return;
+  const key = restoredAuthorsStorageKey(environmentId);
+  writeLocalStorageValue(
+    key,
+    (prev) => {
+      const currentPage = prev[pageId];
+      if (!currentPage) return prev;
+      let changed = false;
+      const nextPage = { ...currentPage };
+      for (const blockId of blockIds) {
+        if (blockId in nextPage) {
+          delete nextPage[blockId];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      const nextAll = { ...prev };
+      if (Object.keys(nextPage).length === 0) {
+        delete nextAll[pageId];
+      } else {
+        nextAll[pageId] = nextPage;
+      }
+      return nextAll;
+    },
+    EMPTY_RESTORED_AUTHORS_MAP,
+    RestoredAuthorsMapSchema,
+  );
+}
+
+export function useSilanNotesRestoredAuthors(
+  environmentId: EnvironmentId,
+): Readonly<Record<string, Readonly<Record<string, SilanRestoredBlockAuthorEntry>>>> {
+  const key = restoredAuthorsStorageKey(environmentId);
+  const [stored] = useLocalStorage(key, EMPTY_RESTORED_AUTHORS_MAP, RestoredAuthorsMapSchema);
+  const decoded: Record<string, Record<string, SilanRestoredBlockAuthorEntry>> = {};
+  for (const [pageId, pageEntries] of Object.entries(stored)) {
+    const nextPage: Record<string, SilanRestoredBlockAuthorEntry> = {};
+    for (const [blockId, raw] of Object.entries(pageEntries)) {
+      nextPage[blockId] = {
+        contentSignature: raw.contentSignature,
+        authorRecord: {
+          revision: SilanRevision.make(raw.revision),
+          createdBy: {
+            principalId: SilanPrincipalId.make(raw.createdByPrincipalId),
+            actor: raw.createdByActor,
+          },
+          updatedBy: {
+            principalId: SilanPrincipalId.make(raw.updatedByPrincipalId),
+            actor: raw.updatedByActor,
+          },
+          ...(raw.botAuthorId !== undefined
+            ? { botAuthorId: SilanBotId.make(raw.botAuthorId) }
+            : {}),
+        },
+      };
+    }
+    decoded[pageId] = nextPage;
+  }
+  return decoded;
+}
 
 export function requestSilanNoteTitleFocus(pageId: string): void {
   pendingTitleFocusPageId = pageId;
@@ -49,6 +171,11 @@ export function useSilanNotesReviewed(environmentId: EnvironmentId) {
       }
       return { ...prev, [pageId]: nextPage };
     });
+    clearSilanRestoredBlockAuthors(
+      environmentId,
+      pageId,
+      entries.map((entry) => entry.blockId),
+    );
   };
 
   return { reviewed, markBlocksReviewed };

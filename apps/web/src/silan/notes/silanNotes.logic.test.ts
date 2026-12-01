@@ -12,12 +12,16 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildNoteBreadcrumbSegments,
+  buildRestoreSilanBlockMutations,
   buildSilanNotesSidebarModel,
+  captureSilanBlockDeleteSnapshot,
   computeInPlaceWritebackBlockChanges,
   computeSelectionToolbarPosition,
   computeSiblingDropOrder,
   extractNoteTocEntries,
   isSilanRunTargetingNote,
+  mergeRestoredSilanBlockAuthors,
+  planSilanNoteLifecycleGuard,
   resolveNewNoteTargetSpaceId,
   resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
@@ -792,6 +796,259 @@ describe("silanNotes.logic", () => {
         spaceFilter: { kind: "space", spaceId: spaceA },
         knownSpaceIds,
         explicitSpaceId: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("snapshots a Silan-authored block for delete or clear and restores its content, order, and authorship mark until edited or kept", () => {
+    const doc = makeNote("doc-b04", "发布前检查清单");
+    const first = createBlock("b1", "text", {
+      content: [{ text: "核心路径回归需覆盖本地与远程连接两种模式。" }],
+      order: 1000,
+    });
+    const silanBlock = createBlock("b2", "text", {
+      content: [{ text: "灰度前先核对桌面与网页端协议版本一致。" }],
+      order: 2000,
+    });
+    const last = createBlock("b3", "text", {
+      content: [{ text: "数据库迁移验证由自动化测试覆盖。" }],
+      order: 3000,
+    });
+    doc.block_tree = { by_id: { b1: first, b2: silanBlock, b3: last } };
+
+    const principal = SilanPrincipalId.make("owner");
+    const silanAuthor = { principalId: principal, actor: "silan" as const };
+    const clientAuthor = { principalId: principal, actor: "client" as const };
+    const originalAuthorRecord = {
+      revision: SilanRevision.make(3),
+      createdBy: silanAuthor,
+      updatedBy: silanAuthor,
+    };
+
+    const snapshot = captureSilanBlockDeleteSnapshot({
+      page: doc,
+      blockId: "b2",
+      blockAuthor: originalAuthorRecord,
+    });
+    expect(snapshot).not.toBeNull();
+    expect(snapshot!.strategy).toBe("delete");
+    expect(snapshot!.deleteMutations).toEqual([{ action: "delete", blockId: "b2" }]);
+    expect(snapshot!.block.order).toBe(2000);
+    expect(snapshot!.block.parent_id).toBeNull();
+    expect(snapshot!.authorRecord).toEqual(originalAuthorRecord);
+
+    // Mutating the live block after snapshotting must not corrupt the snapshot.
+    silanBlock.content = [{ text: "mutated" }];
+    const restoreMutations = buildRestoreSilanBlockMutations(snapshot!);
+    expect(restoreMutations).toEqual([
+      {
+        action: "put",
+        block: expect.objectContaining({
+          id: "b2",
+          parent_id: null,
+          order: 2000,
+          content: [{ text: "灰度前先核对桌面与网页端协议版本一致。" }],
+        }),
+      },
+    ]);
+
+    // After client delete+re-insert, editor.blockAuthors loses b2 or marks it as client-updated.
+    // Merging the restored authorship keeps the Silan ochre mark until the user edits or keeps it.
+    const restoredBlock =
+      restoreMutations[0]!.action === "put" ? restoreMutations[0]!.block : first;
+    const restoredDoc = {
+      ...doc,
+      block_tree: { by_id: { b1: first, b2: restoredBlock, b3: last } },
+    };
+    const clientOnlyAuthors = new Map([
+      ["b1", { revision: SilanRevision.make(1), createdBy: clientAuthor, updatedBy: clientAuthor }],
+      ["b2", { revision: SilanRevision.make(4), createdBy: silanAuthor, updatedBy: clientAuthor }],
+      ["b3", { revision: SilanRevision.make(1), createdBy: clientAuthor, updatedBy: clientAuthor }],
+    ]);
+    const restoredAuthorsMap = {
+      b2: {
+        contentSignature: snapshot!.contentSignature,
+        authorRecord: snapshot!.authorRecord!,
+      },
+    };
+    const mergedAuthors = mergeRestoredSilanBlockAuthors({
+      page: restoredDoc,
+      blockAuthors: clientOnlyAuthors,
+      restoredAuthors: restoredAuthorsMap,
+    });
+    const summary = {
+      id: SilanWorkObjectId.make("doc-b04"),
+      kind: "note" as const,
+      environmentId: EnvironmentId.make("env-1"),
+      ownerScope: SilanScopeId.make("owner"),
+      revision: SilanRevision.make(4),
+      lifecycle: "active" as const,
+      readOnly: false,
+      title: "发布前检查清单",
+      createdAt: "2026-11-24T10:00:00.000Z",
+      updatedAt: "2026-11-24T14:20:00.000Z",
+      createdBy: clientAuthor,
+      updatedBy: clientAuthor,
+      participants: [clientAuthor, silanAuthor],
+    };
+    const resolvedAfterUndo = resolveSilanNoteAuthorship({
+      page: restoredDoc,
+      summary,
+      blockAuthors: mergedAuthors,
+      reviewedByBlockId: {},
+      botNamesById: new Map(),
+    });
+    expect(resolvedAfterUndo.unreviewedSilanBlockIds).toEqual(["b2"]);
+    expect(resolvedAfterUndo.byBlockId.get("b2")).toMatchObject({
+      kind: "silan",
+      revision: 3,
+      unreviewed: true,
+    });
+
+    // Editing the restored block clears the restored Silan authorship marker automatically.
+    const userEditedDoc = {
+      ...restoredDoc,
+      block_tree: {
+        by_id: {
+          ...restoredDoc.block_tree.by_id,
+          b2: { ...restoredBlock, content: [{ text: "用户手动修改了这段。" }] },
+        },
+      },
+    };
+    const mergedAfterEdit = mergeRestoredSilanBlockAuthors({
+      page: userEditedDoc,
+      blockAuthors: clientOnlyAuthors,
+      restoredAuthors: restoredAuthorsMap,
+    });
+    expect(
+      resolveSilanNoteAuthorship({
+        page: userEditedDoc,
+        summary,
+        blockAuthors: mergedAfterEdit,
+        reviewedByBlockId: {},
+        botNamesById: new Map(),
+      }).unreviewedSilanBlockIds,
+    ).toEqual([]);
+
+    // A block with children clears content instead of deleting the block so children stay attached,
+    // and Undo restores the cleared content in place.
+    const child = createBlock("b2-child", "text", {
+      parent_id: "b2",
+      content: [{ text: "子项" }],
+      order: 1000,
+    });
+    const parentDoc = {
+      ...restoredDoc,
+      block_tree: { by_id: { b1: first, b2: restoredBlock, "b2-child": child } },
+    };
+    const parentSnapshot = captureSilanBlockDeleteSnapshot({
+      page: parentDoc,
+      blockId: "b2",
+      blockAuthor: originalAuthorRecord,
+    });
+    expect(parentSnapshot?.strategy).toBe("clear");
+    expect(parentSnapshot?.deleteMutations).toEqual([
+      { action: "put", block: expect.objectContaining({ id: "b2", content: [] }) },
+    ]);
+    expect(buildRestoreSilanBlockMutations(parentSnapshot!)).toEqual([
+      {
+        action: "put",
+        block: expect.objectContaining({
+          id: "b2",
+          content: [{ text: "灰度前先核对桌面与网页端协议版本一致。" }],
+        }),
+      },
+    ]);
+  });
+
+  it("classifies note lifecycle actions into soft-undo vs confirm-dialog guards with exact undo payloads", () => {
+    const activeId = SilanWorkObjectId.make("note-active");
+    const activeId2 = SilanWorkObjectId.make("note-active-2");
+    const archivedId = SilanWorkObjectId.make("note-archived");
+    const trashedId = SilanWorkObjectId.make("note-trashed");
+
+    const pages = {
+      [activeId]: makeNote(activeId, "Q4 发布核对清单"),
+      [activeId2]: makeNote(activeId2, ""),
+      [archivedId]: { ...makeNote(archivedId, "旧版路线图"), archived: true },
+      [trashedId]: { ...makeNote(trashedId, "旧版迁移方案草稿"), archived: true },
+    };
+    const summaries = new Map<
+      SilanWorkObjectId,
+      { readonly title: string; readonly lifecycle: "active" | "archived" | "trashed" }
+    >([
+      [activeId, { title: "Q4 发布核对清单", lifecycle: "active" }],
+      [activeId2, { title: "", lifecycle: "active" }],
+      [archivedId, { title: "旧版路线图", lifecycle: "archived" }],
+      [trashedId, { title: "旧版迁移方案草稿", lifecycle: "trashed" }],
+    ]);
+
+    // Archive is reversible -> immediate + 5s undo toast restoring to active.
+    expect(
+      planSilanNoteLifecycleGuard({
+        action: "archive",
+        ids: [activeId, activeId, archivedId],
+        pages,
+        summaries,
+        untitledLabel: "无标题",
+      }),
+    ).toEqual({
+      action: "archive",
+      guard: "soft-undo",
+      ids: [activeId],
+      titles: ["Q4 发布核对清单"],
+      undoDurationMs: 5_000,
+      undoBatches: [{ command: "restore", ids: [activeId] }],
+    });
+
+    // Move to recently deleted is reversible -> 5s undo toast restoring active notes to active
+    // and archived notes back to archive.
+    expect(
+      planSilanNoteLifecycleGuard({
+        action: "trash",
+        ids: [activeId, activeId2, archivedId, trashedId],
+        pages,
+        summaries,
+        untitledLabel: "无标题",
+      }),
+    ).toEqual({
+      action: "trash",
+      guard: "soft-undo",
+      ids: [activeId, activeId2, archivedId],
+      titles: ["Q4 发布核对清单", "无标题", "旧版路线图"],
+      undoDurationMs: 5_000,
+      undoBatches: [
+        { command: "restore", ids: [activeId, activeId2] },
+        { command: "archive", ids: [archivedId] },
+      ],
+    });
+
+    // Permanent delete from trash is irreversible -> confirm dialog with no undo payload.
+    expect(
+      planSilanNoteLifecycleGuard({
+        action: "permanentlyDelete",
+        ids: [trashedId],
+        pages,
+        summaries,
+        untitledLabel: "无标题",
+      }),
+    ).toEqual({
+      action: "permanentlyDelete",
+      guard: "confirm-dialog",
+      ids: [trashedId],
+      titles: ["旧版迁移方案草稿"],
+      undoDurationMs: 0,
+      undoBatches: [],
+    });
+
+    // No-op when all target notes are already in the destination lifecycle.
+    expect(
+      planSilanNoteLifecycleGuard({
+        action: "archive",
+        ids: [archivedId],
+        pages,
+        summaries,
+        untitledLabel: "无标题",
       }),
     ).toBeNull();
   });
