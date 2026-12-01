@@ -114,6 +114,7 @@ describe("V2 preview upgrade", () => {
         [126, "SilanNoteFiles"],
         [127, "SilanMemoryGrantsAndAudit"],
         [128, "SilanSpaceMountPathsAndConversations"],
+        [129, "SilanCredentials"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -282,6 +283,7 @@ describe("V2 preview upgrade", () => {
         [126, "SilanNoteFiles"],
         [127, "SilanMemoryGrantsAndAudit"],
         [128, "SilanSpaceMountPathsAndConversations"],
+        [129, "SilanCredentials"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -401,6 +403,7 @@ it.effect(
         [126, "SilanNoteFiles"],
         [127, "SilanMemoryGrantsAndAudit"],
         [128, "SilanSpaceMountPathsAndConversations"],
+        [129, "SilanCredentials"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -449,7 +452,10 @@ it.effect(
           ('env', 'owner', 'mount-gone', 'space-1', 1, 'project', 'proj-missing', NULL, 0, 30, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')
       `;
 
-      assert.deepEqual(yield* runMigrations(), [[128, "SilanSpaceMountPathsAndConversations"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [128, "SilanSpaceMountPathsAndConversations"],
+        [129, "SilanCredentials"],
+      ]);
 
       assert.deepEqual(
         yield* sql`
@@ -498,4 +504,96 @@ it.effect(
         ["forked_from_conversation_id", "forked_from_message_id", "forked_from_run_id", "mount_id"],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect("upgrades from migration 128 to 129 creating Silan credentials tables and constraints", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ silanToMigrationInclusive: 128 });
+    yield* sql`
+      INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')
+    `;
+
+    assert.deepEqual(yield* runMigrations(), [[129, "SilanCredentials"]]);
+    assert.deepEqual(yield* runMigrations(), []);
+
+    const tables = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name IN ('silan_credentials', 'silan_credential_requests', 'silan_credential_audit')
+      ORDER BY name
+    `;
+    assert.deepEqual(
+      tables.map((t) => t.name),
+      ["silan_credential_audit", "silan_credential_requests", "silan_credentials"],
+    );
+
+    const credCols = yield* sql<{ readonly name: string }>`
+      SELECT name FROM pragma_table_info('silan_credentials')
+    `;
+    assert.isFalse(
+      credCols.some((c) => c.name === "value" || c.name === "secret" || c.name === "plaintext"),
+    );
+
+    // Reject external_ref without provider/reference pointer.
+    const invalidExternal = yield* Effect.exit(
+      sql`
+        INSERT INTO silan_credentials (
+          credential_id, environment_id, owner_scope, principal_id, space_id,
+          name, slug, service_kind, env_var_name, storage_kind,
+          external_provider_id, external_reference, preview_hint,
+          allowed_targets_json, usage_policy, created_at, updated_at
+        ) VALUES (
+          'cred-bad', 'env', 'owner', 'owner', NULL,
+          'Bad External', 'bad-external', 'github', 'GITHUB_TOKEN', 'external_ref',
+          NULL, NULL, '••••', '["silanMcp"]', 'askBeforeUse',
+          '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'
+        )
+      `,
+    );
+    assert.isTrue(Exit.isFailure(invalidExternal));
+
+    // Active slug uniqueness allows reusing a slug once the prior row is revoked.
+    yield* sql`
+      INSERT INTO silan_credentials (
+        credential_id, environment_id, owner_scope, principal_id, space_id,
+        name, slug, service_kind, env_var_name, storage_kind,
+        external_provider_id, external_reference, preview_hint,
+        allowed_targets_json, usage_policy, revoked_at, created_at, updated_at
+      ) VALUES (
+        'cred-1', 'env', 'owner', 'owner', NULL,
+        'GitHub', 'github-main', 'github', 'GITHUB_TOKEN', 'local',
+        NULL, NULL, 'ghp_••••9f2a', '["silanMcp"]', 'askBeforeUse',
+        '2026-12-01T00:01:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:01:00.000Z'
+      )
+    `;
+    yield* sql`
+      INSERT INTO silan_credentials (
+        credential_id, environment_id, owner_scope, principal_id, space_id,
+        name, slug, service_kind, env_var_name, storage_kind,
+        external_provider_id, external_reference, preview_hint,
+        allowed_targets_json, usage_policy, revoked_at, created_at, updated_at
+      ) VALUES (
+        'cred-2', 'env', 'owner', 'owner', NULL,
+        'GitHub', 'github-main', 'github', 'GITHUB_TOKEN', 'local',
+        NULL, NULL, 'ghp_••••4b1c', '["silanMcp"]', 'askBeforeUse',
+        NULL, '2026-12-01T00:02:00.000Z', '2026-12-01T00:02:00.000Z'
+      )
+    `;
+    const dupActiveSlug = yield* Effect.exit(
+      sql`
+        INSERT INTO silan_credentials (
+          credential_id, environment_id, owner_scope, principal_id, space_id,
+          name, slug, service_kind, env_var_name, storage_kind,
+          external_provider_id, external_reference, preview_hint,
+          allowed_targets_json, usage_policy, revoked_at, created_at, updated_at
+        ) VALUES (
+          'cred-3', 'env', 'owner', 'owner', NULL,
+          'GitHub', 'github-main', 'github', 'GITHUB_TOKEN', 'local',
+          NULL, NULL, 'ghp_••••0000', '["silanMcp"]', 'askBeforeUse',
+          NULL, '2026-12-01T00:03:00.000Z', '2026-12-01T00:03:00.000Z'
+        )
+      `,
+    );
+    assert.isTrue(Exit.isFailure(dupActiveSlug));
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
