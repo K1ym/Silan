@@ -2,6 +2,10 @@ import type { AnyRouter } from "@tanstack/react-router";
 
 import { dispatchCommandPalette } from "../commandPaletteStore";
 import { isSilanEntryPath, validateSilanSearch } from "../components/silan/SilanConversation.logic";
+import {
+  getAppModalReturnThreadTarget,
+  isAppModalPage,
+} from "../components/sidebar/mainAppLocation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isSilanCompanionPath } from "../silan/shell/silanCompanionNavigation";
 import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanSearch";
@@ -9,15 +13,30 @@ import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanSea
 import * as silanShellState from "../silan/shell/silanShellState";
 import { silan } from "../state/silan";
 
+function isSilanSurfacePath(pathname: string): boolean {
+  return (
+    isSilanEntryPath(pathname) ||
+    pathname === "/notes" ||
+    pathname === "/notes/" ||
+    pathname === "/her" ||
+    pathname === "/her/" ||
+    pathname === "/inbox" ||
+    pathname === "/inbox/" ||
+    isSilanCompanionPath(pathname)
+  );
+}
+
+export function isSilanSurfaceRoute(router: AnyRouter): boolean {
+  const pathname = router.state.location?.pathname ?? router.state.matches.at(-1)?.pathname ?? "";
+  if (isSilanSurfacePath(pathname)) return true;
+  if (isAppModalPage(pathname)) return getAppModalReturnThreadTarget() === null;
+  return false;
+}
+
 function resolveSilanShortcutContext(router: AnyRouter) {
   const { pathname, search } = router.state.location;
   const routeMemory = silanShellState.readSilanRouteMemory();
-  const onSilanSurface =
-    isSilanEntryPath(pathname) ||
-    pathname === "/notes" ||
-    pathname === "/her" ||
-    pathname === "/inbox" ||
-    isSilanCompanionPath(pathname);
+  const onSilanSurface = isSilanSurfacePath(pathname);
   const urlSearch = onSilanSurface
     ? validateSilanSearch((search ?? {}) as Record<string, unknown>)
     : {};

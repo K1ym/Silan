@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import * as commandPalette from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import * as previewActions from "../components/preview/previewActionBus";
+import * as mainAppLocation from "../components/sidebar/mainAppLocation";
 import * as settings from "../hooks/useSettings";
 import * as storage from "../hooks/useLocalStorage";
 import * as threadActions from "../lib/chatThreadActions";
@@ -138,6 +139,127 @@ describe("new thread commands", () => {
       to: "/",
       search: { environmentId: "remote-1" },
     });
+  });
+
+  it.each([
+    { label: "/new", pathname: "/new", routeId: "/_chat/new", returnThread: null },
+    { label: "/issues", pathname: "/issues", routeId: "/_chat/issues", returnThread: null },
+    {
+      label: "/pull-requests",
+      pathname: "/pull-requests",
+      routeId: "/_chat/pull-requests",
+      returnThread: null,
+    },
+    {
+      label: "/projects/x",
+      pathname: "/projects/x",
+      routeId: "/projects/$projectKey",
+      returnThread: null,
+    },
+    {
+      label: "settings opened over a thread",
+      pathname: "/settings/appearance",
+      routeId: "/_chat/settings/appearance",
+      returnThread: {
+        kind: "server" as const,
+        threadRef: {
+          environmentId: EnvironmentId.make("local"),
+          threadId: "thread-1" as never,
+        },
+      },
+    },
+  ])(
+    "treats $label as a T3 surface so new-thread shortcuts stay live and Mod+N does not jump to Silan",
+    ({ pathname, routeId, returnThread }) => {
+      using _returnThread = vi
+        .spyOn(mainAppLocation, "getAppModalReturnThreadTarget")
+        .mockReturnValue(returnThread);
+      using _projects = vi
+        .spyOn(entities, "readProjects")
+        .mockReturnValue([project("active"), project("idle")]);
+      using _ready = vi
+        .spyOn(projectsState, "defaultProjectFallbackReadyAtom")
+        .mockReturnValue(Atom.make(true));
+      using openPicker = vi
+        .spyOn(commandPalette, "openCommandPalette")
+        .mockImplementation(() => {});
+      using startLocal = vi
+        .spyOn(threadActions, "startNewThreadFromContext")
+        .mockResolvedValue(true);
+      using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+      const navigate = vi.fn(async () => {});
+      const router = {
+        navigate,
+        state: {
+          matches: [{ routeId, pathname, params: {} }],
+          location: { pathname, search: {} },
+        },
+      } as unknown as AnyRouter;
+      using stack = new DisposableStack();
+      stack.defer(installChatRouteCommands(router));
+      const commands = register.mock.calls[0]![0];
+      const scopeOptions = register.mock.calls[0]![1];
+
+      expect(scopeOptions?.context?.()).toMatchObject({ silanSurface: false });
+
+      const modN = {
+        key: "n",
+        shiftKey: false,
+        altKey: false,
+        repeat: false,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as KeyboardEvent;
+      expect(commands["chat.new"]!(modN)).not.toBe(false);
+      expect(openPicker).toHaveBeenCalledWith({ open: "new-thread-in" });
+      expect(navigate).not.toHaveBeenCalled();
+
+      const shiftN = {
+        key: "n",
+        shiftKey: true,
+        altKey: false,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as KeyboardEvent;
+      expect(commands["chat.newLocal"]!(shiftN)).not.toBe(false);
+      expect(startLocal).toHaveBeenCalledOnce();
+
+      const altN = {
+        key: "n",
+        shiftKey: false,
+        altKey: true,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as KeyboardEvent;
+      expect(commands["chat.newWithoutProject"]!(altN)).not.toBe(false);
+    },
+  );
+
+  it.each([
+    "/",
+    "/silan",
+    "/notes",
+    "/her",
+    "/inbox",
+    "/spaces/space-1",
+    "/bots/bot-1",
+    "/groups/group-1",
+    "/settings/appearance",
+  ])("classifies Silan route %s as silanSurface", (pathname) => {
+    using _returnThread = vi
+      .spyOn(mainAppLocation, "getAppModalReturnThreadTarget")
+      .mockReturnValue(null);
+    using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    const router = {
+      navigate: vi.fn(async () => {}),
+      state: {
+        matches: [{ routeId: "/_chat", pathname, params: {} }],
+        location: { pathname, search: {} },
+      },
+    } as unknown as AnyRouter;
+    using stack = new DisposableStack();
+    stack.defer(installChatRouteCommands(router));
+    expect(register.mock.calls[0]![1]?.context?.()).toMatchObject({ silanSurface: true });
   });
 });
 

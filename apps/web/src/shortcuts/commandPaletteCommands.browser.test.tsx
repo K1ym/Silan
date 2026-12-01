@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
   compileResolvedKeybindingsConfig,
   DEFAULT_RESOLVED_KEYBINDINGS,
@@ -14,11 +14,21 @@ import {
   useCommandPaletteStore,
 } from "../commandPaletteStore";
 import { rememberSilanRouteSelection } from "../silan/shell/silanShellState";
+import type { ThreadRouteTarget } from "../threadRoutes";
 import { installCommandPaletteCommands } from "./commandPaletteCommands";
 
 const silanMockState = vi.hoisted(() => ({
   readyEnvironmentId: null as EnvironmentId | null,
+  returnThreadTarget: null as ThreadRouteTarget | null,
 }));
+
+vi.mock("../components/sidebar/mainAppLocation", async (original) => {
+  const actual = await original<typeof import("../components/sidebar/mainAppLocation")>();
+  return {
+    ...actual,
+    getAppModalReturnThreadTarget: () => silanMockState.returnThreadTarget,
+  };
+});
 
 vi.mock("../silan/shell/silanShellState", async (original) => {
   const actual = await original<typeof import("../silan/shell/silanShellState")>();
@@ -65,6 +75,7 @@ function MountedPalette() {
 
 function setup() {
   silanMockState.readyEnvironmentId = null;
+  silanMockState.returnThreadTarget = null;
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
 }
 
@@ -172,6 +183,47 @@ describe("command palette shortcuts", () => {
     });
     await expect.element(page.getByRole("textbox", { name: "Silan composer" })).toHaveFocus();
   });
+
+  it.each([
+    { label: "/new", path: "/new", returnThread: null },
+    { label: "/issues", path: "/issues", returnThread: null },
+    { label: "/pull-requests", path: "/pull-requests", returnThread: null },
+    { label: "/projects/x", path: "/projects/x", returnThread: null },
+    {
+      label: "settings opened over a thread",
+      path: "/settings/appearance",
+      returnThread: {
+        kind: "server" as const,
+        threadRef: {
+          environmentId: EnvironmentId.make("local"),
+          threadId: ThreadId.make("thread-1"),
+        },
+      },
+    },
+  ])(
+    "keeps Mod+P and Mod+Shift+F active and does not route Mod+N to Silan on $label",
+    async ({ path, returnThread }) => {
+      setup();
+      silanMockState.returnThreadTarget = returnThread;
+      using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+      await using screen = await render(<MountedPalette />, { router: path });
+      using commands = new DisposableStack();
+      commands.defer(
+        installCommandPaletteCommands(screen.router!, {
+          keybindings: () => DEFAULT_RESOLVED_KEYBINDINGS,
+        }),
+      );
+
+      await userEvent.keyboard("{Control>}p{/Control}");
+      expect(useCommandPaletteStore.getState()).toMatchObject({ open: true, mode: "files" });
+
+      await userEvent.keyboard("{Control>}{Shift>}f{/Shift}{/Control}");
+      expect(useCommandPaletteStore.getState()).toMatchObject({ open: true, mode: "content" });
+
+      await userEvent.keyboard("{Control>}n{/Control}");
+      expect(screen.router?.state.location.pathname).toBe(path);
+    },
+  );
 
   it("toggles /inbox on Mod+Shift+I from Notes and Settings without SilanSidebarHeader mounted", async () => {
     setup();

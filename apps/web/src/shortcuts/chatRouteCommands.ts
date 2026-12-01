@@ -33,7 +33,7 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
 import { type CommandHandler, registerCommands } from "./dispatcher";
-import { startNewSilanTopic } from "./silanShortcutNavigation";
+import { isSilanSurfaceRoute, startNewSilanTopic } from "./silanShortcutNavigation";
 
 const CHAT_ROUTE_ID = "/_chat";
 
@@ -55,7 +55,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
   });
 
   const readRouteTarget = () => resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
-  const isThreadRoute = () => readRouteTarget() !== null;
+  const isSilanSurface = () => isSilanSurfaceRoute(router);
   const readRouteThreadRef = () => {
     const target = readRouteTarget();
     return target?.kind === "server" ? target.threadRef : null;
@@ -140,11 +140,11 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
   return registerCommands(
     {
       "chat.newLocal": (event) => {
-        if (!isThreadRoute()) return false;
+        if (isSilanSurface()) return false;
         return startNewLocal(event);
       },
       "chat.newWithoutProject": (event) => {
-        if (!isThreadRoute()) return false;
+        if (isSilanSurface()) return false;
         const { activeThread, activeDraftThread } = readThreadContext();
         const environmentId = scratch.scratchEnvironmentId(
           activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
@@ -154,7 +154,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
-        if (!isThreadRoute()) {
+        if (isSilanSurface()) {
           // Legacy persisted keybindings.json may still bind mod+n to chat.new without !silanSurface.
           if (!event.shiftKey && !event.altKey && event.key?.toLowerCase() === "n") {
             claim(event);
@@ -210,7 +210,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
       context: () => {
         const threadRef = readRouteThreadRef();
         return {
-          silanSurface: !isThreadRoute(),
+          silanSurface: isSilanSurface(),
           terminalOpen: threadRef
             ? selectThreadTerminalUiState(
                 useTerminalUiStateStore.getState().terminalUiStateByThreadKey,

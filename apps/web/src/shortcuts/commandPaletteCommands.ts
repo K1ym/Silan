@@ -8,6 +8,10 @@ import {
 } from "../commandPaletteStore";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
+import {
+  getAppModalReturnThreadTarget,
+  isAppModalPage,
+} from "../components/sidebar/mainAppLocation";
 import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { m } from "../i18n/messages";
@@ -17,6 +21,7 @@ import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
 import {
   canToggleSilanInbox,
+  isSilanSurfaceRoute,
   openSilanHome,
   startNewSilanTopic,
   toggleSilanInbox,
@@ -46,8 +51,13 @@ export function installCommandPaletteCommands(
   router: AnyRouter,
   options: Pick<CommandScopeOptions, "keybindings"> = {},
 ): () => void {
-  const readRouteTarget = () => resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
-  const isThreadRoute = () => readRouteTarget() !== null;
+  const readRouteTarget = () => {
+    const pathname = router.state.location?.pathname ?? router.state.matches.at(-1)?.pathname ?? "";
+    return isAppModalPage(pathname)
+      ? getAppModalReturnThreadTarget()
+      : resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+  };
+  const isSilanSurface = () => isSilanSurfaceRoute(router);
   const readRouteThreadRef = () => {
     const target = readRouteTarget();
     return target?.kind === "server" ? target.threadRef : null;
@@ -55,7 +65,7 @@ export function installCommandPaletteCommands(
   const toggleThreadOverlay =
     (command: Parameters<typeof overlayModeForCommand>[0]): CommandHandler =>
     (event) => {
-      if (!isThreadRoute()) return false;
+      if (isSilanSurface()) return false;
       return toggleOverlay(command)(event);
     };
 
@@ -140,7 +150,7 @@ export function installCommandPaletteCommands(
       context: () => {
         const threadRef = readRouteThreadRef();
         return {
-          silanSurface: !isThreadRoute(),
+          silanSurface: isSilanSurface(),
           terminalOpen: threadRef
             ? selectThreadTerminalUiState(
                 useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
