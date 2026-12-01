@@ -1888,13 +1888,15 @@ const make = Effect.gen(function* () {
               .list(authorize, { conversationId: run.conversationId })
               .pipe(Effect.map(({ works }) => works.slice(0, 8)))
           : [
-              yield* delegation?.check(authorize, {
-                conversationId: run.conversationId,
-                workId,
-              }) ??
-                work
-                  .get(authorize, { conversationId: run.conversationId, workId })
-                  .pipe(Effect.map(({ work }) => work)),
+              yield* (
+                delegation?.check(authorize, {
+                  conversationId: run.conversationId,
+                  workId,
+                }) ??
+                  work
+                    .get(authorize, { conversationId: run.conversationId, workId })
+                    .pipe(Effect.map(({ work }) => work))
+              ),
             ];
       if (!delegation) return works;
       const consumableIds = works

@@ -482,7 +482,11 @@ describe("silanNow", () => {
     // SilanWork consumed by Silan (conversation updated at/after finishedAt) -> suppressed from done & completedToday.
     const convConsumed = SilanConversationId.make("conv-consumed");
     const convUnconsumed = SilanConversationId.make("conv-unconsumed");
-    const makeCompletedWork = (id: string, conversationId: SilanConversationId, consumedAt?: string) =>
+    const makeCompletedWork = (
+      id: string,
+      conversationId: SilanConversationId,
+      consumedAt?: string,
+    ) =>
       makeWork({
         id: SilanWorkId.make(id),
         conversationId,

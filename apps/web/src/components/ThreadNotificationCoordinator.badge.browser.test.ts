@@ -142,7 +142,9 @@ const readinessAtom = Atom.family((_id: string) =>
 const listAtom = Atom.family((_id: string) =>
   Atom.make<AsyncResult.AsyncResult<unknown, unknown>>(AsyncResult.initial(true)),
 );
-const silanStateAtom = Atom.family((_id: string) => Atom.make({ conversations: [] }));
+const silanStateAtom = Atom.family((_id: string) =>
+  Atom.make<{ readonly conversations: ReadonlyArray<unknown> }>({ conversations: [] }),
+);
 const worksAtom = Atom.family((_id: string) => Atom.make<ReadonlyArray<unknown>>([]));
 const rosterAtom = Atom.family((_id: string) =>
   Atom.make<AsyncResult.AsyncResult<unknown, unknown>>(AsyncResult.initial(true)),
@@ -662,7 +664,10 @@ it("suppresses completion for consumed SilanWork and clears an already-open comp
   const finishedAt = "2026-09-13T07:01:00.000Z";
   state.mode = "notifications-and-sound";
   state.serverConfigs.set("one", { silanConversations: true, silanWork: true });
-  app.registry.set(rosterAtom("one"), AsyncResult.success({ threadAssignments: [], pendingDecisions: [] }));
+  app.registry.set(
+    rosterAtom("one"),
+    AsyncResult.success({ threadAssignments: [], pendingDecisions: [] }),
+  );
   app.registry.set(silanStateAtom("one"), {
     conversations: [{ id: convId, updatedAt: "2026-09-13T07:00:00.000Z" }],
   });

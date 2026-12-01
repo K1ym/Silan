@@ -577,7 +577,9 @@ export function makeBotGovernance(
     const membershipOption =
       input.projectId === null
         ? Option.some(undefined)
-        : yield* shared.readMembership(input.owner, input.projectId, input.botId).pipe(Effect.option);
+        : yield* shared
+            .readMembership(input.owner, input.projectId, input.botId)
+            .pipe(Effect.option);
     if (Option.isNone(membershipOption)) {
       yield* shared.respondToRuntimeRequest(input.threadId, input.requestId, fallbackKind, false);
       return { verdict: "deny" as const, decision: undefined };

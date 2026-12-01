@@ -1579,7 +1579,9 @@ const make = Effect.gen(function* () {
               }),
             );
             return { work: { ...work, delegation: nextDelegation }, sequence };
-          }).pipe(Effect.catchTags({ SqlError: failed, SilanWorkError: () => Effect.succeed(null) })),
+          }).pipe(
+            Effect.catchTags({ SqlError: failed, SilanWorkError: () => Effect.succeed(null) }),
+          ),
         ),
       );
       if (committed !== null) {

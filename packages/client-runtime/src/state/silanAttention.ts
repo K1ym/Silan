@@ -69,8 +69,7 @@ export function isSilanWorkResultConsumed(
     return false;
   }
   const rawResultStatus = delegation?.result?.status;
-  const resultStatus =
-    rawResultStatus === "awaitingVerification" ? "executed" : rawResultStatus;
+  const resultStatus = rawResultStatus === "awaitingVerification" ? "executed" : rawResultStatus;
   if (
     resultStatus === "boundaryViolation" ||
     resultStatus === "verificationFailed" ||

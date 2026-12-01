@@ -621,7 +621,10 @@ export function startThreadNotifications(
       stopSilanWatch = () => {};
       watchingSilan = shouldWatch;
       if (!shouldWatch) return;
-      const unsubWorks = registry.subscribe(silan.environmentWorksAtom(environmentId), onSilanUpdate);
+      const unsubWorks = registry.subscribe(
+        silan.environmentWorksAtom(environmentId),
+        onSilanUpdate,
+      );
       const unsubRoster = registry.subscribe(silan.botRosterAtom(environmentId), onSilanUpdate);
       const unsubState = registry.subscribe(silan.stateAtom(environmentId), onSilanUpdate);
       stopSilanWatch = () => {

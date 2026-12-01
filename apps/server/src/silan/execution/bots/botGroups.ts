@@ -538,11 +538,7 @@ export function makeBotGroups(
           if (targetSpaceId !== null && (parent.spaceId ?? null) !== targetSpaceId) {
             return yield* fail("crossSpaceForbidden");
           }
-          if (
-            targetSpaceId === null &&
-            !discussionOnly &&
-            parent.projectId !== resolvedProjectId
-          ) {
+          if (targetSpaceId === null && !discussionOnly && parent.projectId !== resolvedProjectId) {
             return yield* fail("crossSpaceForbidden");
           }
           if (discussionOnly && parent.groupId !== input.groupId) {
