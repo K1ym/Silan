@@ -6,7 +6,7 @@ import { T } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 
 import { navigateToSilanCompanion } from "../../silan/shell/silanCompanionNavigation";
-import { silanEnvironmentSearch, silanHomeSearch } from "../../silan/shell/silanNavigation";
+import { silanEnvironmentSearch, silanHomeSearch } from "../../silan/shell/silanSearch";
 import {
   setSilanActivePanel,
   useSilanShellEnvironmentState,

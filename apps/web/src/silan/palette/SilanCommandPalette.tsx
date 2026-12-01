@@ -62,7 +62,8 @@ import {
 } from "./silanPalette.logic";
 import { mutateSilanSpaceCommand, setSilanConversationSpaceCommand } from "./silanPaletteCommands";
 import "./silanPalette.css";
-import { openSilanNote, silanEnvironmentSearch, silanHomeSearch } from "../shell/silanNavigation";
+import { openSilanNote } from "../shell/silanNavigation";
+import { silanEnvironmentSearch, silanHomeSearch } from "../shell/silanSearch";
 
 type PaletteSubmode = "search" | "move" | "create-space" | "create-and-move";
 

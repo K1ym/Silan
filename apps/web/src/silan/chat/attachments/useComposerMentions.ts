@@ -14,7 +14,7 @@ import { useContext, useState, type RefObject } from "react";
 
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { navigateToSilanCompanion } from "../../shell/silanCompanionNavigation";
-import { silanEnvironmentSearch } from "../../shell/silanNavigation";
+import { silanEnvironmentSearch } from "../../shell/silanSearch";
 import { rememberSilanRouteSelection } from "../../shell/silanShellState";
 import { silanDrafts } from "../../../state/silan";
 import {

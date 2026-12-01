@@ -4,38 +4,11 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 
 import { useLeaveAppModal } from "../../components/sidebar/mainAppLocation";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { silanEnvironmentSearch, silanHomeSearch } from "./silanSearch";
 import { parseActiveSilanCompanionRoute } from "./silanCompanionNavigation";
 import * as silanShellState from "./silanShellState";
 
 type Navigate = ReturnType<typeof useNavigate>;
-
-/**
- * Every in-app Silan navigation carries the machine the user chose. Pass the explicit
- * (URL) environment, not the resolved one, so the local default stays implicit.
- */
-export function silanEnvironmentSearch(explicitEnvironmentId: EnvironmentId | undefined): {
-  readonly environmentId?: EnvironmentId;
-} {
-  return explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId };
-}
-
-/** Settings routes use `machine` to scope to a specific environment. */
-export function silanSettingsSearch(explicitEnvironmentId: EnvironmentId | undefined): {
-  readonly machine?: string;
-} {
-  return explicitEnvironmentId === undefined ? {} : { machine: explicitEnvironmentId };
-}
-
-/** `/` is the canonical chat entry; `/silan` only stays as an alias for old links. */
-export function silanHomeSearch(input: {
-  readonly explicitEnvironmentId: EnvironmentId | undefined;
-  readonly conversationId?: SilanConversationId | undefined;
-}): { readonly environmentId?: EnvironmentId; readonly conversationId?: SilanConversationId } {
-  return {
-    ...silanEnvironmentSearch(input.explicitEnvironmentId),
-    ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
-  };
-}
 
 export type SilanReturnToChatTarget =
   | { readonly kind: "focus" }

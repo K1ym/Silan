@@ -75,7 +75,8 @@ import {
   resolveSilanRightPanelInlineBounds,
   SILAN_RIGHT_PANEL_PORTRAIT_MEDIA_QUERY,
 } from "./silanRightPanelLayout.logic";
-import { openSilanNote, silanHomeSearch } from "../../silan/shell/silanNavigation";
+import { openSilanNote } from "../../silan/shell/silanNavigation";
+import { silanHomeSearch } from "../../silan/shell/silanSearch";
 import {
   recordSilanExpandToThread,
   resolveSilanRightPanelThreadReturnOrigin,

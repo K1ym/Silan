@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { silanHomeSearch } from "../../silan/shell/silanNavigation";
+import { silanHomeSearch } from "../../silan/shell/silanSearch";
 
 const environmentIdFromSearch = Schema.decodeUnknownOption(EnvironmentId);
 const conversationIdFromSearch = Schema.decodeUnknownOption(SilanConversationId);

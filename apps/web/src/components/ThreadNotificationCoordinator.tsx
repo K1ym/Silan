@@ -28,7 +28,7 @@ import {
   isSilanCompanionPath,
   parseActiveSilanCompanionRoute,
 } from "../silan/shell/silanCompanionNavigation";
-import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanNavigation";
+import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanSearch";
 import { readSilanRouteMemory, rememberSilanRouteSelection } from "../silan/shell/silanShellState";
 import {
   rememberSilanThreadReturnOrigin,

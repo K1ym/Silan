@@ -107,7 +107,7 @@ import {
   type SilanTopicDetailsItem,
 } from "./SilanRightPanel.logic";
 import type { WorkAvatarState } from "../../silan/chat/thinking/WorkApproval.logic";
-import { silanEnvironmentSearch } from "../../silan/shell/silanNavigation";
+import { silanEnvironmentSearch } from "../../silan/shell/silanSearch";
 
 const TopicDetailsVisibilitySchema = Schema.Struct({
   workspace: Schema.Boolean,

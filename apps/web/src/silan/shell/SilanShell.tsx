@@ -59,11 +59,9 @@ import {
 import {
   resolveSilanCollapsedHomeAction,
   resolveSilanRailSettingsAction,
-  silanEnvironmentSearch,
-  silanHomeSearch,
-  silanSettingsSearch,
   useSilanReturnToChat,
 } from "./silanNavigation";
+import { silanEnvironmentSearch, silanHomeSearch, silanSettingsSearch } from "./silanSearch";
 import { SilanNow } from "./SilanNow";
 import { SilanSidebarHeader } from "./SilanSidebarHeader";
 import { SilanSidebarList } from "./SilanSidebarList";

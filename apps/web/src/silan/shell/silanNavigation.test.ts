@@ -8,10 +8,8 @@ import {
   resolveSilanRailSettingsAction,
   resolveSilanReturnToChatTarget,
   shouldRedirectAfterCompanionArchive,
-  silanEnvironmentSearch,
-  silanHomeSearch,
-  silanSettingsSearch,
 } from "./silanNavigation";
+import { silanEnvironmentSearch, silanHomeSearch, silanSettingsSearch } from "./silanSearch";
 
 const REMOTE_ENV = EnvironmentId.make("env-remote");
 const CONV_A = SilanConversationId.make("conv-a");

@@ -4,7 +4,7 @@ import { dispatchCommandPalette } from "../commandPaletteStore";
 import { isSilanEntryPath, validateSilanSearch } from "../components/silan/SilanConversation.logic";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isSilanCompanionPath } from "../silan/shell/silanCompanionNavigation";
-import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanNavigation";
+import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanSearch";
 import {
   focusSilanComposer,
   readSilanRouteMemory,

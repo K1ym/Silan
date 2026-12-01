@@ -73,7 +73,8 @@ import {
   takePendingSilanNoteTitleFocus,
   useSilanNotesReviewed,
 } from "../../silan/notes/silanNotesStorage";
-import { openSilanNote, silanEnvironmentSearch } from "../../silan/shell/silanNavigation";
+import { openSilanNote } from "../../silan/shell/silanNavigation";
+import { silanEnvironmentSearch } from "../../silan/shell/silanSearch";
 import {
   focusSilanComposer,
   useSilanRememberedConversationId,

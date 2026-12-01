@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SilanRunFailureAction } from "../../../components/silan/SilanConversation.logic";
-import { silanSettingsSearch } from "../../shell/silanNavigation";
+import { silanSettingsSearch } from "../../shell/silanSearch";
 
 type SilanFailureLinkAction = Extract<
   SilanRunFailureAction,

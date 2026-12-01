@@ -5,7 +5,7 @@ import { useGT } from "gt-react";
 import { GitForkIcon } from "lucide-react";
 import { useState } from "react";
 import { randomUUID } from "../../../lib/utils";
-import { silanHomeSearch } from "../../shell/silanNavigation";
+import { silanHomeSearch } from "../../shell/silanSearch";
 import { rememberSilanRouteSelection } from "../../shell/silanShellState";
 import { silan } from "../../../state/silan";
 import { useAtomCommand } from "../../../state/use-atom-command";

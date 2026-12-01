@@ -75,7 +75,8 @@ import {
   type SpaceRouteSearch,
 } from "./silanSpaces.logic";
 import { useSilanSpacesState } from "./silanSpacesState";
-import { openSilanNote, silanEnvironmentSearch } from "../shell/silanNavigation";
+import { openSilanNote } from "../shell/silanNavigation";
+import { silanEnvironmentSearch } from "../shell/silanSearch";
 
 const noCapabilityAtom = Atom.make(false);
 const emptySilanStateAtom = Atom.make(emptySilanState);

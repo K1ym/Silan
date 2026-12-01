@@ -73,7 +73,7 @@ import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { silanEnvironmentSearch } from "../shell/silanNavigation";
+import { silanEnvironmentSearch } from "../shell/silanSearch";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { SilanCreateSpaceDialog, useSilanSpacesState } from "../spaces";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";

@@ -22,7 +22,7 @@ import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, PauseIcon, RotateCcwIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { silanTopicPanelRef, type SilanWorkSubtab } from "../../../rightPanelStore";
-import { silanHomeSearch } from "../../shell/silanNavigation";
+import { silanHomeSearch } from "../../shell/silanSearch";
 import { rememberSilanRouteSelection } from "../../shell/silanShellState";
 import { InChatBotDraftCard } from "../../bots/InChatBotDraftCard";
 import { serverEnvironment } from "../../../state/server";

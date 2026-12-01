@@ -123,7 +123,8 @@ import {
 } from "./SilanBotAvatar";
 import { BotDecisionCard } from "./BotDecisionCard";
 import { CreateGroupDialog } from "./SilanGroupPage";
-import { openSilanNote, silanEnvironmentSearch, silanHomeSearch } from "../shell/silanNavigation";
+import { openSilanNote } from "../shell/silanNavigation";
+import { silanEnvironmentSearch, silanHomeSearch } from "../shell/silanSearch";
 
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
 const NEW_THREAD_SENTINEL = "__new_bot_thread__";

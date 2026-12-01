@@ -53,7 +53,8 @@ import {
   parseActiveSilanCompanionRoute,
   parseActiveSilanSpaceId,
 } from "./silanCompanionNavigation";
-import { shouldRedirectAfterCompanionArchive, silanEnvironmentSearch } from "./silanNavigation";
+import { shouldRedirectAfterCompanionArchive } from "./silanNavigation";
+import { silanEnvironmentSearch } from "./silanSearch";
 import {
   partitionSilanSidebarCompanions,
   resolveFirstCompanionSection,
