@@ -2434,6 +2434,7 @@ button[data-silan-fchip]:hover,
   line-height: var(--silan-type-doc-title-lh);
   font-weight: var(--silan-font-weight-medium);
   letter-spacing: var(--silan-type-doc-title-ls);
+  text-wrap: balance;
 }
 
 [data-silan-paper-title="display"] {
