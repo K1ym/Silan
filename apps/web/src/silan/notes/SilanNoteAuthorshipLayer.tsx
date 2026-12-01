@@ -4,7 +4,15 @@ import { createPortal } from "react-dom";
 
 import { formatShortSilanMonthDay } from "../../components/silan/SilanConversation.logic";
 import { InlineButton } from "../../components/ui/button";
+import { observeResize } from "../../lib/observeResize";
+import { cn } from "../../lib/utils";
 import type { SilanNoteBlockAuthorship } from "./silanNotes.logic";
+
+const AUTHORSHIP_CARD_WIDTH = 280;
+const AUTHORSHIP_CARD_GAP = 6;
+const AUTHORSHIP_VIEWPORT_MARGIN = 16;
+const AUTHORSHIP_FALLBACK_HEIGHT = 112;
+const AUTHORSHIP_HOVER_CLOSE_MS = 320;
 
 function formatAuthorshipTimestamp(iso: string | undefined, gt: ReturnType<typeof useGT>): string {
   if (!iso) return gt("Recently", { $context: "silan note authorship time" });
@@ -47,12 +55,43 @@ export function SilanNoteAuthorshipLayer({
 }) {
   const gt = useGT();
   const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
+  const [cardHeight, setCardHeight] = useState(AUTHORSHIP_FALLBACK_HEIGHT);
   const [cardAnchor, setCardAnchor] = useState<{
     readonly blockId: string;
     readonly top: number;
     readonly left: number;
+    readonly placement: "above" | "below";
   } | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pointerOverCardRef = useRef(false);
+  const hoverPointerXRef = useRef<number | null>(null);
+  const hoveredBlockIdRef = useRef<string | null>(null);
+
+  const clearHideTimer = () => {
+    if (hideTimerRef.current !== undefined) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = undefined;
+    }
+  };
+
+  const scheduleHide = () => {
+    if (pointerOverCardRef.current || hideTimerRef.current !== undefined) return;
+    hideTimerRef.current = setTimeout(() => {
+      hideTimerRef.current = undefined;
+      hoveredBlockIdRef.current = null;
+      setHoveredBlockId(null);
+    }, AUTHORSHIP_HOVER_CLOSE_MS);
+  };
+
+  const dismissCard = () => {
+    pointerOverCardRef.current = false;
+    hoverPointerXRef.current = null;
+    hoveredBlockIdRef.current = null;
+    clearHideTimer();
+    setHoveredBlockId(null);
+    onClearActiveReviewBlock?.();
+  };
 
   // Stamp `data-silan-author` and `data-silan-author-badge` onto rendered `.block[data-block-id]` nodes
   // without touching `BlockRow` memoization inside `@t3tools/notes`.
@@ -106,28 +145,41 @@ export function SilanNoteAuthorshipLayer({
       if (!(target instanceof Element)) return;
       const silanBlock = target.closest<HTMLElement>('.block[data-silan-author="silan"]');
       if (silanBlock && root.contains(silanBlock)) {
-        clearTimeout(hideTimerRef.current);
+        if (hideTimerRef.current !== undefined) {
+          clearTimeout(hideTimerRef.current);
+          hideTimerRef.current = undefined;
+        }
         const blockId = silanBlock.dataset.blockId ?? null;
+        if (blockId !== hoveredBlockIdRef.current) {
+          hoveredBlockIdRef.current = blockId;
+          hoverPointerXRef.current = event.clientX;
+        }
         setHoveredBlockId(blockId);
-      } else {
-        clearTimeout(hideTimerRef.current);
+      } else if (!pointerOverCardRef.current && hideTimerRef.current === undefined) {
         hideTimerRef.current = setTimeout(() => {
+          hideTimerRef.current = undefined;
+          hoveredBlockIdRef.current = null;
           setHoveredBlockId(null);
-        }, 160);
+        }, AUTHORSHIP_HOVER_CLOSE_MS);
       }
     };
 
     const handlePointerLeave = () => {
-      clearTimeout(hideTimerRef.current);
+      if (pointerOverCardRef.current || hideTimerRef.current !== undefined) return;
       hideTimerRef.current = setTimeout(() => {
+        hideTimerRef.current = undefined;
+        hoveredBlockIdRef.current = null;
         setHoveredBlockId(null);
-      }, 160);
+      }, AUTHORSHIP_HOVER_CLOSE_MS);
     };
 
     root.addEventListener("pointermove", handlePointerMove);
     root.addEventListener("pointerleave", handlePointerLeave);
     return () => {
-      clearTimeout(hideTimerRef.current);
+      if (hideTimerRef.current !== undefined) {
+        clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = undefined;
+      }
       root.removeEventListener("pointermove", handlePointerMove);
       root.removeEventListener("pointerleave", handlePointerLeave);
     };
@@ -137,6 +189,17 @@ export function SilanNoteAuthorshipLayer({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Dismiss floating authorship card when user selects text or clicks elsewhere.
   useEffect(() => {
     if (!showPopover) return;
+    const dismiss = () => {
+      pointerOverCardRef.current = false;
+      hoverPointerXRef.current = null;
+      hoveredBlockIdRef.current = null;
+      if (hideTimerRef.current !== undefined) {
+        clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = undefined;
+      }
+      setHoveredBlockId(null);
+      onClearActiveReviewBlock?.();
+    };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
@@ -146,20 +209,17 @@ export function SilanNoteAuthorshipLayer({
       ) {
         return;
       }
-      setHoveredBlockId(null);
-      onClearActiveReviewBlock?.();
+      dismiss();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setHoveredBlockId(null);
-        onClearActiveReviewBlock?.();
+        dismiss();
       }
     };
     const onSelectionChange = () => {
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) {
-        setHoveredBlockId(null);
-        onClearActiveReviewBlock?.();
+        dismiss();
       }
     };
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -172,9 +232,24 @@ export function SilanNoteAuthorshipLayer({
     };
   }, [onClearActiveReviewBlock, showPopover]);
 
+  // Track real rendered card height so above-placement matches the card without overlapping or leaving a gap.
+  const hasCardAnchor = cardRect !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure floating card height from DOM layout.
+  useLayoutEffect(() => {
+    if (!showPopover || !hasCardAnchor) return;
+    const node = cardRef.current;
+    if (!node) return;
+    const measure = () => {
+      const nextHeight = node.offsetHeight;
+      if (nextHeight > 0) setCardHeight(nextHeight);
+    };
+    measure();
+    return observeResize(node, measure);
+  }, [hasCardAnchor, showPopover]);
+
   // Measure target block position for the floating authorship card.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reposition authorship popover on scroll/resize.
-  useEffect(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reposition authorship popover on layout, scroll, and resize.
+  useLayoutEffect(() => {
     if (!showPopover || !effectiveBlockId) return;
     const root = viewportRef.current;
     if (!root) return;
@@ -189,18 +264,45 @@ export function SilanNoteAuthorshipLayer({
       const rect = el.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const cardWidth = 280;
-      const preferredLeft = Math.min(vw - cardWidth - 16, Math.max(16, rect.right - cardWidth));
+      const maxBlockLeft = Math.max(rect.left, rect.right - AUTHORSHIP_CARD_WIDTH);
+      const pointerAnchor =
+        hoveredBlockId === effectiveBlockId && hoverPointerXRef.current !== null
+          ? Math.min(maxBlockLeft, Math.max(rect.left, hoverPointerXRef.current - 32))
+          : rect.left;
+      const preferredLeft = Math.min(
+        vw - AUTHORSHIP_CARD_WIDTH - AUTHORSHIP_VIEWPORT_MARGIN,
+        Math.max(AUTHORSHIP_VIEWPORT_MARGIN, pointerAnchor),
+      );
+      const fitsBelow =
+        rect.bottom + AUTHORSHIP_CARD_GAP + cardHeight + AUTHORSHIP_VIEWPORT_MARGIN <= vh;
+      const fitsAbove = rect.top - AUTHORSHIP_CARD_GAP - cardHeight >= AUTHORSHIP_VIEWPORT_MARGIN;
+      const placement: "above" | "below" = fitsBelow
+        ? "below"
+        : fitsAbove
+          ? "above"
+          : vh - rect.bottom >= rect.top
+            ? "below"
+            : "above";
       const preferredTop =
-        rect.bottom + 124 > vh ? Math.max(16, rect.top - 108) : Math.max(16, rect.bottom + 6);
-      setCardAnchor({ blockId: effectiveBlockId, top: preferredTop, left: preferredLeft });
+        placement === "below"
+          ? Math.min(
+              vh - cardHeight - AUTHORSHIP_CARD_GAP - AUTHORSHIP_VIEWPORT_MARGIN,
+              Math.max(AUTHORSHIP_VIEWPORT_MARGIN, rect.bottom),
+            )
+          : Math.max(AUTHORSHIP_VIEWPORT_MARGIN, rect.top - cardHeight - AUTHORSHIP_CARD_GAP);
+      setCardAnchor({
+        blockId: effectiveBlockId,
+        top: preferredTop,
+        left: preferredLeft,
+        placement,
+      });
     };
 
     const scheduleRect = () => {
       if (!frame) frame = window.requestAnimationFrame(updateRect);
     };
 
-    scheduleRect();
+    updateRect();
     root.addEventListener("scroll", scheduleRect, { passive: true });
     window.addEventListener("resize", scheduleRect);
     return () => {
@@ -208,7 +310,7 @@ export function SilanNoteAuthorshipLayer({
       window.removeEventListener("resize", scheduleRect);
       if (frame) window.cancelAnimationFrame(frame);
     };
-  }, [effectiveBlockId, showPopover, viewportRef]);
+  }, [cardHeight, effectiveBlockId, hoveredBlockId, showPopover, viewportRef]);
 
   if (!showPopover || !activeInfo || !cardRect || typeof document === "undefined") {
     return null;
@@ -218,74 +320,88 @@ export function SilanNoteAuthorshipLayer({
 
   return createPortal(
     <div
-      role="region"
-      aria-label={gt("Silan section authorship", { $context: "silan note authorship card" })}
-      data-testid="silan-note-authorship-card"
       style={{
         position: "fixed",
         top: `${cardRect.top}px`,
         left: `${cardRect.left}px`,
-        width: "280px",
+        width: `${AUTHORSHIP_CARD_WIDTH}px`,
         zIndex: 55,
+        paddingTop: cardRect.placement === "below" ? `${AUTHORSHIP_CARD_GAP}px` : undefined,
+        paddingBottom: cardRect.placement === "above" ? `${AUTHORSHIP_CARD_GAP}px` : undefined,
       }}
-      onPointerEnter={() => clearTimeout(hideTimerRef.current)}
+      onPointerEnter={() => {
+        pointerOverCardRef.current = true;
+        clearHideTimer();
+      }}
       onPointerLeave={() => {
-        clearTimeout(hideTimerRef.current);
-        hideTimerRef.current = setTimeout(() => {
-          setHoveredBlockId(null);
-        }, 140);
+        pointerOverCardRef.current = false;
+        scheduleHide();
       }}
-      className="rounded-xl bg-popover px-3.5 py-2.5 text-xs leading-4.5 text-popover-foreground shadow-silan-overlay"
     >
-      <div className="font-medium text-foreground">
-        {gt("Written by Silan · {time}", {
-          time: timeLabel,
-          $context: "silan note authorship card header",
-        })}
-      </div>
-      <div className="mt-1 text-muted-foreground">
-        {sourceTopicTitle
-          ? gt('From "{topic}". Editing this section clears the marker.', {
-              topic: sourceTopicTitle,
-              $context: "silan note authorship card body with topic",
-            })
-          : gt("Editing this section clears the marker.", {
-              $context: "silan note authorship card body",
-            })}
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-3">
-        <InlineButton
-          tone="default"
-          onClick={() => {
-            onKeepBlock(activeInfo.blockId, activeInfo.revision);
-            setHoveredBlockId(null);
-            onClearActiveReviewBlock?.();
-          }}
-        >
-          {gt("Keep", { $context: "silan note authorship keep" })}
-        </InlineButton>
-        <InlineButton
-          tone="muted"
-          onClick={() => {
-            onRevertBlock(activeInfo.blockId);
-            setHoveredBlockId(null);
-            onClearActiveReviewBlock?.();
-          }}
-        >
-          {gt("Revert section", { $context: "silan note authorship revert" })}
-        </InlineButton>
-        {onOpenSourceTopic ? (
+      <div
+        ref={cardRef}
+        role="region"
+        aria-label={gt("Silan section authorship", { $context: "silan note authorship card" })}
+        data-testid="silan-note-authorship-card"
+        data-placement={cardRect.placement}
+        onPointerEnter={() => {
+          pointerOverCardRef.current = true;
+          clearHideTimer();
+        }}
+        className={cn(
+          "rounded-xl bg-popover px-3.5 py-2.5 text-xs leading-4.5 text-popover-foreground shadow-silan-overlay transition-[opacity,transform,scale,translate] duration-(--silan-dur-enter,150ms) ease-(--silan-ease-out) starting:opacity-0 starting:scale-[0.96] motion-reduce:transition-none",
+          cardRect.placement === "above"
+            ? "origin-bottom-left starting:translate-y-0.5"
+            : "origin-top-left starting:-translate-y-0.5",
+        )}
+      >
+        <div className="font-medium text-foreground">
+          {gt("Written by Silan · {time}", {
+            time: timeLabel,
+            $context: "silan note authorship card header",
+          })}
+        </div>
+        <div className="mt-1 text-muted-foreground">
+          {sourceTopicTitle
+            ? gt('From "{topic}". Editing this section clears the marker.', {
+                topic: sourceTopicTitle,
+                $context: "silan note authorship card body with topic",
+              })
+            : gt("Editing this section clears the marker.", {
+                $context: "silan note authorship card body",
+              })}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <InlineButton
+            tone="default"
+            onClick={() => {
+              onKeepBlock(activeInfo.blockId, activeInfo.revision);
+              dismissCard();
+            }}
+          >
+            {gt("Keep", { $context: "silan note authorship keep" })}
+          </InlineButton>
           <InlineButton
             tone="muted"
             onClick={() => {
-              setHoveredBlockId(null);
-              onClearActiveReviewBlock?.();
-              onOpenSourceTopic();
+              onRevertBlock(activeInfo.blockId);
+              dismissCard();
             }}
           >
-            {gt("Open topic", { $context: "silan note authorship open topic" })}
+            {gt("Revert section", { $context: "silan note authorship revert" })}
           </InlineButton>
-        ) : null}
+          {onOpenSourceTopic ? (
+            <InlineButton
+              tone="muted"
+              onClick={() => {
+                dismissCard();
+                onOpenSourceTopic();
+              }}
+            >
+              {gt("Open topic", { $context: "silan note authorship open topic" })}
+            </InlineButton>
+          ) : null}
+        </div>
       </div>
     </div>,
     document.body,
