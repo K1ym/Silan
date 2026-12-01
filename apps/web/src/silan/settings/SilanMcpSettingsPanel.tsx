@@ -14,6 +14,8 @@ import {
   SettingsSection,
 } from "../../components/settings/settingsLayout";
 import { useSearchableSetting } from "../../components/settings/settingsSearch";
+import { SilanConfirmDialog } from "../../components/silan/SilanConfirmDialog";
+import { showSilanUndoToast } from "../../components/silan/silanUndoToast";
 import { Button, InlineButton } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
@@ -113,6 +115,11 @@ function SilanMcpServersBody({ environmentId }: { readonly environmentId: Enviro
   const [expandedServerIds, setExpandedServerIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<"validation" | "operation" | null>(null);
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    readonly id: string;
+    readonly name: string;
+    readonly toolCount: number;
+  } | null>(null);
 
   const transports = { http: gt("HTTP"), stdio: gt("Stdio") };
   const accessLabels: Record<SilanMcpToolAccessMode, string> = {
@@ -411,7 +418,13 @@ function SilanMcpServersBody({ environmentId }: { readonly environmentId: Enviro
                     <InlineButton
                       tone="destructive"
                       disabled={pending || catalog.waiting}
-                      onClick={() => void change({ action: "remove", serverId: server.id })}
+                      onClick={() =>
+                        setPendingRemoval({
+                          id: server.id,
+                          name: server.name,
+                          toolCount: counts.total,
+                        })
+                      }
                     >
                       <T>Remove</T>
                     </InlineButton>
@@ -483,6 +496,43 @@ function SilanMcpServersBody({ environmentId }: { readonly environmentId: Enviro
           })
         )}
       </SettingsSection>
+
+      <SilanConfirmDialog
+        open={pendingRemoval !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingRemoval(null);
+        }}
+        title={gt('Remove "{name}"?', { name: pendingRemoval?.name ?? "" })}
+        consequence={
+          pendingRemoval && pendingRemoval.toolCount > 0
+            ? gt(
+                "This disconnects the external tool and clears {count, plural, one {# configured tool permission} other {# configured tool permissions}}. You will need to set it up again to reconnect.",
+                { count: pendingRemoval.toolCount },
+              )
+            : gt(
+                "This disconnects the external tool and clears its saved configuration. You will need to set it up again to reconnect.",
+              )
+        }
+        confirmLabel={gt("Remove server")}
+        pendingLabel={gt("Removing…")}
+        fallbackError={gt("Could not remove this MCP server. Check the connection and try again.")}
+        onConfirm={async () => {
+          if (!pendingRemoval) return false;
+          const target = pendingRemoval;
+          const result = await configure({
+            environmentId,
+            input: { action: "remove", serverId: target.id },
+          });
+          if (result._tag === "Failure") {
+            return false;
+          }
+          showSilanUndoToast({
+            message: gt('Removed "{name}"', { name: target.name }),
+            durationMs: 3_000,
+          });
+          return true;
+        }}
+      />
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   SilanBotId,
@@ -26,6 +27,7 @@ import { useState, type RefObject } from "react";
 import { randomUUID } from "../../lib/utils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   extractBotCommandErrorMessage,
   isBotProviderUnavailableFailure,
@@ -74,6 +76,8 @@ import {
 } from "../ui/menu";
 import { PopoverCreateHandle } from "../ui/popover";
 import { Textarea } from "../ui/textarea";
+import { deferredGroupArchiveRegistry } from "./silanGroupArchive.logic";
+import { showSilanUndoToast } from "./silanUndoToast";
 
 export interface GroupBoundSpaceSummary {
   readonly id: SilanSpaceId;
@@ -148,18 +152,14 @@ export function SilanGroupDetailsCard({
     (bot) => bot.lifecycle === "active" && !group.members.some((member) => member.botId === bot.id),
   );
 
-  const runUpdate = async (
-    change:
-      | {
-          readonly action: "update";
-          readonly title?: string;
-          readonly goal?: string | null;
-          readonly spaceId?: SilanSpaceId | null;
-          readonly lead?: SilanProjectLead;
-          readonly members?: SilanBotGroup["members"];
-        }
-      | { readonly action: "archive" },
-  ): Promise<boolean> => {
+  const runUpdate = async (change: {
+    readonly action: "update";
+    readonly title?: string;
+    readonly goal?: string | null;
+    readonly spaceId?: SilanSpaceId | null;
+    readonly lead?: SilanProjectLead;
+    readonly members?: SilanBotGroup["members"];
+  }): Promise<boolean> => {
     if (busy) return false;
     setBusy(true);
     setErrorMessage(null);
@@ -167,18 +167,11 @@ export function SilanGroupDetailsCard({
       environmentId,
       input: {
         commandId: SilanCommandId.make(randomUUID()),
-        change:
-          change.action === "archive"
-            ? {
-                action: "archive",
-                groupId: group.id,
-                expectedRevision: group.revision,
-              }
-            : {
-                ...change,
-                groupId: group.id,
-                expectedRevision: group.revision,
-              },
+        change: {
+          ...change,
+          groupId: group.id,
+          expectedRevision: group.revision,
+        },
       },
     });
     setBusy(false);
@@ -239,11 +232,55 @@ export function SilanGroupDetailsCard({
     });
   };
 
-  const handleArchiveGroup = async () => {
-    const ok = await runUpdate({ action: "archive" });
-    if (ok) {
-      void navigate({ to: "/bots", search: { environmentId } });
-    }
+  const handleArchiveGroup = () => {
+    if (busy || !deferredGroupArchiveRegistry.begin(environmentId, group.id)) return;
+    const targetEnvironmentId = environmentId;
+    const targetGroupId = group.id;
+    const targetGroupTitle = group.title;
+    const targetRevision = group.revision;
+
+    handleCloseCard();
+    void navigate({ to: "/bots", search: { environmentId: targetEnvironmentId } });
+
+    // Server SilanBotGroupChange has no unarchive command yet, so defer commit until the 5s undo window closes.
+    showSilanUndoToast({
+      message: gt('Archived Group "{title}"', { title: targetGroupTitle }),
+      commitErrorTitle: gt("Failed to archive Group"),
+      onUndo: () => {
+        deferredGroupArchiveRegistry.finish(targetEnvironmentId, targetGroupId);
+        void navigate({
+          to: "/groups/$groupId",
+          params: { groupId: targetGroupId },
+          search: { environmentId: targetEnvironmentId },
+        });
+      },
+      onCommit: async () => {
+        try {
+          const result = await runAtomCommand(
+            appAtomRegistry,
+            silanBots.mutateBotGroup,
+            {
+              environmentId: targetEnvironmentId,
+              input: {
+                commandId: SilanCommandId.make(randomUUID()),
+                change: {
+                  action: "archive",
+                  groupId: targetGroupId,
+                  expectedRevision: targetRevision,
+                },
+              },
+            },
+            { reportFailure: false },
+          );
+          const err = extractBotCommandErrorMessage(result, gt);
+          if (err !== null) {
+            throw new Error(err);
+          }
+        } finally {
+          deferredGroupArchiveRegistry.finish(targetEnvironmentId, targetGroupId);
+        }
+      },
+    });
   };
 
   const handleRequestSpaceSwitch = async (nextSpaceId: SilanSpaceId | null) => {
@@ -961,8 +998,10 @@ export function SilanGroupDetailsCard({
                     type="button"
                     size="xs"
                     variant="secondary"
-                    disabled={busy}
-                    onClick={() => void handleArchiveGroup()}
+                    disabled={
+                      busy || deferredGroupArchiveRegistry.isPending(environmentId, group.id)
+                    }
+                    onClick={handleArchiveGroup}
                   >
                     {gt("Archive Group")}
                   </Button>

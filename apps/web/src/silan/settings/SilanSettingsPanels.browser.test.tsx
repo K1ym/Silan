@@ -6,6 +6,7 @@ import {
   type UnifiedSettings,
 } from "@t3tools/contracts";
 import type { SilanConfigureMcpResult } from "@t3tools/contracts/silan/mcp";
+import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -222,6 +223,53 @@ describe("Unified Settings v2 Silan panels", () => {
         tool: "search_issues",
         enabled: true,
         category: "write",
+      },
+    });
+  });
+
+  it("requires confirmation before removing an MCP server and shows failures inside the dialog", async () => {
+    setup();
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SilanMcpSettingsPanel />
+      </RegistryContext.Provider>,
+      { router: "/settings/mcp" },
+    );
+
+    const removeButtons = screen.getByRole("button", { name: "Remove" });
+    await removeButtons.first().click();
+
+    // Clicking Remove must open the confirm dialog instead of firing the RPC immediately.
+    expect(state.configureMcp).not.toHaveBeenCalled();
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog.getByText('Remove "GitHub"?')).toBeVisible();
+    await expect.element(dialog.getByRole("button", { name: "Cancel" })).toBeVisible();
+
+    // Canceling closes the dialog without mutating.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(state.configureMcp).not.toHaveBeenCalled();
+
+    // A failed removal keeps the dialog open and reports the error inside it.
+    state.configureMcp.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("remove failed"))),
+    );
+    await removeButtons.first().click();
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Remove server" }).click();
+    await expect.element(dialog.getByRole("alert")).toBeVisible();
+    expect(state.configureMcp).toHaveBeenCalledTimes(1);
+
+    // Retrying succeeds and closes the dialog.
+    state.configureMcp.mockResolvedValueOnce(AsyncResult.success({ servers: [] }));
+    await dialog.getByRole("button", { name: "Remove server" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(state.configureMcp).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        action: "remove",
+        serverId: "0123456789abcdef",
       },
     });
   });

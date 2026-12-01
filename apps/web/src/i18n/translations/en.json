@@ -7389,30 +7389,10 @@
   "cda243654f5bf0a7": "Reset panel animations to default",
   "02e365a68b1c396a": "Follow your system light or dark schedule, or pin Silan to one appearance.",
   "8e944f7583a727fd": "Unarchive",
-  "9e4e731164d1d283": "Unarchive {title}",
-  "8e4a82fb94d107bb": "Failed to unarchive thread",
   "ea24f015d73520fd": "Delete",
   "d6b75f6c2f576a2c": "Delete {title}",
   "41935b6ab025a13d": "Archived thread action failed",
-  "4568f63340b7a586": "Loading archived threads",
-  "3ce9741f164fb944": "Could not load archived threads",
-  "ad25ae072f65b934": "No archived threads",
   "4e690f420bcbdb5d": "Checking connected environments.",
-  "89d08a5be3347890": "Archived threads will appear here.",
-  "5d3ed45f43611ff4": [
-    "Archived ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    },
-    " · Created ",
-    {
-      "i": 2,
-      "k": "_gt_time_2",
-      "v": "rt"
-    }
-  ],
   "ae85d885630b0e51": "{count, plural, one {{count} scope} other {{count} scopes}}",
   "129431563dc043bc": "{label}: show {scopes}",
   "02df8efa1f3f4ba1": "Could not copy hosted app link",
@@ -14099,5 +14079,51 @@
   "3a5d1e3bb69c24a6": "Undo",
   "f7e184c69f386ab0": "Already done",
   "a04bdb1ed4c4dcc7": "Some changed files are omitted.",
-  "907b69c8a7f51573": "Acceptance criteria"
+  "907b69c8a7f51573": "Acceptance criteria",
+  "90e19ab2fba5da15": "Restore",
+  "ae8f8d07cff85cd4": "Restore {title}",
+  "45e1aeeb5d727130": "Failed to restore thread",
+  "31f5043c2502c62a": "Failed to restore space",
+  "483a377997ac9425": "Restored space \"{title}\"",
+  "f16336590aa49692": "Failed to set space aside again",
+  "7535a534407257a6": "Restored thread \"{title}\"",
+  "0e6f5b59694702b2": "Failed to archive thread again",
+  "c8d177f7819faf3c": "{count, plural, one {# item restorable} other {# items restorable}}",
+  "004d27ca3d89a361": "Archived & set aside",
+  "dbd6e29093f99bff": "Loading archived items",
+  "d6c7103386b530c1": "Could not load archived items",
+  "1cab496e9965d4cb": "No archived or set-aside items",
+  "0f38f61655c36019": "Set-aside spaces and archived legacy coding threads will appear here.",
+  "298552bb559425fa": "Set-aside spaces",
+  "e620b3c7e15547c2": "{count, plural, one {# mount} other {# mounts}}",
+  "4808cffb4ea050c6": "Legacy coding threads",
+  "206a8902870d647e": "No archived or set-aside items.",
+  "267954739eb1359e": [
+    "Set aside ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
+  "128f70c4e9a7e699": [
+    "Archived",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
+  "9d02f310f25bc94b": "Action could not be completed. Try again.",
+  "829900e9498f6489": "Archived Group \"{title}\"",
+  "4981d30f3a4dc150": "Failed to archive Group",
+  "682c5a5dca2a448b": "Undo",
+  "d161a7e41ed321f0": "Could not undo",
+  "edc57ae07fe60a21": "Action could not be completed",
+  "c8d89d075c121f23": "This disconnects the external tool and clears {count, plural, one {# configured tool permission} other {# configured tool permissions}}. You will need to set it up again to reconnect.",
+  "babb8ae2148c580f": "This disconnects the external tool and clears its saved configuration. You will need to set it up again to reconnect.",
+  "1ce550a3a93b685f": "Remove server",
+  "2bf0c99bf6fad5c3": "Could not remove this MCP server. Check the connection and try again.",
+  "acaa1e815a721e56": "Removed \"{name}\""
 }
