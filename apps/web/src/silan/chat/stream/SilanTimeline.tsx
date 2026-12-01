@@ -66,7 +66,7 @@ import {
 import {
   composerOverrideScopeKey,
   readComposerOverrideState,
-  writeComposerOverrideState,
+  updateComposerOverrideState,
 } from "../composer/composerOverridesStore";
 import { type SilanCitationEntity, type SilanEntityPauseState } from "../stream/SilanEntityChip";
 import { classifySilanWork, partitionConversationWorks } from "../thinking/WorkApproval.logic";
@@ -535,7 +535,7 @@ export function SilanTimeline({
     setRecoveringRunId(null);
     if (result._tag === "Success") {
       if (effectiveAction !== "continue") {
-        writeComposerOverrideState(scopeKey, resetOnceComposerOverrides(overrideState));
+        updateComposerOverrideState(scopeKey, resetOnceComposerOverrides);
       }
       return;
     }

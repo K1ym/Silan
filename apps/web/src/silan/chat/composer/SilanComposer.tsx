@@ -39,7 +39,6 @@ import {
   type SilanComposerPopoverKind,
 } from "../../../components/silan/SilanComposerPillControls";
 import {
-  INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
   applyComposerEffortSelection,
   applyComposerModelSelection,
   applyNonVisionFallbackModelSelection,
@@ -77,6 +76,8 @@ import {
   composerOverrideScopeKey,
   deleteComposerOverrideState,
   readComposerOverrideState,
+  updateComposerOverrideState,
+  useComposerOverrideState,
   writeComposerOverrideState,
 } from "./composerOverridesStore";
 import { useSilanComposerQueue } from "./useSilanComposerQueue";
@@ -178,23 +179,11 @@ export function SilanComposer({
   };
   const modelChoices = buildSilanComposerModelChoices(savedModel);
   const overrideScopeKey = composerOverrideScopeKey(environmentId, conversationId);
-  const [overrideStateByKey, setOverrideStateByKey] = useState<{
-    readonly key: string;
-    readonly state: SilanComposerOverrideState;
-  }>(() => ({
-    key: overrideScopeKey,
-    state: readComposerOverrideState(overrideScopeKey),
-  }));
-  const activeOverrideState =
-    overrideStateByKey.key === overrideScopeKey
-      ? overrideStateByKey.state
-      : readComposerOverrideState(overrideScopeKey);
+  const activeOverrideState = useComposerOverrideState(overrideScopeKey);
   const updateOverrideState = (
     updater: (prev: SilanComposerOverrideState) => SilanComposerOverrideState,
   ) => {
-    const next = updater(activeOverrideState);
-    writeComposerOverrideState(overrideScopeKey, next);
-    setOverrideStateByKey({ key: overrideScopeKey, state: next });
+    updateComposerOverrideState(overrideScopeKey, updater);
   };
   const resolvedSelection = resolveEffectiveComposerSelection({
     state: activeOverrideState,
@@ -567,19 +556,15 @@ export function SilanComposer({
     setSaving(false);
     if (result._tag === "Success") {
       clearMentions();
-      const nextOverrides = resetOnceComposerOverrides(activeOverrideState);
+      const nextOverrides = resetOnceComposerOverrides(readComposerOverrideState(overrideScopeKey));
       if (pending._tag === "Create") {
         const createdKey = composerOverrideScopeKey(environmentId, result.value.conversation.id);
         if (nextOverrides.topicModel !== null || nextOverrides.topicEffort !== "default") {
           writeComposerOverrideState(createdKey, nextOverrides);
         }
         deleteComposerOverrideState(overrideScopeKey);
-        setOverrideStateByKey({
-          key: overrideScopeKey,
-          state: INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
-        });
       } else {
-        updateOverrideState(() => nextOverrides);
+        updateComposerOverrideState(overrideScopeKey, resetOnceComposerOverrides);
       }
       clearLocalAttachments();
       settleDraft(true, pending._tag === "Create" ? result.value.conversation.id : undefined);
@@ -812,7 +797,12 @@ export function SilanComposer({
         }
       }}
       onKeyDown={(event) => {
-        if (activeTrigger && menuOptions.length > 0 && !event.nativeEvent.isComposing) {
+        if (
+          activeTrigger &&
+          menuOptions.length > 0 &&
+          !event.nativeEvent.isComposing &&
+          event.keyCode !== 229
+        ) {
           if (event.key === "ArrowDown") {
             event.preventDefault();
             setActiveOptionIndex((prev) => (prev + 1) % menuOptions.length);
