@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { makeSilanPendingMessage } from "@t3tools/client-runtime/operations/silan";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { hasSilanErrorTag } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import {
   SilanBotCategoryId,
@@ -18,9 +20,10 @@ import {
 import type {
   SilanConversation,
   SilanConversationId,
+  SilanMessageId,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
-import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
+import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -38,7 +41,7 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import {
@@ -82,7 +85,10 @@ import {
 } from "./botAssets";
 import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "./botOperations";
 import {
+  SILAN_BOT_DRAFT_RUN_REQUEST,
+  SILAN_BOT_DRAFT_TIMEOUT_MS,
   deriveBotAvatarRingState,
+  evaluateBotDraftRunOutcome,
   resolveBotJoinedSpaces,
   shouldGoBackOnBotsFlowCancel,
   shouldOpenCreateBotDialog,
@@ -493,6 +499,9 @@ function buildInitialSpaceRows(input: {
   return [];
 }
 
+const emptyDraftRunsAtom = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
+const emptyDraftStreamErrorAtom = Atom.make<string | null>(null);
+
 export function CreateBotDialog({
   open,
   onOpenChange,
@@ -633,6 +642,8 @@ export function CreateBotDialog({
   const [silanDraftNeed, setSilanDraftNeed] = useState<string>("");
   const [pendingDraftConversationId, setPendingDraftConversationId] =
     useState<SilanConversationId | null>(null);
+  const [draftTimedOutConversationId, setDraftTimedOutConversationId] =
+    useState<SilanConversationId | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [drafting, setDrafting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -644,6 +655,51 @@ export function CreateBotDialog({
           bot.proposal?.sourceConversationId === pendingDraftConversationId,
       ) ?? null)
     : null;
+
+  const draftRuns = useAtomValue(
+    pendingDraftConversationId !== null
+      ? silan.runs(environmentId)(pendingDraftConversationId)
+      : emptyDraftRunsAtom,
+  );
+  const draftRunStreamError = useAtomValue(
+    pendingDraftConversationId !== null
+      ? silan.runStreamError(environmentId)(pendingDraftConversationId)
+      : emptyDraftStreamErrorAtom,
+  );
+  const draftRunOutcome =
+    pendingDraftConversationId !== null
+      ? evaluateBotDraftRunOutcome(draftRuns)
+      : ({ status: "pending" } as const);
+  const draftFailed = draftRunOutcome.status === "failed" || Boolean(draftRunStreamError);
+  const draftTimedOut =
+    pendingDraftConversationId !== null &&
+    draftTimedOutConversationId === pendingDraftConversationId;
+  const waitingForDraft =
+    pendingDraftConversationId !== null &&
+    generatedProposalBot === null &&
+    !draftFailed &&
+    !draftTimedOut;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bounds the waiting state for Silan's draft run with a timeout so the dialog never stays permanently disabled
+  useEffect(() => {
+    if (!waitingForDraft || pendingDraftConversationId === null) return;
+    const targetConversationId = pendingDraftConversationId;
+    const timer = setTimeout(() => {
+      setDraftTimedOutConversationId(targetConversationId);
+    }, SILAN_BOT_DRAFT_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [pendingDraftConversationId, waitingForDraft]);
+
+  const draftOutcomeError = draftFailed
+    ? draftRunOutcome.status === "failed" && draftRunOutcome.failure === "interrupted"
+      ? gt("Silan stopped before finishing this reply.")
+      : draftRunOutcome.status === "failed" && draftRunOutcome.failure === "modelTimeout"
+        ? gt("Silan's model timed out before replying. Check your model settings or try again.")
+        : gt("Could not start a draft request with Silan.")
+    : draftTimedOut
+      ? gt("Silan's model timed out before replying. Check your model settings or try again.")
+      : null;
+  const displayedErrorMessage = errorMessage ?? draftOutcomeError;
 
   const defaultSpaceRows = buildInitialSpaceRows({
     proposalBot,
@@ -744,6 +800,8 @@ export function CreateBotDialog({
 
     setDrafting(true);
     setErrorMessage(null);
+    setPendingDraftConversationId(null);
+    setDraftTimedOutConversationId(null);
 
     if (activeConversation) {
       const pending = makeSilanPendingMessage({
@@ -751,6 +809,7 @@ export function CreateBotDialog({
         text: promptText,
         surface: isElectron ? "desktop" : "web",
         commandId: CommandId.make(randomUUID()),
+        runRequest: SILAN_BOT_DRAFT_RUN_REQUEST,
       });
       if (!pending || pending._tag !== "Append") {
         setDrafting(false);
@@ -764,7 +823,16 @@ export function CreateBotDialog({
       if (AsyncResult.isSuccess(res)) {
         onOpenChange(false);
       } else {
-        setErrorMessage(gt("Could not send the draft request to Silan."));
+        const failure = squashAtomCommandFailure(res);
+        setErrorMessage(
+          hasSilanErrorTag(failure, "SilanRunRequestError") &&
+            typeof failure === "object" &&
+            failure !== null &&
+            "reason" in failure &&
+            failure.reason === "unconfigured"
+            ? gt("The selected model is unavailable.")
+            : gt("Could not send the draft request to Silan."),
+        );
       }
       return;
     }
@@ -774,6 +842,7 @@ export function CreateBotDialog({
       text: promptText,
       surface: isElectron ? "desktop" : "web",
       commandId: CommandId.make(randomUUID()),
+      runRequest: SILAN_BOT_DRAFT_RUN_REQUEST,
     });
     if (!pending || pending._tag !== "Create") {
       setDrafting(false);
@@ -787,7 +856,16 @@ export function CreateBotDialog({
     if (AsyncResult.isSuccess(result)) {
       setPendingDraftConversationId(result.value.conversation.id);
     } else {
-      setErrorMessage(gt("Could not start a draft request with Silan."));
+      const failure = squashAtomCommandFailure(result);
+      setErrorMessage(
+        hasSilanErrorTag(failure, "SilanRunRequestError") &&
+          typeof failure === "object" &&
+          failure !== null &&
+          "reason" in failure &&
+          failure.reason === "unconfigured"
+          ? gt("The selected model is unavailable.")
+          : gt("Could not start a draft request with Silan."),
+      );
     }
   };
 
@@ -1558,7 +1636,11 @@ export function CreateBotDialog({
 
                     {pendingDraftConversationId ? (
                       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span role="status">{gt("Drafting with Silan…")}</span>
+                        {waitingForDraft ? (
+                          <span role="status">{gt("Drafting with Silan…")}</span>
+                        ) : (
+                          <span />
+                        )}
                         <Link
                           to="/silan"
                           search={{
@@ -1669,9 +1751,9 @@ export function CreateBotDialog({
               </div>
             )}
 
-            {errorMessage ? (
+            {displayedErrorMessage ? (
               <p role="alert" className="text-xs text-destructive">
-                {errorMessage}
+                {displayedErrorMessage}
               </p>
             ) : null}
           </div>
@@ -1700,14 +1782,12 @@ export function CreateBotDialog({
                   <Button
                     type="button"
                     variant="default"
-                    disabled={drafting || pendingDraftConversationId !== null}
+                    disabled={drafting || waitingForDraft}
                     onClick={() => void handleAskSilanDraft()}
                   >
                     <BotIcon className="size-3.5" aria-hidden="true" />
                     <span>
-                      {drafting || pendingDraftConversationId !== null
-                        ? gt("Drafting…")
-                        : gt("Draft with Silan")}
+                      {drafting || waitingForDraft ? gt("Drafting…") : gt("Draft with Silan")}
                     </span>
                   </Button>
                 )

@@ -1825,4 +1825,66 @@ describe("SilanBotFlows browser interactions", () => {
     expect(canGoBackSpy).toHaveBeenCalled();
     expect(backSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("starts a Silan run for Draft with Silan and recovers when the draft run fails", async () => {
+    await setup();
+    mockState.roster = {
+      bots: [],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <CreateBotDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        categories={[]}
+        providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        initialTab="silan"
+      />,
+      { router: "/bots" },
+    );
+
+    await userEvent.type(
+      page.getByRole("textbox", { name: "What should this Bot handle?" }),
+      "Audit every release migration",
+    );
+    await userEvent.click(page.getByRole("button", { name: "Draft with Silan" }));
+
+    await vi.waitFor(() => {
+      const createCall = mockState.calls.find((c) => c.label === silan.createConversation.label);
+      expect(createCall).toBeDefined();
+      const input = (createCall?.value as { input?: { initialMessage?: { runRequest?: unknown } } })
+        ?.input;
+      expect(input?.initialMessage?.runRequest).toEqual({ materials: [] });
+    });
+
+    const failedRun: SilanRunSummary = {
+      id: SilanRunId.make("run-draft-fail"),
+      inputMessageId: SilanMessageId.make("msg-draft-1"),
+      status: "failed",
+      failure: "modelFailed",
+      materialNames: [],
+    };
+    mockState.silanRuns = new Map([[failedRun.inputMessageId, failedRun]]);
+    await screen.rerender(
+      <CreateBotDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        categories={[]}
+        providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        initialTab="silan"
+      />,
+    );
+
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Draft with Silan" })).toBeEnabled();
+  });
 });

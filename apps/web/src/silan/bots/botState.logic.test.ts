@@ -9,8 +9,10 @@ import {
 } from "@t3tools/contracts/silan/bots";
 import {
   SilanConversationTitle,
+  SilanMessageId,
   SilanPrincipalId,
   SilanRevision,
+  SilanRunId,
   SilanScopeId,
   SilanSpaceId,
   SilanSpaceMountId,
@@ -29,6 +31,7 @@ import {
   deriveBotAvatarRingState,
   detectGroupAtTrigger,
   diagnoseBotRunnerAvailability,
+  evaluateBotDraftRunOutcome,
   extractLeadingGroupMentionTarget,
   isInternalGroupSeedMessage,
   isTemporaryBotSpaceLocked,
@@ -294,6 +297,40 @@ describe("botState.logic", () => {
         dismissedByCompletion: true,
       }),
     ).toBe(false);
+    const msgId = SilanMessageId.make("msg-1");
+    expect(evaluateBotDraftRunOutcome(new Map())).toEqual({ status: "pending" });
+    expect(
+      evaluateBotDraftRunOutcome(
+        new Map([
+          [
+            msgId,
+            {
+              id: SilanRunId.make("run-1"),
+              inputMessageId: msgId,
+              status: "failed",
+              failure: "modelFailed",
+              materialNames: [],
+            },
+          ],
+        ]),
+      ),
+    ).toEqual({ status: "failed", failure: "modelFailed" });
+    expect(
+      evaluateBotDraftRunOutcome(
+        new Map([
+          [
+            msgId,
+            {
+              id: SilanRunId.make("run-2"),
+              inputMessageId: msgId,
+              status: "interrupted",
+              failure: null,
+              materialNames: [],
+            },
+          ],
+        ]),
+      ),
+    ).toEqual({ status: "failed", failure: "interrupted" });
     expect(
       validateCreateBotDraft({
         name: "阿匠",

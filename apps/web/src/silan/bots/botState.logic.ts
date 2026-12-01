@@ -191,6 +191,30 @@ export function shouldGoBackOnBotsFlowCancel(input: {
   return input.mountedWithFlow && input.canGoBack;
 }
 
+export const SILAN_BOT_DRAFT_RUN_REQUEST: SilanRunRequest = { materials: [] };
+export const SILAN_BOT_DRAFT_TIMEOUT_MS = 60_000;
+
+export type BotDraftRunOutcome =
+  | { readonly status: "pending" }
+  | {
+      readonly status: "failed";
+      readonly failure: SilanRunSummary["failure"] | "interrupted";
+    };
+
+export function evaluateBotDraftRunOutcome(
+  runs: ReadonlyMap<SilanMessageId, SilanRunSummary>,
+): BotDraftRunOutcome {
+  for (const run of runs.values()) {
+    if (run.status === "failed") {
+      return { status: "failed", failure: run.failure };
+    }
+    if (run.status === "interrupted") {
+      return { status: "failed", failure: "interrupted" };
+    }
+  }
+  return { status: "pending" };
+}
+
 export type BotAvatarRingState = SilanBotActivityState | "paused";
 
 export function deriveBotAvatarRingState(
