@@ -4,6 +4,13 @@ import type { SilanBot, SilanBotDecision } from "@t3tools/contracts/silan/bots";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 
 import type { EnvironmentThreadShell } from "./models.ts";
+import {
+  indexSilanConversationUpdatedAt,
+  isSilanBotChildThreadConsumed,
+  isSilanWorkResultConsumed,
+  type SilanAttentionConversationInput,
+  type SilanAttentionThreadAssignmentInput,
+} from "./silanAttention.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { effectiveSnoozed, hasUnseenRunFailure } from "./threadSettled.ts";
 
@@ -269,7 +276,9 @@ export type SilanHeaderThreadInput = Pick<
 export type SilanHeaderWorkInput = Pick<
   SilanWork,
   "id" | "status" | "expiresAt" | "approval" | "delegation" | "acceptance"
->;
+> & {
+  readonly conversationId?: SilanWork["conversationId"] | undefined;
+};
 
 function isWithinRange(iso: string | null | undefined, startMs: number, endMs: number): boolean {
   if (!iso) return false;
@@ -342,6 +351,8 @@ export function summarizeSilanEnvironmentFacts(input: {
   readonly botDecisions?: ReadonlyArray<
     Pick<SilanBotDecision, "id" | "verdict" | "threadId" | "workId">
   >;
+  readonly threadAssignments?: ReadonlyArray<SilanAttentionThreadAssignmentInput>;
+  readonly conversations?: ReadonlyArray<SilanAttentionConversationInput>;
   readonly delegatedUnderParentKeys?: ReadonlySet<string>;
 }): SilanHeaderFacts {
   const nowMs = input.now.getTime();
@@ -349,6 +360,11 @@ export function summarizeSilanEnvironmentFacts(input: {
   const { startMs, endMs } = resolveSilanLocalDayBounds(input.now);
   const workThreadIds = new Set<ThreadId>();
   const decisionWorkIds = new Set<SilanWorkId>();
+  const assignmentByThreadId = new Map<ThreadId, SilanAttentionThreadAssignmentInput>();
+  for (const assignment of input.threadAssignments ?? []) {
+    assignmentByThreadId.set(assignment.threadId, assignment);
+  }
+  const conversationUpdatedAtMsById = indexSilanConversationUpdatedAt(input.conversations);
 
   let failedCount = 0;
   let waitingCount = 0;
@@ -394,6 +410,7 @@ export function summarizeSilanEnvironmentFacts(input: {
     else if (bucket === "working") workingCount += 1;
     else if (
       bucket === "done" &&
+      !isSilanWorkResultConsumed(work, conversationUpdatedAtMsById) &&
       isWithinRange(work.delegation?.finishedAt ?? work.approval?.at, startMs, endMs)
     ) {
       completedTodayCount += 1;
@@ -438,6 +455,7 @@ export function summarizeSilanEnvironmentFacts(input: {
 
     if (
       thread.latestRun?.status === "completed" &&
+      !isSilanBotChildThreadConsumed(assignmentByThreadId.get(thread.id)) &&
       isWithinRange(thread.latestRun.completedAt, startMs, endMs)
     ) {
       completedTodayCount += 1;

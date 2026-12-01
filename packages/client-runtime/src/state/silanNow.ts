@@ -17,6 +17,12 @@ import type {
   SilanWorkProgress,
 } from "@t3tools/contracts/silan/work";
 
+import {
+  indexSilanConversationUpdatedAt,
+  isSilanBotChildThreadConsumed,
+  isSilanWorkResultConsumed,
+  type SilanAttentionConversationInput,
+} from "./silanAttention.ts";
 import type { SilanHeaderThreadInput } from "./silanHeader.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { effectiveSnoozed, hasUnseenRunFailure } from "./threadSettled.ts";
@@ -226,7 +232,9 @@ export type SilanNowBotDecisionInput = Pick<
 export type SilanNowThreadAssignmentInput = Pick<
   SilanBotThreadAssignment,
   "threadId" | "botId" | "workId" | "conversationId" | "headline"
->;
+> & {
+  readonly parentThreadId?: SilanBotThreadAssignment["parentThreadId"] | undefined;
+};
 
 function parseMs(iso: string | null | undefined): number {
   if (!iso) return 0;
@@ -315,6 +323,7 @@ export function resolveSilanNowState(input: {
   readonly bots?: ReadonlyArray<SilanNowBotInput>;
   readonly botDecisions?: ReadonlyArray<SilanNowBotDecisionInput>;
   readonly threadAssignments?: ReadonlyArray<SilanNowThreadAssignmentInput>;
+  readonly conversations?: ReadonlyArray<SilanAttentionConversationInput>;
   readonly delegatedUnderParentKeys?: ReadonlySet<string>;
   readonly dismissedDoneKeys?: ReadonlySet<string>;
 }): SilanNowState {
@@ -328,6 +337,7 @@ export function resolveSilanNowState(input: {
   const nowMs = input.now.getTime();
   const nowIso = input.now.toISOString();
   const { startMs, endMs } = localDayBounds(input.now);
+  const conversationUpdatedAtMsById = indexSilanConversationUpdatedAt(input.conversations);
 
   const botById = new Map<SilanBotId, SilanNowBotInput>();
   for (const bot of input.bots ?? []) {
@@ -680,10 +690,11 @@ export function resolveSilanNowState(input: {
     }
 
     if (
-      approval === "completed" ||
-      resultStatus === "executed" ||
-      resultStatus === "verified" ||
-      resultStatus === "userAccepted"
+      (approval === "completed" ||
+        resultStatus === "executed" ||
+        resultStatus === "verified" ||
+        resultStatus === "userAccepted") &&
+      !isSilanWorkResultConsumed(work, conversationUpdatedAtMsById)
     ) {
       const finishedAtMs = parseMs(work.delegation?.finishedAt ?? work.approval?.at);
       const doneKey = `work-done:${work.id}:${work.revision}`;
@@ -808,7 +819,7 @@ export function resolveSilanNowState(input: {
       continue;
     }
 
-    if (thread.latestRun?.status === "completed") {
+    if (thread.latestRun?.status === "completed" && !isSilanBotChildThreadConsumed(assignment)) {
       const completedAtMs = parseMs(thread.latestRun.completedAt);
       const doneKey = `thread-done:${thread.id}:${thread.latestRun.completedAt ?? ""}`;
       if (

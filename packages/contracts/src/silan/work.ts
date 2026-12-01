@@ -336,6 +336,8 @@ export const SilanWorkDelegation = Schema.Struct({
   requestedAt: IsoDateTime,
   startedAt: Schema.optionalKey(IsoDateTime),
   finishedAt: Schema.optionalKey(IsoDateTime),
+  /** Set when Silan reads a finished result back into her conversation. */
+  consumedAt: Schema.optionalKey(IsoDateTime),
   usage: Schema.optionalKey(
     Schema.Struct({
       tokens: Schema.optionalKey(TurnTokenUsage),

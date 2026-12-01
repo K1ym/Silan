@@ -12,6 +12,7 @@ import {
   RELEASED_COMPLETION_GRACE_MS,
   resolveNotificationReturnOrigin,
   resolveThreadNotificationTarget,
+  shouldSuppressThreadCompletionNotification,
   type SilanNotificationOwnershipSource,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -607,5 +608,136 @@ describe("loadThreadNotificationTarget", () => {
         ownership: harness.source,
       }),
     ).toEqual({ kind: "silan-inbox", explicitEnvironmentId: remoteEnv });
+  });
+});
+
+describe("shouldSuppressThreadCompletionNotification", () => {
+  const threadId = ThreadId.make("child-thread");
+  const parentThreadId = ThreadId.make("parent-thread");
+  const convId = SilanConversationId.make("c".repeat(32));
+  const finishedAt = "2026-11-25T13:10:00.000Z";
+  const afterFinishedAt = "2026-11-25T13:12:00.000Z";
+  const beforeFinishedAt = "2026-11-25T13:05:00.000Z";
+
+  const makeWork = (overrides: {
+    readonly status?: "proposed" | "approved" | "completed";
+    readonly delegationStatus?: "running" | "clarification" | "failed" | "executed";
+    readonly resultStatus?:
+      | "executed"
+      | "verified"
+      | "verificationFailed"
+      | "boundaryViolation"
+      | "userAccepted"
+      | "userRejected";
+    readonly consumedAt?: string;
+  }) => ({
+    conversationId: convId,
+    status: overrides.status ?? "completed",
+    expiresAt: "2026-11-26T00:00:00.000Z",
+    delegation: {
+      attempt: 1,
+      threadId,
+      sourceRunId: "r".repeat(32) as never,
+      instanceId: "codex" as never,
+      model: "gpt-5.4",
+      status: overrides.delegationStatus ?? "executed",
+      requestedAt: beforeFinishedAt,
+      finishedAt,
+      ...(overrides.consumedAt === undefined ? {} : { consumedAt: overrides.consumedAt }),
+      events: [],
+      ...(overrides.resultStatus === undefined
+        ? {}
+        : {
+            result: {
+              status: overrides.resultStatus,
+              files: [],
+              filesTruncated: false,
+              finalMessage: "done",
+              checkpoint: null,
+              experience: { experienceId: "e".repeat(32) as never, experienceRevision: 1 as never },
+            },
+          }),
+    },
+  });
+
+  it.each([
+    [
+      "child Bot thread spawned by a coordinating parent Bot",
+      {
+        threadAssignments: [{ threadId, parentThreadId }],
+      },
+      true,
+    ],
+    [
+      "top-level Bot thread (parentThreadId null)",
+      {
+        threadAssignments: [{ threadId, parentThreadId: null }],
+      },
+      false,
+    ],
+    [
+      "completed SilanWork explicitly stamped consumedAt by Silan",
+      {
+        works: [makeWork({ resultStatus: "executed", consumedAt: afterFinishedAt })],
+      },
+      true,
+    ],
+    [
+      "completed SilanWork whose parent conversation progressed at or after finishedAt",
+      {
+        works: [makeWork({ resultStatus: "executed" })],
+        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
+      },
+      true,
+    ],
+    [
+      "unconsumed completed SilanWork whose conversation has not progressed yet",
+      {
+        works: [makeWork({ resultStatus: "executed" })],
+        conversations: [{ id: convId, updatedAt: beforeFinishedAt }],
+      },
+      false,
+    ],
+    [
+      "SilanWork awaiting user acceptance (verified) even if conversation updated",
+      {
+        works: [makeWork({ status: "approved", resultStatus: "verified" })],
+        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
+      },
+      false,
+    ],
+    [
+      "SilanWork with boundaryViolation even if conversation updated",
+      {
+        works: [makeWork({ status: "approved", resultStatus: "boundaryViolation" })],
+        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
+      },
+      false,
+    ],
+    [
+      "failed SilanWork",
+      {
+        works: [makeWork({ status: "approved", delegationStatus: "failed" })],
+        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
+      },
+      false,
+    ],
+    [
+      "user-accepted SilanWork milestone",
+      {
+        works: [makeWork({ status: "completed", resultStatus: "userAccepted" })],
+        conversations: [{ id: convId, updatedAt: afterFinishedAt }],
+      },
+      false,
+    ],
+    ["standalone user thread", {}, false],
+  ])("returns %s for %s", (_label, input, expected) => {
+    expect(
+      shouldSuppressThreadCompletionNotification({
+        threadId,
+        completedAt: Date.parse(finishedAt),
+        ...input,
+      }),
+    ).toBe(expected);
   });
 });

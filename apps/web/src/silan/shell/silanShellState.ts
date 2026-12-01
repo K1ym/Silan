@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  emptySilanState,
   resolveSilanEnvironment,
   resolveSilanHeaderState,
   resolveSilanNowState,
@@ -127,6 +128,7 @@ const emptyWorksAtom = Atom.make(
 );
 const emptyEnvironmentWorksAtom = Atom.make<ReadonlyArray<SilanWork>>([]);
 const emptyBotRosterAtom = Atom.make(AsyncResult.initial<SilanGetBotRosterResult>());
+const emptySilanStateAtom = Atom.make(emptySilanState);
 
 const dismissedNowDoneKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
@@ -213,6 +215,9 @@ export function useSilanShellEnvironmentState() {
   const botRosterResult = useAtomValue(
     environmentReady ? silan.botRosterAtom(environmentId) : emptyBotRosterAtom,
   );
+  const silanState = useAtomValue(
+    environmentReady ? silan.stateAtom(environmentId) : emptySilanStateAtom,
+  );
 
   const activeWorks: ReadonlyArray<SilanWork> = AsyncResult.isSuccess(activeWorkResult)
     ? activeWorkResult.value.works
@@ -251,6 +256,8 @@ export function useSilanShellEnvironmentState() {
     works,
     ...(bots === undefined ? {} : { bots }),
     ...(botDecisions === undefined ? {} : { botDecisions }),
+    ...(threadAssignments === undefined ? {} : { threadAssignments }),
+    conversations: silanState.conversations,
     delegatedUnderParentKeys,
   });
   const headerState: SilanHeaderState = resolveSilanHeaderState(facts);
@@ -263,6 +270,7 @@ export function useSilanShellEnvironmentState() {
     ...(bots === undefined ? {} : { bots }),
     ...(botDecisions === undefined ? {} : { botDecisions }),
     ...(threadAssignments === undefined ? {} : { threadAssignments }),
+    conversations: silanState.conversations,
     delegatedUnderParentKeys,
     dismissedDoneKeys,
   });

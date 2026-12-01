@@ -12,6 +12,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
@@ -50,6 +51,7 @@ import {
   isSnoozedForNotification,
   loadThreadNotificationTarget,
   resolveNotificationReturnOrigin,
+  shouldSuppressThreadCompletionNotification,
   type SilanNotificationOwnershipSource,
   type ThreadNotificationDestination,
   type ThreadNotificationKind,
@@ -60,6 +62,7 @@ import { toastManager } from "./ui/toast";
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
   readonly subagentRequest: PendingSubagentRequest | null;
+  readonly completionConsumed: boolean;
   readonly thread: EnvironmentThreadShell;
   readonly status: SidebarThreadStatus;
 }
@@ -83,7 +86,12 @@ export function startThreadNotifications(
 ): () => void {
   const pending = new Map<
     string,
-    { environmentId: EnvironmentId; threadId: ThreadId; notification: Notification }
+    {
+      environmentId: EnvironmentId;
+      threadId: ThreadId;
+      kind: ThreadNotificationKind;
+      notification: Notification;
+    }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
   const primedOwnership = new Map<EnvironmentId, () => void>();
@@ -117,31 +125,107 @@ export function startThreadNotifications(
     });
   };
 
+  const readSilanAttentionContext = (environmentId: EnvironmentId) => {
+    const serverConfig = registry.get(serverEnvironment.configValueAtom(environmentId));
+    if (
+      serverConfig?.silanConversations !== true ||
+      !registry.get(silan.workCapability(environmentId))
+    ) {
+      return null;
+    }
+    const rosterResult = registry.get(silan.botRosterAtom(environmentId));
+    const botRoster = AsyncResult.isSuccess(rosterResult) ? rosterResult.value : null;
+    return {
+      works: registry.get(silan.environmentWorksAtom(environmentId)),
+      threadAssignments: botRoster?.threadAssignments,
+      conversations: registry.get(silan.stateAtom(environmentId)).conversations,
+    };
+  };
+
   const trackNotification = (
     environmentId: EnvironmentId,
     threadId: ThreadId,
+    kind: ThreadNotificationKind,
     notification: Notification,
   ) => {
     pending.get(notification.tag)?.notification.close();
-    pending.set(notification.tag, { environmentId, threadId, notification });
+    pending.set(notification.tag, { environmentId, threadId, kind, notification });
     primeEnvironmentOwnership(environmentId);
     setNotificationBadge(pending.size);
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
-  const openToasts = new Map<string, Array<ToastId>>();
+  const openToasts = new Map<
+    string,
+    Array<{ readonly id: ToastId; readonly kind: ThreadNotificationKind }>
+  >();
   const forgetToast = (key: string, toastId: ToastId) => {
-    const remaining = (openToasts.get(key) ?? []).filter((id) => id !== toastId);
+    const remaining = (openToasts.get(key) ?? []).filter((toast) => toast.id !== toastId);
     if (remaining.length === 0) openToasts.delete(key);
     else openToasts.set(key, remaining);
     releaseUnusedPrimedOwnership();
   };
   const closeToasts = (shouldClose: (key: string) => boolean) => {
-    for (const [key, toastIds] of openToasts) {
+    for (const [key, toasts] of openToasts) {
       if (!shouldClose(key)) continue;
-      for (const toastId of toastIds) toastManager.close(toastId);
+      for (const toast of toasts) toastManager.close(toast.id);
       openToasts.delete(key);
     }
     releaseUnusedPrimedOwnership();
+  };
+  const closeConsumedCompletionNotifications = (
+    environmentId: EnvironmentId,
+    context: ReturnType<typeof readSilanAttentionContext>,
+  ) => {
+    if (context === null) return;
+    let closedAnyToast = false;
+    for (const [key, toasts] of openToasts) {
+      const parsed = parseThreadKey(key);
+      if (parsed.environmentId !== environmentId) continue;
+      if (!toasts.some((toast) => toast.kind === "completion")) continue;
+      const completedAt = watched.get(environmentId)?.previous.get(parsed.threadId)?.completedAt;
+      if (
+        !shouldSuppressThreadCompletionNotification({
+          threadId: parsed.threadId,
+          completedAt,
+          ...context,
+        })
+      ) {
+        continue;
+      }
+      const remaining: Array<{ readonly id: ToastId; readonly kind: ThreadNotificationKind }> = [];
+      for (const toast of toasts) {
+        if (toast.kind === "completion") {
+          toastManager.close(toast.id);
+          closedAnyToast = true;
+        } else {
+          remaining.push(toast);
+        }
+      }
+      if (remaining.length === 0) openToasts.delete(key);
+      else openToasts.set(key, remaining);
+    }
+    const count = pending.size;
+    for (const [tag, entry] of pending) {
+      if (entry.environmentId !== environmentId || entry.kind !== "completion") continue;
+      const completedAt = watched.get(environmentId)?.previous.get(entry.threadId)?.completedAt;
+      if (
+        !shouldSuppressThreadCompletionNotification({
+          threadId: entry.threadId,
+          completedAt,
+          ...context,
+        })
+      ) {
+        continue;
+      }
+      entry.notification.close();
+      pending.delete(tag);
+    }
+    if (count !== pending.size) {
+      setNotificationBadge(pending.size);
+    }
+    if (closedAnyToast || count !== pending.size) {
+      releaseUnusedPrimedOwnership();
+    }
   };
   const activeThread = () =>
     (router.state.matches.at(-1)?.params ?? {}) as {
@@ -381,7 +465,7 @@ export function startThreadNotifications(
           },
         },
       });
-      openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
+      openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), { id: toastId, kind }]);
       primeEnvironmentOwnership(environmentId);
       return;
     }
@@ -400,7 +484,7 @@ export function startThreadNotifications(
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
       });
-      trackNotification(environmentId, thread.id, notification);
+      trackNotification(environmentId, thread.id, kind, notification);
       notification.addEventListener("click", () => {
         notification.close();
         window.focus();
@@ -424,6 +508,7 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
+    const silanAttention = readSilanAttentionContext(environmentId);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       if (
@@ -437,10 +522,22 @@ export function startThreadNotifications(
       }
       const prior = previous.get(rawThread.id);
       const subagentRequest = subagentRequests.get(rawThread.id) ?? null;
+      const rawCompletedAt =
+        rawThread.latestRunCompletedAt != null
+          ? DateTime.toEpochMillis(rawThread.latestRunCompletedAt)
+          : null;
+      const completionConsumed =
+        silanAttention !== null &&
+        shouldSuppressThreadCompletionNotification({
+          threadId: rawThread.id,
+          completedAt: rawCompletedAt,
+          ...silanAttention,
+        });
       if (
         !entry.reconnecting &&
         prior?.raw === rawThread &&
-        prior.subagentRequest === subagentRequest
+        prior.subagentRequest === subagentRequest &&
+        prior.completionConsumed === completionConsumed
       ) {
         next.set(rawThread.id, prior);
         continue;
@@ -469,6 +566,7 @@ export function startThreadNotifications(
       const state = {
         raw: rawThread,
         subagentRequest,
+        completionConsumed,
         thread,
         status,
         attention,
@@ -487,7 +585,7 @@ export function startThreadNotifications(
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
-        quiet: state.raw.latestRunStopRequested === true,
+        quiet: state.raw.latestRunStopRequested === true || state.completionConsumed,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
@@ -504,6 +602,35 @@ export function startThreadNotifications(
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
+    const reobserve = () => {
+      if (threads !== null) observeThreads(environmentId, entry, threads);
+    };
+    const onSilanUpdate = () => {
+      closeConsumedCompletionNotifications(environmentId, readSilanAttentionContext(environmentId));
+      reobserve();
+    };
+    let watchingSilan = false;
+    let stopSilanWatch = () => {};
+    const syncSilanWatch = () => {
+      const serverConfig = registry.get(serverEnvironment.configValueAtom(environmentId));
+      const shouldWatch =
+        serverConfig?.silanConversations === true &&
+        registry.get(silan.workCapability(environmentId));
+      if (shouldWatch === watchingSilan) return;
+      stopSilanWatch();
+      stopSilanWatch = () => {};
+      watchingSilan = shouldWatch;
+      if (!shouldWatch) return;
+      const unsubWorks = registry.subscribe(silan.environmentWorksAtom(environmentId), onSilanUpdate);
+      const unsubRoster = registry.subscribe(silan.botRosterAtom(environmentId), onSilanUpdate);
+      const unsubState = registry.subscribe(silan.stateAtom(environmentId), onSilanUpdate);
+      stopSilanWatch = () => {
+        unsubWorks();
+        unsubRoster();
+        unsubState();
+      };
+    };
+    syncSilanWatch();
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
       (shell) => {
@@ -520,9 +647,6 @@ export function startThreadNotifications(
       },
       { immediate: true },
     );
-    const reobserve = () => {
-      if (threads !== null) observeThreads(environmentId, entry, threads);
-    };
     const unsubscribeRequests = registry.subscribe(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
       reobserve,
@@ -531,7 +655,22 @@ export function startThreadNotifications(
       environmentThreadShells.delegatedUnderParentAtom,
       reobserve,
     );
+    const onSilanAvailabilityChange = () => {
+      syncSilanWatch();
+      onSilanUpdate();
+    };
+    const unsubscribeConfig = registry.subscribe(
+      serverEnvironment.configValueAtom(environmentId),
+      onSilanAvailabilityChange,
+    );
+    const unsubscribeWorkCapability = registry.subscribe(
+      silan.workCapability(environmentId),
+      onSilanAvailabilityChange,
+    );
     entry.unsubscribe = () => {
+      stopSilanWatch();
+      unsubscribeConfig();
+      unsubscribeWorkCapability();
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();

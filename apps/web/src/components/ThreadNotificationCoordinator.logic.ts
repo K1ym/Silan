@@ -1,3 +1,4 @@
+export { shouldSuppressThreadCompletionNotification } from "@t3tools/client-runtime/state/silan";
 import {
   effectiveSnoozed,
   type ThreadSnoozeShell,

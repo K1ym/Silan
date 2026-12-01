@@ -1789,13 +1789,22 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.flatMap(publishWork)) ?? unavailable,
     ),
-    readRunWorkFile: Effect.fn("SilanService.readRunWorkFile")(
-      (job, run, input) =>
-        delegation?.readFile(authorizeNoteRun(job, run), {
-          ...input,
-          conversationId: run.conversationId,
-        }) ?? unavailable,
-    ),
+    readRunWorkFile: Effect.fn("SilanService.readRunWorkFile")(function* (job, run, input) {
+      if (!delegation) return yield* unavailable;
+      const authorize = authorizeNoteRun(job, run);
+      const file = yield* delegation.readFile(authorize, {
+        ...input,
+        conversationId: run.conversationId,
+      });
+      yield* delegation
+        .markConsumed(
+          authorize,
+          { conversationId: run.conversationId, workIds: [input.workId] },
+          publishWorkChange,
+        )
+        .pipe(Effect.ignore);
+      return file;
+    }),
     recordRunWorkJudgement: Effect.fn("SilanService.recordRunWorkJudgement")(
       (job, run, commandId, input) =>
         delegation
@@ -1871,18 +1880,40 @@ const make = Effect.gen(function* () {
           )
           .pipe(Effect.map(({ result }) => result)) ?? unavailable,
     ),
-    checkRunWork: Effect.fn("SilanService.checkRunWork")((job, run, workId) => {
+    checkRunWork: Effect.fn("SilanService.checkRunWork")(function* (job, run, workId) {
       const authorize = authorizeNoteRun(job, run);
-      if (workId === undefined) {
-        return (delegation ?? work)
-          .list(authorize, { conversationId: run.conversationId })
-          .pipe(Effect.map(({ works }) => works.slice(0, 8)));
-      }
-      const input = { conversationId: run.conversationId, workId };
-      return (
-        delegation?.check(authorize, input) ??
-        work.get(authorize, input).pipe(Effect.map(({ work }) => work))
-      ).pipe(Effect.map((work) => [work]));
+      const works =
+        workId === undefined
+          ? yield* (delegation ?? work)
+              .list(authorize, { conversationId: run.conversationId })
+              .pipe(Effect.map(({ works }) => works.slice(0, 8)))
+          : [
+              yield* delegation?.check(authorize, {
+                conversationId: run.conversationId,
+                workId,
+              }) ??
+                work
+                  .get(authorize, { conversationId: run.conversationId, workId })
+                  .pipe(Effect.map(({ work }) => work)),
+            ];
+      if (!delegation) return works;
+      const consumableIds = works
+        .filter(
+          (item) =>
+            item.status === "completed" &&
+            item.delegation?.status === "executed" &&
+            item.delegation.consumedAt === undefined,
+        )
+        .map((item) => item.id);
+      if (consumableIds.length === 0) return works;
+      const stamped = yield* delegation
+        .markConsumed(
+          authorize,
+          { conversationId: run.conversationId, workIds: consumableIds },
+          publishWorkChange,
+        )
+        .pipe(Effect.orElseSucceed(() => new Map<SilanWork["id"], SilanWork>()));
+      return works.map((item) => stamped.get(item.id) ?? item);
     }),
     cancelRunWork: Effect.fn("SilanService.cancelRunWork")(
       (job, run, commandId, input) =>

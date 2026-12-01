@@ -1537,6 +1537,59 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  const markConsumed = Effect.fn("SilanDelegationService.markConsumed")(function* (
+    authorize: Authorize,
+    input: {
+      readonly conversationId: SilanConversationId;
+      readonly workIds: ReadonlyArray<SilanWorkId>;
+    },
+    notify: Notify,
+  ) {
+    const uniqueIds = [...new Set(input.workIds)];
+    if (uniqueIds.length === 0) return new Map<SilanWorkId, SilanWork>();
+    const owner = yield* authorize;
+    const updated = new Map<SilanWorkId, SilanWork>();
+    for (const workId of uniqueIds) {
+      const committed = yield* lock.withLock(
+        workId,
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const { work } = yield* policy.get(Effect.succeed(owner), {
+              conversationId: input.conversationId,
+              workId,
+            });
+            if (work.status !== "completed") return null;
+            const row = yield* latest(workId);
+            if (!row || row.delegation.status !== "executed") return null;
+            if (row.delegation.consumedAt !== undefined) return null;
+            const resultStatus = row.delegation.result?.status;
+            if (
+              resultStatus !== undefined &&
+              resultStatus !== "executed" &&
+              resultStatus !== "awaitingVerification"
+            ) {
+              return null;
+            }
+            const consumedAt = DateTime.formatIso(yield* DateTime.now);
+            const nextDelegation: SilanWorkDelegation = { ...row.delegation, consumedAt };
+            const sequence = yield* sql.withTransaction(
+              Effect.gen(function* () {
+                yield* save(workId, nextDelegation, row.providerSequence);
+                return yield* store.nextScopeEventSequence(owner, consumedAt);
+              }),
+            );
+            return { work: { ...work, delegation: nextDelegation }, sequence };
+          }).pipe(Effect.catchTags({ SqlError: failed, SilanWorkError: () => Effect.succeed(null) })),
+        ),
+      );
+      if (committed !== null) {
+        updated.set(workId, committed.work);
+        yield* notify(committed.work, committed.sequence);
+      }
+    }
+    return updated;
+  });
+
   return {
     start,
     list,
@@ -1548,6 +1601,7 @@ const make = Effect.gen(function* () {
     recordJudgement,
     decideResult,
     recover,
+    markConsumed,
   };
 });
 

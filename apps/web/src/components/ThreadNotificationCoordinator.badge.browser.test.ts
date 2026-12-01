@@ -1,6 +1,7 @@
 import type { AnyRouter } from "@tanstack/react-router";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { SilanBotId } from "@t3tools/contracts/silan/bots";
+import { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -602,3 +603,108 @@ it.each([
     );
   },
 );
+
+it("suppresses completion notifications and badges for child Bot threads while still alerting on approvals and failures", async () => {
+  await using app = setup();
+  const botId = SilanBotId.make("b".repeat(32));
+  const parentThreadId = ThreadId.make("lead-parent");
+  const childThreadId = ThreadId.make("helper-child");
+  state.mode = "notifications-and-sound";
+  state.serverConfigs.set("one", { silanConversations: true, silanWork: true });
+  app.registry.set(
+    rosterAtom("one"),
+    AsyncResult.success({
+      threadAssignments: [
+        {
+          threadId: childThreadId,
+          botId,
+          parentThreadId,
+          groupId: null,
+          conversationId: null,
+        },
+      ],
+      pendingDecisions: [],
+    }),
+  );
+  state.shells.set("one", shell({ id: childThreadId }));
+  app.start();
+
+  // Child Bot completion is suppressed (no notification, no sound, badge never incremented).
+  state.shells.set(
+    "one",
+    shell({
+      id: childThreadId,
+      latestTurn: { turnId: "turn-1", state: "completed", completedAt: "2026-09-13T07:01:00Z" },
+    }),
+  );
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.sound).not.toHaveBeenCalled();
+  expect(state.badge).not.toHaveBeenCalledWith(1);
+
+  // Approval needed on that same child Bot thread STILL notifies and badges.
+  state.shells.set(
+    "one",
+    shell({
+      id: childThreadId,
+      hasPendingApprovals: true,
+      pendingRequestId: "req-child-1",
+      latestTurn: { turnId: "turn-2", state: "running", completedAt: null },
+    }),
+  );
+  expect(TestNotification.sent.map((n) => n.title)).toEqual(["Approval needed"]);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+});
+
+it("suppresses completion for consumed SilanWork and clears an already-open completion badge when Silan later consumes it", async () => {
+  await using app = setup();
+  const convId = SilanConversationId.make("c".repeat(32));
+  const workThreadId = ThreadId.make("silan-work-thread");
+  const finishedAt = "2026-09-13T07:01:00.000Z";
+  state.mode = "notifications-and-sound";
+  state.serverConfigs.set("one", { silanConversations: true, silanWork: true });
+  app.registry.set(rosterAtom("one"), AsyncResult.success({ threadAssignments: [], pendingDecisions: [] }));
+  app.registry.set(silanStateAtom("one"), {
+    conversations: [{ id: convId, updatedAt: "2026-09-13T07:00:00.000Z" }],
+  });
+  const baseWork = {
+    conversationId: convId,
+    status: "completed",
+    expiresAt: "2026-09-14T00:00:00.000Z",
+    delegation: {
+      attempt: 1,
+      threadId: workThreadId,
+      status: "executed",
+      requestedAt: "2026-09-13T07:00:00.000Z",
+      finishedAt,
+      result: { status: "executed" },
+    },
+  };
+  app.registry.set(worksAtom("one"), [baseWork]);
+  state.shells.set("one", shell({ id: workThreadId }));
+  app.start();
+
+  // Before Silan consumes the work, completion notifies and sets badge = 1.
+  state.shells.set(
+    "one",
+    shell({
+      id: workThreadId,
+      latestTurn: { turnId: "turn-1", state: "completed", completedAt: finishedAt },
+    }),
+  );
+  expect(TestNotification.sent.map((n) => n.title)).toEqual(["Thread completed"]);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  const sentNotification = TestNotification.sent[0]!;
+
+  // Once Silan reads it back (`consumedAt` stamped), the open completion notification closes and badge clears to 0.
+  app.registry.set(worksAtom("one"), [
+    {
+      ...baseWork,
+      delegation: {
+        ...baseWork.delegation,
+        consumedAt: "2026-09-13T07:01:05.000Z",
+      },
+    },
+  ]);
+  expect(sentNotification.close).toHaveBeenCalledOnce();
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+});

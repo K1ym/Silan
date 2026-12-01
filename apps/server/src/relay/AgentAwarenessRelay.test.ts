@@ -25,6 +25,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -1158,6 +1159,200 @@ describe("AgentAwarenessRelay", () => {
       Effect.scoped,
       Effect.provide(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
     ),
+  );
+
+  it.effect(
+    "suppresses completed relay alerts for child Bot threads and parent-consumed SilanWork while preserving approvals and unconsumed completions",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)));
+        const sql = yield* SqlClient.SqlClient;
+        const childBotThreadId = ThreadId.make("silan-bot-child");
+        const consumedWorkThreadId = ThreadId.make("silan-work-consumed");
+        const unconsumedWorkThreadId = ThreadId.make("silan-work-unconsumed");
+
+        // Seed Silan bot thread (parent_thread_id != NULL) + Silan work rows in SQLite.
+        yield* sql`
+          INSERT INTO silan_scope_states (
+            environment_id, owner_scope, owner_principal_id, scope_context_epoch,
+            event_sequence, created_at, updated_at
+          ) VALUES (
+            'relay-environment', 'owner', 'principal', 0, 0, ${NOW}, ${NOW}
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_bots (
+            environment_id, owner_scope, bot_id, revision, lifecycle, tenancy,
+            category_id, leave_at_ms, sort_order, consecutive_failures, bot_json,
+            created_at, updated_at
+          ) VALUES (
+            'relay-environment', 'owner', 'bot-1', 1, 'active', 'permanent',
+            NULL, NULL, 0, 0, '{}', ${NOW}, ${NOW}
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_bot_threads (
+            environment_id, owner_scope, thread_id, bot_id, project_id, role_in_task,
+            parent_thread_id, delegation_depth, effective_access, work_id, group_id,
+            conversation_id, status, provider_sequence, run_id, headline, assignment_json,
+            created_at, updated_at
+          ) VALUES (
+            'relay-environment', 'owner', ${childBotThreadId}, 'bot-1', ${PROJECT_ID}, 'helper',
+            ${THREAD_ID}, 1, 'readOnly', NULL, NULL,
+            NULL, 'completed', 1, NULL, 'Child helper', '{}',
+            ${NOW}, ${NOW}
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, conversation_id, owner_scope, created_by_principal_id,
+            title, lifecycle, revision, message_count, last_message_at,
+            created_sequence, created_at, updated_at, provenance_json
+          ) VALUES
+            ('relay-environment', 'conv-consumed', 'owner', 'principal', 'Consumed', 'active', 1, 1, '2026-09-04T12:05:00.000Z', 1, ${NOW}, '2026-09-04T12:05:00.000Z', NULL),
+            ('relay-environment', 'conv-unconsumed', 'owner', 'principal', 'Unconsumed', 'active', 1, 1, '2026-09-04T12:00:00.000Z', 2, ${NOW}, '2026-09-04T12:00:00.000Z', NULL)
+        `;
+        yield* sql`
+          INSERT INTO silan_conversation_messages (
+            environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+            kind, ordinal, sequence, content, client_metadata_json, lifecycle, revision,
+            created_at, updated_at, provenance_json
+          ) VALUES
+            ('relay-environment', 'owner', 'conv-consumed', 'msg-1', 'principal', 'user', 1, 1, 'check', NULL, 'active', 1, ${NOW}, ${NOW}, NULL),
+            ('relay-environment', 'owner', 'conv-unconsumed', 'msg-2', 'principal', 'user', 1, 2, 'check', NULL, 'active', 1, ${NOW}, ${NOW}, NULL)
+        `;
+        yield* sql`
+          INSERT INTO silan_runs (
+            run_id, environment_id, owner_scope, conversation_id, input_message_id,
+            session_id, scope_context_epoch, materials_json, material_names_json,
+            status, text, failure, sequence, created_at, lease
+          ) VALUES
+            ('run-consumed', 'relay-environment', 'owner', 'conv-consumed', 'msg-1', 's1', 0, '[]', '[]', 'completed', '', NULL, 0, ${NOW}, NULL),
+            ('run-unconsumed', 'relay-environment', 'owner', 'conv-unconsumed', 'msg-2', 's2', 0, '[]', '[]', 'completed', '', NULL, 0, ${NOW}, NULL)
+        `;
+        yield* sql`
+          INSERT INTO silan_work (
+            id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
+            expires_at_ms, status, work_json, approved_parameter_hash, sandbox_identity, budget_used
+          ) VALUES
+            ('work-consumed', 'relay-environment', 'owner', 'principal', 'conv-consumed', 'run-consumed', 9999999999999, 'completed', '{}', NULL, NULL, 1),
+            ('work-unconsumed', 'relay-environment', 'owner', 'principal', 'conv-unconsumed', 'run-unconsumed', 9999999999999, 'completed', '{}', NULL, NULL, 1)
+        `;
+        yield* sql`
+          INSERT INTO silan_work_delegations (
+            work_id, attempt, thread_id, claim_id, directory, status, provider_sequence, delegation_json
+          ) VALUES
+            (
+              'work-consumed',
+              1,
+              ${consumedWorkThreadId},
+              'claim-1',
+              '/tmp/w1',
+              'executed',
+              1,
+              ${JSON.stringify({
+                finishedAt: "2026-09-04T12:02:00.000Z",
+                consumedAt: "2026-09-04T12:02:05.000Z",
+                result: { status: "executed" },
+              })}
+            ),
+            (
+              'work-unconsumed',
+              1,
+              ${unconsumedWorkThreadId},
+              'claim-2',
+              '/tmp/w2',
+              'executed',
+              1,
+              ${JSON.stringify({
+                finishedAt: "2026-09-04T12:02:00.000Z",
+                result: { status: "executed" },
+              })}
+            )
+        `;
+
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [childBotThreadId, shell({ id: childBotThreadId, status: "running" })],
+            [consumedWorkThreadId, shell({ id: consumedWorkThreadId, status: "running" })],
+            [unconsumedWorkThreadId, shell({ id: unconsumedWorkThreadId, status: "running" })],
+          ]),
+        );
+        const setShell = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(next.id, next));
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+        });
+
+        const completedAt = DateTime.makeUnsafe("2026-09-04T12:02:00.000Z");
+
+        // 1. Child Bot thread: running -> waiting_for_approval (published!) -> completed (suppressed to null!).
+        yield* relay.publishThread(childBotThreadId);
+        yield* setShell(
+          shell({
+            id: childBotThreadId,
+            status: "running",
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("req-child-bot"),
+              kind: "command",
+              createdAt: completedAt,
+            },
+          }),
+        );
+        yield* relay.publishThread(childBotThreadId);
+        yield* setShell(
+          shell({
+            id: childBotThreadId,
+            status: "completed",
+            latestRunCompletedAt: completedAt,
+          }),
+        );
+        yield* relay.publishThread(childBotThreadId);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+
+        const childBotPhases = publications
+          .filter((pub) => pub.url.includes(`/threads/${childBotThreadId}/`))
+          .map((pub) => pub.state?.phase ?? null);
+        assert.deepEqual(childBotPhases, ["running", "waiting_for_approval", null]);
+
+        // 2. Consumed SilanWork thread: running -> completed (suppressed to null!).
+        yield* relay.publishThread(consumedWorkThreadId);
+        yield* setShell(
+          shell({
+            id: consumedWorkThreadId,
+            status: "completed",
+            latestRunCompletedAt: completedAt,
+          }),
+        );
+        yield* relay.publishThread(consumedWorkThreadId);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+
+        const consumedWorkPhases = publications
+          .filter((pub) => pub.url.includes(`/threads/${consumedWorkThreadId}/`))
+          .map((pub) => pub.state?.phase ?? null);
+        assert.deepEqual(consumedWorkPhases, ["running", null]);
+
+        // 3. Unconsumed SilanWork thread: running -> completed (MUST publish completed!).
+        yield* relay.publishThread(unconsumedWorkThreadId);
+        yield* setShell(
+          shell({
+            id: unconsumedWorkThreadId,
+            status: "completed",
+            latestRunCompletedAt: completedAt,
+          }),
+        );
+        yield* relay.publishThread(unconsumedWorkThreadId);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+
+        const unconsumedWorkPhases = publications
+          .filter((pub) => pub.url.includes(`/threads/${unconsumedWorkThreadId}/`))
+          .map((pub) => pub.state?.phase ?? null);
+        assert.deepEqual(unconsumedWorkPhases, ["running", "completed"]);
+      }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
   );
 });
 

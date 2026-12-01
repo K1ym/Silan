@@ -338,4 +338,222 @@ describe("silanNow", () => {
     );
     expect(state2.botSequence).toBe(1);
   });
+
+  it("suppresses done state and completedTodayCount for parent-consumed child work while keeping user-needed items", () => {
+    const now = new Date(2026, 10, 24, 16, 0, 0);
+    const finishedTodayIso = new Date(2026, 10, 24, 15, 20, 0).toISOString();
+    const afterFinishedIso = new Date(2026, 10, 24, 15, 25, 0).toISOString();
+    const beforeFinishedIso = new Date(2026, 10, 24, 15, 10, 0).toISOString();
+    const botId = SilanBotId.make("bot-helper");
+    const parentThreadId = ThreadId.make("thread-lead-parent");
+    const childDoneThreadId = ThreadId.make("thread-child-done");
+    const topLevelDoneThreadId = ThreadId.make("thread-top-done");
+    const childWaitingThreadId = ThreadId.make("thread-child-wait");
+    const childFailedThreadId = ThreadId.make("thread-child-fail");
+
+    const completedRun = {
+      runId: RunId.make("run-done"),
+      status: "completed" as const,
+      requestedAt: beforeFinishedIso,
+      startedAt: beforeFinishedIso,
+      completedAt: finishedTodayIso,
+      assistantMessageId: null,
+    };
+
+    const childDoneThread = makeThread({
+      id: childDoneThreadId,
+      title: "Child helper finished",
+      latestRun: completedRun,
+    });
+    const topLevelDoneThread = makeThread({
+      id: topLevelDoneThreadId,
+      title: "Lead bot finished",
+      latestRun: completedRun,
+    });
+    const childWaitingThread = makeThread({
+      id: childWaitingThreadId,
+      title: "Child helper needs approval",
+      hasPendingApprovals: true,
+    });
+    const childFailedThread = makeThread({
+      id: childFailedThreadId,
+      title: "Child helper failed",
+      latestRun: {
+        runId: RunId.make("run-fail"),
+        status: "failed",
+        requestedAt: beforeFinishedIso,
+        startedAt: beforeFinishedIso,
+        completedAt: finishedTodayIso,
+        assistantMessageId: null,
+      },
+    });
+
+    const threadAssignments = [
+      {
+        threadId: childDoneThreadId,
+        botId,
+        workId: null,
+        conversationId: null,
+        headline: "Child helper finished",
+        parentThreadId,
+      },
+      {
+        threadId: topLevelDoneThreadId,
+        botId,
+        workId: null,
+        conversationId: null,
+        headline: "Lead bot finished",
+        parentThreadId: null,
+      },
+      {
+        threadId: childWaitingThreadId,
+        botId,
+        workId: null,
+        conversationId: null,
+        headline: "Child helper needs approval",
+        parentThreadId,
+      },
+      {
+        threadId: childFailedThreadId,
+        botId,
+        workId: null,
+        conversationId: null,
+        headline: "Child helper failed",
+        parentThreadId,
+      },
+    ];
+
+    // Child Bot completion is consumed by its coordinating parent Bot -> idle, 0 completedToday.
+    expect(
+      resolveSilanNowState({
+        now,
+        threads: [childDoneThread],
+        threadAssignments,
+      }),
+    ).toEqual({ kind: "idle" });
+
+    expect(
+      summarizeSilanEnvironmentFacts({
+        now,
+        threads: [childDoneThread],
+        threadAssignments,
+      }).completedTodayCount,
+    ).toBe(0);
+
+    // Top-level Bot completion (parentThreadId === null) still surfaces.
+    expect(
+      resolveSilanNowState({
+        now,
+        threads: [topLevelDoneThread],
+        threadAssignments,
+      }).kind,
+    ).toBe("done");
+    expect(
+      summarizeSilanEnvironmentFacts({
+        now,
+        threads: [topLevelDoneThread],
+        threadAssignments,
+      }).completedTodayCount,
+    ).toBe(1);
+
+    // Child Bot waiting for approval or failed MUST still surface.
+    expect(
+      resolveSilanNowState({
+        now,
+        threads: [childWaitingThread],
+        threadAssignments,
+      }).kind,
+    ).toBe("wait");
+    expect(
+      resolveSilanNowState({
+        now,
+        threads: [childFailedThread],
+        threadAssignments,
+      }).kind,
+    ).toBe("err");
+    const childAttentionFacts = summarizeSilanEnvironmentFacts({
+      now,
+      threads: [childWaitingThread, childFailedThread],
+      threadAssignments,
+    });
+    expect(childAttentionFacts.waitingCount).toBe(1);
+    expect(childAttentionFacts.failedCount).toBe(1);
+
+    // SilanWork consumed by Silan (conversation updated at/after finishedAt) -> suppressed from done & completedToday.
+    const convConsumed = SilanConversationId.make("conv-consumed");
+    const convUnconsumed = SilanConversationId.make("conv-unconsumed");
+    const makeCompletedWork = (id: string, conversationId: SilanConversationId, consumedAt?: string) =>
+      makeWork({
+        id: SilanWorkId.make(id),
+        conversationId,
+        status: "completed",
+        title: "Delegated lookup",
+        delegation: {
+          attempt: 1,
+          threadId: ThreadId.make(`thread-${id}`),
+          sourceRunId: SilanRunId.make(`srun-${id}`),
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+          status: "executed",
+          requestedAt: beforeFinishedIso,
+          finishedAt: finishedTodayIso,
+          ...(consumedAt === undefined ? {} : { consumedAt }),
+          result: {
+            status: "executed",
+            files: [],
+            filesTruncated: false,
+            finalMessage: "Done",
+            checkpoint: null,
+            experience: {
+              experienceId: SilanExperienceId.make("exp-consumed"),
+              experienceRevision: SilanRevision.make(1),
+            },
+          },
+          events: [],
+        },
+      });
+
+    const consumedByConversationWork = makeCompletedWork("d".repeat(32), convConsumed);
+    const consumedByStampWork = makeCompletedWork("e".repeat(32), convUnconsumed, afterFinishedIso);
+    const unconsumedWork = makeCompletedWork("f".repeat(32), convUnconsumed);
+
+    const conversations = [
+      { id: convConsumed, updatedAt: afterFinishedIso },
+      { id: convUnconsumed, updatedAt: beforeFinishedIso },
+    ];
+
+    expect(
+      resolveSilanNowState({
+        now,
+        threads: [],
+        works: [consumedByConversationWork, consumedByStampWork],
+        conversations,
+      }),
+    ).toEqual({ kind: "idle" });
+    expect(
+      summarizeSilanEnvironmentFacts({
+        now,
+        threads: [],
+        works: [consumedByConversationWork, consumedByStampWork],
+        conversations,
+      }).completedTodayCount,
+    ).toBe(0);
+
+    expect(
+      resolveSilanNowState({
+        now,
+        threads: [],
+        works: [consumedByConversationWork, unconsumedWork],
+        conversations,
+      }).kind,
+    ).toBe("done");
+    expect(
+      summarizeSilanEnvironmentFacts({
+        now,
+        threads: [],
+        works: [consumedByConversationWork, unconsumedWork],
+        conversations,
+      }).completedTodayCount,
+    ).toBe(1);
+  });
 });

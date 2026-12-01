@@ -577,4 +577,168 @@ describe("silanInbox.logic", () => {
     expect(stepSilanInboxSelection(keys, "a", "prev")).toBe("a");
     expect(stepSilanInboxSelection([], null, "next")).toBeNull();
   });
+
+  it("excludes parent-consumed child work and child bot completions from completedTodayCount while preserving user-needed cards", () => {
+    const now = new Date("2026-11-25T14:30:00.000Z");
+    const botHelper = makeBot({
+      id: SilanBotId.make("bot-helper-inbox"),
+      name: "助手",
+    });
+    const parentThreadId = ThreadId.make("th-lead-parent");
+    const childDoneThreadId = ThreadId.make("th-child-done");
+    const childWaitingThreadId = ThreadId.make("th-child-approval");
+    const topDoneThreadId = ThreadId.make("th-top-done");
+
+    const assignments: SilanBotThreadAssignment[] = [
+      {
+        threadId: childDoneThreadId,
+        botId: botHelper.id,
+        spaceId: SPACE_SILAN,
+        projectId: PROJ_SILAN,
+        roleInTask: "helper",
+        parentThreadId,
+        delegationDepth: 1,
+        effectiveAccess: "readOnly",
+        workId: null,
+        groupId: null,
+        conversationId: null,
+        headline: "子任务已完成",
+        createdAt: "2026-11-25T13:00:00.000Z",
+        updatedAt: "2026-11-25T13:10:00.000Z",
+      },
+      {
+        threadId: childWaitingThreadId,
+        botId: botHelper.id,
+        spaceId: SPACE_SILAN,
+        projectId: PROJ_SILAN,
+        roleInTask: "helper",
+        parentThreadId,
+        delegationDepth: 1,
+        effectiveAccess: "workspaceWrite",
+        workId: null,
+        groupId: null,
+        conversationId: null,
+        headline: "子任务等待审批",
+        createdAt: "2026-11-25T13:20:00.000Z",
+        updatedAt: "2026-11-25T13:25:00.000Z",
+      },
+      {
+        threadId: topDoneThreadId,
+        botId: botHelper.id,
+        spaceId: SPACE_SILAN,
+        projectId: PROJ_SILAN,
+        roleInTask: "lead",
+        parentThreadId: null,
+        delegationDepth: 0,
+        effectiveAccess: "workspaceWrite",
+        workId: null,
+        groupId: null,
+        conversationId: null,
+        headline: "顶层任务已完成",
+        createdAt: "2026-11-25T12:00:00.000Z",
+        updatedAt: "2026-11-25T12:30:00.000Z",
+      },
+    ];
+
+    const makeDoneThread = (id: ThreadId, title: string, pendingApproval = false) => ({
+      id,
+      title,
+      environmentId: ENV_ID,
+      deletedAt: null,
+      archivedAt: null,
+      settledAt: null,
+      settledOverride: null,
+      snoozedAt: null,
+      snoozedUntil: null,
+      lastVisitedAt: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+      interactionMode: "default" as const,
+      hasActionableProposedPlan: false,
+      hasPendingApprovals: pendingApproval,
+      hasPendingUserInput: false,
+      pendingUserInputAt: pendingApproval ? "2026-11-25T13:25:00.000Z" : null,
+      pendingSubagentRequest: null,
+      pendingGuestMessageCount: 0,
+      latestUserMessageAt: "2026-11-25T13:00:00.000Z",
+      latestRun: pendingApproval
+        ? null
+        : {
+            runId: "run-1" as never,
+            status: "completed" as const,
+            requestedAt: "2026-11-25T13:00:00.000Z",
+            startedAt: "2026-11-25T13:00:00.000Z",
+            completedAt: "2026-11-25T13:10:00.000Z",
+            assistantMessageId: null,
+          },
+      runtime: null,
+    });
+
+    const consumedWork: SilanWork = {
+      id: SilanWorkId.make("55".repeat(16)),
+      conversationId: CONV_MIG,
+      environmentId: ENV_ID,
+      principalId: PRINCIPAL_ID,
+      ownerScope: OWNER_SCOPE,
+      title: "Consumed work",
+      goal: "Check logs",
+      categories: ["read"],
+      budget: 2,
+      inputs: [],
+      executor: { kind: "t3Provider" },
+      resource: { kind: "sandboxDirectory", directory: "/tmp/sb" },
+      expiresAt: "2026-11-26T00:00:00.000Z",
+      status: "completed",
+      revision: SilanRevision.make(2),
+      delegation: {
+        attempt: 1,
+        threadId: ThreadId.make("th-work-consumed"),
+        sourceRunId: SilanRunId.make("a4".repeat(16)),
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.5",
+        status: "executed",
+        requestedAt: "2026-11-25T13:00:00.000Z",
+        finishedAt: "2026-11-25T13:10:00.000Z",
+        events: [],
+        result: {
+          status: "executed",
+          files: [],
+          filesTruncated: false,
+          finalMessage: "Logs inspected",
+          checkpoint: null,
+          experience: {
+            experienceId: SilanExperienceId.make("e4".repeat(16)),
+            experienceRevision: SilanRevision.make(1),
+          },
+        },
+      },
+    };
+
+    const view = projectSilanInboxView({
+      now,
+      bots: [botHelper],
+      threadAssignments: assignments,
+      works: [consumedWork],
+      threads: [
+        makeDoneThread(childDoneThreadId, "子任务已完成"),
+        makeDoneThread(childWaitingThreadId, "子任务等待审批", true),
+        makeDoneThread(topDoneThreadId, "顶层任务已完成"),
+      ],
+      conversations: [
+        {
+          id: CONV_MIG,
+          title: "迁移跑到 119 就挂了",
+          spaceId: SPACE_SILAN,
+          updatedAt: "2026-11-25T13:15:00.000Z",
+        },
+      ],
+      spaceFilter: { kind: "all" },
+    });
+
+    // Only topDoneThread counts; childDoneThread and consumedWork are suppressed.
+    expect(view.completedTodayCount).toBe(1);
+    // Child Bot waiting for approval still produces an urgent approve card.
+    expect(view.visibleCards.map((c) => [c.key, c.category])).toEqual([
+      [`thread:${childWaitingThreadId}`, "approve"],
+    ]);
+  });
 });

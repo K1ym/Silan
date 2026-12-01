@@ -1,6 +1,9 @@
 // @effect-diagnostics globalDate:off -- Inbox local today bounds follow the user's device calendar.
 import {
   formatSilanRunnerName,
+  indexSilanConversationUpdatedAt,
+  isSilanBotChildThreadConsumed,
+  isSilanWorkResultConsumed,
   type SilanNowThreadInput,
 } from "@t3tools/client-runtime/state/silan";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
@@ -412,7 +415,11 @@ export function projectSilanInboxView(input: {
   readonly delegatedUnderParentKeys?: ReadonlySet<string> | undefined;
   readonly spaces?: ReadonlyArray<SilanSpaceEntry> | undefined;
   readonly conversations?:
-    | ReadonlyArray<Pick<SilanConversation, "id" | "title" | "spaceId">>
+    | ReadonlyArray<
+        Pick<SilanConversation, "id" | "title" | "spaceId"> & {
+          readonly updatedAt?: SilanConversation["updatedAt"] | undefined;
+        }
+      >
     | undefined;
   readonly notes?: ReadonlyArray<Pick<SilanNotePage, "id" | "title" | "spaceId">> | undefined;
   readonly memories?: ReadonlyArray<Pick<SilanMemory, "status">> | undefined;
@@ -459,11 +466,14 @@ export function projectSilanInboxView(input: {
 
   const conversationsById = new Map<
     SilanConversationId,
-    Pick<SilanConversation, "id" | "title" | "spaceId">
+    Pick<SilanConversation, "id" | "title" | "spaceId"> & {
+      readonly updatedAt?: SilanConversation["updatedAt"] | undefined;
+    }
   >();
   for (const conv of input.conversations ?? []) {
     conversationsById.set(conv.id, conv);
   }
+  const conversationUpdatedAtMsById = indexSilanConversationUpdatedAt(input.conversations);
 
   const worksById = new Map<SilanWorkId, SilanWork>();
   for (const work of input.works ?? []) {
@@ -1140,10 +1150,11 @@ export function projectSilanInboxView(input: {
     }
 
     if (
-      approval === "completed" ||
-      resultStatus === "executed" ||
-      resultStatus === "verified" ||
-      resultStatus === "userAccepted"
+      (approval === "completed" ||
+        resultStatus === "executed" ||
+        resultStatus === "verified" ||
+        resultStatus === "userAccepted") &&
+      !isSilanWorkResultConsumed(work, conversationUpdatedAtMsById)
     ) {
       const finishedAtMs = parseMs(work.delegation?.finishedAt ?? work.approval?.at);
       if (finishedAtMs >= startMs && finishedAtMs < endMs) {
@@ -1236,7 +1247,7 @@ export function projectSilanInboxView(input: {
       continue;
     }
 
-    if (thread.latestRun?.status === "completed") {
+    if (thread.latestRun?.status === "completed" && !isSilanBotChildThreadConsumed(assignment)) {
       const completedAtMs = parseMs(thread.latestRun.completedAt);
       if (completedAtMs >= startMs && completedAtMs < endMs) {
         completedTodayCount += 1;
