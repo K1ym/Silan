@@ -526,9 +526,10 @@ export function makeBotGroups(
               AND thread_id = ${input.parentThreadId}
           `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
           if (!parentRow) return yield* fail("notFound");
-          const parent = yield* Effect.try(() => decodeAssignment(parentRow.json)).pipe(
-            Effect.mapError(() => fail("failed")),
-          );
+          const parent = yield* Effect.try({
+            try: () => decodeAssignment(parentRow.json),
+            catch: () => fail("failed"),
+          });
           const parentBot = botsMap.get(parent.botId);
           if (!parentBot) return yield* fail("notFound");
           if (parentBot.lifecycle === "paused" || parentBot.holds.length > 0) {

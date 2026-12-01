@@ -33,6 +33,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -65,6 +66,20 @@ export class AgentAwarenessRelay extends Context.Service<
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/relay/AgentAwarenessRelay") {}
+
+const decodeConsumedWorkDelegation = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      consumedAt: Schema.optionalKey(Schema.String),
+      finishedAt: Schema.optionalKey(Schema.String),
+      result: Schema.optionalKey(
+        Schema.Struct({
+          status: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  ),
+);
 
 function eventThreadId(event: OrchestrationV2DomainEvent): ThreadId {
   return event.threadId;
@@ -793,42 +808,36 @@ export const make = Effect.gen(function* () {
     if (!workRow || workRow.workStatus !== "completed" || workRow.delegationStatus !== "executed") {
       return false;
     }
-    try {
-      const parsed = JSON.parse(workRow.delegationJson) as {
-        readonly consumedAt?: unknown;
-        readonly finishedAt?: unknown;
-        readonly result?: { readonly status?: unknown };
-      };
-      const rawStatus = parsed.result?.status;
-      const resultStatus = rawStatus === "awaitingVerification" ? "executed" : rawStatus;
-      if (
-        resultStatus === "boundaryViolation" ||
-        resultStatus === "verificationFailed" ||
-        resultStatus === "verified" ||
-        resultStatus === "userAccepted" ||
-        resultStatus === "userRejected"
-      ) {
-        return false;
-      }
-      if (typeof parsed.consumedAt === "string" && parsed.consumedAt.length > 0) {
-        return true;
-      }
-      const conversationUpdatedAtMs = workRow.conversationUpdatedAt
-        ? Date.parse(workRow.conversationUpdatedAt)
-        : Number.NaN;
-      const parsedFinishedAtMs =
-        typeof parsed.finishedAt === "string" ? Date.parse(parsed.finishedAt) : Number.NaN;
-      const finishedAtMs = Number.isFinite(parsedFinishedAtMs)
-        ? parsedFinishedAtMs
-        : (completedAtMs ?? Number.NaN);
-      return (
-        Number.isFinite(conversationUpdatedAtMs) &&
-        Number.isFinite(finishedAtMs) &&
-        conversationUpdatedAtMs >= finishedAtMs
-      );
-    } catch {
+    const decoded = decodeConsumedWorkDelegation(workRow.delegationJson);
+    if (Option.isNone(decoded)) return false;
+    const parsed = decoded.value;
+    const rawStatus = parsed.result?.status;
+    const resultStatus = rawStatus === "awaitingVerification" ? "executed" : rawStatus;
+    if (
+      resultStatus === "boundaryViolation" ||
+      resultStatus === "verificationFailed" ||
+      resultStatus === "verified" ||
+      resultStatus === "userAccepted" ||
+      resultStatus === "userRejected"
+    ) {
       return false;
     }
+    if (parsed.consumedAt !== undefined && parsed.consumedAt.length > 0) {
+      return true;
+    }
+    const conversationUpdatedAtMs = workRow.conversationUpdatedAt
+      ? Date.parse(workRow.conversationUpdatedAt)
+      : Number.NaN;
+    const parsedFinishedAtMs =
+      parsed.finishedAt !== undefined ? Date.parse(parsed.finishedAt) : Number.NaN;
+    const finishedAtMs = Number.isFinite(parsedFinishedAtMs)
+      ? parsedFinishedAtMs
+      : (completedAtMs ?? Number.NaN);
+    return (
+      Number.isFinite(conversationUpdatedAtMs) &&
+      Number.isFinite(finishedAtMs) &&
+      conversationUpdatedAtMs >= finishedAtMs
+    );
   });
 
   // The subagent helpers below are untraced: they run per event inside
