@@ -5,18 +5,13 @@ import { isSilanEntryPath, validateSilanSearch } from "../components/silan/Silan
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isSilanCompanionPath } from "../silan/shell/silanCompanionNavigation";
 import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanSearch";
-import {
-  focusSilanComposer,
-  readSilanRouteMemory,
-  rememberSilanRouteSelection,
-  setSilanActivePanel,
-  silanEnvironmentSelectionAtom,
-} from "../silan/shell/silanShellState";
+// Namespace import: tests partially mock silanShellState, and named imports would fail to link.
+import * as silanShellState from "../silan/shell/silanShellState";
 import { silan } from "../state/silan";
 
 function resolveSilanShortcutContext(router: AnyRouter) {
   const { pathname, search } = router.state.location;
-  const routeMemory = readSilanRouteMemory();
+  const routeMemory = silanShellState.readSilanRouteMemory();
   const onSilanSurface =
     isSilanEntryPath(pathname) ||
     pathname === "/notes" ||
@@ -29,7 +24,9 @@ function resolveSilanShortcutContext(router: AnyRouter) {
   const explicitEnvironmentId = onSilanSurface
     ? urlSearch.environmentId
     : routeMemory.explicitEnvironmentId;
-  const selection = appAtomRegistry.get(silanEnvironmentSelectionAtom(explicitEnvironmentId));
+  const selection = appAtomRegistry.get(
+    silanShellState.silanEnvironmentSelectionAtom(explicitEnvironmentId),
+  );
   const resolvedEnvironmentId =
     selection.status === "select-environment" ? null : selection.environmentId;
   const activeConversationId =
@@ -51,7 +48,7 @@ function resolveSilanShortcutContext(router: AnyRouter) {
 
 export function openSilanHome(router: AnyRouter): void {
   const { explicitEnvironmentId, activeConversationId } = resolveSilanShortcutContext(router);
-  setSilanActivePanel(null);
+  silanShellState.setSilanActivePanel(null);
   dispatchCommandPalette({ _tag: "SetOpen", open: false });
   void router.navigate({
     to: "/",
@@ -64,8 +61,8 @@ export function openSilanHome(router: AnyRouter): void {
 
 export function startNewSilanTopic(router: AnyRouter): void {
   const { explicitEnvironmentId, resolvedEnvironmentId } = resolveSilanShortcutContext(router);
-  setSilanActivePanel(null);
-  rememberSilanRouteSelection({
+  silanShellState.setSilanActivePanel(null);
+  silanShellState.rememberSilanRouteSelection({
     explicitEnvironmentId,
     resolvedEnvironmentId,
     conversationId: undefined,
@@ -77,7 +74,7 @@ export function startNewSilanTopic(router: AnyRouter): void {
       search: silanHomeSearch({ explicitEnvironmentId }),
     })
     .then(() => {
-      if (typeof requestAnimationFrame === "function") focusSilanComposer();
+      if (typeof requestAnimationFrame === "function") silanShellState.focusSilanComposer();
     });
 }
 
@@ -92,7 +89,7 @@ export function canToggleSilanInbox(router: AnyRouter): boolean {
 export function toggleSilanInbox(router: AnyRouter): void {
   const { pathname, explicitEnvironmentId, resolvedEnvironmentId, activeConversationId } =
     resolveSilanShortcutContext(router);
-  setSilanActivePanel(null);
+  silanShellState.setSilanActivePanel(null);
   dispatchCommandPalette({ _tag: "SetOpen", open: false });
   if (pathname === "/inbox") {
     void router.navigate({
@@ -105,7 +102,7 @@ export function toggleSilanInbox(router: AnyRouter): void {
     return;
   }
   if (isSilanEntryPath(pathname) || pathname === "/notes") {
-    rememberSilanRouteSelection({
+    silanShellState.rememberSilanRouteSelection({
       explicitEnvironmentId,
       resolvedEnvironmentId,
       conversationId: activeConversationId,

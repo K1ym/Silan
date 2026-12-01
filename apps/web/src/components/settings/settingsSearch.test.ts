@@ -85,6 +85,7 @@ describe("searchSettings", () => {
       "/settings/projects",
       "/settings/connections",
       "/settings/maintenance",
+      "/settings/archived",
     ]);
     expect(searchSettings("1password")).toEqual([]);
   });
@@ -404,7 +405,7 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/integrations", "devices")).toBe("/settings/projects");
     expect(movedSettingsPath("/settings/labs", "")).toBe("/settings/maintenance");
     expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/maintenance");
-    expect(movedSettingsPath("/settings/archived", "")).toBe("/settings/maintenance");
+    expect(movedSettingsPath("/settings/archived", "")).toBeNull();
     expect(movedSettingsPath("/settings/voice", "")).toBe("/settings/chat");
     expect(movedSettingsPath("/settings/scheduled-tasks", "")).toBe("/settings/chat");
     expect(movedSettingsPath("/settings/snap-shot", "")).toBe("/settings/keybindings");
