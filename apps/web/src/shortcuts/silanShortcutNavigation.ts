@@ -71,13 +71,14 @@ export function startNewSilanTopic(router: AnyRouter): void {
     conversationId: undefined,
   });
   dispatchCommandPalette({ _tag: "SetOpen", open: false });
-  void router.navigate({
-    to: "/",
-    search: silanHomeSearch({ explicitEnvironmentId }),
-  });
-  if (typeof requestAnimationFrame === "function") {
-    focusSilanComposer();
-  }
+  void router
+    .navigate({
+      to: "/",
+      search: silanHomeSearch({ explicitEnvironmentId }),
+    })
+    .then(() => {
+      if (typeof requestAnimationFrame === "function") focusSilanComposer();
+    });
 }
 
 export function canToggleSilanInbox(router: AnyRouter): boolean {
