@@ -2862,7 +2862,9 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                   <span className="truncate tabular-nums">{archivedTriggerLabel}</span>
                 </span>
                 <span className="shrink-0 text-muted-foreground">
-                  {archivedExpanded ? gt("Collapse") : gt("Expand")}
+                  {archivedExpanded
+                    ? gt("Collapse", { $context: "silan archived disclosure" })
+                    : gt("Expand", { $context: "silan archived disclosure" })}
                 </span>
               </button>
 

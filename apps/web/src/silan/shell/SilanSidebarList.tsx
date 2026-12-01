@@ -1844,7 +1844,9 @@ export function SilanSidebarList() {
                 </span>
               </span>
               <span className="shrink-0 text-muted-foreground">
-                {setAsideExpanded ? gt("Collapse") : gt("Expand")}
+                {setAsideExpanded
+                  ? gt("Collapse", { $context: "silan archived disclosure" })
+                  : gt("Expand", { $context: "silan archived disclosure" })}
               </span>
             </button>
 
