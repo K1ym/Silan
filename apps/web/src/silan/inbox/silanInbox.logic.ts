@@ -32,6 +32,8 @@ import type { SilanWork, SilanWorkId, SilanWorkProgress } from "@t3tools/contrac
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { workAskKeyboardAction } from "../chat/thinking/WorkApproval.logic";
+
 const environmentIdFromSearch = Schema.decodeUnknownOption(EnvironmentId);
 
 export interface SilanInboxSearch {
@@ -159,7 +161,7 @@ export interface SilanInboxCardButton {
     | "returnForChanges"
     | "acceptKeep";
   readonly customLabel?: string | undefined;
-  readonly shortcutHint?: "enter" | "esc" | undefined;
+  readonly shortcutHint?: "enter" | "reject" | undefined;
   readonly mutation: SilanInboxActionMutation;
 }
 
@@ -592,6 +594,7 @@ export function projectSilanInboxView(input: {
               id: "deny",
               tone: "secondary",
               labelKind: "deny",
+              shortcutHint: "reject",
               mutation: {
                 kind: "botDecision",
                 decisionId: decision.id,
@@ -602,6 +605,7 @@ export function projectSilanInboxView(input: {
               id: "approve",
               tone: "primary",
               labelKind: "confirmContinue",
+              shortcutHint: "enter",
               mutation: {
                 kind: "botDecision",
                 decisionId: decision.id,
@@ -614,7 +618,7 @@ export function projectSilanInboxView(input: {
             id: "deny",
             tone: "secondary",
             labelKind: "deny",
-            shortcutHint: "esc",
+            shortcutHint: "reject",
             mutation: {
               kind: "botDecision",
               decisionId: decision.id,
@@ -721,6 +725,7 @@ export function projectSilanInboxView(input: {
           id: "dismiss",
           tone: "mutedText",
           labelKind: "dismissProposal",
+          shortcutHint: "reject",
           mutation: {
             kind: "botProposal",
             botId: bot.id,
@@ -741,6 +746,7 @@ export function projectSilanInboxView(input: {
           id: "accept",
           tone: "primary",
           labelKind: "acceptProposal",
+          shortcutHint: "enter",
           mutation: {
             kind: "botProposal",
             botId: bot.id,
@@ -839,7 +845,7 @@ export function projectSilanInboxView(input: {
             id: "revoke",
             tone: "secondary",
             labelKind: "deny",
-            shortcutHint: "esc",
+            shortcutHint: "reject",
             mutation: {
               kind: "workDecision",
               action: "revoke",
@@ -912,7 +918,7 @@ export function projectSilanInboxView(input: {
                   id: "reject",
                   tone: "secondary" as const,
                   labelKind: "returnForChanges" as const,
-                  shortcutHint: "esc" as const,
+                  shortcutHint: "reject" as const,
                   mutation: {
                     kind: "workDecision" as const,
                     action: "reject" as const,
@@ -1017,6 +1023,7 @@ export function projectSilanInboxView(input: {
           id: "reject",
           tone: "secondary",
           labelKind: hasCodeBranch ? "keepOnBranch" : "returnForChanges",
+          ...(!hasCodeBranch ? { shortcutHint: "reject" as const } : {}),
           mutation:
             hasCodeBranch && work.delegation.threadId
               ? {
@@ -1039,6 +1046,7 @@ export function projectSilanInboxView(input: {
           id: "accept",
           tone: "primary",
           labelKind: hasCodeBranch ? "acceptMergeMain" : "acceptKeep",
+          shortcutHint: "enter",
           mutation: {
             kind: "workDecision",
             action: "accept",
@@ -1319,4 +1327,104 @@ export function projectSilanInboxView(input: {
     completedTodayCount,
     candidateGuessCount,
   };
+}
+
+type SilanInboxKeyboardAction =
+  | "selectNext"
+  | "selectPrev"
+  | "clearSelection"
+  | "primary"
+  | "reject"
+  | null;
+
+export function resolveSilanInboxCardShortcutButtons(card: Pick<SilanInboxCard, "actions">): {
+  readonly primary: SilanInboxCardButton | null;
+  readonly reject: SilanInboxCardButton | null;
+} {
+  const primary =
+    card.actions.find((btn) => btn.shortcutHint === "enter") ??
+    card.actions.find((btn) => btn.tone === "primary") ??
+    null;
+  const reject = card.actions.find((btn) => btn.shortcutHint === "reject") ?? null;
+  return { primary, reject };
+}
+
+export function stepSilanInboxSelection(
+  cardKeys: ReadonlyArray<string>,
+  currentKey: string | null,
+  direction: "next" | "prev",
+): string | null {
+  if (cardKeys.length === 0) return null;
+  const currentIndex = currentKey === null ? -1 : cardKeys.indexOf(currentKey);
+  if (currentIndex === -1) {
+    return direction === "next" ? (cardKeys[0] ?? null) : (cardKeys.at(-1) ?? null);
+  }
+  const nextIndex =
+    direction === "next"
+      ? Math.min(cardKeys.length - 1, currentIndex + 1)
+      : Math.max(0, currentIndex - 1);
+  return cardKeys[nextIndex] ?? null;
+}
+
+export function resolveSilanInboxKeyboardAction(input: {
+  readonly key: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+  readonly isComposing: boolean;
+  readonly defaultPrevented: boolean;
+  readonly onTextInput: boolean;
+  readonly onInteractiveChild: boolean;
+  readonly hasSelectedCard: boolean;
+  readonly canPrimary: boolean;
+  readonly canReject: boolean;
+  readonly cardCount: number;
+}): SilanInboxKeyboardAction {
+  if (input.defaultPrevented || input.onTextInput) {
+    return null;
+  }
+  // Reuse `workAskKeyboardAction` for IME and modifier guards instead of duplicating them.
+  const plainKeyAllowed =
+    workAskKeyboardAction({
+      ...input,
+      key: "Escape",
+      canPrimary: false,
+      canSecondary: true,
+    }) === "secondary";
+  if (!plainKeyAllowed) {
+    return null;
+  }
+
+  if (input.key === "Escape") {
+    return input.hasSelectedCard ? "clearSelection" : null;
+  }
+
+  const lowerKey = input.key.toLowerCase();
+  if (lowerKey === "j" || input.key === "ArrowDown") {
+    return input.cardCount > 0 ? "selectNext" : null;
+  }
+  if (lowerKey === "k" || input.key === "ArrowUp") {
+    return input.cardCount > 0 ? "selectPrev" : null;
+  }
+
+  if (!input.hasSelectedCard) {
+    return null;
+  }
+
+  if (input.key === "Enter") {
+    return workAskKeyboardAction({
+      ...input,
+      canPrimary: input.canPrimary,
+      canSecondary: false,
+    }) === "primary"
+      ? "primary"
+      : null;
+  }
+
+  if (lowerKey === "d" || input.key === "Backspace") {
+    return input.canReject ? "reject" : null;
+  }
+
+  return null;
 }

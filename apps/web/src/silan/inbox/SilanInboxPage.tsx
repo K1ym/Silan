@@ -13,7 +13,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { ArrowUpRightIcon, Code2Icon, FileTextIcon, PanelRightIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
@@ -56,6 +56,9 @@ import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
   parseSilanInboxSpaceFilter,
   projectSilanInboxView,
+  resolveSilanInboxCardShortcutButtons,
+  resolveSilanInboxKeyboardAction,
+  stepSilanInboxSelection,
   type SilanInboxActionMutation,
   type SilanInboxCard,
   type SilanInboxCardButton,
@@ -217,9 +220,11 @@ function SilanInboxConnectedView({
   const rejectWork = useAtomCommand(silan.rejectWork, { reportFailure: false });
 
   const [busyCardKey, setBusyCardKey] = useState<string | null>(null);
+  const [selectedCardKey, setSelectedCardKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [activePanelProjectId, setActivePanelProjectId] = useState<ProjectId | null>(null);
   const [now] = useState(() => new Date());
+  const cardElementsRef = useRef<Map<string, HTMLElement>>(new Map());
 
   const hostRef = silanInboxPanelRef(environmentId);
   const rightPanelState = useRightPanelStore((state) =>
@@ -423,40 +428,87 @@ function SilanInboxConnectedView({
     }
   };
 
-  // Enter / Escape shortcuts on the top urgent approval card when no input/modal is focused
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches a window keydown listener for Enter/Escape shortcuts on the top urgent approval card while mounted.
+  const selectedCard =
+    selectedCardKey === null
+      ? null
+      : (view.visibleCards.find((card) => card.key === selectedCardKey) ?? null);
+  const selectedShortcuts = selectedCard
+    ? resolveSilanInboxCardShortcutButtons(selectedCard)
+    : { primary: null, reject: null };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches a window keydown listener for J/K/arrow selection, Esc clear, and Enter/D/Backspace decisions while mounted.
   useEffect(() => {
-    const urgent = view.topUrgentCard;
-    if (!urgent || busyCardKey !== null) return;
-    const enterBtn = urgent.actions.find((btn) => btn.shortcutHint === "enter");
-    const escBtn = urgent.actions.find((btn) => btn.shortcutHint === "esc");
-    if (!enterBtn && !escBtn) return;
+    if (view.visibleCards.length === 0) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      const target = event.target as HTMLElement | null;
-      if (
+      if (rightPanelState.isOpen && event.key === "Escape") return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const onTextInput = Boolean(
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable ||
-          target.closest("[role='dialog'], [role='menu'], [role='listbox']"))
-      ) {
+          target.closest("[role='dialog'], [role='menu'], [role='listbox']")),
+      );
+      const onInteractiveChild = Boolean(
+        target && (target.tagName === "BUTTON" || target.tagName === "A"),
+      );
+      const action = resolveSilanInboxKeyboardAction({
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        isComposing: event.isComposing,
+        defaultPrevented: event.defaultPrevented,
+        onTextInput,
+        onInteractiveChild,
+        hasSelectedCard: selectedCard !== null,
+        canPrimary: busyCardKey === null && selectedShortcuts.primary !== null,
+        canReject: busyCardKey === null && selectedShortcuts.reject !== null,
+        cardCount: view.visibleCards.length,
+      });
+      if (action === null) return;
+
+      if (action === "selectNext" || action === "selectPrev") {
+        event.preventDefault();
+        const nextKey = stepSilanInboxSelection(
+          view.visibleCards.map((card) => card.key),
+          selectedCard?.key ?? null,
+          action === "selectNext" ? "next" : "prev",
+        );
+        setSelectedCardKey(nextKey);
+        if (nextKey !== null) {
+          const element = cardElementsRef.current.get(nextKey);
+          element?.focus({ preventScroll: true });
+          element?.scrollIntoView({ block: "nearest" });
+        }
         return;
       }
-      if (event.key === "Enter" && enterBtn) {
-        // Only trigger global Enter if no other button/link has explicit keyboard focus
-        if (target && (target.tagName === "BUTTON" || target.tagName === "A")) {
-          return;
+
+      if (action === "clearSelection") {
+        event.preventDefault();
+        const previousKey = selectedCard?.key ?? null;
+        setSelectedCardKey(null);
+        if (previousKey !== null) {
+          const element = cardElementsRef.current.get(previousKey);
+          if (element && document.activeElement === element) {
+            element.blur();
+          }
         }
+        return;
+      }
+
+      if (action === "primary" && selectedCard && selectedShortcuts.primary) {
         event.preventDefault();
-        void executeMutation(urgent.key, enterBtn.mutation);
-      } else if (event.key === "Escape" && escBtn) {
-        if (rightPanelState.isOpen) return;
+        void executeMutation(selectedCard.key, selectedShortcuts.primary.mutation);
+        return;
+      }
+
+      if (action === "reject" && selectedCard && selectedShortcuts.reject) {
         event.preventDefault();
-        void executeMutation(urgent.key, escBtn.mutation);
+        void executeMutation(selectedCard.key, selectedShortcuts.reject.mutation);
       }
     };
 
@@ -771,7 +823,6 @@ function SilanInboxConnectedView({
               {view.totalUnfilteredCount === 0 ? (
                 <div data-silan-inb-calm="" data-testid="silan-inbox-calm-empty">
                   <SilanInboxCalmFlower />
-                  <div data-silan-inb-kicker="">{gt("SILAN · NEEDS YOU")}</div>
                   <h1
                     data-silan-display=""
                     className="text-2xl font-medium tracking-tight text-foreground"
@@ -832,9 +883,6 @@ function SilanInboxConnectedView({
                   {/* Editorial Masthead */}
                   <header className="flex flex-wrap items-end justify-between gap-4">
                     <div className="min-w-0 flex-1">
-                      <div data-silan-inb-kicker="" className="mb-1">
-                        {gt("SILAN · NEEDS YOU")}
-                      </div>
                       <h1 data-silan-inb-h1="">
                         {view.activeSpaceTitle
                           ? gt("{space} · {count} waiting on you", {
@@ -943,13 +991,21 @@ function SilanInboxConnectedView({
                     <div className="flex flex-col gap-2.75" data-testid="silan-inbox-list">
                       {view.visibleCards.map((card) => {
                         const busy = busyCardKey === card.key;
-                        const isTopUrgent = view.topUrgentCard?.key === card.key;
+                        const isSelected = selectedCard?.key === card.key;
+                        const cardShortcuts = resolveSilanInboxCardShortcutButtons(card);
 
                         return (
                           <article
                             key={card.key}
+                            ref={(node) => {
+                              if (node) cardElementsRef.current.set(card.key, node);
+                              else cardElementsRef.current.delete(card.key);
+                            }}
+                            tabIndex={-1}
                             data-silan-inb-card={card.urgent ? "urgent" : ""}
                             data-silan-inb-category={card.category}
+                            data-selected={isSelected ? "" : undefined}
+                            onClick={() => setSelectedCardKey(card.key)}
                           >
                             {/* 1. Card Top Bar */}
                             <div data-silan-inb-card-top="">
@@ -1050,6 +1106,13 @@ function SilanInboxConnectedView({
                               <span className="flex-1" />
                               {card.actions.map((actionBtn) => {
                                 const label = renderActionButtonLabel(actionBtn);
+                                const shortcutKeycap = !isSelected
+                                  ? null
+                                  : cardShortcuts.primary?.id === actionBtn.id
+                                    ? "⏎"
+                                    : cardShortcuts.reject?.id === actionBtn.id
+                                      ? "D"
+                                      : null;
                                 if (actionBtn.tone === "mutedText") {
                                   return (
                                     <button
@@ -1062,7 +1125,15 @@ function SilanInboxConnectedView({
                                         void executeMutation(card.key, actionBtn.mutation)
                                       }
                                     >
-                                      {label}
+                                      <span>{label}</span>
+                                      {shortcutKeycap ? (
+                                        <span
+                                          data-silan-mono=""
+                                          className="ms-0.5 text-2xs opacity-80"
+                                        >
+                                          {shortcutKeycap}
+                                        </span>
+                                      ) : null}
                                     </button>
                                   );
                                 }
@@ -1078,12 +1149,12 @@ function SilanInboxConnectedView({
                                     }
                                   >
                                     <span>{label}</span>
-                                    {isTopUrgent && actionBtn.shortcutHint ? (
+                                    {shortcutKeycap ? (
                                       <span
                                         data-silan-mono=""
                                         className="ms-0.5 text-2xs opacity-80"
                                       >
-                                        {actionBtn.shortcutHint === "enter" ? "⏎" : "Esc"}
+                                        {shortcutKeycap}
                                       </span>
                                     ) : null}
                                   </button>

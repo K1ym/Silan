@@ -24,6 +24,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   parseSilanInboxSpaceFilter,
   projectSilanInboxView,
+  resolveSilanInboxCardShortcutButtons,
+  resolveSilanInboxKeyboardAction,
+  stepSilanInboxSelection,
   validateSilanInboxSearch,
 } from "./silanInbox.logic";
 
@@ -399,14 +402,25 @@ describe("silanInbox.logic", () => {
       "accept",
     ]);
 
-    // Check urgent delete card extracted files + Allow delete CTA + shortcut hints
+    // Check urgent delete card extracted files + Allow delete CTA + shortcut hints (never Esc)
     const approveCard = allView.visibleCards[0]!;
     expect(approveCard.urgent).toBe(true);
     expect(approveCard.fileChips).toEqual(["115_seed_demo.ts", "116_tmp_idx.ts", "117_legacy.ts"]);
     expect(approveCard.actions.map((a) => [a.labelKind, a.shortcutHint])).toEqual([
-      ["deny", "esc"],
+      ["deny", "reject"],
       ["allowDelete", "enter"],
     ]);
+    expect(resolveSilanInboxCardShortcutButtons(approveCard)).toMatchObject({
+      primary: { id: "approve", labelKind: "allowDelete" },
+      reject: { id: "deny", labelKind: "deny" },
+    });
+
+    // Proposal card binds Enter to accept and D/Backspace to dismiss (not edit)
+    const proposeCard = allView.visibleCards[1]!;
+    expect(resolveSilanInboxCardShortcutButtons(proposeCard)).toMatchObject({
+      primary: { id: "accept", labelKind: "acceptProposal" },
+      reject: { id: "dismiss", labelKind: "dismissProposal" },
+    });
 
     // Check ask card extracted binary choices + matched note link
     const askCard = allView.visibleCards[2]!;
@@ -466,5 +480,84 @@ describe("silanInbox.logic", () => {
       [SPACE_HW, 1],
       ["other", 0],
     ]);
+  });
+
+  it("maps inbox keyboard navigation and decisions without letting Escape decide a card", () => {
+    const base = {
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+      defaultPrevented: false,
+      onTextInput: false,
+      onInteractiveChild: false,
+      hasSelectedCard: true,
+      canPrimary: true,
+      canReject: true,
+      cardCount: 3,
+    };
+
+    // Escape only clears an active selection and never rejects/decides a card
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "Escape" })).toBe("clearSelection");
+    expect(
+      resolveSilanInboxKeyboardAction({ ...base, key: "Escape", hasSelectedCard: false }),
+    ).toBeNull();
+
+    // J / K and ArrowDown / ArrowUp move selection
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "j" })).toBe("selectNext");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "J" })).toBe("selectNext");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "ArrowDown" })).toBe("selectNext");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "k" })).toBe("selectPrev");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "K" })).toBe("selectPrev");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "ArrowUp" })).toBe("selectPrev");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "j", cardCount: 0 })).toBeNull();
+
+    // Decisions bind only to the selected card
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "Enter" })).toBe("primary");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "d" })).toBe("reject");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "D" })).toBe("reject");
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "Backspace" })).toBe("reject");
+    expect(
+      resolveSilanInboxKeyboardAction({ ...base, key: "Enter", hasSelectedCard: false }),
+    ).toBeNull();
+    expect(
+      resolveSilanInboxKeyboardAction({ ...base, key: "d", hasSelectedCard: false }),
+    ).toBeNull();
+    expect(
+      resolveSilanInboxKeyboardAction({ ...base, key: "Backspace", hasSelectedCard: false }),
+    ).toBeNull();
+    expect(
+      resolveSilanInboxKeyboardAction({ ...base, key: "Enter", canPrimary: false }),
+    ).toBeNull();
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "d", canReject: false })).toBeNull();
+
+    // Respects WorkApproval guard semantics: IME, modifiers, text inputs, defaultPrevented, interactive child on Enter
+    expect(
+      resolveSilanInboxKeyboardAction({ ...base, key: "Enter", isComposing: true }),
+    ).toBeNull();
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "d", isComposing: true })).toBeNull();
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "j", metaKey: true })).toBeNull();
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "d", ctrlKey: true })).toBeNull();
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "Backspace", altKey: true })).toBeNull();
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "D", shiftKey: true })).toBeNull();
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "j", onTextInput: true })).toBeNull();
+    expect(resolveSilanInboxKeyboardAction({ ...base, key: "d", onTextInput: true })).toBeNull();
+    expect(
+      resolveSilanInboxKeyboardAction({ ...base, key: "Enter", defaultPrevented: true }),
+    ).toBeNull();
+    expect(
+      resolveSilanInboxKeyboardAction({ ...base, key: "Enter", onInteractiveChild: true }),
+    ).toBeNull();
+
+    // Selection stepping clamps at ends
+    const keys = ["a", "b", "c"];
+    expect(stepSilanInboxSelection(keys, null, "next")).toBe("a");
+    expect(stepSilanInboxSelection(keys, null, "prev")).toBe("c");
+    expect(stepSilanInboxSelection(keys, "a", "next")).toBe("b");
+    expect(stepSilanInboxSelection(keys, "c", "next")).toBe("c");
+    expect(stepSilanInboxSelection(keys, "b", "prev")).toBe("a");
+    expect(stepSilanInboxSelection(keys, "a", "prev")).toBe("a");
+    expect(stepSilanInboxSelection([], null, "next")).toBeNull();
   });
 });

@@ -561,4 +561,156 @@ describe("SilanInboxPage", () => {
       .element(screen.getByRole("button", { name: "See what she decided for you" }))
       .toBeVisible();
   });
+
+  it("navigates cards with J/K and arrows, binds Enter/D/Backspace to the selected card, and never decides a card on Escape", async () => {
+    const botEngId = SilanBotId.make("bot-eng");
+    const botDraftId = SilanBotId.make("bot-draft");
+    const decId = SilanBotDecisionId.make("dec-kbd");
+
+    setup({
+      bots: [
+        {
+          id: botEngId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Migration specialist",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-25T14:00:00.000Z",
+          activity: { state: "needsYou" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+        {
+          id: botDraftId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(2),
+          name: "Perf Inspector",
+          avatar: { seed: "qa" },
+          summary: "Monitors frame sizes",
+          instructions: "",
+          source: "silanRecruited",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "proposed",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 1,
+          proposal: {
+            rationale: "Read-only bot to watch WebSocket payload regressions",
+            sourceConversationId: CONV_ID,
+            suggestedMemberships: [],
+            suggestedSpaceMemberships: [
+              { spaceId: SPACE_ESP, role: "reviewer", access: "readOnly", maxHelpers: 0 },
+            ],
+          },
+          createdAt: "2026-11-25T13:45:00.000Z",
+          updatedAt: "2026-11-25T13:45:00.000Z",
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      pendingDecisions: [
+        {
+          id: decId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          botId: botEngId,
+          projectId: PROJ_ID,
+          threadId: ThreadId.make("th-kbd"),
+          workId: null,
+          runtimeRequestId: null,
+          kind: "fileChange",
+          prompt: "Delete 2 unused draft migration files?",
+          verdict: "pendingUser",
+          reason: "Matched rule: deleting tracked files.",
+          canUndo: false,
+          createdAt: "2026-11-25T14:06:00.000Z",
+          decidedAt: null,
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanInboxPage search={{}} />
+      </SidebarProvider>,
+      { router: "/inbox" },
+    );
+
+    await expect.element(screen.getByText("2 items waiting on you")).toBeVisible();
+
+    // Without selection, Escape and Enter must NOT decide the top urgent card
+    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard("{Enter}");
+    expect(commandCalls).toHaveLength(0);
+
+    // J selects the first card and highlights it; Escape clears selection without deciding
+    await userEvent.keyboard("j");
+    const cards = () => screen.container.querySelectorAll("[data-silan-inb-card]");
+    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
+    expect(cards()[1]?.hasAttribute("data-selected")).toBe(false);
+
+    await userEvent.keyboard("{Escape}");
+    expect(cards()[0]?.hasAttribute("data-selected")).toBe(false);
+    expect(commandCalls).toHaveLength(0);
+
+    // Move to second card (proposal) with ArrowDown x2, press D to dismiss the selected card only
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}d");
+    expect(cards()[1]?.hasAttribute("data-selected")).toBe(true);
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "mutateBot",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "rejectProposal",
+            botId: botDraftId,
+            expectedRevision: 2,
+          },
+        },
+      },
+    });
+
+    // Move back up to first card with K and press Enter to approve it
+    await userEvent.keyboard("k{Enter}");
+    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
+    expect(commandCalls.at(-1)).toMatchObject({
+      label: "decideBotRequest",
+      payload: {
+        environmentId: ENV_ID,
+        input: {
+          decisionId: decId,
+          decision: "approve",
+        },
+      },
+    });
+  });
 });
