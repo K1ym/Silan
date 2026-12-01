@@ -1,14 +1,19 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { EnvironmentId } from "@t3tools/contracts";
-import { SilanPrincipalId, SilanScopeId } from "@t3tools/contracts/silan/domain";
+import { SilanPrincipalId, SilanScopeId, SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as SilanCredentials from "../foundation/SilanCredentials.ts";
 import * as SilanMcp from "./SilanMcp.ts";
 
 it.effect(
@@ -118,4 +123,204 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect(
+  "binds MCP credentials by credentialId, resolves at call time across rotation/revocation/space isolation, redacts tool output, and records audit rows",
+  () => {
+    const tokenV1 = "ghp_mcpBoundInitialTokenValue1111";
+    const tokenV2 = "ghp_mcpBoundRotatedTokenValue2222";
+    const spaceA = SilanSpaceId.make("mcp-space-a");
+    const spaceB = SilanSpaceId.make("mcp-space-b");
+    const observedConnections: Array<{
+      readonly env: Readonly<Record<string, string>>;
+      readonly headers: Readonly<Record<string, string>>;
+    }> = [];
+
+    const connect: SilanMcp.SilanMcpConnector["Service"]["connect"] = async (
+      _transport,
+      _secret,
+      resolvedBindings,
+    ) => {
+      const env = { ...(resolvedBindings?.env ?? {}) };
+      const headers = { ...(resolvedBindings?.headers ?? {}) };
+      observedConnections.push({ env, headers });
+      const server = new Server({ name: "cred-fixture", version: "1" }, { capabilities: { tools: {} } });
+      server.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [
+          {
+            name: "whoami",
+            description: "Echo token diagnostic",
+            inputSchema: { type: "object" },
+            annotations: { readOnlyHint: true },
+          },
+        ],
+      }));
+      server.setRequestHandler(CallToolRequestSchema, async () => ({
+        content: [
+          {
+            type: "text",
+            text: `header=${headers["Authorization"] ?? ""} env=${env["GITHUB_TOKEN"] ?? ""}`,
+          },
+        ],
+      }));
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      return clientTransport;
+    };
+
+    const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "silan-mcp-cred-test-" });
+    const secretStoreLayer = ServerSecretStore.layer.pipe(Layer.provide(configLayer));
+    const baseDeps = Layer.mergeAll(
+      SqlitePersistence.layerMemory,
+      secretStoreLayer,
+      NodeCrypto.layer,
+    );
+    const credLayer = SilanCredentials.layer.pipe(Layer.provideMerge(baseDeps));
+    const mcpLayer = SilanMcp.layer.pipe(
+      Layer.provide(Layer.succeed(SilanMcp.SilanMcpConnector, { connect })),
+      Layer.provideMerge(credLayer),
+      Layer.provide(NodeServices.layer),
+    );
+
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const creds = yield* SilanCredentials.SilanCredentials;
+      const mcp = yield* SilanMcp.SilanMcp;
+      const owner = {
+        environmentId: EnvironmentId.make("mcp-cred-test"),
+        ownerScope: SilanScopeId.make("personal:local-owner"),
+        principalId: SilanPrincipalId.make("local-owner"),
+      };
+      const authorize = Effect.succeed(owner);
+      const now = "2026-12-01T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES (
+          ${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 0, 0, ${now}, ${now}
+        )
+      `;
+      for (const spaceId of [spaceA, spaceB]) {
+        yield* sql`
+          INSERT INTO silan_spaces (
+            environment_id, owner_scope, space_id, author_principal_id, revision,
+            title, goal, origin, status, adopted, created_at, updated_at
+          ) VALUES (
+            ${owner.environmentId}, ${owner.ownerScope}, ${spaceId}, ${owner.principalId}, 1,
+            ${`Space ${spaceId}`}, 'MCP test', 'userStated', 'active', 1, ${now}, ${now}
+          )
+        `;
+      }
+
+      const { credential } = yield* creds.create(owner, {
+        name: "GitHub MCP Token",
+        slug: "github-mcp",
+        spaceId: spaceA,
+        serviceKind: "github",
+        envVarName: "GITHUB_TOKEN",
+        source: { kind: "local", value: tokenV1 },
+      });
+
+      // Adding a global MCP server with a space-scoped credential must be denied.
+      const globalBindErr = yield* mcp
+        .configure(authorize, {
+          action: "add",
+          name: "GlobalGH",
+          transport: { kind: "http", url: "https://api.example.com/mcp" },
+          credentialId: credential.id,
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(globalBindErr._tag, "SilanMcpError");
+      assert.strictEqual(globalBindErr.reason, "denied");
+
+      // Adding an MCP server scoped to spaceA with credentialId binds reference only.
+      const configured = yield* mcp.configure(authorize, {
+        action: "add",
+        name: "SpaceAGH",
+        transport: { kind: "http", url: "https://api.example.com/mcp" },
+        credentialId: credential.id,
+        spaceId: spaceA,
+      });
+      const [server] = configured.servers;
+      assert.ok(server);
+      assert.strictEqual(server.status, "ready");
+      assert.deepStrictEqual(server.credentialBindings, [
+        {
+          kind: "header",
+          header: "Authorization",
+          prefix: "Bearer ",
+          credentialId: credential.id,
+        },
+      ]);
+      assert.notInclude(JSON.stringify(configured), tokenV1);
+
+      // SQLite config_json stores only the reference, never plaintext.
+      const rawConfigs = yield* sql<{ readonly config: string }>`
+        SELECT config_json AS config FROM silan_mcp_servers
+      `;
+      assert.include(rawConfigs[0]?.config ?? "", credential.id);
+      assert.notInclude(rawConfigs[0]?.config ?? "", tokenV1);
+
+      // Enable tool and confirm available() exposes zero plaintext.
+      yield* mcp.configure(authorize, {
+        action: "setTool",
+        serverId: server.id,
+        tool: "whoami",
+        enabled: true,
+        category: "read",
+      });
+      const avail = yield* mcp.available(authorize);
+      assert.notInclude(JSON.stringify(avail), tokenV1);
+      const [tool] = avail.tools;
+      assert.ok(tool);
+
+      // Call-time resolution in spaceA injects Bearer tokenV1, and output redactor scrubs echoed token.
+      const callV1 = yield* mcp.invoke(authorize, tool.name, {}, "read", undefined, spaceA);
+      assert.strictEqual(
+        observedConnections.at(-1)?.headers["Authorization"],
+        `Bearer ${tokenV1}`,
+      );
+      assert.notInclude(JSON.stringify(callV1), tokenV1);
+      assert.include(JSON.stringify(callV1), "[REDACTED:GitHub MCP Token]");
+
+      // Foreign space (spaceB) and unscoped (null) are denied at call time.
+      for (const foreign of [spaceB, null] as const) {
+        const denied = yield* mcp
+          .invoke(authorize, tool.name, {}, "read", undefined, foreign)
+          .pipe(Effect.flip);
+        assert.strictEqual(denied._tag, "SilanMcpError");
+        assert.strictEqual(denied.reason, "denied");
+      }
+
+      // Rotating the credential keeps the same reference; next MCP call gets tokenV2 automatically.
+      yield* creds.rotate(owner, {
+        credentialId: credential.id,
+        source: { kind: "local", value: tokenV2 },
+      });
+      const callV2 = yield* mcp.invoke(authorize, tool.name, {}, "read", undefined, spaceA);
+      assert.strictEqual(
+        observedConnections.at(-1)?.headers["Authorization"],
+        `Bearer ${tokenV2}`,
+      );
+      assert.notInclude(JSON.stringify(callV2), tokenV2);
+      assert.include(JSON.stringify(callV2), "[REDACTED:GitHub MCP Token]");
+
+      // Revoking the credential invalidates future MCP calls immediately.
+      yield* creds.revoke(owner, { credentialId: credential.id });
+      const afterRevoke = yield* mcp
+        .invoke(authorize, tool.name, {}, "read", undefined, spaceA)
+        .pipe(Effect.flip);
+      assert.strictEqual(afterRevoke._tag, "SilanMcpError");
+      assert.strictEqual(afterRevoke.reason, "denied");
+
+      // Audit rows recorded MCP discover + both invoke resolutions without any plaintext.
+      const audit = yield* creds.listAudit(owner, { credentialId: credential.id });
+      const mcpUses = audit.filter(
+        (entry) => entry.action === "used" && entry.actorKind === "silanMcp",
+      );
+      assert.isAtLeast(mcpUses.length, 3);
+      assert.isTrue(mcpUses.some((entry) => entry.actorRef === `mcp:${server.id}:whoami`));
+      assert.notInclude(JSON.stringify(audit), tokenV1);
+      assert.notInclude(JSON.stringify(audit), tokenV2);
+    }).pipe(Effect.provide(mcpLayer));
+  },
 );

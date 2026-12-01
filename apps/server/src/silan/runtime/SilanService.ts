@@ -1734,7 +1734,12 @@ const make = Effect.gen(function* () {
       const authorize = control
         .fenceRunning(job, run)
         .pipe(Effect.catchTags({ SqlError: Effect.die }));
-      if (category === "read") return yield* mcp.invoke(authorize, call.toolName, call.arguments);
+      const owner = yield* authorize;
+      const conversation = yield* store.readConversation(owner, run.conversationId);
+      const callSpaceId = conversation.spaceId ?? null;
+      if (category === "read") {
+        return yield* mcp.invoke(authorize, call.toolName, call.arguments, "read", undefined, callSpaceId);
+      }
       const { workId, claimId } = yield* Effect.acquireRelease(
         work.claimMcp(authorize, run, call),
         ({ workId, claimId }) => work.releaseClaim(workId, claimId).pipe(Effect.orDie),
@@ -1747,6 +1752,7 @@ const make = Effect.gen(function* () {
         work
           .withClaim(authorize, workId, claimId, () => beforeWrite)
           .pipe(Effect.mapError(() => new SilanMcpError({ reason: "denied" }))),
+        callSpaceId,
       );
       if (!result.isError) {
         const committed = yield* work.commitResult(authorize, workId, claimId, Effect.void);
