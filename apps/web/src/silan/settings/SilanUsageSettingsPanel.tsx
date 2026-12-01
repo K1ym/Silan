@@ -33,6 +33,7 @@ import {
   ExternalLinkIcon,
   FolderIcon,
   InfoIcon,
+  MessageSquareIcon,
   PlusIcon,
   RotateCwIcon,
   TerminalIcon,
@@ -125,18 +126,6 @@ function writeIncludeLocalCliPref(value: boolean): void {
 function parseLocalDayKey(dayKey: string): Date {
   const [year, month, day] = dayKey.split("-").map(Number);
   return new Date(year ?? 2026, (month ?? 1) - 1, day ?? 1);
-}
-
-function SilanUsageFlowerMark({ className }: { readonly className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <circle cx="12" cy="6.5" r="3.4" fill="currentColor" opacity="0.24" />
-      <circle cx="17.5" cy="12" r="3.4" fill="currentColor" opacity="0.24" />
-      <circle cx="12" cy="17.5" r="3.4" fill="currentColor" opacity="0.24" />
-      <circle cx="6.5" cy="12" r="3.4" fill="currentColor" opacity="0.24" />
-      <circle cx="12" cy="12" r="2.3" fill="currentColor" />
-    </svg>
-  );
 }
 
 const silanUsageSamplesAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -647,7 +636,7 @@ function EnvironmentUnifiedUsageSettings({
           <div
             role="group"
             aria-label={gt("Usage period")}
-            className="inline-flex items-center rounded-lg bg-silan-mist p-0.5 ring-1 ring-inset ring-border"
+            className="inline-flex items-center gap-4"
           >
             {(
               [
@@ -664,9 +653,9 @@ function EnvironmentUnifiedUsageSettings({
                   aria-pressed={active}
                   onClick={() => handlePeriodChange(value)}
                   className={cn(
-                    "cursor-pointer rounded-md px-2.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    "relative cursor-pointer px-0.5 py-1.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     active
-                      ? "bg-(--silan-paper) font-medium text-foreground shadow-2xs ring-1 ring-inset ring-border"
+                      ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -714,14 +703,8 @@ function EnvironmentUnifiedUsageSettings({
       {summary.mode === "empty" && !isLoading ? (
         <section
           aria-label={gt("Empty usage state")}
-          className="flex flex-col items-center justify-center rounded-xl bg-silan-mist px-6 py-11 text-center ring-1 ring-inset ring-border"
+          className="flex flex-col items-center justify-center rounded-xl bg-silan-mist px-6 py-11 text-center"
         >
-          <span
-            aria-hidden="true"
-            className="mb-3 inline-flex size-11 items-center justify-center rounded-full bg-silan-accent-surface text-primary ring-1 ring-inset ring-border/70"
-          >
-            <SilanUsageFlowerMark className="size-6" />
-          </span>
           <h2 data-silan-settings-display="" className="text-base font-medium text-foreground">
             {gt("No usage recorded in the {period}", { period: periodLabel })}
           </h2>
@@ -746,7 +729,7 @@ function EnvironmentUnifiedUsageSettings({
               </h2>
             </div>
 
-            <div className="rounded-xl bg-silan-mist p-4 ring-1 ring-inset ring-border">
+            <div className="rounded-xl bg-silan-mist p-4">
               {isLoading && summary.totalRuns === 0 ? (
                 <p className="py-2 text-xs text-muted-foreground">
                   <T>Loading recent conversations, Bot runs, and local CLI usage…</T>
@@ -998,7 +981,7 @@ function EnvironmentUnifiedUsageSettings({
               <div
                 role="tablist"
                 aria-label={gt("Breakdown dimension")}
-                className="inline-flex items-center rounded-lg bg-silan-mist p-0.5 ring-1 ring-inset ring-border"
+                className="inline-flex items-center gap-4"
               >
                 {(
                   [
@@ -1016,9 +999,9 @@ function EnvironmentUnifiedUsageSettings({
                       aria-selected={active}
                       onClick={() => setBreakdownTab(tabKey)}
                       className={cn(
-                        "cursor-pointer rounded-md px-2.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        "relative cursor-pointer px-0.5 py-1.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                         active
-                          ? "bg-(--silan-paper) font-medium text-foreground shadow-2xs ring-1 ring-inset ring-border"
+                          ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -1068,16 +1051,19 @@ function EnvironmentUnifiedUsageSettings({
                       >
                         <span className="inline-flex size-7 shrink-0 items-center justify-center">
                           {actor.isSilanSelf ? (
-                            <span
-                              aria-hidden="true"
-                              className="inline-flex size-7 items-center justify-center rounded-lg bg-silan-accent-surface text-primary ring-1 ring-inset ring-primary/20"
-                            >
-                              {actor.sourceKind === "local" ? (
-                                <CpuIcon className="size-3.5" />
-                              ) : (
-                                <SilanUsageFlowerMark className="size-4" />
-                              )}
-                            </span>
+                            actor.sourceKind === "local" ? (
+                              <CpuIcon
+                                className="size-4 text-muted-foreground"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <MessageSquareIcon
+                                className="size-4 text-muted-foreground"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                            )
                           ) : botAvatar ? (
                             <SilanCompanionAvatar avatar={botAvatar} state="idle" diameterPx={28} />
                           ) : driverKind ? (
@@ -1085,16 +1071,15 @@ function EnvironmentUnifiedUsageSettings({
                               driverKind={driverKind}
                               displayName={actor.actorLabel}
                               indicatorBackground="var(--silan-paper)"
-                              className="size-7 rounded-lg bg-silan-mist ring-1 ring-inset ring-border"
-                              iconClassName="size-4 text-foreground/80"
+                              className="size-5"
+                              iconClassName="size-4 text-muted-foreground"
                             />
                           ) : (
-                            <span
+                            <TerminalIcon
+                              className="size-4 text-muted-foreground"
+                              strokeWidth={1.5}
                               aria-hidden="true"
-                              className="inline-flex size-7 items-center justify-center rounded-lg bg-silan-mist text-muted-foreground ring-1 ring-inset ring-border"
-                            >
-                              <TerminalIcon className="size-3.5" />
-                            </span>
+                            />
                           )}
                         </span>
 
@@ -1259,19 +1244,17 @@ function EnvironmentUnifiedUsageSettings({
                         {row.kind === "space" ? (
                           <SilanSpaceSeal space={{ id: row.spaceId, title }} size="md" />
                         ) : row.kind === "local-cli" ? (
-                          <span
+                          <TerminalIcon
+                            className="size-4 text-muted-foreground"
+                            strokeWidth={1.5}
                             aria-hidden="true"
-                            className="inline-flex size-7 items-center justify-center rounded-lg bg-silan-mist text-muted-foreground ring-1 ring-inset ring-border"
-                          >
-                            <TerminalIcon className="size-3.5" />
-                          </span>
+                          />
                         ) : (
-                          <span
+                          <FolderIcon
+                            className="size-4 text-muted-foreground"
+                            strokeWidth={1.5}
                             aria-hidden="true"
-                            className="inline-flex size-7 items-center justify-center rounded-lg bg-silan-mist text-muted-foreground ring-1 ring-inset ring-border"
-                          >
-                            <FolderIcon className="size-3.5" />
-                          </span>
+                          />
                         )}
                       </span>
 
@@ -1362,7 +1345,7 @@ function EnvironmentUnifiedUsageSettings({
             {quotaFailures.map((failure) => (
               <div
                 key={failure.key}
-                className="flex flex-col justify-between gap-3 rounded-xl bg-silan-mist p-4 ring-1 ring-inset ring-border"
+                className="flex flex-col justify-between gap-3 rounded-xl bg-silan-mist p-4"
               >
                 <div className="space-y-2">
                   <div className="flex items-center gap-2">
@@ -1413,7 +1396,7 @@ function EnvironmentUnifiedUsageSettings({
             {externalUsageLinks.map((link) => (
               <div
                 key={link.url}
-                className="flex items-center justify-between gap-3 rounded-xl bg-silan-mist p-4 ring-1 ring-inset ring-border"
+                className="flex items-center justify-between gap-3 rounded-xl bg-silan-mist p-4"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="text-sm font-medium text-foreground">{link.label}</div>
@@ -1467,7 +1450,7 @@ function EnvironmentUnifiedUsageSettings({
 
             <div className="space-y-4 border-t border-border/70 px-4 py-3.5">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-lg bg-silan-mist p-3 ring-1 ring-inset ring-border/70">
+                <div className="rounded-lg bg-silan-mist p-3">
                   <div className="text-2xs text-muted-foreground">
                     <T>Cache read</T>
                   </div>
@@ -1478,7 +1461,7 @@ function EnvironmentUnifiedUsageSettings({
                     {formatSilanCompactTokens(summary.tokenBreakdown.cachedInputTokens)}
                   </div>
                 </div>
-                <div className="rounded-lg bg-silan-mist p-3 ring-1 ring-inset ring-border/70">
+                <div className="rounded-lg bg-silan-mist p-3">
                   <div className="text-2xs text-muted-foreground">
                     <T>Uncached input</T>
                   </div>
@@ -1489,7 +1472,7 @@ function EnvironmentUnifiedUsageSettings({
                     {formatSilanCompactTokens(summary.tokenBreakdown.uncachedInputTokens)}
                   </div>
                 </div>
-                <div className="rounded-lg bg-silan-mist p-3 ring-1 ring-inset ring-border/70">
+                <div className="rounded-lg bg-silan-mist p-3">
                   <div className="text-2xs text-muted-foreground">
                     <T>Output tokens</T>
                   </div>
@@ -1500,7 +1483,7 @@ function EnvironmentUnifiedUsageSettings({
                     {formatSilanCompactTokens(summary.tokenBreakdown.outputTokens)}
                   </div>
                 </div>
-                <div className="rounded-lg bg-silan-mist p-3 ring-1 ring-inset ring-border/70">
+                <div className="rounded-lg bg-silan-mist p-3">
                   <div className="text-2xs text-muted-foreground">
                     <T>Est. cache savings</T>
                   </div>
@@ -1612,7 +1595,7 @@ function SilanQuotaPoolCard({ pool, now }: { readonly pool: LimitPool; readonly 
       : (pool.accounts[0]?.plan ?? pool.accounts[0]?.email ?? null);
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl bg-silan-mist p-4 ring-1 ring-inset ring-border">
+    <div className="flex flex-col gap-3 rounded-xl bg-silan-mist p-4">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <ProviderInstanceIcon
@@ -1732,7 +1715,7 @@ function UsageLimitHubsSection({
       </div>
 
       {entries.length > 0 ? (
-        <div className="mt-3 divide-y divide-border/60 rounded-lg bg-silan-mist ring-1 ring-inset ring-border/70">
+        <div className="mt-3 divide-y divide-border/60 rounded-lg bg-silan-mist">
           {entries.map(([id, source]) => {
             const label = source.label?.trim() || source.url;
             return (

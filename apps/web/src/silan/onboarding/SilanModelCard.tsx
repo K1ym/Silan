@@ -636,7 +636,7 @@ export function SilanModelCard({
       )}
     >
       {/* Top identity & live connectivity status */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-(--silan-protagonist-divider) pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <img src={silanIconSmallUrl} alt="" className="size-8 shrink-0" />
           <div className="min-w-0 flex-1">
