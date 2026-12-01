@@ -221,6 +221,7 @@
     line-height: calc(34 / 26);
     letter-spacing: -0.025em;
     outline: 0;
+    text-wrap: balance;
   }
   .title-field {
     position: relative;
