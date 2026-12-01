@@ -72,14 +72,6 @@
   line-height: 1;
 }
 
-[data-silan-corner-flower] {
-  opacity: 0.055;
-}
-
-.dark [data-silan-corner-flower] {
-  opacity: 0.075;
-}
-
 [data-silan-note-origin="bot"] {
   border-left: 2px solid var(--border);
   padding-left: 12px;
@@ -139,6 +131,7 @@
   font-weight: 500;
   line-height: 1.2;
   letter-spacing: -0.02em;
+  text-wrap: balance;
 }
 
 @media (max-width: 1535px) {
@@ -182,7 +175,7 @@
   transition: background-color 120ms ease-out;
 }
 
-button[data-silan-bot-space-chip]:hover {
+:is(a, button)[data-silan-bot-space-chip]:hover {
   background: var(--color-silan-row);
 }
 
@@ -254,12 +247,6 @@ button[data-silan-bot-space-chip]:hover {
   box-shadow: inset 0 0 0 1px var(--border);
   font-size: 11px;
   color: var(--muted-foreground);
-}
-
-[data-silan-bot-ro-select] [data-slot="select-trigger"] {
-  background: var(--color-silan-ochre-surface);
-  color: var(--color-silan-ochre-foreground);
-  border-color: color-mix(in srgb, var(--color-silan-ochre) 42%, transparent);
 }
 
 [data-silan-bot-hold-group] {
@@ -531,11 +518,6 @@ button[data-silan-bot-space-chip]:hover {
   color: var(--foreground);
 }
 
-[data-silan-grp-role-sel="ro"] {
-  background: var(--color-silan-ochre-surface);
-  color: var(--color-silan-ochre-foreground);
-}
-
 [data-silan-grp-role-sel][data-surface="paper"] {
   background: var(--background);
   box-shadow: inset 0 0 0 1px var(--border);
@@ -558,31 +540,26 @@ button[data-silan-bot-space-chip]:hover {
 
 [data-silan-create-mode-tabs] {
   display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--silan-mist-surface);
-  box-shadow: inset 0 0 0 1px var(--border);
-  gap: 2px;
+  align-items: center;
+  gap: 16px;
 }
 
 [data-silan-create-mode-tab] {
+  position: relative;
   height: 28px;
-  padding-inline: 11px;
-  border-radius: 6px;
+  padding: 0 2px;
   border: 0;
   background: transparent;
   font-size: var(--silan-type-control-size);
   line-height: var(--silan-type-control-lh);
-  font-weight: 500;
+  font-weight: 400;
   color: var(--muted-foreground);
   display: inline-flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
   white-space: nowrap;
-  transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
+  transition: color 120ms ease-out;
 }
 
 [data-silan-create-mode-tab]:hover {
@@ -590,9 +567,18 @@ button[data-silan-bot-space-chip]:hover {
 }
 
 [data-silan-create-mode-tab][data-active="true"] {
-  background: var(--background);
   color: var(--foreground);
-  box-shadow: inset 0 0 0 1px var(--border);
+  font-weight: 500;
+}
+
+[data-silan-create-mode-tab][data-active="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--primary);
 }
 
 [data-silan-tpl-cat-pill] {
@@ -778,7 +764,7 @@ button[data-silan-bot-space-chip]:hover {
   transition: width 160ms ease-out;
 }
 
-button[data-silan-bot-space-chip],
+:is(a, button)[data-silan-bot-space-chip],
 [data-silan-bot-tab],
 [data-silan-grp-ppl-pill],
 [data-silan-grp-role-sel],
@@ -791,7 +777,7 @@ button[data-silan-bot-space-chip],
     transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
 }
 
-button[data-silan-bot-space-chip]:active:not(:disabled),
+:is(a, button)[data-silan-bot-space-chip]:active:not(:disabled),
 [data-silan-bot-tab]:active:not(:disabled),
 [data-silan-grp-ppl-pill]:active:not(:disabled),
 [data-silan-grp-role-sel]:active:not(:disabled),
@@ -814,7 +800,7 @@ button[data-silan-bot-space-chip]:active:not(:disabled),
 }
 
 @media (prefers-reduced-motion: reduce) {
-  button[data-silan-bot-space-chip],
+  :is(a, button)[data-silan-bot-space-chip],
   [data-silan-bot-tab],
   [data-silan-grp-ppl-pill],
   [data-silan-grp-role-sel],
@@ -828,7 +814,7 @@ button[data-silan-bot-space-chip]:active:not(:disabled),
       box-shadow var(--silan-dur-press, 120ms) ease-out;
   }
 
-  button[data-silan-bot-space-chip]:active:not(:disabled),
+  :is(a, button)[data-silan-bot-space-chip]:active:not(:disabled),
   [data-silan-bot-tab]:active:not(:disabled),
   [data-silan-grp-ppl-pill]:active:not(:disabled),
   [data-silan-grp-role-sel]:active:not(:disabled),
