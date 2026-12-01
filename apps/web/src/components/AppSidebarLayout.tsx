@@ -463,7 +463,11 @@ function readTranslateX(element: HTMLElement): number {
   return new DOMMatrixReadOnly(transform).m41;
 }
 
-/** FLIP-slides Silan's main paper on desktop sidebar toggles so layout commits once and only transform animates. */
+/**
+ * FLIP-slides Silan's main paper on desktop sidebar toggles so layout commits once and only
+ * transform animates. The paper is already in its new place when the state effect runs, so its
+ * resting left edge is tracked continuously and the slide starts from its resize callback.
+ */
 function SilanShellFlipMotion({
   wrapperRef,
 }: {
@@ -472,58 +476,56 @@ function SilanShellFlipMotion({
   const { state, isMobile } = useSidebar();
   const { active } = useSilanShellMotion();
   const lastStateRef = useRef<typeof state | null>(null);
-  const lastLeftRef = useRef<number | null>(null);
+  const toggleAtRef = useRef<number | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks resting sidebar-inset left edge across resizes for FLIP sidebar toggles
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- marks a pending sidebar toggle so only toggles (not drag-resizes) slide the paper
   useLayoutEffect(() => {
-    const wrapper = wrapperRef.current;
-    const inset = wrapper?.querySelector<HTMLElement>(":scope > [data-slot='sidebar-inset']");
-    if (!inset || isMobile) return;
-    const recordRestingLeft = () => {
-      lastLeftRef.current = inset.getBoundingClientRect().left - readTranslateX(inset);
-    };
-    return observeResize(inset, recordRestingLeft);
-  }, [isMobile, wrapperRef]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- commits a pre-paint FLIP transform on desktop sidebar collapse/expand toggles
-  useLayoutEffect(() => {
-    const wrapper = wrapperRef.current;
-    const inset = wrapper?.querySelector<HTMLElement>(":scope > [data-slot='sidebar-inset']");
-    if (!inset || isMobile) {
-      lastStateRef.current = null;
-      lastLeftRef.current = null;
-      return;
+    if (lastStateRef.current !== null && lastStateRef.current !== state) {
+      toggleAtRef.current = performance.now();
     }
-
-    const prevState = lastStateRef.current;
-    const prevLeft = lastLeftRef.current;
-    if (prevState === null) {
-      lastStateRef.current = state;
-      lastLeftRef.current = inset.getBoundingClientRect().left - readTranslateX(inset);
-      return;
-    }
-    if (prevState === state) return;
-
-    const currentVisualLeft = (prevLeft ?? 0) + readTranslateX(inset);
-    inset.style.transition = "none";
-    inset.style.transform = "none";
-    const nextLeft = inset.getBoundingClientRect().left;
     lastStateRef.current = state;
-    lastLeftRef.current = nextLeft;
+  }, [state]);
 
-    const deltaX = currentVisualLeft - nextLeft;
-    if (!active || prevLeft === null || Math.abs(deltaX) < 0.5) {
-      inset.style.removeProperty("transition");
-      inset.style.removeProperty("transform");
-      return;
-    }
-
-    inset.style.transform = `translateX(${deltaX}px)`;
-    // Flush the starting transform once before paint so the CSS transition plays from deltaX -> none.
-    void inset.offsetWidth;
-    inset.style.removeProperty("transition");
-    inset.style.removeProperty("transform");
-  }, [active, isMobile, state, wrapperRef]);
+  // Passive on purpose: this is a child of the wrapper, so the wrapper ref is unset during layout effects.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks the routed paper's resting left edge and starts the pre-paint FLIP slide
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper || isMobile) return;
+    let inset: HTMLElement | null = null;
+    let restingLeft = 0;
+    let unsubscribe: (() => void) | null = null;
+    const attach = () => {
+      const next = wrapper.querySelector<HTMLElement>(":scope > [data-slot='sidebar-inset']");
+      if (next === inset) return;
+      unsubscribe?.();
+      unsubscribe = null;
+      inset = next;
+      if (!next) return;
+      restingLeft = next.getBoundingClientRect().left - readTranslateX(next);
+      unsubscribe = observeResize(next, () => {
+        const translateX = readTranslateX(next);
+        const nextLeft = next.getBoundingClientRect().left - translateX;
+        const deltaX = restingLeft + translateX - nextLeft;
+        restingLeft = nextLeft;
+        const toggleAt = toggleAtRef.current;
+        if (toggleAt === null || performance.now() - toggleAt > 500) return;
+        toggleAtRef.current = null;
+        if (!active || Math.abs(deltaX) < 0.5) return;
+        const root = getComputedStyle(document.documentElement);
+        next.animate([{ transform: `translateX(${deltaX}px)` }, { transform: "none" }], {
+          duration: Number.parseFloat(root.getPropertyValue("--silan-dur-drawer")) || 160,
+          easing: root.getPropertyValue("--silan-ease-drawer").trim() || "ease-out",
+        });
+      });
+    };
+    attach();
+    const children = new MutationObserver(attach);
+    children.observe(wrapper, { childList: true });
+    return () => {
+      children.disconnect();
+      unsubscribe?.();
+    };
+  }, [active, isMobile, wrapperRef]);
 
   return null;
 }
