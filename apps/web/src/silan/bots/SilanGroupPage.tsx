@@ -82,7 +82,7 @@ import {
 import { selectSilanQueueState, useSilanQueueStore } from "../../components/silan/silanQueueStore";
 import { resolveSilanRightPanelOpenAction } from "../../components/silan/SilanRightPanel.logic";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
-import { Button } from "../../components/ui/button";
+import { Button, InlineButton } from "../../components/ui/button";
 import {
   Dialog,
   DialogDescription,
@@ -933,6 +933,14 @@ export function DissolveGroupDialog({
         </DialogPanel>
 
         <DialogFooter>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={pendingMode !== null}
+            onClick={() => onOpenChange(false)}
+          >
+            {gt("Cancel")}
+          </Button>
           {hasActiveTasks ? (
             <Button
               type="button"
@@ -942,16 +950,7 @@ export function DissolveGroupDialog({
             >
               {pendingMode === "archive" ? gt("Archiving…") : gt("Archive Group instead")}
             </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={pendingMode !== null}
-              onClick={() => onOpenChange(false)}
-            >
-              {gt("Cancel")}
-            </Button>
-          )}
+          ) : null}
           <Button
             type="button"
             variant="destructive"
@@ -2718,6 +2717,7 @@ export function SilanGroupPage({
       serverSilanCloudItems.length >= 2 &&
       groupQueueState.items.every((item) => item.source === "server")
     ) {
+      const snapshot = groupQueueState.items;
       setActionError(null);
       const res = await mutateQueue({
         environmentId,
@@ -2731,12 +2731,78 @@ export function SilanGroupPage({
         handleGroupQueueMutationFailure(squashAtomCommandFailure(res));
         return;
       }
+      useSilanQueueStore.getState().setMergedUndoSnapshot(groupQueueScopeKey, snapshot);
       useSilanQueueStore.getState().toggleExpanded(groupQueueScopeKey, false);
       return;
     }
     useSilanQueueStore
       .getState()
       .mergeAll(groupQueueScopeKey, randomUUID(), new Date().toISOString());
+  };
+
+  const handleUndoMergeGroupQueued = async () => {
+    if (!groupQueueScopeKey) return;
+    const snapshot = groupQueueState.mergedUndoSnapshot;
+    const mergedHead = groupQueueState.items[0];
+    if (!snapshot || snapshot.length < 2 || !mergedHead) return;
+    if (!groupServerQueueEnabled || !group.conversationId || mergedHead.source !== "server") {
+      useSilanQueueStore.getState().undoMerge(groupQueueScopeKey);
+      return;
+    }
+    setActionError(null);
+    const first = snapshot[0]!;
+    const editRes = await mutateQueue({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        conversationId: group.conversationId,
+        change: {
+          action: "edit",
+          queuedMessageId: SilanQueuedMessageId.make(mergedHead.id),
+          expectedRevision: SilanRevision.make(mergedHead.revision),
+          content: first.content,
+        },
+      },
+    });
+    if (editRes._tag === "Failure") {
+      handleGroupQueueMutationFailure(squashAtomCommandFailure(editRes));
+      return;
+    }
+    useSilanQueueStore.getState().setMergedUndoSnapshot(groupQueueScopeKey, null);
+    const timeZone = resolveSilanClientTimeZone();
+    const uiLocale = resolveSilanClientUiLocale();
+    const runRequest = buildGroupSilanRunRequest({
+      modelConfigured: true,
+      overrides: buildSilanRunRequestOverrides({
+        selection: resolvedComposerModel,
+        savedModel,
+      }),
+    });
+    for (const item of snapshot.slice(1)) {
+      const enqRes = await mutateQueue({
+        environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          conversationId: group.conversationId,
+          change: {
+            action: "enqueue",
+            content: item.content,
+            clientMetadata: {
+              surface: isElectron ? "desktop" : "web",
+              ...(timeZone === undefined ? {} : { timeZone }),
+              ...(uiLocale === undefined ? {} : { uiLocale }),
+            },
+            ...(runRequest ? { runRequest } : {}),
+            mode: "queue",
+          },
+        },
+      });
+      if (enqRes._tag === "Failure") {
+        handleGroupQueueMutationFailure(squashAtomCommandFailure(enqRes));
+        return;
+      }
+    }
+    useSilanQueueStore.getState().toggleExpanded(groupQueueScopeKey, true);
   };
 
   const handleSendGroupMessage = async () => {
@@ -3279,9 +3345,7 @@ export function SilanGroupPage({
                             void handleReorderGroupQueued(id, direction)
                           }
                           onMergeAll={() => void handleMergeGroupQueued()}
-                          onUndoMerge={() =>
-                            useSilanQueueStore.getState().undoMerge(groupQueueScopeKey)
-                          }
+                          onUndoMerge={() => void handleUndoMergeGroupQueued()}
                         />
                       ) : null}
                       <form
@@ -3364,19 +3428,7 @@ export function SilanGroupPage({
                         </div>
 
                         <div data-silan-composer-toolbar="">
-                          <div data-silan-composer-toolbar-left="">
-                            <button
-                              type="button"
-                              data-silan-pill-ic=""
-                              aria-label={gt("Attach image or document")}
-                              disabled={sending}
-                              onClick={() => {
-                                composerRef.current?.focus();
-                              }}
-                            >
-                              <PlusIcon aria-hidden="true" className="size-4" strokeWidth={1.8} />
-                            </button>
-                          </div>
+                          <div data-silan-composer-toolbar-left="" />
 
                           <div data-silan-pill-trailing="">
                             <SilanComposerModelEffortPills
@@ -3416,6 +3468,17 @@ export function SilanGroupPage({
                               }
                               onToggleFavorite={handleToggleFavoriteModel}
                             />
+                            {groupReplying && composerText.trim().length > 0 ? (
+                              <span className="me-1 text-xs">
+                                <InlineButton
+                                  tone="muted"
+                                  disabled={stoppingGroup}
+                                  onClick={() => void handleStopGroupActive()}
+                                >
+                                  {gt("Stop")}
+                                </InlineButton>
+                              </span>
+                            ) : null}
                             {groupReplying && composerText.trim().length === 0 ? (
                               <button
                                 type="button"

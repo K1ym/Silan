@@ -14,11 +14,13 @@ import {
   SilanConversationTitle,
   SilanMessageId,
   SilanPrincipalId,
+  SilanQueuedMessageId,
   SilanRevision,
   SilanRunId,
   SilanScopeId,
   SilanSpaceId,
   SilanSpaceMountId,
+  type SilanQueuedMessage as ContractSilanQueuedMessage,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
@@ -26,6 +28,7 @@ import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { useSilanQueueStore } from "../../components/silan/silanQueueStore";
 import { SidebarProvider } from "../../components/ui/sidebar";
 import { render } from "../../../test/render";
 import { silan } from "../../state/silan";
@@ -133,6 +136,8 @@ const mockState = vi.hoisted(() => ({
   serverConfig: null as Record<string, unknown> | null,
   launchFailure: null as unknown,
   startTurnFailure: null as unknown,
+  serverQueueEnabled: false,
+  serverQueuedMessages: [] as ReadonlyArray<ContractSilanQueuedMessage>,
   reset() {
     mockState.calls = [];
     mockState.roster = null;
@@ -143,6 +148,8 @@ const mockState = vi.hoisted(() => ({
     mockState.serverConfig = null;
     mockState.launchFailure = null;
     mockState.startTurnFailure = null;
+    mockState.serverQueueEnabled = false;
+    mockState.serverQueuedMessages = [];
   },
 }));
 
@@ -227,6 +234,12 @@ vi.mock("../../state/silan", async (importOriginal) => {
   let runsAtom: import("effect/reactivity").Atom.Atom<unknown> = EffectAtom.make<unknown>(
     new Map(),
   );
+  let lastQueueEnabled: boolean | null = null;
+  let queueCapabilityAtom: import("effect/reactivity").Atom.Atom<boolean> = EffectAtom.make(false);
+  let lastQueuedMessages: unknown = Symbol("unset");
+  let queuedMessagesAtom: import("effect/reactivity").Atom.Atom<unknown> = EffectAtom.make<unknown>(
+    [],
+  );
   const runTextAtoms = new Map<
     string,
     { value: string; atom: import("effect/reactivity").Atom.Atom<string> }
@@ -270,6 +283,20 @@ vi.mock("../../state/silan", async (importOriginal) => {
       },
       streamErrorAtom: () => stableNullErrorAtom,
       runStreamError: () => () => stableNullErrorAtom,
+      queueCapability: () => {
+        if (lastQueueEnabled !== mockState.serverQueueEnabled) {
+          lastQueueEnabled = mockState.serverQueueEnabled;
+          queueCapabilityAtom = EffectAtom.make(mockState.serverQueueEnabled);
+        }
+        return queueCapabilityAtom as never;
+      },
+      queuedMessages: () => () => {
+        if (!Object.is(lastQueuedMessages, mockState.serverQueuedMessages)) {
+          lastQueuedMessages = mockState.serverQueuedMessages;
+          queuedMessagesAtom = EffectAtom.make(mockState.serverQueuedMessages);
+        }
+        return queuedMessagesAtom as never;
+      },
       readinessAtom: () => {
         const configured =
           (mockState.serverConfig as { silanRuns?: { modelConfigured?: boolean } } | null)
@@ -767,6 +794,7 @@ describe("SilanBotFlows browser interactions", () => {
         }),
       )
       .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Archive Group instead" })).toBeVisible();
 
     await userEvent.click(page.getByRole("button", { name: "Stop tasks & dissolve" }));
@@ -1970,5 +1998,130 @@ describe("SilanBotFlows browser interactions", () => {
 
     await expect.element(screen.getByRole("alert")).toHaveTextContent("Connection dropped");
     expect(composer.value).toBe("Keep this important draft");
+  });
+
+  it("keeps Stop visible while Group is replying with draft text and saves undo snapshot on server merge", async () => {
+    await setup();
+    const convId = SilanConversationId.make("conv-grp-queue");
+    const runId = SilanRunId.make("run-grp-active");
+    const msgId = SilanMessageId.make("msg-grp-1");
+    mockState.serverQueueEnabled = true;
+    mockState.serverQueuedMessages = [
+      {
+        id: SilanQueuedMessageId.make("q-1"),
+        conversationId: convId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        authorPrincipalId: OWNER_ID,
+        revision: SilanRevision.make(1),
+        position: 1 as never,
+        content: "@Silan first follow-up",
+        materialNames: [],
+        createdAt: NOW as never,
+        updatedAt: NOW as never,
+      },
+      {
+        id: SilanQueuedMessageId.make("q-2"),
+        conversationId: convId,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        authorPrincipalId: OWNER_ID,
+        revision: SilanRevision.make(1),
+        position: 2 as never,
+        content: "@Silan second follow-up",
+        materialNames: [],
+        createdAt: NOW as never,
+        updatedAt: NOW as never,
+      },
+    ];
+    mockState.silanRuns = new Map([
+      [
+        msgId,
+        {
+          id: runId,
+          inputMessageId: msgId,
+          status: "running",
+          failure: null,
+          materialNames: [],
+        },
+      ],
+    ]);
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Owns migrations.",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [{ ...makeGroup(), conversationId: convId }],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    const scopeKey = `group:${ENV_ID}:${GROUP_ID}`;
+    useSilanQueueStore.getState().setMergedUndoSnapshot(scopeKey, null);
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
+
+    // B09: fake attach button is removed.
+    expect(screen.container.querySelector('[aria-label="Attach image or document"]')).toBeNull();
+
+    // B13: typing in the composer while replying still shows a Stop button.
+    const composer = screen.container.querySelector(
+      "textarea[data-silan-composer-input]",
+    ) as HTMLTextAreaElement;
+    await userEvent.click(composer);
+    await userEvent.type(composer, "Correction while running");
+    await expect.element(screen.getByRole("button", { name: "Stop" })).toBeVisible();
+
+    // B17: merging server-backed queued messages writes mergedUndoSnapshot.
+    useSilanQueueStore.getState().toggleExpanded(scopeKey, true);
+    await userEvent.click(screen.getByRole("button", { name: /Merge/i }));
+    await vi.waitFor(() => {
+      const mergeCall = mockState.calls.find(
+        (c) =>
+          c.label === silan.mutateQueue.label &&
+          (c.value as { input?: { change?: { action?: string } } })?.input?.change?.action ===
+            "merge",
+      );
+      expect(mergeCall).toBeDefined();
+      const snapshot = useSilanQueueStore.getState().byScope[scopeKey]?.mergedUndoSnapshot;
+      expect(snapshot).toHaveLength(2);
+    });
   });
 });
