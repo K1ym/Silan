@@ -653,44 +653,51 @@ export function WorkAskBlock({
               ) : null}
             </div>
           ) : null}
-          {inspectOpen ? (
-            <div className="mt-3 space-y-2 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
-              {work.goal !== work.title ? (
-                <p className="text-xs leading-5 text-foreground whitespace-pre-wrap wrap-anywhere">
-                  {work.goal}
-                </p>
-              ) : null}
-              {work.mcpOperation ? (
-                <div className="space-y-1">
-                  <p className="text-foreground">
-                    <T>External MCP write</T>
-                    {" · "}
-                    {work.mcpOperation.label}
+          <div
+            className="silan-collapse-row"
+            data-collapsed={inspectOpen ? undefined : "true"}
+            aria-hidden={!inspectOpen}
+            inert={!inspectOpen}
+          >
+            <div>
+              <div className="mt-3 space-y-2 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+                {work.goal !== work.title ? (
+                  <p className="text-xs leading-5 text-foreground whitespace-pre-wrap wrap-anywhere">
+                    {work.goal}
                   </p>
-                  <pre className="rounded-md bg-silan-mist p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere">
-                    {JSON.stringify(work.mcpOperation.arguments, null, 2)}
-                  </pre>
-                </div>
-              ) : null}
-              {work.inputs.length > 0 ? (
-                <p className="wrap-anywhere">
-                  <T>Read-only inputs</T>
-                  {" · "}
-                  {work.inputs.map(({ name }) => name).join(", ")}
-                </p>
-              ) : null}
-              <WorkCriteria work={work} />
-              {work.delegation?.result?.files.length ? (
-                <ul className="space-y-0.5 font-mono text-xs text-foreground">
-                  {work.delegation.result.files.map(({ path }) => (
-                    <li key={path} className="wrap-anywhere">
-                      {path}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
+                ) : null}
+                {work.mcpOperation ? (
+                  <div className="space-y-1">
+                    <p className="text-foreground">
+                      <T>External MCP write</T>
+                      {" · "}
+                      {work.mcpOperation.label}
+                    </p>
+                    <pre className="rounded-md bg-silan-mist p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere">
+                      {JSON.stringify(work.mcpOperation.arguments, null, 2)}
+                    </pre>
+                  </div>
+                ) : null}
+                {work.inputs.length > 0 ? (
+                  <p className="wrap-anywhere">
+                    <T>Read-only inputs</T>
+                    {" · "}
+                    {work.inputs.map(({ name }) => name).join(", ")}
+                  </p>
+                ) : null}
+                <WorkCriteria work={work} />
+                {work.delegation?.result?.files.length ? (
+                  <ul className="space-y-0.5 font-mono text-xs text-foreground">
+                    {work.delegation.result.files.map(({ path }) => (
+                      <li key={path} className="wrap-anywhere">
+                        {path}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             </div>
-          ) : null}
+          </div>
           {failure ? (
             <p role="alert" className="mt-2 text-xs text-destructive-foreground">
               <T>Could not update this task. Try again.</T>
@@ -705,7 +712,11 @@ export function WorkAskBlock({
         className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5"
       >
         <span className="inline-flex flex-wrap items-center gap-3 text-xs">
-          <InlineButton tone="muted" onClick={() => setInspectOpen((open) => !open)}>
+          <InlineButton
+            tone="muted"
+            aria-expanded={inspectOpen}
+            onClick={() => setInspectOpen((open) => !open)}
+          >
             {inspectLabel}
           </InlineButton>
           {onOpenWorkInPanel && (work.delegation?.threadId || fileCount > 0) ? (

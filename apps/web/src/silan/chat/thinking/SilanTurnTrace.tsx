@@ -1132,9 +1132,9 @@ export function SilanTurnTrace({
           data-open={expanded ? "" : undefined}
           aria-hidden={!expanded}
           inert={!expanded}
-          className={cn(!expanded && "pointer-events-none invisible")}
+          className={cn(!expanded && "pointer-events-none")}
         >
-          <div className="overflow-hidden">
+          <div className="min-h-0 overflow-hidden">
             <div data-silan-trace-rail="" className="flex flex-col gap-2">
               {trace.items.map((item) => renderItem(item))}
             </div>

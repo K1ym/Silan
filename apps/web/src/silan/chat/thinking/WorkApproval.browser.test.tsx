@@ -161,7 +161,12 @@ it("resets inspection expansion and error state when paging between approvals in
   await userEvent.click(screen.getByRole("button", { name: "Next pending item" }));
   await expect.element(screen.getByText("2 / 2")).toBeVisible();
   await expect.element(screen.getByText(secondProposal.title)).toBeVisible();
-  await expect.element(screen.getByText(secondProposal.goal)).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Inspect" }))
+    .toHaveAttribute("aria-expanded", "false");
+  expect(
+    screen.container.querySelector(".silan-collapse-row")?.getAttribute("data-collapsed"),
+  ).toBe("true");
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
 });
 
