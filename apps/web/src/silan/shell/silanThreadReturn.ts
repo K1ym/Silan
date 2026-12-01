@@ -1,15 +1,17 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import type {
+import {
   SilanBotGroupId,
-  SilanBotId,
-  SilanBotThreadAssignment,
+  type SilanBotId,
+  type SilanBotThreadAssignment,
 } from "@t3tools/contracts/silan/bots";
-import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
+import { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { Atom } from "effect/reactivity";
 
+import { parseSilanPanelRef } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { parseActiveSilanSpaceId } from "./silanCompanionNavigation";
 
 export type SilanThreadReturnOrigin =
   | {
@@ -26,6 +28,16 @@ export type SilanThreadReturnOrigin =
       readonly kind: "bot";
       readonly explicitEnvironmentId?: EnvironmentId | undefined;
       readonly botId: SilanBotId;
+    }
+  | {
+      readonly kind: "inbox";
+      readonly explicitEnvironmentId?: EnvironmentId | undefined;
+      readonly space?: string | undefined;
+    }
+  | {
+      readonly kind: "space";
+      readonly explicitEnvironmentId?: EnvironmentId | undefined;
+      readonly spaceId: string;
     };
 
 export interface SilanConversationScrollSnapshot {
@@ -110,6 +122,51 @@ export function recordSilanExpandToThread(input: {
     captureMountedSilanConversationScroll(resolvedEnvId, input.origin.conversationId);
   }
   rememberSilanThreadReturnOrigin(input.threadRef, input.origin);
+}
+
+export function resolveSilanRightPanelThreadReturnOrigin(input: {
+  readonly hostRef: ScopedThreadRef;
+  readonly pathname: string;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
+  readonly inboxSpace?: string | undefined;
+  readonly workConversationId?: string | undefined;
+}): SilanThreadReturnOrigin {
+  const envField =
+    input.explicitEnvironmentId === undefined
+      ? {}
+      : { explicitEnvironmentId: input.explicitEnvironmentId };
+  const activeSpaceId = parseActiveSilanSpaceId(input.pathname);
+  if (activeSpaceId !== null) {
+    return { kind: "space", ...envField, spaceId: activeSpaceId };
+  }
+  const parsed = parseSilanPanelRef(input.hostRef);
+  if (parsed?.kind === "inbox") {
+    return {
+      kind: "inbox",
+      ...envField,
+      ...(input.inboxSpace === undefined ? {} : { space: input.inboxSpace }),
+    };
+  }
+  if (parsed?.kind === "group") {
+    return {
+      kind: "group",
+      ...envField,
+      groupId: SilanBotGroupId.make(parsed.groupId),
+    };
+  }
+  const rawConversationId =
+    parsed?.kind === "topic" && parsed.conversationId !== null
+      ? parsed.conversationId
+      : input.workConversationId;
+  const conversationId =
+    rawConversationId !== undefined && rawConversationId.length > 0
+      ? SilanConversationId.make(rawConversationId)
+      : undefined;
+  return {
+    kind: "topic",
+    ...envField,
+    ...(conversationId === undefined ? {} : { conversationId }),
+  };
 }
 
 export function resetSilanThreadReturnStateForTests(): void {

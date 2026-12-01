@@ -18,7 +18,7 @@ import { useEffect, useState } from "react";
 import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
 import { ScrollArea } from "../../components/ui/scroll-area";
-import { SidebarInset, SidebarTrigger } from "../../components/ui/sidebar";
+import { SidebarInset } from "../../components/ui/sidebar";
 import { Toggle } from "../../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
@@ -49,7 +49,7 @@ import {
   rememberSilanRouteSelection,
   silanEnvironmentSelectionAtom,
 } from "../shell/silanShellState";
-import { rememberSilanThreadReturnOrigin } from "../shell/silanThreadReturn";
+import { recordSilanExpandToThread } from "../shell/silanThreadReturn";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
@@ -331,10 +331,14 @@ function SilanInboxConnectedView({
 
     if (mutation.kind === "openThread") {
       const threadRef = scopeThreadRef(environmentId, mutation.threadId);
-      rememberSilanThreadReturnOrigin(threadRef, {
-        kind: "topic",
-        explicitEnvironmentId,
-        conversationId: mutation.conversationId,
+      recordSilanExpandToThread({
+        threadRef,
+        origin: {
+          kind: "inbox",
+          explicitEnvironmentId,
+          ...(search.space === undefined ? {} : { space: search.space }),
+        },
+        scrollEnvironmentId: environmentId,
       });
       void navigate({
         to: "/$environmentId/$threadId",
@@ -482,9 +486,14 @@ function SilanInboxConnectedView({
         return;
       case "thread": {
         const threadRef = scopeThreadRef(environmentId, sourceLink.threadId);
-        rememberSilanThreadReturnOrigin(threadRef, {
-          kind: "topic",
-          explicitEnvironmentId,
+        recordSilanExpandToThread({
+          threadRef,
+          origin: {
+            kind: "inbox",
+            explicitEnvironmentId,
+            ...(search.space === undefined ? {} : { space: search.space }),
+          },
+          scrollEnvironmentId: environmentId,
         });
         void navigate({
           to: "/$environmentId/$threadId",
@@ -724,12 +733,14 @@ function SilanInboxConnectedView({
         aria-label={gt("Needs you", { $context: "silan inbox page main label" })}
         className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
       >
-        {/* Mobile sidebar trigger bar + optional right-panel toggle when open */}
-        <div className="flex shrink-0 items-center justify-between px-4 pt-2.5 md:hidden">
-          <SidebarTrigger className="size-7 shrink-0" />
-          <span className="text-xs font-medium text-muted-foreground">{gt("Needs you")}</span>
-          <span className="size-7" />
-        </div>
+        <WorkspacePageHeader
+          electron={isElectron}
+          className="justify-between border-b border-border min-[960px]:hidden"
+        >
+          <span className="min-w-0 truncate text-sm font-medium text-foreground">
+            {gt("Needs you")}
+          </span>
+        </WorkspacePageHeader>
 
         <ScrollArea className="min-h-0 flex-1">
           <div className="flex min-h-full flex-col px-5 py-6 sm:px-9 sm:pt-7 sm:pb-6">

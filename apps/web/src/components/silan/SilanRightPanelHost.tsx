@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import {
   AuthPreviewOperateScope,
@@ -12,7 +12,7 @@ import type { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowUpRightIcon,
@@ -21,8 +21,16 @@ import {
   Minimize2Icon,
   XIcon,
 } from "lucide-react";
-import { type CSSProperties, useEffect, useEffectEvent, useLayoutEffect, useState } from "react";
+import {
+  type CSSProperties,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
+import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isElectron } from "../../env";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import type { PreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
@@ -61,12 +69,41 @@ import { Button } from "../ui/button";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { resolveSilanRightPanelOpenAction } from "./SilanRightPanel.logic";
+import { shouldCloseSilanRightPaperOnEscape } from "./SilanRightPanelHost.logic";
 import {
   estimateInitialSilanAvailableMainWidth,
   resolveSilanRightPanelInlineBounds,
   SILAN_RIGHT_PANEL_PORTRAIT_MEDIA_QUERY,
 } from "./silanRightPanelLayout.logic";
 import { openSilanNote, silanHomeSearch } from "../../silan/shell/silanNavigation";
+import {
+  recordSilanExpandToThread,
+  resolveSilanRightPanelThreadReturnOrigin,
+} from "../../silan/shell/silanThreadReturn";
+import { validateSilanSearch } from "./SilanConversation.logic";
+
+function restoreMainFocusAfterRightPanelClose(triggerElement: HTMLElement | null): void {
+  requestAnimationFrame(() => {
+    const composers = document.querySelectorAll<HTMLElement>("[data-silan-composer-input]");
+    for (const composer of composers) {
+      if (
+        composer.closest("[data-silan-right-paper], [data-silan-side-peek]") === null &&
+        !composer.hasAttribute("disabled") &&
+        composer.getClientRects().length > 0
+      ) {
+        composer.focus();
+        return;
+      }
+    }
+    if (
+      triggerElement !== null &&
+      triggerElement.isConnected &&
+      triggerElement.closest("[data-silan-right-paper], [data-silan-side-peek]") === null
+    ) {
+      triggerElement.focus();
+    }
+  });
+}
 
 function measureSilanAvailableMainWidth(shell: HTMLElement): number {
   const cs = getComputedStyle(shell);
@@ -171,6 +208,7 @@ export function SilanRightPanelHost({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const location = useLocation();
   const navigate = useNavigate();
   const isPortrait = useMediaQuery(SILAN_RIGHT_PANEL_PORTRAIT_MEDIA_QUERY);
   const isUltraNarrow = useMediaQuery("(max-width: 639px)");
@@ -255,6 +293,31 @@ export function SilanRightPanelHost({
     isDesktop: isElectron,
   }));
 
+  const lastTriggerElementRef = useRef<HTMLElement | null>(null);
+  const wasPanelOpenRef = useRef(panelState.isOpen);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- captures the active trigger outside the right panel when it opens so closing can restore focus
+  useLayoutEffect(() => {
+    const opened = panelState.isOpen && !wasPanelOpenRef.current;
+    wasPanelOpenRef.current = panelState.isOpen;
+    if (!opened) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active.closest("[data-silan-right-paper], [data-silan-side-peek]") === null
+    ) {
+      lastTriggerElementRef.current = active;
+    }
+  }, [panelState.isOpen]);
+
+  const handleClosePanel = useStableCallback((options?: { readonly restoreFocus?: boolean }) => {
+    useRightPanelStore.getState().setMaximized(hostRef, false);
+    useRightPanelStore.getState().close(hostRef);
+    if (options?.restoreFocus !== false) {
+      restoreMainFocusAfterRightPanelClose(lastTriggerElementRef.current);
+    }
+  });
+
   const onWindowKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
     const command = resolveShortcutCommand(event, keybindings, {
@@ -265,8 +328,7 @@ export function SilanRightPanelHost({
       event.stopPropagation();
       const store = useRightPanelStore.getState();
       if (panelState.isOpen) {
-        store.setMaximized(hostRef, false);
-        store.close(hostRef);
+        handleClosePanel();
         return;
       }
       const action = resolveSilanRightPanelOpenAction({
@@ -298,10 +360,45 @@ export function SilanRightPanelHost({
     }
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes right-panel keyboard shortcuts for Silan topic and group hosts
+  const onWindowEscapeKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const insideOverlay =
+      isCommandPaletteOpen() ||
+      (target !== null &&
+        target.closest(
+          '[role="dialog"], [aria-modal="true"], [data-slot$="popup"], [role="menu"], [role="listbox"], [data-keybinding-capture]',
+        ) !== null);
+    if (
+      !shouldCloseSilanRightPaperOnEscape({
+        isOpen: panelState.isOpen,
+        isPortrait,
+        key: event.key,
+        defaultPrevented: event.defaultPrevented,
+        repeat: event.repeat,
+        isComposing: event.isComposing,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        editableFocus: isEditableFocused(target) || isEditableFocused(document.activeElement),
+        terminalFocus: isTerminalFocused(),
+        insideOverlay,
+      })
+    ) {
+      return;
+    }
+    event.preventDefault();
+    handleClosePanel();
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes right-panel keyboard shortcuts and wide-screen Escape close for Silan hosts
   useEffect(() => {
     window.addEventListener("keydown", onWindowKeyDown, true);
-    return () => window.removeEventListener("keydown", onWindowKeyDown, true);
+    window.addEventListener("keydown", onWindowEscapeKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onWindowKeyDown, true);
+      window.removeEventListener("keydown", onWindowEscapeKeyDown);
+    };
   }, []);
 
   const activateSurface = useStableCallback((surface: RightPanelSurface) => {
@@ -312,11 +409,6 @@ export function SilanRightPanelHost({
     if (surface.kind === "terminal") {
       focusTerminal(hostRef, surface.activeTerminalId);
     }
-  });
-
-  const handleClosePanel = useStableCallback(() => {
-    useRightPanelStore.getState().setMaximized(hostRef, false);
-    useRightPanelStore.getState().close(hostRef);
   });
 
   const toggleMaximized = useStableCallback(() => {
@@ -396,7 +488,7 @@ export function SilanRightPanelHost({
   const handleOpenFullPage = () => {
     if (!activeSurface) return;
     if (activeSurface.kind === "silan-note") {
-      handleClosePanel();
+      handleClosePanel({ restoreFocus: false });
       void openSilanNote(navigate, {
         environmentId,
         explicitEnvironmentId: environmentId,
@@ -405,7 +497,7 @@ export function SilanRightPanelHost({
       return;
     }
     if (activeSurface.kind === "silan-chat") {
-      handleClosePanel();
+      handleClosePanel({ restoreFocus: false });
       void navigate({
         to: "/",
         search: silanHomeSearch({
@@ -416,7 +508,24 @@ export function SilanRightPanelHost({
       return;
     }
     if (activeSurface.kind === "silan-work" && activeSurface.threadId) {
-      handleClosePanel();
+      const rawSearch = location.search as Record<string, unknown>;
+      const urlSearch = validateSilanSearch(rawSearch);
+      const inboxSpace =
+        typeof rawSearch?.space === "string" && rawSearch.space.length > 0
+          ? rawSearch.space
+          : undefined;
+      recordSilanExpandToThread({
+        threadRef: scopeThreadRef(environmentId, activeSurface.threadId),
+        origin: resolveSilanRightPanelThreadReturnOrigin({
+          hostRef,
+          pathname: location.pathname,
+          explicitEnvironmentId: urlSearch.environmentId,
+          inboxSpace,
+          workConversationId: activeSurface.conversationId ?? undefined,
+        }),
+        scrollEnvironmentId: environmentId,
+      });
+      handleClosePanel({ restoreFocus: false });
       void navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId, threadId: activeSurface.threadId },
@@ -476,7 +585,7 @@ export function SilanRightPanelHost({
               size="icon-xs"
               variant="ghost-muted"
               aria-label={gt("Collapse panel")}
-              onClick={handleClosePanel}
+              onClick={() => handleClosePanel()}
             >
               <XIcon className="size-3.5" />
             </Button>
@@ -646,7 +755,7 @@ export function SilanRightPanelHost({
           </SheetHeader>
           {isUltraNarrow ? (
             <div data-silan-peek-mobile-bar="">
-              <button type="button" data-silan-peek-back="" onClick={handleClosePanel}>
+              <button type="button" data-silan-peek-back="" onClick={() => handleClosePanel()}>
                 <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.7} />
                 <span>{backLabel ?? gt("Back to chat")}</span>
               </button>

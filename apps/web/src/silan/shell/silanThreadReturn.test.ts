@@ -24,6 +24,13 @@ import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  silanGroupPanelRef,
+  silanInboxPanelRef,
+  silanNotesPanelRef,
+  silanTopicPanelRef,
+} from "../../rightPanelStore";
+import {
+  resolveSilanRightPanelThreadReturnOrigin,
   resolveSilanThreadReturnOrigin,
   silanConversationScrollKey,
   type SilanThreadReturnOrigin,
@@ -173,6 +180,110 @@ describe("silanThreadReturn", () => {
         fallbackConversationId: FALLBACK_CONV_ID,
       }),
     ).toEqual({ kind: "topic", conversationId: FALLBACK_CONV_ID });
+  });
+
+  it("preserves remembered inbox and space origins over inferred work or assignments", () => {
+    const threadRef = scopeThreadRef(ENV_ID, THREAD_ID);
+
+    expect(
+      resolveSilanThreadReturnOrigin({
+        threadRef,
+        rememberedByThreadKey: new Map<string, SilanThreadReturnOrigin>([
+          [
+            scopedThreadKey(threadRef),
+            { kind: "inbox", explicitEnvironmentId: ENV_ID, space: "space-release" },
+          ],
+        ]),
+        works: [makeWork(THREAD_ID, CONV_ID)],
+        threadAssignments: [makeAssignment({ groupId: GROUP_ID })],
+      }),
+    ).toEqual({
+      kind: "inbox",
+      explicitEnvironmentId: ENV_ID,
+      space: "space-release",
+    });
+
+    expect(
+      resolveSilanThreadReturnOrigin({
+        threadRef,
+        rememberedByThreadKey: new Map<string, SilanThreadReturnOrigin>([
+          [
+            scopedThreadKey(threadRef),
+            { kind: "space", explicitEnvironmentId: ENV_ID, spaceId: "space-release" },
+          ],
+        ]),
+        works: [makeWork(THREAD_ID, CONV_ID)],
+      }),
+    ).toEqual({
+      kind: "space",
+      explicitEnvironmentId: ENV_ID,
+      spaceId: "space-release",
+    });
+  });
+
+  it("derives right-panel full-page thread return origin for inbox, space, group, and topic hosts", () => {
+    expect(
+      resolveSilanRightPanelThreadReturnOrigin({
+        hostRef: silanInboxPanelRef(ENV_ID),
+        pathname: "/inbox",
+        explicitEnvironmentId: ENV_ID,
+        inboxSpace: "space-ops",
+        workConversationId: CONV_ID,
+      }),
+    ).toEqual({
+      kind: "inbox",
+      explicitEnvironmentId: ENV_ID,
+      space: "space-ops",
+    });
+
+    expect(
+      resolveSilanRightPanelThreadReturnOrigin({
+        hostRef: silanTopicPanelRef(ENV_ID, null),
+        pathname: "/spaces/space-ops",
+        explicitEnvironmentId: ENV_ID,
+        workConversationId: CONV_ID,
+      }),
+    ).toEqual({
+      kind: "space",
+      explicitEnvironmentId: ENV_ID,
+      spaceId: "space-ops",
+    });
+
+    expect(
+      resolveSilanRightPanelThreadReturnOrigin({
+        hostRef: silanGroupPanelRef(ENV_ID, GROUP_ID),
+        pathname: `/groups/${GROUP_ID}`,
+        explicitEnvironmentId: ENV_ID,
+        workConversationId: CONV_ID,
+      }),
+    ).toEqual({
+      kind: "group",
+      explicitEnvironmentId: ENV_ID,
+      groupId: GROUP_ID,
+    });
+
+    expect(
+      resolveSilanRightPanelThreadReturnOrigin({
+        hostRef: silanTopicPanelRef(ENV_ID, CONV_ID),
+        pathname: "/",
+        explicitEnvironmentId: ENV_ID,
+      }),
+    ).toEqual({
+      kind: "topic",
+      explicitEnvironmentId: ENV_ID,
+      conversationId: CONV_ID,
+    });
+
+    expect(
+      resolveSilanRightPanelThreadReturnOrigin({
+        hostRef: silanNotesPanelRef(ENV_ID),
+        pathname: "/notes",
+        workConversationId: CONV_ID,
+      }),
+    ).toEqual({
+      kind: "topic",
+      conversationId: CONV_ID,
+    });
   });
 
   it("builds stable conversation scroll keys for draft and persisted conversations", () => {

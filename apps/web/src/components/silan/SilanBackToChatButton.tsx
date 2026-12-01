@@ -6,6 +6,7 @@ import { T } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 
 import { navigateToSilanCompanion } from "../../silan/shell/silanCompanionNavigation";
+import { silanEnvironmentSearch, silanHomeSearch } from "../../silan/shell/silanNavigation";
 import {
   setSilanActivePanel,
   useSilanShellEnvironmentState,
@@ -56,12 +57,30 @@ export function SilanBackToChatButton({
       );
       return;
     }
-    const search = {
-      ...(origin.explicitEnvironmentId === undefined
-        ? {}
-        : { environmentId: origin.explicitEnvironmentId }),
-      ...(origin.conversationId === undefined ? {} : { conversationId: origin.conversationId }),
-    };
+    if (origin.kind === "inbox") {
+      const search = {
+        ...silanEnvironmentSearch(origin.explicitEnvironmentId),
+        ...(origin.space === undefined ? {} : { space: origin.space }),
+      };
+      void navigate({
+        to: "/inbox",
+        ...(Object.keys(search).length > 0 ? { search } : {}),
+      });
+      return;
+    }
+    if (origin.kind === "space") {
+      const search = silanEnvironmentSearch(origin.explicitEnvironmentId);
+      void navigate({
+        to: "/spaces/$spaceId",
+        params: { spaceId: origin.spaceId },
+        ...(Object.keys(search).length > 0 ? { search } : {}),
+      });
+      return;
+    }
+    const search = silanHomeSearch({
+      explicitEnvironmentId: origin.explicitEnvironmentId,
+      conversationId: origin.conversationId,
+    });
     void navigate({
       to: "/silan",
       ...(Object.keys(search).length > 0 ? { search } : {}),
