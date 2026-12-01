@@ -232,21 +232,26 @@ export function sanitizeWelcomeReturnTo(raw: unknown): string | null {
   }
 }
 
+type SilanOnboardingStep = "cover" | "setup";
+
 interface WelcomeReturnTarget {
   readonly showReturnToSettings: boolean;
   readonly canEscapeExit: boolean;
   readonly exitHref: string;
+  readonly completeHref: string;
 }
 
 export function resolveWelcomeReturnTarget(input: {
   readonly alreadyConfigured: boolean;
   readonly returnTo: string | null | undefined;
+  readonly step?: SilanOnboardingStep;
 }): WelcomeReturnTarget {
   if (!input.alreadyConfigured) {
     return {
       showReturnToSettings: false,
       canEscapeExit: false,
       exitHref: "/",
+      completeHref: "/",
     };
   }
   const settingsHref = sanitizeWelcomeReturnTo(input.returnTo);
@@ -255,11 +260,24 @@ export function resolveWelcomeReturnTarget(input: {
       showReturnToSettings: true,
       canEscapeExit: true,
       exitHref: settingsHref,
+      completeHref: settingsHref,
     };
   }
   return {
     showReturnToSettings: false,
     canEscapeExit: true,
     exitHref: "/",
+    completeHref: "/",
   };
+}
+
+export function shouldEscapeExitSilanOnboarding(input: {
+  readonly key: string;
+  readonly defaultPrevented: boolean;
+  readonly canEscapeExit: boolean;
+  readonly connectMachineOpen: boolean;
+  readonly targetInsideOverlay: boolean;
+}): boolean {
+  if (input.key !== "Escape" || input.defaultPrevented) return false;
+  return input.canEscapeExit && !input.connectMachineOpen && !input.targetInsideOverlay;
 }

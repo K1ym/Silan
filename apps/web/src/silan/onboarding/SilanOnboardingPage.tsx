@@ -18,6 +18,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { AddEnvironmentDialog } from "../../components/settings/AddEnvironmentDialog";
 import { CodingProviderSetupCard } from "../../components/silan/CodingProviderSetupCard";
 import { buildCodingProviderSetupRows } from "../../components/silan/CodingProviderSetupCard.logic";
+import { Button } from "../../components/ui/button";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { isElectron } from "../../env";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
@@ -38,6 +39,7 @@ import {
   resolveSilanOnboardingPrimaryAction,
   resolveSilanOnboardingSetupState,
   resolveWelcomeReturnTarget,
+  shouldEscapeExitSilanOnboarding,
   syncSilanOnboardingDraftFromServer,
 } from "./silanOnboarding.logic";
 import "./silanOnboarding.css";
@@ -149,11 +151,10 @@ export function SilanOnboardingPage({
     onboardingCompletedAt !== null ||
     (serverConfig !== null &&
       (silanModelConfigured(serverConfig) || serverConfig.settings.silanModel !== null));
-  const returnTarget = resolveWelcomeReturnTarget({ alreadyConfigured, returnTo });
-
   const [step, setStep] = useState<"cover" | "setup">(initialStep);
   const [connectMachineOpen, setConnectMachineOpen] = useState(false);
   const [connectMachineError, setConnectMachineError] = useState<string | null>(null);
+  const returnTarget = resolveWelcomeReturnTarget({ alreadyConfigured, returnTo, step });
 
   const handleExit = () => {
     if (onExit) {
@@ -162,23 +163,36 @@ export function SilanOnboardingPage({
     return onDone();
   };
 
+  const handleComplete = () => {
+    if (returnTarget.completeHref !== "/" && onExit) {
+      return onExit(returnTarget.completeHref);
+    }
+    return onDone();
+  };
+
   // Allow Escape to return to the originating Settings page (or chat) when already configured.
-  const handleEscape = useEffectEvent(() => {
-    if (!returnTarget.canEscapeExit || connectMachineOpen) return;
+  const handleEscapeKeyDown = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    const targetInsideOverlay =
+      event.target instanceof Element &&
+      event.target.closest('[role="dialog"], [data-slot$="popup"]') !== null;
+    if (
+      !shouldEscapeExitSilanOnboarding({
+        key: event.key,
+        defaultPrevented: event.defaultPrevented,
+        canEscapeExit: returnTarget.canEscapeExit,
+        connectMachineOpen,
+        targetInsideOverlay,
+      })
+    ) {
+      return;
+    }
+    event.preventDefault();
     void Promise.resolve(handleExit());
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Escape shortcut exits re-opened onboarding
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (
-        event.target instanceof HTMLElement &&
-        event.target.closest('[role="dialog"], [data-slot$="popup"]') !== null
-      ) {
-        return;
-      }
-      event.preventDefault();
-      handleEscape();
+      handleEscapeKeyDown(event);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -273,10 +287,12 @@ export function SilanOnboardingPage({
           environmentId={environmentId}
           serverConfig={serverConfig}
           isChinese={isChinese}
+          showReturnToSettings={returnTarget.showReturnToSettings}
           onSwitchLanguage={switchLanguage}
           onOpenConnectComputers={openConnectComputers}
           onBack={() => setStep("cover")}
-          onDone={onDone}
+          onExitToSettings={returnTarget.showReturnToSettings ? handleExit : undefined}
+          onDone={handleComplete}
         />
       )}
 
@@ -299,17 +315,21 @@ function SilanOnboardingSetupStep({
   environmentId,
   serverConfig,
   isChinese,
+  showReturnToSettings,
   onSwitchLanguage,
   onOpenConnectComputers,
   onBack,
+  onExitToSettings,
   onDone,
 }: {
   readonly environmentId: EnvironmentId;
   readonly serverConfig: ServerConfig | null;
   readonly isChinese: boolean;
+  readonly showReturnToSettings: boolean;
   readonly onSwitchLanguage: (locale: "zh" | "en") => void;
   readonly onOpenConnectComputers: () => void;
   readonly onBack: () => void;
+  readonly onExitToSettings?: (() => void | Promise<void>) | undefined;
   readonly onDone: () => void | Promise<void>;
 }) {
   const gt = useGT();
@@ -676,13 +696,27 @@ function SilanOnboardingSetupStep({
         >
           <ScrollArea className="min-h-0 flex-1">
             <div className="mx-auto flex w-full max-w-240 flex-col gap-3.5 px-4 py-5 sm:px-8 lg:px-14.5 lg:pt-6 lg:pb-4">
-              <div>
+              <div className="flex items-center justify-between gap-3">
                 <h1
                   data-silan-display=""
                   className="text-xl leading-7 font-medium tracking-tight text-foreground sm:text-2xl sm:leading-8"
                 >
                   <T>Set up her model</T>
                 </h1>
+                {showReturnToSettings && onExitToSettings ? (
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="ghost-muted"
+                    data-silan-onboarding-back-to-settings=""
+                    onClick={() => void onExitToSettings()}
+                  >
+                    <ChevronLeftIcon aria-hidden="true" />
+                    <span>
+                      <T>Back to Settings</T>
+                    </span>
+                  </Button>
+                ) : null}
               </div>
 
               {/* Protagonist Card: Her Model (reuses W-19 SilanModelCard picker mode) */}

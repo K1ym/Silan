@@ -367,4 +367,34 @@ it("shows Back to Settings on a configured cover reopened from Settings and retu
   await userEvent.keyboard("{Escape}");
   expect(state.onExit).toHaveBeenCalledTimes(2);
   expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
+
+  // Setup step also exposes Back to Settings and returns to Settings on Browse first.
+  await userEvent.click(screen.getByRole("button", { name: "Get started" }));
+  const setupBackButton = screen.getByRole("button", { name: "Back to Settings" });
+  await expect.element(setupBackButton).toBeVisible();
+  await userEvent.click(setupBackButton);
+  expect(state.onExit).toHaveBeenCalledTimes(3);
+  expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
+
+  await userEvent.click(screen.getByRole("button", { name: "Browse first" }));
+  await vi.waitFor(() => expect(state.onExit).toHaveBeenCalledTimes(4));
+  expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
+  expect(state.onDone).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByRole("button", { name: "Ollama" }));
+  await userEvent.click(screen.getByRole("button", { name: "Enter chat" }));
+  await vi.waitFor(() => expect(state.onExit).toHaveBeenCalledTimes(5));
+  expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
+  expect(state.onDone).not.toHaveBeenCalled();
+});
+
+it("does not preventDefault Escape on first-run onboarding when escape exit is unavailable", async () => {
+  setup();
+  await using _screen = await mountOnboarding("cover");
+
+  const escapeEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+  window.dispatchEvent(escapeEvent);
+  expect(escapeEvent.defaultPrevented).toBe(false);
+  expect(state.onExit).not.toHaveBeenCalled();
+  expect(state.onDone).not.toHaveBeenCalled();
 });

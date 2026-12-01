@@ -14,6 +14,7 @@ import {
   resolveSilanOnboardingSetupState,
   resolveWelcomeReturnTarget,
   sanitizeWelcomeReturnTo,
+  shouldEscapeExitSilanOnboarding,
   syncSilanOnboardingDraftFromServer,
 } from "./silanOnboarding.logic";
 
@@ -173,35 +174,50 @@ describe("silanOnboarding.logic", () => {
   });
 
   it("resolves /welcome return target only for configured Settings reopenings", () => {
-    expect(resolveWelcomeReturnTarget({ alreadyConfigured: false, returnTo: undefined })).toEqual({
-      showReturnToSettings: false,
-      canEscapeExit: false,
-      exitHref: "/",
-    });
-
     expect(
-      resolveWelcomeReturnTarget({ alreadyConfigured: false, returnTo: "/settings/about" }),
+      resolveWelcomeReturnTarget({ alreadyConfigured: false, returnTo: undefined, step: "cover" }),
     ).toEqual({
       showReturnToSettings: false,
       canEscapeExit: false,
       exitHref: "/",
+      completeHref: "/",
     });
 
     expect(
       resolveWelcomeReturnTarget({
-        alreadyConfigured: true,
-        returnTo: "/settings/about?machine=remote-1#welcome-page",
+        alreadyConfigured: false,
+        returnTo: "/settings/about",
+        step: "setup",
       }),
     ).toEqual({
-      showReturnToSettings: true,
-      canEscapeExit: true,
-      exitHref: "/settings/about?machine=remote-1#welcome-page",
+      showReturnToSettings: false,
+      canEscapeExit: false,
+      exitHref: "/",
+      completeHref: "/",
     });
 
-    expect(resolveWelcomeReturnTarget({ alreadyConfigured: true, returnTo: undefined })).toEqual({
+    for (const step of ["cover", "setup"] as const) {
+      expect(
+        resolveWelcomeReturnTarget({
+          alreadyConfigured: true,
+          returnTo: "/settings/about?machine=remote-1#welcome-page",
+          step,
+        }),
+      ).toEqual({
+        showReturnToSettings: true,
+        canEscapeExit: true,
+        exitHref: "/settings/about?machine=remote-1#welcome-page",
+        completeHref: "/settings/about?machine=remote-1#welcome-page",
+      });
+    }
+
+    expect(
+      resolveWelcomeReturnTarget({ alreadyConfigured: true, returnTo: undefined, step: "setup" }),
+    ).toEqual({
       showReturnToSettings: false,
       canEscapeExit: true,
       exitHref: "/",
+      completeHref: "/",
     });
 
     for (const unsafe of [
@@ -217,8 +233,71 @@ describe("silanOnboarding.logic", () => {
         showReturnToSettings: false,
         canEscapeExit: true,
         exitHref: "/",
+        completeHref: "/",
       });
     }
+  });
+
+  it("only handles Escape exit when configured and no dialog or overlay owns the key", () => {
+    expect(
+      shouldEscapeExitSilanOnboarding({
+        key: "Escape",
+        defaultPrevented: false,
+        canEscapeExit: true,
+        connectMachineOpen: false,
+        targetInsideOverlay: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldEscapeExitSilanOnboarding({
+        key: "Escape",
+        defaultPrevented: false,
+        canEscapeExit: false,
+        connectMachineOpen: false,
+        targetInsideOverlay: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldEscapeExitSilanOnboarding({
+        key: "Escape",
+        defaultPrevented: false,
+        canEscapeExit: true,
+        connectMachineOpen: true,
+        targetInsideOverlay: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldEscapeExitSilanOnboarding({
+        key: "Escape",
+        defaultPrevented: false,
+        canEscapeExit: true,
+        connectMachineOpen: false,
+        targetInsideOverlay: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldEscapeExitSilanOnboarding({
+        key: "Escape",
+        defaultPrevented: true,
+        canEscapeExit: true,
+        connectMachineOpen: false,
+        targetInsideOverlay: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldEscapeExitSilanOnboarding({
+        key: "Enter",
+        defaultPrevented: false,
+        canEscapeExit: true,
+        connectMachineOpen: false,
+        targetInsideOverlay: false,
+      }),
+    ).toBe(false);
   });
 
   it("syncs server model defaults only when untouched and preserves local edits after auto-save", () => {

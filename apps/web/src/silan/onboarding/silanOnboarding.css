@@ -9,8 +9,8 @@
   --silan-cover-muted: color-mix(in srgb, var(--silan-white) 88%, transparent);
   --silan-cover-subtle: color-mix(in srgb, var(--silan-white) 78%, transparent);
   --silan-cover-faint: color-mix(in srgb, var(--silan-white) 54%, transparent);
-  --silan-cover-back-bg: color-mix(in srgb, var(--silan-cover-bg) 88%, transparent);
-  --silan-cover-back-hover-bg: var(--silan-cover-bg);
+  --silan-cover-back-bg: transparent;
+  --silan-cover-back-hover-bg: color-mix(in srgb, var(--silan-white) 12%, transparent);
 
   --silan-onboard-idle-flower: var(--silan-header-idle-grey);
 
