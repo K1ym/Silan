@@ -4,6 +4,20 @@ import {
   type SilanConfigureMcpInput,
   type SilanConfigureMcpResult,
 } from "@t3tools/contracts/silan/mcp";
+import type {
+  SilanCreateCredentialInput,
+  SilanCreateCredentialResult,
+  SilanCredentialRpcError,
+  SilanListCredentialsInput,
+  SilanListCredentialsResult,
+  SilanRevokeCredentialInput,
+  SilanRevokeCredentialResult,
+  SilanRotateCredentialInput,
+  SilanRotateCredentialResult,
+  SilanUpdateCredentialScopeInput,
+  SilanUpdateCredentialScopeResult,
+} from "@t3tools/contracts/silan/credentials";
+import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import type { ChatAttachment } from "@t3tools/contracts";
 import type { SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 import { SilanMcp } from "../execution/SilanMcp.ts";
@@ -512,6 +526,26 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanConfigureMcpInput,
     ) => Effect.Effect<SilanConfigureMcpResult, SilanConfigureMcpError>;
+    readonly listCredentials: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListCredentialsInput,
+    ) => Effect.Effect<SilanListCredentialsResult, SilanCredentialRpcError>;
+    readonly createCredential: (
+      caller: SilanStore.SilanCaller,
+      input: SilanCreateCredentialInput,
+    ) => Effect.Effect<SilanCreateCredentialResult, SilanCredentialRpcError>;
+    readonly rotateCredential: (
+      caller: SilanStore.SilanCaller,
+      input: SilanRotateCredentialInput,
+    ) => Effect.Effect<SilanRotateCredentialResult, SilanCredentialRpcError>;
+    readonly updateCredentialScope: (
+      caller: SilanStore.SilanCaller,
+      input: SilanUpdateCredentialScopeInput,
+    ) => Effect.Effect<SilanUpdateCredentialScopeResult, SilanCredentialRpcError>;
+    readonly revokeCredential: (
+      caller: SilanStore.SilanCaller,
+      input: SilanRevokeCredentialInput,
+    ) => Effect.Effect<SilanRevokeCredentialResult, SilanCredentialRpcError>;
     readonly runMcpTools: (
       job: SilanJob,
       run: NoteRun,
@@ -684,6 +718,7 @@ const make = Effect.gen(function* () {
   const control = yield* SilanRunControl.SilanRunControl;
   const model = yield* SilanModelDriver;
   const spaces = yield* SilanSpaces;
+  const credentials = yield* SilanCredentials;
   const experiences = yield* SilanExperiences;
   const matters = yield* SilanMatters;
   const memory = yield* SilanMemoryStore;
@@ -1899,6 +1934,29 @@ const make = Effect.gen(function* () {
     configureMcp: Effect.fn("SilanService.configureMcp")(
       (caller, input) => mcp?.configure(actions.authorizeClient(caller), input) ?? mcpUnavailable,
     ),
+    listCredentials: Effect.fn("SilanService.listCredentials")(function* (caller, input) {
+      const owner = yield* actions.authorizeClient(caller);
+      return yield* credentials.list(owner, input);
+    }),
+    createCredential: Effect.fn("SilanService.createCredential")(function* (caller, input) {
+      const owner = yield* actions.authorizeClient(caller);
+      return yield* credentials.create(owner, input);
+    }),
+    rotateCredential: Effect.fn("SilanService.rotateCredential")(function* (caller, input) {
+      const owner = yield* actions.authorizeClient(caller);
+      return yield* credentials.rotate(owner, input);
+    }),
+    updateCredentialScope: Effect.fn("SilanService.updateCredentialScope")(function* (
+      caller,
+      input,
+    ) {
+      const owner = yield* actions.authorizeClient(caller);
+      return yield* credentials.updateScope(owner, input);
+    }),
+    revokeCredential: Effect.fn("SilanService.revokeCredential")(function* (caller, input) {
+      const owner = yield* actions.authorizeClient(caller);
+      return yield* credentials.revoke(owner, input);
+    }),
     runMcpTools: Effect.fn("SilanService.runMcpTools")(function* (job, run) {
       if (!mcp) return { tools: [], proposableWrites: [], canProposeWrite: false };
       const authorize = control

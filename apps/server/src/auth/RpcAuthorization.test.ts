@@ -21,6 +21,7 @@ import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
+  SILAN_OWNER_CLIENT_SCOPES,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -50,6 +51,11 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.serverGetFeedbackDiagnostics, AuthOrchestrationReadScope],
     [WS_METHODS.serverSubmitFeedback, AuthOrchestrationOperateScope],
     [WS_METHODS.silanConfigureMcp, AuthSettingsWriteScope],
+    [WS_METHODS.silanListCredentials, AuthSettingsWriteScope],
+    [WS_METHODS.silanCreateCredential, AuthSettingsWriteScope],
+    [WS_METHODS.silanRotateCredential, AuthSettingsWriteScope],
+    [WS_METHODS.silanUpdateCredentialScope, AuthSettingsWriteScope],
+    [WS_METHODS.silanRevokeCredential, AuthSettingsWriteScope],
     [WS_METHODS.silanForkConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.silanCreateConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.silanAppendUserMessage, AuthOrchestrationOperateScope],
@@ -762,5 +768,49 @@ it.effect("requires provider management to send /logout through chat", () =>
       "kept-attachments-edit",
       "manager",
     ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
+  Effect.gen(function* () {
+    const credentialMethods = [
+      WS_METHODS.silanListCredentials,
+      WS_METHODS.silanCreateCredential,
+      WS_METHODS.silanRotateCredential,
+      WS_METHODS.silanUpdateCredentialScope,
+      WS_METHODS.silanRevokeCredential,
+    ] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof credentialMethods)[number]> =>
+          !(credentialMethods as ReadonlyArray<string>).includes(tag),
+      ),
+    );
+    let handled = 0;
+    const handlers = group.toLayer({
+      [WS_METHODS.silanListCredentials]: () =>
+        Effect.sync(() => {
+          handled += 1;
+          return { credentials: [] };
+        }),
+      [WS_METHODS.silanCreateCredential]: () => Effect.die("unused"),
+      [WS_METHODS.silanRotateCredential]: () => Effect.die("unused"),
+      [WS_METHODS.silanUpdateCredentialScope]: () => Effect.die("unused"),
+      [WS_METHODS.silanRevokeCredential]: () => Effect.die("unused"),
+    });
+    const narrow = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthSettingsWriteScope]))),
+    );
+    const rejected = yield* narrow[WS_METHODS.silanListCredentials]({}).pipe(Effect.flip);
+    expect(rejected).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
+    expect(handled).toBe(0);
+
+    const owner = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(SILAN_OWNER_CLIENT_SCOPES))),
+    );
+    expect(yield* owner[WS_METHODS.silanListCredentials]({})).toEqual({ credentials: [] });
+    expect(handled).toBe(1);
   }).pipe(Effect.scoped),
 );

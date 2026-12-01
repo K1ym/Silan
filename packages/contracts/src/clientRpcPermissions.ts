@@ -19,6 +19,11 @@ import { WS_METHODS } from "./rpc.ts";
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanConfigureMcp]: AuthSettingsWriteScope,
+  [WS_METHODS.silanListCredentials]: AuthSettingsWriteScope,
+  [WS_METHODS.silanCreateCredential]: AuthSettingsWriteScope,
+  [WS_METHODS.silanRotateCredential]: AuthSettingsWriteScope,
+  [WS_METHODS.silanUpdateCredentialScope]: AuthSettingsWriteScope,
+  [WS_METHODS.silanRevokeCredential]: AuthSettingsWriteScope,
   [WS_METHODS.silanForkConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanCreateConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanAppendUserMessage]: AuthOrchestrationOperateScope,
@@ -153,6 +158,11 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanCreateConversation ||
     method === WS_METHODS.silanForkConversation ||
     method === WS_METHODS.silanConfigureMcp ||
+    method === WS_METHODS.silanListCredentials ||
+    method === WS_METHODS.silanCreateCredential ||
+    method === WS_METHODS.silanRotateCredential ||
+    method === WS_METHODS.silanUpdateCredentialScope ||
+    method === WS_METHODS.silanRevokeCredential ||
     method === WS_METHODS.silanAppendUserMessage ||
     method === WS_METHODS.silanEditAndResendLastMessage ||
     method === WS_METHODS.silanListQueue ||

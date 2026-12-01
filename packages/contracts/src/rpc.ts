@@ -1,5 +1,18 @@
 import { SilanConfigureMcpInput, SilanConfigureMcpResult, SilanMcpError } from "./silan/mcp.ts";
 import {
+  SilanCreateCredentialInput,
+  SilanCreateCredentialResult,
+  SilanCredentialRpcError,
+  SilanListCredentialsInput,
+  SilanListCredentialsResult,
+  SilanRevokeCredentialInput,
+  SilanRevokeCredentialResult,
+  SilanRotateCredentialInput,
+  SilanRotateCredentialResult,
+  SilanUpdateCredentialScopeInput,
+  SilanUpdateCredentialScopeResult,
+} from "./silan/credentials.ts";
+import {
   SilanAppendBotSkillNoteInput,
   SilanAppendBotSkillNoteResult,
   SilanBotRpcError,
@@ -2467,6 +2480,36 @@ const WsSilanConfigureMcpRpc = Rpc.make(WS_METHODS.silanConfigureMcp, {
   error: Schema.Union([SilanAccessDeniedError, SilanMcpError]),
 });
 
+const WsSilanListCredentialsRpc = Rpc.make(WS_METHODS.silanListCredentials, {
+  payload: SilanListCredentialsInput,
+  success: SilanListCredentialsResult,
+  error: SilanCredentialRpcError,
+});
+
+const WsSilanCreateCredentialRpc = Rpc.make(WS_METHODS.silanCreateCredential, {
+  payload: SilanCreateCredentialInput,
+  success: SilanCreateCredentialResult,
+  error: SilanCredentialRpcError,
+});
+
+const WsSilanRotateCredentialRpc = Rpc.make(WS_METHODS.silanRotateCredential, {
+  payload: SilanRotateCredentialInput,
+  success: SilanRotateCredentialResult,
+  error: SilanCredentialRpcError,
+});
+
+const WsSilanUpdateCredentialScopeRpc = Rpc.make(WS_METHODS.silanUpdateCredentialScope, {
+  payload: SilanUpdateCredentialScopeInput,
+  success: SilanUpdateCredentialScopeResult,
+  error: SilanCredentialRpcError,
+});
+
+const WsSilanRevokeCredentialRpc = Rpc.make(WS_METHODS.silanRevokeCredential, {
+  payload: SilanRevokeCredentialInput,
+  success: SilanRevokeCredentialResult,
+  error: SilanCredentialRpcError,
+});
+
 const WsSilanAppendUserMessageRpc = Rpc.make(WS_METHODS.silanAppendUserMessage, {
   payload: SilanAppendUserMessageInput,
   success: SilanAppendUserMessageResult,
@@ -2789,6 +2832,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanCreateConversationRpc,
   WsSilanForkConversationRpc,
   WsSilanConfigureMcpRpc,
+  WsSilanListCredentialsRpc,
+  WsSilanCreateCredentialRpc,
+  WsSilanRotateCredentialRpc,
+  WsSilanUpdateCredentialScopeRpc,
+  WsSilanRevokeCredentialRpc,
   WsSilanAppendUserMessageRpc,
   WsSilanEditAndResendLastMessageRpc,
   WsSilanListQueueRpc,

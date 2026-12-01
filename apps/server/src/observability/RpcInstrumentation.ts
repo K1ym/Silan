@@ -13,6 +13,11 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 // Trace queries and dashboards depend on these labels, including deviations from method prefixes.
 const RPC_AGGREGATES = {
   [WS_METHODS.silanConfigureMcp]: "silan",
+  [WS_METHODS.silanListCredentials]: "silan",
+  [WS_METHODS.silanCreateCredential]: "silan",
+  [WS_METHODS.silanRotateCredential]: "silan",
+  [WS_METHODS.silanUpdateCredentialScope]: "silan",
+  [WS_METHODS.silanRevokeCredential]: "silan",
   [WS_METHODS.silanForkConversation]: "silan",
   [WS_METHODS.silanCreateConversation]: "silan",
   [WS_METHODS.silanAppendUserMessage]: "silan",

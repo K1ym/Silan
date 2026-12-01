@@ -12,6 +12,7 @@ import * as SilanActionGate from "./execution/SilanActionGate.ts";
 import * as SilanHooks from "./runtime/SilanHooks.ts";
 import * as SilanRunControl from "./runtime/SilanRunControl.ts";
 import * as SilanOutbox from "./foundation/SilanOutbox.ts";
+import * as SilanCredentials from "./foundation/SilanCredentials.ts";
 import * as SilanRunStore from "./foundation/SilanRunStore.ts";
 import * as SilanSpaces from "./foundation/SilanSpaces.ts";
 import * as SilanStore from "./foundation/SilanStore.ts";
@@ -60,6 +61,7 @@ const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     Layer.provideMerge(Layer.merge(SilanExperiences.layer, SilanMemoryIndex.layer)),
     Layer.provide(SilanPrompts.layer),
     Layer.provideMerge(SilanSpaces.layer),
+    Layer.provideMerge(SilanCredentials.layer),
     Layer.provideMerge(SilanStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
     Layer.provideMerge(Layer.merge(SilanRunStore.layer, SilanOutbox.layer)),
     Layer.provideMerge(T3ExecutionPortLive.layer),
@@ -76,6 +78,7 @@ export const layer = layerServicesWithDelegation.pipe(
   Layer.provide(
     SilanMcp.layer.pipe(
       Layer.provide(SilanMcp.layerConnector),
+      Layer.provide(SilanCredentials.layer),
       Layer.provide(ServerSecretStore.layer),
     ),
   ),

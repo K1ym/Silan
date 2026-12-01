@@ -35,6 +35,10 @@
       "types": "./src/silan/mcp.ts",
       "import": "./src/silan/mcp.ts"
     },
+    "./silan/credentials": {
+      "types": "./src/silan/credentials.ts",
+      "import": "./src/silan/credentials.ts"
+    },
     "./silan/work": {
       "types": "./src/silan/work.ts",
       "import": "./src/silan/work.ts"

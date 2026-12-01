@@ -615,6 +615,14 @@ export function makeConversationEditStore(
 
             if (oldRunRow) {
               yield* outbox.retireRun(oldRunRow.id);
+              yield* sql`
+                UPDATE silan_credential_requests
+                SET status = 'cancelled', resolved_at = ${updatedAt}
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+                  AND run_id = ${oldRunRow.id}
+                  AND status = 'pending'
+              `;
             }
             yield* sql`
               DELETE FROM silan_context_checkpoints

@@ -2052,6 +2052,15 @@ export const layerWsRpc = (
         [WS_METHODS.silanForkConversation]: (input) =>
           silan.forkConversation(currentSession, input),
         [WS_METHODS.silanConfigureMcp]: (input) => silan.configureMcp(currentSession, input),
+        [WS_METHODS.silanListCredentials]: (input) => silan.listCredentials(currentSession, input),
+        [WS_METHODS.silanCreateCredential]: (input) =>
+          silan.createCredential(currentSession, input),
+        [WS_METHODS.silanRotateCredential]: (input) =>
+          silan.rotateCredential(currentSession, input),
+        [WS_METHODS.silanUpdateCredentialScope]: (input) =>
+          silan.updateCredentialScope(currentSession, input),
+        [WS_METHODS.silanRevokeCredential]: (input) =>
+          silan.revokeCredential(currentSession, input),
         [WS_METHODS.silanCreateConversation]: (input) =>
           silan.createConversation(currentSession, input),
         [WS_METHODS.silanAppendUserMessage]: (input) =>
