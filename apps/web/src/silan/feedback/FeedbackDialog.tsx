@@ -6,19 +6,12 @@ import {
   type FeedbackDiagnostics,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronLeftIcon,
-  ChevronUpIcon,
-  ExternalLinkIcon,
-  XIcon,
-} from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, ExternalLinkIcon } from "lucide-react";
 import { useId, useReducer, useRef, useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
-import { DIALOG_BACKDROP_CLASS } from "../../components/ui/dialog-styles";
+import { Dialog, DialogPopup } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { cn } from "../../lib/utils";
@@ -47,7 +40,6 @@ export interface FeedbackDialogProps {
 
 export function FeedbackDialog({
   open,
-  source = "other",
   returnFocusTo = null,
   transport,
   initialState,
@@ -132,8 +124,6 @@ export function FeedbackDialog({
         return gt("Other", { $context: "feedback category tab" });
     }
   };
-
-  const backLabel = source === "about" ? gt("About") : gt("Back");
 
   const failureBannerMessage =
     state.status !== "failed"
@@ -252,7 +242,7 @@ export function FeedbackDialog({
     ) : null;
 
   return (
-    <DialogPrimitive.Root
+    <Dialog
       open={open}
       onOpenChange={(nextOpen, eventDetails) => {
         if (!nextOpen && (view.isLocked || submittingRef.current)) {
@@ -262,279 +252,246 @@ export function FeedbackDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Backdrop forceRender className={DIALOG_BACKDROP_CLASS} />
-        <DialogPrimitive.Viewport className="fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4 [-webkit-app-region:no-drag] max-sm:block max-sm:p-0">
-          <DialogPrimitive.Popup
-            data-silan-feedback-dialog=""
-            data-feedback-status={state.status}
-            aria-labelledby={titleId}
-            initialFocus={(openType) => {
-              if (openType === "touch") return true;
-              return textareaRef.current ?? true;
-            }}
-            finalFocus={() => {
-              if (returnFocusTo && returnFocusTo.isConnected) {
-                return returnFocusTo;
-              }
-              return true;
-            }}
-            className="row-start-2 flex max-h-[min(88dvh,680px)] w-full max-w-112 flex-col overflow-hidden rounded-xl border border-border bg-(--silan-paper) text-foreground shadow-silan-overlay outline-none transition-opacity duration-150 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0 max-sm:fixed max-sm:inset-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-screen max-sm:max-w-none max-sm:rounded-none max-sm:border-0"
+      <DialogPopup
+        data-silan-feedback-dialog=""
+        data-feedback-status={state.status}
+        aria-labelledby={titleId}
+        initialFocus={(openType) => {
+          if (openType === "touch") return true;
+          return textareaRef.current ?? true;
+        }}
+        finalFocus={() => {
+          if (returnFocusTo && returnFocusTo.isConnected) {
+            return returnFocusTo;
+          }
+          return true;
+        }}
+        className="max-h-[min(88dvh,680px)] max-w-112 overflow-hidden"
+      >
+        <header className="flex h-11 shrink-0 items-center px-3.5 pe-11 sm:h-10.5">
+          <DialogPrimitive.Title
+            id={titleId}
+            className="text-sm leading-5 font-medium tracking-tight text-foreground"
           >
-            {/* Header: Wide Modal bar + Narrow 390 push header */}
-            <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 sm:h-10.5">
-              <button
-                type="button"
-                disabled={view.isLocked}
-                onClick={requestClose}
-                className="inline-flex cursor-pointer items-center gap-0.5 text-sm font-medium text-primary transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40 sm:hidden"
-              >
-                <ChevronLeftIcon className="size-4 shrink-0" aria-hidden="true" />
-                <span>{backLabel}</span>
-              </button>
+            <T>Send feedback</T>
+          </DialogPrimitive.Title>
+        </header>
 
-              <DialogPrimitive.Title
-                id={titleId}
-                className="text-sm leading-5 font-medium tracking-tight text-foreground max-sm:text-center"
-              >
-                <T>Send feedback</T>
-              </DialogPrimitive.Title>
-
-              <span className="w-11 sm:hidden" aria-hidden="true" />
-
-              <button
-                type="button"
-                disabled={view.isLocked}
-                aria-label={gt("Close", { $context: "button, closes the dialog" })}
-                onClick={requestClose}
-                className="hidden size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40 sm:inline-flex"
-              >
-                <XIcon className="size-4" aria-hidden="true" />
-              </button>
-            </header>
-
-            {state.status === "succeeded" ? (
+        {state.status === "succeeded" ? (
+          <div
+            data-silan-feedback-success=""
+            className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center"
+          >
+            <CheckIcon className="size-4 text-silan-ok" aria-hidden="true" />
+            <div className="mt-1 text-base leading-6 font-medium text-foreground">
+              <T>Feedback received</T>
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">
+              <T>Thanks for letting us know.</T>
+            </p>
+            <div className="mt-3">
+              <Button type="button" size="sm" variant="secondary" onClick={requestClose}>
+                <T>Done</T>
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <form
+            className="flex min-h-0 flex-1 flex-col"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleSubmit();
+            }}
+          >
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
+              {/* Category text tabs with 2px cobalt underline */}
               <div
-                data-silan-feedback-success=""
-                className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center"
+                role="radiogroup"
+                aria-label={gt("Feedback type")}
+                className={cn("flex items-center gap-5", view.isLocked && "opacity-60")}
               >
-                <span className="inline-flex size-9 items-center justify-center rounded-full bg-silan-ok/15 text-silan-ok-foreground">
-                  <CheckIcon className="size-4.5" aria-hidden="true" />
-                </span>
-                <div className="mt-1 text-base leading-6 font-medium text-foreground">
-                  <T>Feedback received</T>
-                </div>
-                <p className="text-xs leading-5 text-muted-foreground">
-                  <T>Thanks for letting us know.</T>
-                </p>
-                <div className="mt-3">
-                  <Button type="button" size="sm" variant="secondary" onClick={requestClose}>
-                    <T>Done</T>
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <form
-                className="flex min-h-0 flex-1 flex-col"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void handleSubmit();
-                }}
-              >
-                <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
-                  {/* Category 3-segment switcher */}
-                  <div
-                    role="radiogroup"
-                    aria-label={gt("Feedback type")}
-                    className={cn(
-                      "grid grid-cols-3 gap-1 rounded-lg border border-border bg-silan-mist p-1",
-                      view.isLocked && "opacity-60",
-                    )}
-                  >
-                    {FEEDBACK_CATEGORIES.map((category) => {
-                      const selected = state.category === category;
-                      return (
-                        <button
-                          key={category}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          disabled={view.isLocked}
-                          onClick={() => dispatch({ type: "setCategory", category })}
-                          className={cn(
-                            "inline-flex h-7 cursor-pointer items-center justify-center rounded-md text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none",
-                            selected
-                              ? "border border-border bg-(--silan-paper) text-foreground shadow-2xs"
-                              : "border border-transparent text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          {categoryLabel(category)}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Details (required) */}
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <label htmlFor={bodyId} className="text-xs font-medium text-muted-foreground">
-                        <T>Details</T>
-                      </label>
-                      {view.showCharCount ? (
-                        <span
-                          data-silan-mono=""
-                          className={cn(
-                            "text-2xs tabular-nums",
-                            view.isBodyTooLong
-                              ? "font-medium text-destructive-foreground"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          {view.bodyLength} / {FEEDBACK_MESSAGE_MAX_LENGTH}
-                        </span>
-                      ) : null}
-                    </div>
-                    <Textarea
-                      id={bodyId}
-                      ref={textareaRef}
-                      rows={4}
-                      required
+                {FEEDBACK_CATEGORIES.map((category) => {
+                  const selected = state.category === category;
+                  return (
+                    <button
+                      key={category}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
                       disabled={view.isLocked}
-                      aria-invalid={view.isBodyTooLong || undefined}
-                      value={state.body}
-                      placeholder={gt("Describe what happened or what could be better…")}
-                      onChange={(event) => dispatch({ type: "setBody", body: event.target.value })}
-                    />
-                    {view.isBodyTooLong ? (
-                      <p role="alert" className="text-xs leading-4.5 text-destructive-foreground">
-                        {gt("Feedback is limited to {limit} characters. Shorten by {over}.", {
-                          limit: FEEDBACK_MESSAGE_MAX_LENGTH,
-                          over: -view.remainingChars,
-                        })}
-                      </p>
-                    ) : null}
-                  </div>
-
-                  {/* Contact (optional) */}
-                  <div className="flex flex-col gap-1.5">
-                    <label
-                      htmlFor={contactId}
-                      className="text-xs font-medium text-muted-foreground max-sm:sr-only"
-                    >
-                      <T>Contact (optional)</T>
-                    </label>
-                    <Input
-                      id={contactId}
-                      type="text"
-                      disabled={view.isLocked}
-                      maxLength={FEEDBACK_CONTACT_MAX_LENGTH}
-                      value={state.contact}
-                      placeholder={gt("Email or GitHub handle")}
-                      onChange={(event) =>
-                        dispatch({ type: "setContact", contact: event.target.value })
-                      }
-                    />
-                  </div>
-
-                  {/* Diagnostics opt-in (unchecked by default) + inline expandable preview */}
-                  <div className="flex flex-col gap-2">
-                    <div
+                      onClick={() => dispatch({ type: "setCategory", category })}
                       className={cn(
-                        "flex items-center justify-between gap-2",
-                        view.isLocked && "opacity-60",
+                        "relative inline-flex cursor-pointer items-center pb-1.5 text-xs transition-colors duration-(--silan-dur-press,120ms) ease-out focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none motion-reduce:transition-none",
+                        selected
+                          ? "font-medium text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary"
+                          : "font-normal text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      <label
-                        htmlFor={diagLabelId}
-                        className="inline-flex cursor-pointer items-center gap-2 text-sm leading-5 text-foreground select-none"
-                      >
-                        <Checkbox
-                          id={diagLabelId}
-                          checked={state.includeDiagnostics}
-                          disabled={view.isLocked}
-                          onCheckedChange={(checked) =>
-                            dispatch({
-                              type: "setIncludeDiagnostics",
-                              includeDiagnostics: Boolean(checked),
-                            })
-                          }
-                        />
-                        <span>
-                          <T>Attach diagnostic info</T>
-                        </span>
-                      </label>
-                      <button
-                        type="button"
-                        disabled={view.isLocked}
-                        aria-expanded={state.diagnosticsExpanded}
-                        onClick={() => void handleToggleDiagnosticsExpanded()}
-                        className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
-                      >
-                        <span>{state.diagnosticsExpanded ? <T>Hide</T> : <T>View details</T>}</span>
-                        {state.diagnosticsExpanded ? (
-                          <ChevronUpIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
-                    {diagnosticsDrawer}
-                  </div>
+                      {categoryLabel(category)}
+                    </button>
+                  );
+                })}
+              </div>
 
-                  {failureBanner}
-                </div>
-
-                {/* Footer: Wide right-aligned Cancel + Send/Retry; Narrow full-width Send/Retry */}
-                <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-3.5 py-2.5 max-sm:border-t-0 max-sm:pt-2 max-sm:pb-4">
-                  <div className="max-sm:hidden">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={view.isLocked}
-                      onClick={requestClose}
+              {/* Details (required) */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <label htmlFor={bodyId} className="text-xs font-medium text-muted-foreground">
+                    <T>Details</T>
+                  </label>
+                  {view.showCharCount ? (
+                    <span
+                      data-silan-mono=""
+                      className={cn(
+                        "text-2xs tabular-nums",
+                        view.isBodyTooLong
+                          ? "font-medium text-destructive-foreground"
+                          : "text-muted-foreground",
+                      )}
                     >
-                      {view.isUnconfiguredFailure ? <T>Close</T> : <T>Cancel</T>}
-                    </Button>
-                  </div>
+                      {view.bodyLength} / {FEEDBACK_MESSAGE_MAX_LENGTH}
+                    </span>
+                  ) : null}
+                </div>
+                <Textarea
+                  id={bodyId}
+                  ref={textareaRef}
+                  rows={4}
+                  required
+                  disabled={view.isLocked}
+                  aria-invalid={view.isBodyTooLong || undefined}
+                  value={state.body}
+                  placeholder={gt("Describe what happened or what could be better…")}
+                  onChange={(event) => dispatch({ type: "setBody", body: event.target.value })}
+                />
+                {view.isBodyTooLong ? (
+                  <p role="alert" className="text-xs leading-4.5 text-destructive-foreground">
+                    {gt("Feedback is limited to {limit} characters. Shorten by {over}.", {
+                      limit: FEEDBACK_MESSAGE_MAX_LENGTH,
+                      over: -view.remainingChars,
+                    })}
+                  </p>
+                ) : null}
+              </div>
 
-                  {view.isUnconfiguredFailure ? (
-                    <div className="w-full sm:hidden">
-                      <Button
-                        type="button"
-                        size="default"
-                        variant="secondary"
-                        className="w-full"
-                        onClick={requestClose}
-                      >
-                        <T>Close</T>
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="max-sm:w-full">
-                      <Button
-                        type="submit"
-                        size="sm"
-                        variant="default"
-                        className="max-sm:h-9 max-sm:w-full"
-                        disabled={!view.canSubmit}
-                      >
-                        {state.status === "submitting" ? (
-                          <T>Sending…</T>
-                        ) : view.canRetry ? (
-                          <T>Retry</T>
-                        ) : (
-                          <T>Send</T>
-                        )}
-                      </Button>
-                    </div>
+              {/* Contact (optional) */}
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor={contactId}
+                  className="text-xs font-medium text-muted-foreground max-sm:sr-only"
+                >
+                  <T>Contact (optional)</T>
+                </label>
+                <Input
+                  id={contactId}
+                  type="text"
+                  disabled={view.isLocked}
+                  maxLength={FEEDBACK_CONTACT_MAX_LENGTH}
+                  value={state.contact}
+                  placeholder={gt("Email or GitHub handle")}
+                  onChange={(event) =>
+                    dispatch({ type: "setContact", contact: event.target.value })
+                  }
+                />
+              </div>
+
+              {/* Diagnostics opt-in (unchecked by default) + inline expandable preview */}
+              <div className="flex flex-col gap-2">
+                <div
+                  className={cn(
+                    "flex items-center justify-between gap-2",
+                    view.isLocked && "opacity-60",
                   )}
-                </footer>
-              </form>
-            )}
-          </DialogPrimitive.Popup>
-        </DialogPrimitive.Viewport>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+                >
+                  <label
+                    htmlFor={diagLabelId}
+                    className="inline-flex cursor-pointer items-center gap-2 text-sm leading-5 text-foreground select-none"
+                  >
+                    <Checkbox
+                      id={diagLabelId}
+                      checked={state.includeDiagnostics}
+                      disabled={view.isLocked}
+                      onCheckedChange={(checked) =>
+                        dispatch({
+                          type: "setIncludeDiagnostics",
+                          includeDiagnostics: Boolean(checked),
+                        })
+                      }
+                    />
+                    <span>
+                      <T>Attach diagnostic info</T>
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={view.isLocked}
+                    aria-expanded={state.diagnosticsExpanded}
+                    onClick={() => void handleToggleDiagnosticsExpanded()}
+                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <span>{state.diagnosticsExpanded ? <T>Hide</T> : <T>View details</T>}</span>
+                    {state.diagnosticsExpanded ? (
+                      <ChevronUpIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                {diagnosticsDrawer}
+              </div>
+
+              {failureBanner}
+            </div>
+
+            {/* Footer: Wide right-aligned Cancel + Send/Retry; Narrow full-width Send/Retry */}
+            <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-3.5 py-2.5 max-sm:border-t-0 max-sm:pt-2 max-sm:pb-4">
+              <div className="max-sm:hidden">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={view.isLocked}
+                  onClick={requestClose}
+                >
+                  {view.isUnconfiguredFailure ? <T>Close</T> : <T>Cancel</T>}
+                </Button>
+              </div>
+
+              {view.isUnconfiguredFailure ? (
+                <div className="w-full sm:hidden">
+                  <Button
+                    type="button"
+                    size="default"
+                    variant="secondary"
+                    className="w-full"
+                    onClick={requestClose}
+                  >
+                    <T>Close</T>
+                  </Button>
+                </div>
+              ) : (
+                <div className="max-sm:w-full">
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="default"
+                    className="max-sm:h-9 max-sm:w-full"
+                    disabled={!view.canSubmit}
+                  >
+                    {state.status === "submitting" ? (
+                      <T>Sending…</T>
+                    ) : view.canRetry ? (
+                      <T>Retry</T>
+                    ) : (
+                      <T>Send</T>
+                    )}
+                  </Button>
+                </div>
+              )}
+            </footer>
+          </form>
+        )}
+      </DialogPopup>
+    </Dialog>
   );
 }
