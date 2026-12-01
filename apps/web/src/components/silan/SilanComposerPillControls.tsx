@@ -12,7 +12,7 @@ import {
   StarIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useAssetUrls } from "../../assets/assetUrls";
@@ -25,9 +25,11 @@ import {
   orderSilanComposerModels,
   resolveEffortRailIndex,
   resolveEffortRailRatio,
+  resolveModelPickerActiveIndex,
   resolveSilanModelThinking,
   snapRatioToEffortLevel,
   stepEffortRailByKey,
+  stepModelPickerIndex,
   type SilanComposerAttachmentItem,
   type SilanComposerEffortValue,
   type SilanComposerModelChoice,
@@ -484,14 +486,17 @@ export function SilanComposerModelEffortPills({
   readonly onToggleFavorite?: (modelId: string) => void;
 }) {
   const gt = useGT();
+  const listboxId = useId();
   const [scope, setScope] = useState<SilanComposerOverrideScope>("topic");
   const [query, setQuery] = useState("");
+  const [highlightedModelId, setHighlightedModelId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [viewport, setViewport] = useState(readViewportMetrics);
 
   const capsuleRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const railHitRef = useRef<HTMLDivElement | null>(null);
   const railTrackRef = useRef<HTMLDivElement | null>(null);
 
@@ -569,6 +574,7 @@ export function SilanComposerModelEffortPills({
       onOpenPopoverChange(null);
     } else {
       setQuery("");
+      setHighlightedModelId(null);
       onOpenPopoverChange("model");
     }
   };
@@ -583,6 +589,32 @@ export function SilanComposerModelEffortPills({
     query,
     maxVisible,
   });
+  const activeRowIndex = resolveModelPickerActiveIndex({
+    items: orderedModels.items,
+    activeId: highlightedModelId,
+    selectedModelId: activeModelId,
+    isSearching: orderedModels.isSearching,
+  });
+  const activeOptionId = activeRowIndex >= 0 ? `${listboxId}-opt-${activeRowIndex}` : undefined;
+
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    const stepped = stepModelPickerIndex(activeRowIndex, orderedModels.items.length, event.key);
+    if (stepped !== null) {
+      event.preventDefault();
+      const targetChoice = orderedModels.items[stepped];
+      if (!targetChoice) return;
+      setHighlightedModelId(targetChoice.id);
+      rowRefs.current.get(targetChoice.id)?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      const targetChoice = activeRowIndex >= 0 ? orderedModels.items[activeRowIndex] : undefined;
+      if (!targetChoice) return;
+      event.preventDefault();
+      onSelectModel(targetChoice.id, scope);
+      onOpenPopoverChange(null);
+    }
+  };
 
   const railIndex = resolveEffortRailIndex(levels, activeEffort);
   const railRatio = resolveEffortRailRatio(levels, activeEffort);
@@ -654,9 +686,18 @@ export function SilanComposerModelEffortPills({
         <input
           ref={searchInputRef}
           type="text"
+          role="combobox"
+          aria-expanded={isOpen}
+          aria-controls={listboxId}
+          aria-activedescendant={activeOptionId}
+          aria-autocomplete="list"
           data-silan-pop-search-input=""
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setHighlightedModelId(null);
+          }}
+          onKeyDown={handleSearchKeyDown}
           placeholder={gt("Search models")}
           aria-label={gt("Search models")}
           autoComplete="off"
@@ -669,6 +710,7 @@ export function SilanComposerModelEffortPills({
             aria-label={gt("Clear search")}
             onClick={() => {
               setQuery("");
+              setHighlightedModelId(null);
               searchInputRef.current?.focus();
             }}
           >
@@ -678,20 +720,31 @@ export function SilanComposerModelEffortPills({
       </div>
 
       {/* 2. Favorites first, then MRU */}
-      <div data-silan-pop-list="" role="listbox" aria-label={gt("Models")}>
+      <div id={listboxId} data-silan-pop-list="" role="listbox" aria-label={gt("Models")}>
         {orderedModels.items.length === 0 ? (
           <div data-silan-pop-empty="">{gt("No matching models")}</div>
         ) : (
-          orderedModels.items.map((choice) => {
+          orderedModels.items.map((choice, index) => {
             const selected = choice.id === activeModelId;
+            const active = index === activeRowIndex;
             const starred = favoriteSet.has(choice.id);
             return (
               <div
                 key={choice.id}
+                ref={(node) => {
+                  if (node) {
+                    rowRefs.current.set(choice.id, node);
+                  } else {
+                    rowRefs.current.delete(choice.id);
+                  }
+                }}
                 data-silan-pop-row=""
                 data-selected={selected ? "true" : undefined}
+                data-active={active ? "true" : undefined}
+                onMouseEnter={() => setHighlightedModelId(choice.id)}
               >
                 <button
+                  id={`${listboxId}-opt-${index}`}
                   type="button"
                   role="option"
                   aria-selected={selected}
@@ -745,31 +798,42 @@ export function SilanComposerModelEffortPills({
             <span data-silan-rail-lbl="">
               {gt("Thinking", { $context: "composer binary thinking" })}
             </span>
-            <div
-              data-silan-binary-switch=""
-              role="group"
-              aria-label={gt("Thinking", { $context: "composer binary thinking" })}
-            >
+            <div className="inline-flex items-center gap-1.5">
               <button
                 type="button"
-                data-silan-binary-btn=""
-                data-active={activeEffort === "none" ? "true" : undefined}
-                aria-pressed={activeEffort === "none"}
-                onClick={() => onSelectEffort("none", scope)}
+                data-silan-rail-reset=""
+                aria-pressed={isDefaultEffort}
+                onClick={() => onSelectEffort("default", scope)}
               >
-                {gt("Off", { $context: "composer binary thinking" })}
+                <RotateCcwIcon aria-hidden="true" className="size-2.5" strokeWidth={2} />
+                <span>{gt("Default")}</span>
               </button>
-              <button
-                type="button"
-                data-silan-binary-btn=""
-                data-active={
-                  activeEffort !== "none" && activeEffort !== "default" ? "true" : undefined
-                }
-                aria-pressed={activeEffort !== "none" && activeEffort !== "default"}
-                onClick={() => onSelectEffort(levels[levels.length - 1] ?? "high", scope)}
+              <div
+                data-silan-binary-switch=""
+                role="group"
+                aria-label={gt("Thinking", { $context: "composer binary thinking" })}
               >
-                {gt("On", { $context: "composer binary thinking" })}
-              </button>
+                <button
+                  type="button"
+                  data-silan-binary-btn=""
+                  data-active={activeEffort === "none" ? "true" : undefined}
+                  aria-pressed={activeEffort === "none"}
+                  onClick={() => onSelectEffort("none", scope)}
+                >
+                  {gt("Off", { $context: "composer binary thinking" })}
+                </button>
+                <button
+                  type="button"
+                  data-silan-binary-btn=""
+                  data-active={
+                    activeEffort !== "none" && activeEffort !== "default" ? "true" : undefined
+                  }
+                  aria-pressed={activeEffort !== "none" && activeEffort !== "default"}
+                  onClick={() => onSelectEffort(levels[levels.length - 1] ?? "high", scope)}
+                >
+                  {gt("On", { $context: "composer binary thinking" })}
+                </button>
+              </div>
             </div>
           </div>
         ) : (

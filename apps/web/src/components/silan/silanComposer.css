@@ -555,7 +555,8 @@
   height: 40px;
 }
 
-[data-silan-pop-row]:hover {
+[data-silan-pop-row]:hover,
+[data-silan-pop-row][data-active="true"] {
   background: var(--color-silan-row);
   color: var(--foreground);
 }
@@ -563,6 +564,10 @@
 [data-silan-pop-row][data-selected="true"] {
   background: var(--silan-cobalt-tint);
   color: var(--foreground);
+}
+
+[data-silan-pop-row][data-selected="true"][data-active="true"] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--silan-cobalt) 35%, transparent);
 }
 
 [data-silan-pop-row-btn] {
@@ -626,6 +631,7 @@
 }
 
 [data-silan-pop-row]:hover [data-silan-pop-star],
+[data-silan-pop-row][data-active="true"] [data-silan-pop-star],
 [data-silan-pop-row]:focus-within [data-silan-pop-star],
 [data-silan-pop-star][data-starred="true"],
 [data-silan-model-popover][data-surface="drawer"] [data-silan-pop-star] {

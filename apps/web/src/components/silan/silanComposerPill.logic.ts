@@ -316,6 +316,39 @@ export function composerVisibleModelLimit(viewportHeight: number): number {
   return viewportHeight < SILAN_COMPOSER_SHORT_VIEWPORT_HEIGHT ? 4 : 5;
 }
 
+export function resolveModelPickerActiveIndex(input: {
+  readonly items: ReadonlyArray<Pick<SilanComposerModelChoice, "id">>;
+  readonly activeId: string | null;
+  readonly selectedModelId: string;
+  readonly isSearching: boolean;
+}): number {
+  if (input.items.length === 0) return -1;
+  if (input.activeId !== null) {
+    const matched = input.items.findIndex((item) => item.id === input.activeId);
+    if (matched >= 0) return matched;
+  }
+  if (!input.isSearching) {
+    const selectedIdx = input.items.findIndex((item) => item.id === input.selectedModelId);
+    if (selectedIdx >= 0) return selectedIdx;
+  }
+  return 0;
+}
+
+export function stepModelPickerIndex(
+  currentIndex: number,
+  count: number,
+  key: string,
+): number | null {
+  if (count <= 0) return null;
+  if (key === "ArrowDown") {
+    return currentIndex < 0 ? 0 : (currentIndex + 1) % count;
+  }
+  if (key === "ArrowUp") {
+    return currentIndex < 0 ? count - 1 : (currentIndex - 1 + count) % count;
+  }
+  return null;
+}
+
 /**
  * Orders composer model choices with favorites first, then MRU, then remaining configured order.
  * Empty query caps to `maxVisible` (4 on short viewports, 5 on tall viewports); non-empty query

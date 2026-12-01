@@ -20,10 +20,12 @@ import {
   resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
   resolveEffortRailRatio,
+  resolveModelPickerActiveIndex,
   resolveSilanModelThinking,
   shouldSubmitSilanComposerKeyDown,
   snapRatioToEffortLevel,
   stepEffortRailByKey,
+  stepModelPickerIndex,
   supportedSilanEffortLevels,
   toggleFavoriteSilanModel,
 } from "./silanComposerPill.logic";
@@ -280,6 +282,53 @@ describe("silanComposerPill logic", () => {
     expect(stepEffortRailByKey(levels, "low", "End")).toBe("xhigh");
     expect(stepEffortRailByKey(levels, "high", "Backspace")).toBe("default");
     expect(stepEffortRailByKey(levels, "high", "Delete")).toBe("default");
+  });
+
+  it("resolves and steps active index for model picker keyboard navigation", () => {
+    const items = [
+      { id: "openai/gpt-6.2-sol" },
+      { id: "anthropic/claude-sonnet-5-5" },
+      { id: "anthropic/claude-haiku-5-5" },
+    ];
+    expect(
+      resolveModelPickerActiveIndex({
+        items: [],
+        activeId: null,
+        selectedModelId: "openai/gpt-6.2-sol",
+        isSearching: false,
+      }),
+    ).toBe(-1);
+    expect(
+      resolveModelPickerActiveIndex({
+        items,
+        activeId: null,
+        selectedModelId: "anthropic/claude-sonnet-5-5",
+        isSearching: false,
+      }),
+    ).toBe(1);
+    expect(
+      resolveModelPickerActiveIndex({
+        items,
+        activeId: null,
+        selectedModelId: "anthropic/claude-sonnet-5-5",
+        isSearching: true,
+      }),
+    ).toBe(0);
+    expect(
+      resolveModelPickerActiveIndex({
+        items,
+        activeId: "anthropic/claude-haiku-5-5",
+        selectedModelId: "openai/gpt-6.2-sol",
+        isSearching: true,
+      }),
+    ).toBe(2);
+
+    expect(stepModelPickerIndex(0, 3, "ArrowDown")).toBe(1);
+    expect(stepModelPickerIndex(2, 3, "ArrowDown")).toBe(0);
+    expect(stepModelPickerIndex(0, 3, "ArrowUp")).toBe(2);
+    expect(stepModelPickerIndex(1, 3, "ArrowUp")).toBe(0);
+    expect(stepModelPickerIndex(0, 0, "ArrowDown")).toBeNull();
+    expect(stepModelPickerIndex(0, 3, "Escape")).toBeNull();
   });
 
   it("classifies image and document attachments against W-20 limits, checks conservative vision guard, and detects blocking states", () => {
