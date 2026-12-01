@@ -196,7 +196,7 @@ function hasUserDirective(text: string, directive: RegExp, quote = text) {
 }
 const correctionRequest = {
   retract:
-    /\b(?:retract|withdraw|forget|remove|delete|discard|drop|erase|take back|no longer)\b|撤回|撤销|撤銷|删除|刪除|删了|刪了|删掉|刪掉|去掉|忘掉|忘了|不要了|不再保留|别记了|別記了|不用记了|不用記了|清除|抹掉/,
+    /\b(?:retract|withdraw|forget|remove|delete|discard|drop|erase|take back|no longer)\b|撤回|撤销|撤銷|删除|刪除|删了|刪了|删掉|刪掉|去掉|忘掉|不要了|不再保留|别记了|別記了|不用记了|不用記了|清除|抹掉/,
   block:
     /\b(?:stop inferring|never infer|do not infer|don't infer|don’t infer|stop learning|block|do not learn|don't learn|don’t learn)\b|别再推断|別再推斷|不要推断|不要推斷|禁止推断|禁止推斷/,
 };

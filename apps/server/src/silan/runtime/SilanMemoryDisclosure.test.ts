@@ -594,6 +594,7 @@ it.effect(
         { user: "Forget my parking spot.", quote: "Forget my parking spot", ok: true },
         { user: "彩排改到周五了。", quote: "之前那条删了吧", ok: false },
         { user: "彩排改到周五了。", quote: "彩排改到周五了", ok: false },
+        { user: "我忘了说，彩排在三楼。", quote: "我忘了说", ok: false },
       ] as const;
 
       let activeCase: (typeof retractCases)[number] = retractCases[0];
