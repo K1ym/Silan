@@ -75,6 +75,7 @@ import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { silanEnvironmentSearch } from "../shell/silanNavigation";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
+import { SilanCreateSpaceDialog, useSilanSpacesState } from "../spaces";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
@@ -87,6 +88,7 @@ import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "
 import {
   SILAN_BOT_DRAFT_RUN_REQUEST,
   SILAN_BOT_DRAFT_TIMEOUT_MS,
+  applyPrimaryBotSpaceSelection,
   deriveBotAvatarRingState,
   evaluateBotDraftRunOutcome,
   resolveBotJoinedSpaces,
@@ -115,7 +117,6 @@ import {
   BotRunnerBadge,
   BotRunnerSelect,
   SilanBotAvatar,
-  SilanCornerCalmFlower,
   SilanGroupAvatar,
   buildRunnerOptions,
 } from "./SilanBotAvatar";
@@ -123,6 +124,8 @@ import { CreateGroupDialog } from "./SilanGroupPage";
 
 const NEW_CATEGORY_SENTINEL = "__new_category__";
 const UNCATEGORIZED_SENTINEL = "__uncategorized__";
+const NO_SPACE_SENTINEL = "__no_space__";
+const NEW_SPACE_SENTINEL = "__new_space__";
 
 function pickDefaultRunner(entries: ReadonlyArray<ProviderInstanceEntry>): SilanBotRunner | null {
   const options = buildRunnerOptions(entries);
@@ -145,7 +148,7 @@ export function formatBotRoleLabel(
     case "lead":
       return gt("Lead");
     case "member":
-      return isPureResearch ? gt("Member (notes & topics)") : gt("Member (isolated worktree)");
+      return isPureResearch ? gt("Member (notes & topics)") : gt("Member (can edit files)");
     case "reviewer":
       return gt("Reviewer (strictly read-only)");
   }
@@ -504,6 +507,40 @@ function buildInitialSpaceRows(input: {
 const emptyDraftRunsAtom = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
 const emptyDraftStreamErrorAtom = Atom.make<string | null>(null);
 
+function CreateSpaceDialogForBot({
+  environmentId,
+  onOpenChange,
+  onCreated,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onCreated: (created: { readonly spaceId: SilanSpaceId; readonly title: string }) => void;
+}) {
+  const { createSpace, mountableProjects, mountSharingMap } = useSilanSpacesState(environmentId);
+  return (
+    <SilanCreateSpaceDialog
+      open
+      onOpenChange={onOpenChange}
+      mountableProjects={mountableProjects}
+      mountSharingMap={mountSharingMap}
+      onSubmit={async (values) => {
+        const createdId = await createSpace({
+          title: values.title,
+          goal: values.goal,
+          mountProjectIds: values.mountProjectIds,
+          localMounts: values.localMounts,
+        });
+        if (!createdId) return;
+        onCreated({
+          spaceId: createdId,
+          title: values.title.trim() || createdId,
+        });
+        onOpenChange(false);
+      }}
+    />
+  );
+}
+
 export function CreateBotDialog({
   open,
   onOpenChange,
@@ -642,6 +679,10 @@ export function CreateBotDialog({
   const [newCategoryName, setNewCategoryName] = useState<string>("");
   const [spaceRowsState, setSpaceRowsState] =
     useState<ReadonlyArray<DraftSpaceMembershipRow> | null>(null);
+  const [createSpaceOpen, setCreateSpaceOpen] = useState<boolean>(false);
+  const [createdSpaceTitles, setCreatedSpaceTitles] = useState<Readonly<Record<string, string>>>(
+    {},
+  );
   const [silanDraftNeed, setSilanDraftNeed] = useState<string>("");
   const [pendingDraftConversationId, setPendingDraftConversationId] =
     useState<SilanConversationId | null>(null);
@@ -1157,15 +1198,62 @@ export function CreateBotDialog({
     </div>
   );
 
+  const resolveSpaceTitle = (spaceId: SilanSpaceId): string =>
+    spaces.find((s) => s.id === spaceId)?.title ?? createdSpaceTitles[spaceId] ?? spaceId;
+
+  const handlePrimarySpaceSelect = (nextValue: string) => {
+    if (nextValue === NEW_SPACE_SENTINEL) {
+      setCreateSpaceOpen(true);
+      return;
+    }
+    const nextSpaceId = nextValue === NO_SPACE_SENTINEL ? null : (nextValue as SilanSpaceId);
+    setSpaceRowsState(
+      applyPrimaryBotSpaceSelection({
+        rows: visibleSpaceRows,
+        nextSpaceId,
+        defaultRole: mode === "template" ? selectedTemplateRaw.defaultRole : "member",
+        makeRowKey: randomUUID,
+      }),
+    );
+  };
+
+  const handleSpaceCreated = (created: {
+    readonly spaceId: SilanSpaceId;
+    readonly title: string;
+  }) => {
+    setCreatedSpaceTitles((prev) => ({ ...prev, [created.spaceId]: created.title }));
+    spacesQuery.refresh();
+    setSpaceRowsState(
+      applyPrimaryBotSpaceSelection({
+        rows: visibleSpaceRows,
+        nextSpaceId: created.spaceId,
+        defaultRole: mode === "template" ? selectedTemplateRaw.defaultRole : "member",
+        makeRowKey: randomUUID,
+      }),
+    );
+  };
+
   const renderSpacesSection = () => (
     <div className="flex flex-col gap-1.5" data-testid="create-bot-spaces-section">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">{gt("Spaces & permissions")}</span>
-        {canAddAnotherSpace ? (
-          <Button type="button" size="xs" variant="ghost" onClick={handleAddSpaceRow}>
-            {gt("+ Join space")}
-          </Button>
-        ) : null}
+        <div className="flex items-center gap-1">
+          {!isProposalSpaceLocked ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => setCreateSpaceOpen(true)}
+            >
+              {gt("+ New space")}
+            </Button>
+          ) : null}
+          {canAddAnotherSpace ? (
+            <Button type="button" size="xs" variant="ghost" onClick={handleAddSpaceRow}>
+              {gt("+ Join space")}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {visibleSpaceRows.length === 0 ? (
@@ -1182,7 +1270,7 @@ export function CreateBotDialog({
             );
             const selectedSpace = spaces.find((s) => s.id === row.spaceId);
             const isPureResearch = selectedSpace ? selectedSpace.mounts.length === 0 : false;
-            const spaceTitle = selectedSpace?.title ?? row.spaceId;
+            const spaceTitle = resolveSpaceTitle(row.spaceId);
 
             return (
               <div
@@ -1239,10 +1327,7 @@ export function CreateBotDialog({
                   </Select>
                 </div>
 
-                <div
-                  className="w-44 shrink-0"
-                  data-silan-bot-ro-select={row.role === "reviewer" ? "" : undefined}
-                >
+                <div className="w-44 shrink-0">
                   <Select
                     value={row.role}
                     onValueChange={(nextRole) => {
@@ -1263,7 +1348,7 @@ export function CreateBotDialog({
                       <SelectItem value="member">
                         {isPureResearch
                           ? gt("Member (notes & topics)")
-                          : gt("Member (isolated worktree)")}
+                          : gt("Member (can edit files)")}
                       </SelectItem>
                       <SelectItem value="reviewer">
                         {gt("Reviewer (strictly read-only)")}
@@ -1271,6 +1356,11 @@ export function CreateBotDialog({
                     </SelectPopup>
                   </Select>
                 </div>
+                {row.role === "reviewer" ? (
+                  <span className="text-xs text-muted-foreground">
+                    {gt("Read-only", { $context: "silan bot space chip role" })}
+                  </span>
+                ) : null}
 
                 {!isProposalSpaceLocked ? (
                   <Button
@@ -1567,6 +1657,70 @@ export function CreateBotDialog({
                     />
                   ) : null}
 
+                  {!tier2Open ? (
+                    <div
+                      data-testid="create-bot-quick-row"
+                      className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+                    >
+                      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                        <span>{gt("Name")}</span>
+                        <Input
+                          size="sm"
+                          value={name}
+                          onChange={(event) => setName(event.target.value)}
+                          maxLength={80}
+                        />
+                      </label>
+                      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+                        <span>{gt("Space")}</span>
+                        <Select
+                          value={visibleSpaceRows[0]?.spaceId ?? NO_SPACE_SENTINEL}
+                          onValueChange={(next) => {
+                            if (next) handlePrimarySpaceSelect(next);
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label={gt("Space")}>
+                            <SelectValue>
+                              {visibleSpaceRows[0] ? (
+                                <span className="inline-flex items-center gap-1.5 truncate">
+                                  <SilanSpaceSeal
+                                    space={{
+                                      id: visibleSpaceRows[0].spaceId,
+                                      title: resolveSpaceTitle(visibleSpaceRows[0].spaceId),
+                                    }}
+                                    size="xs"
+                                  />
+                                  <span className="truncate">
+                                    {resolveSpaceTitle(visibleSpaceRows[0].spaceId)}
+                                  </span>
+                                  {visibleSpaceRows.length > 1 ? (
+                                    <span className="text-2xs text-muted-foreground">
+                                      +{visibleSpaceRows.length - 1}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              ) : (
+                                gt("None")
+                              )}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value={NO_SPACE_SENTINEL}>{gt("None")}</SelectItem>
+                            {spaces.map((space) => (
+                              <SelectItem key={space.id} value={space.id}>
+                                <span className="inline-flex items-center gap-2">
+                                  <SilanSpaceSeal space={space} size="xs" />
+                                  <span className="truncate">{space.title}</span>
+                                </span>
+                              </SelectItem>
+                            ))}
+                            <SelectItem value={NEW_SPACE_SENTINEL}>{gt("+ New space…")}</SelectItem>
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    </div>
+                  ) : null}
+
                   {/* Tier 2: Name, avatar & spaces */}
                   <button
                     type="button"
@@ -1847,6 +2001,13 @@ export function CreateBotDialog({
           </div>
         </DialogFooter>
       </DialogPopup>
+      {createSpaceOpen ? (
+        <CreateSpaceDialogForBot
+          environmentId={environmentId}
+          onOpenChange={setCreateSpaceOpen}
+          onCreated={handleSpaceCreated}
+        />
+      ) : null}
     </Dialog>
   );
 }
@@ -2147,8 +2308,6 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="relative mx-auto flex max-w-195 flex-col gap-7 px-6 py-8">
-          <SilanCornerCalmFlower />
-
           {workspace.isPending ? (
             <p className="text-sm text-muted-foreground" role="status">
               {gt("Loading Bot roster…")}
@@ -2209,7 +2368,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
               {proposedBots.length > 0 ? (
                 <section className="flex flex-col gap-3">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                    <h2 className="text-xs font-medium text-muted-foreground">
                       {gt("Draft proposals · {count}", { count: proposedBots.length })}
                     </h2>
                   </div>
@@ -2242,7 +2401,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
 
               {permanentBots.length > 0 ? (
                 <section className="flex flex-col gap-3">
-                  <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <h2 className="text-xs font-medium text-muted-foreground">
                     {gt("Permanent Bots · {count}", { count: permanentBots.length })}
                   </h2>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -2301,7 +2460,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
 
               {temporaryBots.length > 0 ? (
                 <section className="flex flex-col gap-3">
-                  <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <h2 className="text-xs font-medium text-muted-foreground">
                     {gt("Helping out · {count}", { count: temporaryBots.length })}
                   </h2>
                   <div className="flex flex-col gap-2">
@@ -2366,7 +2525,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
 
               {groups.length > 0 ? (
                 <section className="flex flex-col gap-3">
-                  <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <h2 className="text-xs font-medium text-muted-foreground">
                     {gt("Active Groups · {count}", { count: groups.length })}
                   </h2>
                   <div className="flex flex-col gap-2">

@@ -1,6 +1,5 @@
 import "./silanBots.css";
 
-import { SILAN_FLOWER_PATH } from "@t3tools/client-runtime/state/silan";
 import { isBotExecutionProviderReady, type ProviderInstanceId } from "@t3tools/contracts";
 import type {
   SilanBotGroupMember,
@@ -169,22 +168,6 @@ export const SilanGroupAvatar = memo(function SilanGroupAvatar(props: {
     </span>
   );
 });
-
-export function SilanCornerCalmFlower({ className }: { readonly className?: string }) {
-  return (
-    <svg
-      viewBox="-0.9808 -0.9954 1.9617 1.9108"
-      aria-hidden="true"
-      data-silan-corner-flower=""
-      className={cn(
-        "pointer-events-none absolute -top-10 -right-10 size-56 text-primary select-none",
-        className,
-      )}
-    >
-      <path d={SILAN_FLOWER_PATH} fill="none" stroke="currentColor" strokeWidth="0.022" />
-    </svg>
-  );
-}
 
 export interface RunnerOptionItem {
   readonly key: string;

@@ -20,8 +20,10 @@ import {
   SilanScopeId,
   SilanSpaceId,
   SilanSpaceMountId,
+  SilanWorkObjectId,
   type SilanQueuedMessage as ContractSilanQueuedMessage,
 } from "@t3tools/contracts/silan/domain";
+import { SilanNoteBlockId } from "@t3tools/contracts/silan/notes";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { AsyncResult } from "effect/reactivity";
@@ -136,6 +138,7 @@ const mockState = vi.hoisted(() => {
     silanRuns: new Map<string, SilanRunSummary>(),
     silanRunTexts: new Map<string, string>(),
     serverConfig: null as Record<string, unknown> | null,
+    skillNoteData: null as Record<string, unknown> | null,
     launchFailure: null as unknown,
     startTurnFailure: null as unknown,
     serverQueueEnabled: false,
@@ -158,6 +161,7 @@ const mockState = vi.hoisted(() => {
       state.setSilanRuns(new Map());
       state.silanRunTexts = new Map();
       state.serverConfig = null;
+      state.skillNoteData = null;
       state.launchFailure = null;
       state.startTurnFailure = null;
       state.serverQueueEnabled = false;
@@ -386,7 +390,7 @@ vi.mock("./botOperations", async (importOriginal) => {
       refresh: () => undefined,
     }),
     useBotSkillNote: () => ({
-      data: null,
+      data: mockState.skillNoteData,
       isPending: false,
       error: null,
       refresh: () => undefined,
@@ -2141,5 +2145,268 @@ describe("SilanBotFlows browser interactions", () => {
       const snapshot = useSilanQueueStore.getState().byScope[scopeKey]?.mergedUndoSnapshot;
       expect(snapshot).toHaveLength(2);
     });
+  });
+
+  it("supports inline Bot instruction/rule editing, single overflow menu, human source labels, space links, and 0-mount dispatch guidance", async () => {
+    await setup();
+    const skillNoteId = SilanWorkObjectId.make("note-bot-skill");
+    const botBlockId = SilanNoteBlockId.make("blk-bot");
+    const silanBlockId = SilanNoteBlockId.make("blk-silan");
+    mockState.skillNoteData = {
+      page: {
+        id: skillNoteId,
+        revision: SilanRevision.make(4),
+      },
+      blocks: [
+        {
+          id: botBlockId,
+          revision: SilanRevision.make(2),
+          data: {
+            id: botBlockId,
+            kind: "bullet",
+            parent_id: null,
+            order: 1000,
+            content: [{ type: "text", text: "Check schema lockfiles first" }],
+            props: {},
+          },
+          createdBy: { actor: "silan", principalId: OWNER_ID },
+          updatedBy: { actor: "silan", principalId: OWNER_ID },
+          botAuthorId: BOT_A,
+        },
+        {
+          id: silanBlockId,
+          revision: SilanRevision.make(3),
+          data: {
+            id: silanBlockId,
+            kind: "bullet",
+            parent_id: null,
+            order: 2000,
+            content: [{ type: "text", text: "Summarize decisions at the top" }],
+            props: {},
+          },
+          createdBy: { actor: "silan", principalId: OWNER_ID },
+          updatedBy: { actor: "silan", principalId: OWNER_ID },
+        },
+      ],
+    };
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(2),
+          name: "Research Bot",
+          avatar: { seed: "eng" },
+          summary: "Tracks weekly hardware updates.",
+          instructions: "Keep summaries concise.",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [
+            {
+              environmentId: ENV_ID,
+              ownerScope: SCOPE_ID,
+              spaceId: SPACE_RESEARCH,
+              botId: BOT_A,
+              revision: SilanRevision.make(1),
+              role: "member",
+              access: "workspaceWrite",
+              whoCanAssign: "silanOnly",
+              maxHelpers: 2,
+              allowedActions: [],
+              grantedBy: "user",
+              createdAt: NOW as never,
+              updatedAt: NOW as never,
+            },
+          ],
+        },
+      ],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID, tab: "chat" }} />
+      </SidebarProvider>,
+      { router: "/bots/bot-a" },
+    );
+
+    // I18: only a single `More Bot actions` menu button exists on the page.
+    expect(screen.container.querySelectorAll('[aria-label="More Bot actions"]')).toHaveLength(1);
+
+    // I18: joined space chip links to `/spaces/$spaceId` with `environmentId`.
+    const spaceChipLink = screen.container.querySelector(
+      "a[data-silan-bot-space-chip]",
+    ) as HTMLAnchorElement | null;
+    expect(spaceChipLink).not.toBeNull();
+    expect(spaceChipLink?.getAttribute("href")).toContain(`/spaces/${SPACE_RESEARCH}`);
+    expect(spaceChipLink?.getAttribute("href")).toContain(`environmentId=${ENV_ID}`);
+
+    // I21: 0-mount Bot replaces composer with guidance card (no textarea).
+    await expect.element(screen.getByTestId("bot-direct-dispatch-guidance")).toBeVisible();
+    expect(screen.container.querySelector("textarea[data-silan-composer-input]")).toBeNull();
+
+    // I18: switch to skills tab, verify human source labels and inline edit/delete.
+    await screen.rerender(
+      <SidebarProvider>
+        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID, tab: "skills" }} />
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Learned by the Bot")).toBeVisible();
+    await expect.element(screen.getByText("Added by Silan")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("gray rule");
+    expect(screen.container.textContent).not.toContain("ochre rule");
+
+    // Edit standing instructions in place.
+    await userEvent.click(screen.getByRole("button", { name: "Edit standing instructions" }));
+    const instructionsArea = screen.getByRole("textbox", { name: "Standing instructions" });
+    await userEvent.fill(instructionsArea, "Always cite sources.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => {
+      const updateCall = mockState.calls.find(
+        (c) =>
+          c.label === silanBots.mutateBot.label &&
+          (c.value as { input?: { change?: { action?: string; instructions?: string } } })?.input
+            ?.change?.action === "update",
+      );
+      expect(updateCall?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          change: {
+            action: "update",
+            botId: BOT_A,
+            instructions: "Always cite sources.",
+          },
+        },
+      });
+    });
+
+    // Delete a skill rule block via silan.notes.mutate.
+    const firstBlock = screen.getByTestId(`bot-skill-block-${botBlockId}`);
+    await userEvent.click(firstBlock.getByRole("button", { name: "Delete rule" }));
+    await vi.waitFor(() => {
+      const deleteCall = mockState.calls.find((c) => c.label === silan.notes.mutate.label);
+      expect(deleteCall?.value).toMatchObject({
+        environmentId: ENV_ID,
+        input: {
+          mutations: [
+            {
+              action: "edit",
+              objectId: skillNoteId,
+              expectedRevision: 4,
+              blocks: [{ action: "delete", blockId: botBlockId }],
+            },
+          ],
+        },
+      });
+    });
+  });
+
+  it("shows compact Name + Space row in CreateBotDialog and zero-Bot guidance / required-first order in CreateGroupDialog", async () => {
+    await setup();
+
+    // I23: CreateBotDialog exposes compact Name + Space selector by default in template mode.
+    {
+      await using _botScreen = await render(
+        <CreateBotDialog
+          open
+          onOpenChange={() => {}}
+          environmentId={ENV_ID}
+          categories={[]}
+          providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        />,
+        { router: "/bots" },
+      );
+      const quickRow = page.getByTestId("create-bot-quick-row");
+      await expect.element(quickRow).toBeVisible();
+      await expect.element(quickRow.getByLabelText("Name")).toBeVisible();
+      await expect.element(quickRow.getByRole("combobox", { name: "Space" })).toBeVisible();
+    }
+
+    // I23: CreateGroupDialog with 0 Bots leads with one-click Create a Bot first.
+    {
+      await using _zeroBotScreen = await render(
+        <CreateGroupDialog open onOpenChange={() => {}} environmentId={ENV_ID} bots={[]} />,
+        { router: "/bots" },
+      );
+      await expect.element(page.getByTestId("create-group-zero-bots")).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Create a Bot first" })).toBeVisible();
+      await expect.element(page.getByTestId("create-group-section-goal")).not.toBeInTheDocument();
+    }
+
+    // I23: CreateGroupDialog with active Bots orders Goal and Members before optional Group name.
+    {
+      const activeBot: SilanBotRosterEntry = {
+        id: BOT_A,
+        environmentId: ENV_ID,
+        ownerScope: SCOPE_ID,
+        revision: SilanRevision.make(1),
+        name: "Engineer",
+        avatar: { seed: "eng" },
+        summary: "Helps with tasks.",
+        instructions: "",
+        source: "ownerCreated",
+        tenancy: "permanent",
+        spaceId: null,
+        originText: null,
+        leaveAt: null,
+        lifecycle: "active",
+        holds: [],
+        reportsTo: { kind: "silan" },
+        defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        budgetPolicy: { maxConsecutiveFailures: 3 },
+        skillNoteId: null,
+        categoryId: null,
+        pinnedAt: null,
+        sortOrder: 0,
+        proposal: null,
+        createdAt: NOW as never,
+        updatedAt: NOW as never,
+        activity: { state: "idle" },
+        memberships: [],
+        spaceMemberships: [],
+      };
+      await using _groupScreen = await render(
+        <CreateGroupDialog
+          open
+          onOpenChange={() => {}}
+          environmentId={ENV_ID}
+          bots={[activeBot]}
+        />,
+        { router: "/bots" },
+      );
+      const goalEl = page.getByTestId("create-group-section-goal").element();
+      const membersEl = page.getByTestId("create-group-section-members").element();
+      const detailsEl = page.getByTestId("create-group-section-details").element();
+      expect(
+        Boolean(goalEl.compareDocumentPosition(membersEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(
+        Boolean(membersEl.compareDocumentPosition(detailsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+    }
   });
 });

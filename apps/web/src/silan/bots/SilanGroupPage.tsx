@@ -137,6 +137,7 @@ import { BotDecisionCard } from "./BotDecisionCard";
 import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "./botOperations";
 import {
   applyGroupAtMention,
+  CREATE_GROUP_FORM_SECTION_ORDER,
   buildGroupSilanRunRequest,
   buildGroupSilanTimelineEntries,
   clearBotGroupSearchOverlay,
@@ -145,6 +146,7 @@ import {
   diagnoseBotRunnerAvailability,
   extractLeadingGroupMentionTarget,
   resolveBotGroupOverlayState,
+  resolveCreateGroupDialogMode,
   resolveEffectiveBotRunner,
   resolveGroupBoundSpace,
   resolveGroupDispatchTarget,
@@ -465,6 +467,267 @@ export function CreateGroupDialog({
   );
   const selectedLeadBot =
     leadSelection === SILAN_LEAD_VALUE ? null : bots.find((b) => b.id === leadSelection);
+  const dialogMode = resolveCreateGroupDialogMode(bots.length);
+
+  const handleOpenCreateBotFirst = () => {
+    onOpenChange(false);
+    void navigate({
+      to: "/bots",
+      search: {
+        environmentId,
+        flow: "create",
+        ...(selectedSpaceEntry ? { spaceId: selectedSpaceEntry.id } : {}),
+      },
+    });
+  };
+
+  const renderFormSection = (section: (typeof CREATE_GROUP_FORM_SECTION_ORDER)[number]) => {
+    if (section === "goal") {
+      return (
+        <label
+          key="goal"
+          data-testid="create-group-section-goal"
+          className="flex flex-col gap-1.5 text-xs font-medium text-foreground"
+        >
+          <span>{gt("What are you solving together?")}</span>
+          <Textarea
+            rows={2}
+            value={goal}
+            onChange={(event) => setGoal(event.target.value)}
+            placeholder={gt(
+              "e.g. Organize this week's release plan and double-check the launch checklist",
+            )}
+            maxLength={1000}
+          />
+        </label>
+      );
+    }
+
+    if (section === "members") {
+      return (
+        <div
+          key="members"
+          data-testid="create-group-section-members"
+          className="flex flex-col gap-2"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-foreground">
+              {gt("Who to bring in & role split")}
+            </span>
+            <button type="button" data-silan-txt-act="" onClick={handleAddMember}>
+              {gt("+ Add another Bot")}
+            </button>
+          </div>
+
+          <div data-silan-bot-mist="" className="flex flex-col rounded-xl px-3 py-1">
+            {/* Lead row */}
+            <div className="flex items-center gap-2.5 py-2 text-xs">
+              {selectedLeadBot ? (
+                <SilanBotAvatar seed={selectedLeadBot.avatar.seed} size={24} />
+              ) : (
+                <SilanMonogramAvatar size={24} />
+              )}
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={gt("Single accountable lead")}
+                      className="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground outline-none hover:text-primary"
+                    />
+                  }
+                >
+                  <span>{selectedLeadBot ? selectedLeadBot.name : "Silan"}</span>
+                  <ChevronDownIcon className="size-3 text-muted-foreground" />
+                </MenuTrigger>
+                <MenuPopup align="start">
+                  <MenuItem onClick={() => setLeadSelection(SILAN_LEAD_VALUE)}>
+                    <SilanMonogramAvatar size={18} />
+                    <span>Silan</span>
+                  </MenuItem>
+                  {(selectableBots.length > 0 ? selectableBots : bots).map((bot) => (
+                    <MenuItem key={bot.id} onClick={() => setLeadSelection(bot.id)}>
+                      <SilanBotAvatar seed={bot.avatar.seed} size={18} />
+                      <span>{bot.name}</span>
+                    </MenuItem>
+                  ))}
+                </MenuPopup>
+              </Menu>
+              <span className="truncate text-2xs text-muted-foreground">
+                {gt("Coordinates tasks & merges")}
+              </span>
+              <span data-silan-grp-role-tag="lead" className="ms-auto">
+                {gt("Single lead")}
+              </span>
+            </div>
+
+            {/* Member rows */}
+            {members.map((row) => {
+              const selectedBot = bots.find((b) => b.id === row.botId);
+              return (
+                <div
+                  key={row.rowKey}
+                  className="flex items-center gap-2.5 border-t border-border/70 py-2 text-xs"
+                >
+                  <SilanBotAvatar seed={selectedBot?.avatar.seed ?? "eng"} size={24} />
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={gt("Member Bot")}
+                          className="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground outline-none hover:text-primary"
+                        />
+                      }
+                    >
+                      <span>{selectedBot?.name ?? row.botId}</span>
+                      <ChevronDownIcon className="size-3 text-muted-foreground" />
+                    </MenuTrigger>
+                    <MenuPopup align="start">
+                      {(selectableBots.length > 0 ? selectableBots : bots).map((bot) => (
+                        <MenuItem
+                          key={bot.id}
+                          onClick={() =>
+                            updateMembers((prev) =>
+                              prev.map((item) =>
+                                item.rowKey === row.rowKey ? { ...item, botId: bot.id } : item,
+                              ),
+                            )
+                          }
+                        >
+                          <SilanBotAvatar seed={bot.avatar.seed} size={18} />
+                          <span>{bot.name}</span>
+                        </MenuItem>
+                      ))}
+                    </MenuPopup>
+                  </Menu>
+
+                  <span className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
+                    {row.role === "reviewer"
+                      ? gt("Strictly read-only, file edits blocked")
+                      : hasBoundRepo
+                        ? gt("Edits files in an isolated copy")
+                        : gt("Member (notes & topics)")}
+                  </span>
+
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={gt("Member role")}
+                          data-silan-grp-role-sel=""
+                          data-surface="paper"
+                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
+                        />
+                      }
+                    >
+                      <span>{row.role === "reviewer" ? gt("Reviewing") : gt("Helping")}</span>
+                      <ChevronDownIcon className="size-3 opacity-75" />
+                    </MenuTrigger>
+                    <MenuPopup align="end">
+                      <MenuItem
+                        onClick={() =>
+                          updateMembers((prev) =>
+                            prev.map((item) =>
+                              item.rowKey === row.rowKey ? { ...item, role: "helper" } : item,
+                            ),
+                          )
+                        }
+                      >
+                        {gt("Helping · Can edit files")}
+                      </MenuItem>
+                      <MenuItem
+                        onClick={() =>
+                          updateMembers((prev) =>
+                            prev.map((item) =>
+                              item.rowKey === row.rowKey ? { ...item, role: "reviewer" } : item,
+                            ),
+                          )
+                        }
+                      >
+                        {gt("Reviewing · Strictly read-only")}
+                      </MenuItem>
+                    </MenuPopup>
+                  </Menu>
+
+                  {members.length > 1 ? (
+                    <button
+                      type="button"
+                      aria-label={gt("Remove member")}
+                      onClick={() =>
+                        updateMembers((prev) => prev.filter((item) => item.rowKey !== row.rowKey))
+                      }
+                      className="inline-grid size-5 cursor-pointer place-items-center rounded-sm text-muted-foreground outline-none hover:text-foreground"
+                    >
+                      <XIcon className="size-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key="details"
+        data-testid="create-group-section-details"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+      >
+        <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+          <span className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground">{gt("Group name (optional)")}</span>
+            <span>{gt("Blank lets her name it")}</span>
+          </span>
+          <Input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder={gt("Leave blank to name it after the goal")}
+            maxLength={160}
+          />
+        </label>
+
+        <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">{gt("Space (optional)")}</span>
+          <Select
+            value={effectiveSpaceSelection}
+            onValueChange={(next) => {
+              if (next) handleSpaceSelectionChange(next);
+            }}
+          >
+            <SelectTrigger aria-label={gt("Space (optional)")}>
+              <SelectValue>
+                {selectedSpaceEntry ? (
+                  <span className="inline-flex items-center gap-2">
+                    <SilanSpaceSeal space={selectedSpaceEntry} size="xs" />
+                    <span className="truncate">{selectedSpaceEntry.title}</span>
+                  </span>
+                ) : (
+                  gt("No bound space (independent)")
+                )}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value={NO_SPACE_SENTINEL}>
+                {gt("No bound space (independent)")}
+              </SelectItem>
+              {spaces.map((space) => (
+                <SelectItem key={space.id} value={space.id}>
+                  <span className="inline-flex items-center gap-2">
+                    <SilanSpaceSeal space={space} size="xs" />
+                    <span className="truncate">{space.title}</span>
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -475,279 +738,44 @@ export function CreateGroupDialog({
           </DialogTitle>
           <DialogDescription>
             {gt(
-              "Bring companions together for one concrete goal: one lead makes the call, while others help in isolated worktrees or review read-only.",
+              "Bring companions together for one concrete goal: one lead makes the call, while others help in isolated copies or review read-only.",
             )}
           </DialogDescription>
         </DialogHeader>
 
         <DialogPanel>
-          <div className="flex flex-col gap-3.5">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-                <span className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-foreground">{gt("Group name")}</span>
-                  <span>{gt("Blank lets her name it")}</span>
-                </span>
-                <Input
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                  placeholder={gt("Leave blank to name it after the goal")}
-                  maxLength={160}
-                />
-              </label>
-
-              <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">{gt("Space (optional)")}</span>
-                <Select
-                  value={effectiveSpaceSelection}
-                  onValueChange={(next) => {
-                    if (next) handleSpaceSelectionChange(next);
-                  }}
-                >
-                  <SelectTrigger aria-label={gt("Space (optional)")}>
-                    <SelectValue>
-                      {selectedSpaceEntry ? (
-                        <span className="inline-flex items-center gap-2">
-                          <SilanSpaceSeal space={selectedSpaceEntry} size="xs" />
-                          <span className="truncate">{selectedSpaceEntry.title}</span>
-                        </span>
-                      ) : (
-                        gt("No bound space (independent)")
-                      )}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value={NO_SPACE_SENTINEL}>
-                      {gt("No bound space (independent)")}
-                    </SelectItem>
-                    {spaces.map((space) => (
-                      <SelectItem key={space.id} value={space.id}>
-                        <span className="inline-flex items-center gap-2">
-                          <SilanSpaceSeal space={space} size="xs" />
-                          <span className="truncate">{space.title}</span>
-                        </span>
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-            </div>
-
-            <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-              <span>{gt("What are you solving together?")}</span>
-              <Textarea
-                rows={2}
-                value={goal}
-                onChange={(event) => setGoal(event.target.value)}
-                placeholder={gt(
-                  "e.g. Fix 118/119 empty-DB migration order and audit 120 rollback safety",
-                )}
-                maxLength={1000}
-              />
-            </label>
-
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-foreground">
-                  {gt("Who to bring in & role split")}
-                </span>
-                {bots.length > 0 ? (
-                  <button type="button" data-silan-txt-act="" onClick={handleAddMember}>
-                    {gt("+ Add another Bot")}
-                  </button>
-                ) : null}
-              </div>
-
-              {bots.length === 0 ? (
-                <div
-                  data-silan-bot-mist=""
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl p-3 text-xs text-muted-foreground"
-                >
-                  <span>{gt("Create or enable at least one Bot before starting a Group.")}</span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      onOpenChange(false);
-                      void navigate({
-                        to: "/bots",
-                        search: {
-                          environmentId,
-                          flow: "create",
-                          ...(selectedSpaceEntry ? { spaceId: selectedSpaceEntry.id } : {}),
-                        },
-                      });
-                    }}
-                  >
-                    <PlusIcon className="size-3.5" aria-hidden="true" />
-                    <span>{gt("New Bot from template…")}</span>
-                  </Button>
-                </div>
-              ) : (
-                <div data-silan-bot-mist="" className="flex flex-col rounded-xl px-3 py-1">
-                  {/* Lead row */}
-                  <div className="flex items-center gap-2.5 py-2 text-xs">
-                    {selectedLeadBot ? (
-                      <SilanBotAvatar seed={selectedLeadBot.avatar.seed} size={24} />
-                    ) : (
-                      <SilanMonogramAvatar size={24} />
-                    )}
-                    <Menu>
-                      <MenuTrigger
-                        render={
-                          <button
-                            type="button"
-                            aria-label={gt("Single accountable lead")}
-                            className="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground hover:text-primary outline-none"
-                          />
-                        }
-                      >
-                        <span>{selectedLeadBot ? selectedLeadBot.name : "Silan"}</span>
-                        <ChevronDownIcon className="size-3 text-muted-foreground" />
-                      </MenuTrigger>
-                      <MenuPopup align="start">
-                        <MenuItem onClick={() => setLeadSelection(SILAN_LEAD_VALUE)}>
-                          <SilanMonogramAvatar size={18} />
-                          <span>Silan</span>
-                        </MenuItem>
-                        {(selectableBots.length > 0 ? selectableBots : bots).map((bot) => (
-                          <MenuItem key={bot.id} onClick={() => setLeadSelection(bot.id)}>
-                            <SilanBotAvatar seed={bot.avatar.seed} size={18} />
-                            <span>{bot.name}</span>
-                          </MenuItem>
-                        ))}
-                      </MenuPopup>
-                    </Menu>
-                    <span className="truncate text-2xs text-muted-foreground">
-                      {gt("Coordinates tasks & merges")}
-                    </span>
-                    <span data-silan-grp-role-tag="lead" className="ms-auto">
-                      {gt("Single lead")}
-                    </span>
-                  </div>
-
-                  {/* Member rows */}
-                  {members.map((row) => {
-                    const selectedBot = bots.find((b) => b.id === row.botId);
-                    return (
-                      <div
-                        key={row.rowKey}
-                        className="flex items-center gap-2.5 border-t border-border/70 py-2 text-xs"
-                      >
-                        <SilanBotAvatar seed={selectedBot?.avatar.seed ?? "eng"} size={24} />
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={gt("Member Bot")}
-                                className="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground hover:text-primary outline-none"
-                              />
-                            }
-                          >
-                            <span>{selectedBot?.name ?? row.botId}</span>
-                            <ChevronDownIcon className="size-3 text-muted-foreground" />
-                          </MenuTrigger>
-                          <MenuPopup align="start">
-                            {(selectableBots.length > 0 ? selectableBots : bots).map((bot) => (
-                              <MenuItem
-                                key={bot.id}
-                                onClick={() =>
-                                  updateMembers((prev) =>
-                                    prev.map((item) =>
-                                      item.rowKey === row.rowKey
-                                        ? { ...item, botId: bot.id }
-                                        : item,
-                                    ),
-                                  )
-                                }
-                              >
-                                <SilanBotAvatar seed={bot.avatar.seed} size={18} />
-                                <span>{bot.name}</span>
-                              </MenuItem>
-                            ))}
-                          </MenuPopup>
-                        </Menu>
-
-                        <span className="min-w-0 flex-1 truncate text-2xs text-muted-foreground">
-                          {row.role === "reviewer"
-                            ? gt("Strictly read-only, file edits blocked")
-                            : hasBoundRepo
-                              ? gt("Writes code in isolated worktree")
-                              : gt("Member (notes & topics)")}
-                        </span>
-
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={gt("Member role")}
-                                data-silan-grp-role-sel={row.role === "reviewer" ? "ro" : undefined}
-                                data-surface={row.role === "helper" ? "paper" : undefined}
-                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
-                              />
-                            }
-                          >
-                            <span>{row.role === "reviewer" ? gt("Reviewing") : gt("Helping")}</span>
-                            <ChevronDownIcon className="size-3 opacity-75" />
-                          </MenuTrigger>
-                          <MenuPopup align="end">
-                            <MenuItem
-                              onClick={() =>
-                                updateMembers((prev) =>
-                                  prev.map((item) =>
-                                    item.rowKey === row.rowKey ? { ...item, role: "helper" } : item,
-                                  ),
-                                )
-                              }
-                            >
-                              {gt("Helping · Isolated worktree")}
-                            </MenuItem>
-                            <MenuItem
-                              onClick={() =>
-                                updateMembers((prev) =>
-                                  prev.map((item) =>
-                                    item.rowKey === row.rowKey
-                                      ? { ...item, role: "reviewer" }
-                                      : item,
-                                  ),
-                                )
-                              }
-                            >
-                              {gt("Reviewing · Strictly read-only")}
-                            </MenuItem>
-                          </MenuPopup>
-                        </Menu>
-
-                        {members.length > 1 ? (
-                          <button
-                            type="button"
-                            aria-label={gt("Remove member")}
-                            onClick={() =>
-                              updateMembers((prev) =>
-                                prev.filter((item) => item.rowKey !== row.rowKey),
-                              )
-                            }
-                            className="inline-grid size-5 cursor-pointer place-items-center rounded-sm text-muted-foreground hover:text-foreground outline-none"
-                          >
-                            <XIcon className="size-3.5" />
-                          </button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {errorMessage ? (
-              <p role="alert" className="text-xs text-destructive">
-                {errorMessage}
+          {dialogMode === "needsBot" ? (
+            <div
+              data-silan-bot-mist=""
+              data-testid="create-group-zero-bots"
+              className="flex flex-col gap-3 rounded-xl p-4"
+            >
+              <p className="text-sm text-foreground">
+                {gt("Create your first Bot before starting a Group.")}
               </p>
-            ) : null}
-          </div>
+              <p className="text-xs text-muted-foreground">
+                {gt(
+                  "Groups bring Silan and your Bots together on one shared goal. Start with a template or blank Bot, then invite it into a Group.",
+                )}
+              </p>
+              <div className="pt-1">
+                <Button type="button" variant="default" onClick={handleOpenCreateBotFirst}>
+                  <PlusIcon className="size-3.5" aria-hidden="true" />
+                  <span>{gt("Create a Bot first")}</span>
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3.5">
+              {CREATE_GROUP_FORM_SECTION_ORDER.map((section) => renderFormSection(section))}
+
+              {errorMessage ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {errorMessage}
+                </p>
+              ) : null}
+            </div>
+          )}
         </DialogPanel>
 
         <DialogFooter>
@@ -759,14 +787,16 @@ export function CreateGroupDialog({
           >
             {gt("Cancel")}
           </Button>
-          <Button
-            type="button"
-            variant="default"
-            disabled={submitting || bots.length === 0}
-            onClick={() => void handleCreate()}
-          >
-            {submitting ? gt("Starting…") : gt("Start Group")}
-          </Button>
+          {dialogMode === "needsBot" ? null : (
+            <Button
+              type="button"
+              variant="default"
+              disabled={submitting}
+              onClick={() => void handleCreate()}
+            >
+              {submitting ? gt("Starting…") : gt("Start Group")}
+            </Button>
+          )}
         </DialogFooter>
       </DialogPopup>
     </Dialog>
@@ -1584,7 +1614,7 @@ function GroupBotStreamEntry({
             <p className="text-sm text-muted-foreground">
               {assignment.headline ??
                 (running
-                  ? gt("Starting task in isolated worktree…")
+                  ? gt("Starting task…")
                   : gt("Task recorded. Expand to inspect full tool output."))}
             </p>
           )}

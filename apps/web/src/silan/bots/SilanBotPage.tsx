@@ -30,6 +30,7 @@ import {
   GitBranchIcon,
   NotebookPenIcon,
   PauseIcon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   SquareIcon,
@@ -62,6 +63,7 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { SidebarInset } from "../../components/ui/sidebar";
+import { Textarea } from "../../components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
@@ -93,10 +95,15 @@ import {
   useSilanBotWorkspace,
 } from "./botOperations";
 import {
+  buildBotInstructionsUpdateChange,
+  buildSkillNoteBlockDeleteMutation,
+  buildSkillNoteBlockEditMutation,
   clearBotDetailDialogSearch,
   deriveBotAvatarRingState,
+  extractSkillNoteBlockPlainText,
   isTemporaryBotSpaceLocked,
   resolveBotDetailDialogState,
+  resolveBotDirectDispatchReadiness,
   resolveBotJoinedSpaces,
   resolveBotLaunchTarget,
   shouldSubmitBotSkillNoteKeyDown,
@@ -116,7 +123,7 @@ import {
 } from "./SilanBotAvatar";
 import { BotDecisionCard } from "./BotDecisionCard";
 import { CreateGroupDialog } from "./SilanGroupPage";
-import { openSilanNote } from "../shell/silanNavigation";
+import { openSilanNote, silanEnvironmentSearch, silanHomeSearch } from "../shell/silanNavigation";
 
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
 const NEW_THREAD_SENTINEL = "__new_bot_thread__";
@@ -125,22 +132,6 @@ function isThreadRunning(status: string): boolean {
   return (
     status === "preparing" || status === "queued" || status === "starting" || status === "running"
   );
-}
-
-function extractInlineSegmentText(node: unknown): string {
-  if (typeof node === "string") return node;
-  if (!node || typeof node !== "object") return "";
-  const record = node as Record<string, unknown>;
-  if (typeof record.text === "string") return record.text;
-  if (typeof record.label === "string") return record.label;
-  if (Array.isArray(record.content)) {
-    return record.content.map(extractInlineSegmentText).join("");
-  }
-  return "";
-}
-
-function extractBlockPlainText(block: SilanNoteBlockData): string {
-  return block.content.map(extractInlineSegmentText).join("").trim();
 }
 
 function formatHoldHeadline(
@@ -171,17 +162,16 @@ function formatSpaceBoundarySubtitle(
   }
   if (space.isPureResearch) {
     return gt(
-      "Reads and writes notes and joins topic discussions in this space, with no code repository bound",
+      "Reads and writes notes and joins topic discussions in this space, with no mount attached",
     );
   }
   if (space.role === "lead") {
-    return gt(
-      "Coordinates work in this space inside an isolated worktree · up to {count} helpers",
-      { count: space.maxHelpers },
-    );
+    return gt("Coordinates work in this space in an isolated copy · up to {count} helpers", {
+      count: space.maxHelpers,
+    });
   }
   return gt(
-    "Reads, writes, and runs tests in an isolated worktree · up to {count} helpers · merging to main stays with Silan",
+    "Reads, writes, and runs checks in an isolated copy · up to {count} helpers · Silan handles merging changes back",
     { count: space.maxHelpers },
   );
 }
@@ -353,12 +343,12 @@ function BotDirectThreadMessages({
 
 function BotSkillsAndNotesTab({
   environmentId,
+  explicitEnvironmentId,
   bot,
-  botsById,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId: EnvironmentId | undefined;
   readonly bot: SilanBotRosterEntry;
-  readonly botsById: ReadonlyMap<string, SilanBotRosterEntry>;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -367,6 +357,10 @@ function BotSkillsAndNotesTab({
   const mutateNotes = useAtomCommand(silan.notes.mutate, { reportFailure: false });
 
   const [newRuleText, setNewRuleText] = useState("");
+  const [editingInstructions, setEditingInstructions] = useState(false);
+  const [instructionsDraft, setInstructionsDraft] = useState("");
+  const [editingBlockId, setEditingBlockId] = useState<SilanNoteBlock["id"] | null>(null);
+  const [editingBlockDraft, setEditingBlockDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -404,9 +398,98 @@ function BotSkillsAndNotesTab({
     if (!bot.skillNoteId) return;
     void openSilanNote(navigate, {
       environmentId,
-      explicitEnvironmentId: environmentId,
+      explicitEnvironmentId,
       pageId: bot.skillNoteId,
     });
+  };
+
+  const handleSaveInstructions = async (nextInstructions: string) => {
+    if (submitting) return;
+    const change = buildBotInstructionsUpdateChange({
+      botId: bot.id,
+      expectedRevision: bot.revision,
+      currentInstructions: bot.instructions,
+      nextInstructions,
+    });
+    if (change === null) {
+      setEditingInstructions(false);
+      return;
+    }
+    setSubmitting(true);
+    setErrorMessage(null);
+    const res = await mutateBot({
+      environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        change,
+      },
+    });
+    setSubmitting(false);
+    const err = extractBotCommandErrorMessage(res, gt);
+    if (err !== null) {
+      setErrorMessage(err);
+      return;
+    }
+    setEditingInstructions(false);
+  };
+
+  const handleSaveBlockEdit = async (
+    block: Extract<SilanNoteBlock, { data: SilanNoteBlockData }>,
+  ) => {
+    if (submitting || !bot.skillNoteId || noteQuery.data === null) return;
+    const mutation = buildSkillNoteBlockEditMutation({
+      objectId: bot.skillNoteId,
+      expectedRevision: noteQuery.data.page.revision,
+      block,
+      nextText: editingBlockDraft,
+    });
+    if (mutation === null) {
+      setEditingBlockId(null);
+      return;
+    }
+    setSubmitting(true);
+    setErrorMessage(null);
+    const noteRes = await mutateNotes({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        mutations: [mutation],
+      },
+    });
+    setSubmitting(false);
+    if (!AsyncResult.isSuccess(noteRes)) {
+      setErrorMessage(gt("Could not save note entry. Refresh and try again."));
+      return;
+    }
+    setEditingBlockId(null);
+    noteQuery.refresh();
+  };
+
+  const handleDeleteBlock = async (blockId: SilanNoteBlock["id"]) => {
+    if (submitting || !bot.skillNoteId || noteQuery.data === null) return;
+    setSubmitting(true);
+    setErrorMessage(null);
+    const mutation = buildSkillNoteBlockDeleteMutation({
+      objectId: bot.skillNoteId,
+      expectedRevision: noteQuery.data.page.revision,
+      blockId,
+    });
+    const noteRes = await mutateNotes({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        mutations: [mutation],
+      },
+    });
+    setSubmitting(false);
+    if (!AsyncResult.isSuccess(noteRes)) {
+      setErrorMessage(gt("Could not delete note entry. Refresh and try again."));
+      return;
+    }
+    if (editingBlockId === blockId) {
+      setEditingBlockId(null);
+    }
+    noteQuery.refresh();
   };
 
   const handleAddRuleBlock = async () => {
@@ -513,14 +596,99 @@ function BotSkillsAndNotesTab({
         )}
       </div>
 
-      {bot.instructions.trim().length > 0 ? (
-        <div data-silan-bot-mist="" className="rounded-xl p-4">
-          <div className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+      {editingInstructions ? (
+        <div
+          data-silan-bot-mist=""
+          data-testid="bot-standing-instructions"
+          className="flex flex-col gap-2.5 rounded-xl p-4"
+        >
+          <div className="text-xs font-medium text-muted-foreground">
             {gt("Standing instructions")}
+          </div>
+          <Textarea
+            rows={3}
+            value={instructionsDraft}
+            aria-label={gt("Standing instructions")}
+            disabled={submitting}
+            onChange={(event) => setInstructionsDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setEditingInstructions(false);
+              }
+            }}
+          />
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={submitting}
+              onClick={() => setEditingInstructions(false)}
+            >
+              {gt("Cancel")}
+            </Button>
+            <Button
+              size="xs"
+              variant="default"
+              disabled={submitting}
+              onClick={() => void handleSaveInstructions(instructionsDraft)}
+            >
+              {gt("Save")}
+            </Button>
+          </div>
+        </div>
+      ) : bot.instructions.trim().length > 0 ? (
+        <div
+          data-silan-bot-mist=""
+          data-testid="bot-standing-instructions"
+          className="group rounded-xl p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-muted-foreground">
+              {gt("Standing instructions")}
+            </div>
+            <div className="flex items-center gap-1 opacity-0 transition-opacity duration-(--silan-dur-press,120ms) ease-out group-focus-within:opacity-100 group-hover:opacity-100 motion-reduce:transition-none">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                disabled={submitting}
+                aria-label={gt("Edit standing instructions")}
+                onClick={() => {
+                  setInstructionsDraft(bot.instructions);
+                  setEditingInstructions(true);
+                }}
+              >
+                <PencilIcon className="size-3.5" />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                disabled={submitting}
+                aria-label={gt("Delete standing instructions")}
+                onClick={() => void handleSaveInstructions("")}
+              >
+                <Trash2Icon className="size-3.5 text-muted-foreground" />
+              </Button>
+            </div>
           </div>
           <p className="mt-1.5 whitespace-pre-wrap text-sm text-foreground">{bot.instructions}</p>
         </div>
-      ) : null}
+      ) : (
+        <div className="flex justify-start">
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={submitting}
+            onClick={() => {
+              setInstructionsDraft("");
+              setEditingInstructions(true);
+            }}
+          >
+            <PlusIcon className="size-3.5" />
+            {gt("Add standing instructions")}
+          </Button>
+        </div>
+      )}
 
       {noteQuery.isPending && blocks.length === 0 ? (
         <p className="text-sm text-muted-foreground">{gt("Loading skill note…")}</p>
@@ -533,7 +701,7 @@ function BotSkillsAndNotesTab({
       ) : (
         <div className="flex flex-col gap-3 rounded-xl border border-border bg-background p-5">
           {blocks.map((block) => {
-            const text = extractBlockPlainText(block.data);
+            const text = extractSkillNoteBlockPlainText(block.data);
             if (!text && block.data.kind !== "divider") return null;
             if (block.data.kind === "divider") {
               return <hr key={block.id} className="border-border/60" />;
@@ -541,9 +709,7 @@ function BotSkillsAndNotesTab({
 
             const isBotAuthored = block.botAuthorId !== undefined;
             const isSilanAuthored = !isBotAuthored && block.updatedBy.actor === "silan";
-            const authorBotName = block.botAuthorId
-              ? (botsById.get(block.botAuthorId)?.name ?? bot.name)
-              : bot.name;
+            const isEditingBlock = editingBlockId === block.id;
 
             const isHeading =
               block.data.kind === "heading1" ||
@@ -552,25 +718,102 @@ function BotSkillsAndNotesTab({
             return (
               <div
                 key={block.id}
+                data-testid={`bot-skill-block-${block.id}`}
                 data-silan-note-origin={
                   isBotAuthored ? "bot" : isSilanAuthored ? "silan" : undefined
                 }
-                className="py-0.5 text-sm leading-relaxed text-foreground"
+                className="group flex items-start justify-between gap-2 py-0.5 text-sm leading-relaxed text-foreground"
               >
-                <p
-                  data-silan-display={isHeading ? "" : undefined}
-                  className={cn(isHeading ? "text-base font-medium" : "")}
-                >
-                  {block.data.kind === "bullet" ? `· ${text}` : text}
-                </p>
-                {isBotAuthored ? (
-                  <p className="mt-0.5 text-2xs text-muted-foreground">
-                    {gt("{bot} added from its own run · gray rule", { bot: authorBotName })}
-                  </p>
-                ) : isSilanAuthored ? (
-                  <p className="mt-0.5 text-2xs text-warning-foreground">
-                    {gt("Added by Silan · ochre rule")}
-                  </p>
+                <div className="min-w-0 flex-1">
+                  {isEditingBlock ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="min-w-44 flex-1">
+                        <Input
+                          size="sm"
+                          value={editingBlockDraft}
+                          aria-label={gt("Edit rule")}
+                          disabled={submitting}
+                          onChange={(event) => setEditingBlockDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                              event.preventDefault();
+                              setEditingBlockId(null);
+                              return;
+                            }
+                            if (
+                              shouldSubmitBotSkillNoteKeyDown({
+                                key: event.key,
+                                shiftKey: event.shiftKey,
+                                isComposing: event.nativeEvent.isComposing,
+                                keyCode: event.keyCode,
+                              })
+                            ) {
+                              event.preventDefault();
+                              void handleSaveBlockEdit(block);
+                            }
+                          }}
+                        />
+                      </div>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={submitting}
+                        onClick={() => setEditingBlockId(null)}
+                      >
+                        {gt("Cancel")}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="default"
+                        disabled={submitting}
+                        onClick={() => void handleSaveBlockEdit(block)}
+                      >
+                        {gt("Save")}
+                      </Button>
+                    </div>
+                  ) : (
+                    <p
+                      data-silan-display={isHeading ? "" : undefined}
+                      className={cn(isHeading ? "text-base font-medium" : "")}
+                    >
+                      {block.data.kind === "bullet" ? `· ${text}` : text}
+                    </p>
+                  )}
+                  {isBotAuthored ? (
+                    <p className="mt-0.5 text-2xs text-muted-foreground">
+                      {gt("Learned by the Bot")}
+                    </p>
+                  ) : isSilanAuthored ? (
+                    <p className="mt-0.5 text-2xs text-warning-foreground">
+                      {gt("Added by Silan")}
+                    </p>
+                  ) : null}
+                </div>
+
+                {!isEditingBlock && noteQuery.data !== null ? (
+                  <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-(--silan-dur-press,120ms) ease-out group-focus-within:opacity-100 group-hover:opacity-100 motion-reduce:transition-none">
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      disabled={submitting}
+                      aria-label={gt("Edit rule")}
+                      onClick={() => {
+                        setEditingBlockId(block.id);
+                        setEditingBlockDraft(text);
+                      }}
+                    >
+                      <PencilIcon className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      disabled={submitting}
+                      aria-label={gt("Delete rule")}
+                      onClick={() => void handleDeleteBlock(block.id)}
+                    >
+                      <Trash2Icon className="size-3.5 text-muted-foreground" />
+                    </Button>
+                  </div>
                 ) : null}
               </div>
             );
@@ -831,10 +1074,7 @@ function BotSpacesAndPermissionsTab({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <div
-                      className="w-46"
-                      data-silan-bot-ro-select={space.role === "reviewer" ? "" : undefined}
-                    >
+                    <div className="w-46">
                       <Select
                         value={space.role}
                         onValueChange={(nextRole) => {
@@ -864,7 +1104,7 @@ function BotSpacesAndPermissionsTab({
                           <SelectItem value="member">
                             {space.isPureResearch
                               ? gt("Member (notes & topics)")
-                              : gt("Member (isolated worktree)")}
+                              : gt("Member (can edit files)")}
                           </SelectItem>
                           <SelectItem value="reviewer">
                             {gt("Reviewer (strictly read-only)")}
@@ -872,6 +1112,11 @@ function BotSpacesAndPermissionsTab({
                         </SelectPopup>
                       </Select>
                     </div>
+                    {space.role === "reviewer" ? (
+                      <span className="text-xs text-muted-foreground">
+                        {gt("Read-only", { $context: "silan bot space chip role" })}
+                      </span>
+                    ) : null}
 
                     <div className="w-42">
                       <Select
@@ -1332,6 +1577,11 @@ export function SilanBotPage({
       ? null
       : (directAssignments.find((a) => a.threadId === effectiveThreadKey) ?? null);
 
+  const dispatchReadiness = resolveBotDirectDispatchReadiness({
+    hasActiveDirectAssignment: activeDirectAssignment !== null,
+    launchTarget,
+  });
+
   const setTab = (nextTab: BotDetailTab) => {
     void navigate({
       to: "/bots/$botId",
@@ -1600,7 +1850,7 @@ export function SilanBotPage({
       setSending(false);
       setComposerError(
         gt(
-          '"{space}" is a pure research space with no mounted repository. Mount a repository or join a code space to launch a direct task thread.',
+          '"{space}" has no mount yet. Add a mount to assign direct tasks here, or chat together with Silan in the space.',
           { space: launchTarget.spaceTitle },
         ),
       );
@@ -1609,9 +1859,7 @@ export function SilanBotPage({
 
     if (launchTarget.kind === "none") {
       setSending(false);
-      setComposerError(
-        gt("Join a space with a mounted repository before assigning a direct code task."),
-      );
+      setComposerError(gt("Add this Bot to a space with a mount before assigning a direct task."));
       return;
     }
 
@@ -1855,7 +2103,6 @@ export function SilanBotPage({
                           <UsersIcon className="size-3.5" />
                           {gt("Add to Group")}
                         </Button>
-                        {renderMoreMenu()}
                       </>
                     )}
                   </div>
@@ -1873,11 +2120,12 @@ export function SilanBotPage({
                     </span>
                   ) : (
                     joinedSpaces.map((space) => (
-                      <button
+                      <Link
                         key={space.spaceId}
-                        type="button"
+                        to="/spaces/$spaceId"
+                        params={{ spaceId: space.spaceId }}
+                        search={silanEnvironmentSearch(search.environmentId)}
                         data-silan-bot-space-chip={space.access === "readOnly" ? "ro" : ""}
-                        onClick={() => setTab("access")}
                         className="cursor-pointer outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                       >
                         <SilanSpaceSeal space={space} size="xs" />
@@ -1885,7 +2133,7 @@ export function SilanBotPage({
                         <span data-role="">
                           {formatBotShortRoleBadge(space.role, space.access, gt)}
                         </span>
-                      </button>
+                      </Link>
                     ))
                   )}
 
@@ -2144,26 +2392,21 @@ export function SilanBotPage({
                           ?.workspaceRoot
                       }
                     />
-                  ) : launchTarget.kind === "pureResearchOnly" ? (
-                    <div className="rounded-xl border border-dashed border-border p-7 text-center text-sm text-muted-foreground">
-                      {gt(
-                        '"{space}" is a pure research space (0 mounted repositories). {name} can co-edit notes and join topic discussions there; join a mounted space to spin up an isolated worktree task.',
-                        { space: launchTarget.spaceTitle, name: bot.name },
-                      )}
-                    </div>
-                  ) : (
+                  ) : dispatchReadiness.kind === "ready" ? (
                     <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
                       {launchTarget.kind === "spaceMount"
                         ? gt(
-                            'Send a message below to spin up an isolated worktree task for {name} in "{space}".',
-                            { name: bot.name, space: launchTarget.spaceTitle },
+                            'Send a message below to assign a direct task to {name} in "{space}".',
+                            {
+                              name: bot.name,
+                              space: launchTarget.spaceTitle,
+                            },
                           )
-                        : gt(
-                            "Send a message below to spin up an isolated worktree task for {name}.",
-                            { name: bot.name },
-                          )}
+                        : gt("Send a message below to assign a direct task to {name}.", {
+                            name: bot.name,
+                          })}
                     </div>
-                  )}
+                  ) : null}
                 </div>
               ) : activeTab === "tasks" ? (
                 <div className="flex flex-col gap-5">
@@ -2219,8 +2462,12 @@ export function SilanBotPage({
                                 {shell?.branch ? (
                                   <>
                                     <span>·</span>
-                                    <span>
-                                      worktree <span data-silan-mono="">{shell.branch}</span>
+                                    <span
+                                      data-silan-mono=""
+                                      className="inline-flex items-center gap-1"
+                                    >
+                                      <GitBranchIcon className="size-3" />
+                                      {shell.branch}
                                     </span>
                                   </>
                                 ) : null}
@@ -2306,8 +2553,12 @@ export function SilanBotPage({
                                 {shell?.branch ? (
                                   <>
                                     <span>·</span>
-                                    <span>
-                                      worktree <span data-silan-mono="">{shell.branch}</span>
+                                    <span
+                                      data-silan-mono=""
+                                      className="inline-flex items-center gap-1"
+                                    >
+                                      <GitBranchIcon className="size-3" />
+                                      {shell.branch}
                                     </span>
                                   </>
                                 ) : null}
@@ -2342,7 +2593,11 @@ export function SilanBotPage({
                   </section>
                 </div>
               ) : activeTab === "skills" ? (
-                <BotSkillsAndNotesTab environmentId={environmentId} bot={bot} botsById={botsById} />
+                <BotSkillsAndNotesTab
+                  environmentId={environmentId}
+                  explicitEnvironmentId={search.environmentId}
+                  bot={bot}
+                />
               ) : (
                 <BotSpacesAndPermissionsTab
                   environmentId={environmentId}
@@ -2363,40 +2618,123 @@ export function SilanBotPage({
           </div>
         </ScrollArea>
 
-        {/* Direct 1:1 Pill Composer on Chat Tab (zero directory/project capsule per ui-bot-nested.html) */}
+        {/* Direct 1:1 Pill Composer or Guidance Card on Chat Tab */}
         {activeTab === "chat" && bot.lifecycle !== "proposed" ? (
           <div className="shrink-0 bg-background pb-4 sm:pb-6">
             <div data-silan-bot-lane="">
-              {composerError ? (
-                <p role="alert" className="mb-2 text-xs text-destructive">
-                  {composerError}
-                </p>
-              ) : null}
-              <SilanComposerBox
-                textareaRef={composerRef}
-                disabled={isPausedOrHeld}
-                value={composerText}
-                onChange={(next) => {
-                  setComposerText(next);
-                  if (composerError !== null) setComposerError(null);
-                }}
-                onSubmit={() => {
-                  void handleSendDirectMessage();
-                }}
-                placeholder={
-                  isPausedOrHeld
-                    ? gt("Resume this Bot before assigning new tasks…")
-                    : gt("Speak directly to {name}, or @ mention spaces and notes…", {
-                        name: bot.name,
-                      })
-                }
-                ariaLabel={gt("Speak directly to {name}, or @ mention spaces and notes…", {
-                  name: bot.name,
-                })}
-                submitLabel={gt("Send to Bot")}
-                busy={sending}
-                sendDisabled={sending || isPausedOrHeld || composerText.trim().length === 0}
-              />
+              {dispatchReadiness.kind === "needsMount" ? (
+                <div
+                  data-silan-bot-mist=""
+                  data-testid="bot-direct-dispatch-guidance"
+                  className="flex flex-col gap-3 rounded-xl p-4"
+                >
+                  <p className="text-sm text-foreground">
+                    {gt(
+                      '"{space}" has no mount yet. Add a mount to assign direct tasks to {name} here, or chat together with Silan in the space.',
+                      { space: dispatchReadiness.spaceTitle, name: bot.name },
+                    )}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="default"
+                      onClick={() =>
+                        void navigate({
+                          to: "/spaces/$spaceId",
+                          params: { spaceId: dispatchReadiness.spaceId },
+                          search: {
+                            ...silanEnvironmentSearch(search.environmentId),
+                            dialog: "mount",
+                          },
+                        })
+                      }
+                    >
+                      {gt("Add a mount to this space")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        void navigate({
+                          to: "/spaces/$spaceId",
+                          params: { spaceId: dispatchReadiness.spaceId },
+                          search: {
+                            ...silanEnvironmentSearch(search.environmentId),
+                            tab: "topics",
+                          },
+                        })
+                      }
+                    >
+                      {gt("Chat with Silan in this space")}
+                    </Button>
+                  </div>
+                </div>
+              ) : dispatchReadiness.kind === "needsSpace" ? (
+                <div
+                  data-silan-bot-mist=""
+                  data-testid="bot-direct-dispatch-guidance"
+                  className="flex flex-col gap-3 rounded-xl p-4"
+                >
+                  <p className="text-sm text-foreground">
+                    {gt(
+                      '"{name}" is not in a mounted space yet. Add it to a space with a mount to assign direct tasks, or chat with Silan.',
+                      { name: bot.name },
+                    )}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="default" onClick={() => setTab("access")}>
+                      {gt("Spaces & permissions")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        void navigate({
+                          to: "/",
+                          search: silanHomeSearch({
+                            explicitEnvironmentId: search.environmentId,
+                          }),
+                        })
+                      }
+                    >
+                      {gt("Chat with Silan")}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {composerError ? (
+                    <p role="alert" className="mb-2 text-xs text-destructive">
+                      {composerError}
+                    </p>
+                  ) : null}
+                  <SilanComposerBox
+                    textareaRef={composerRef}
+                    disabled={isPausedOrHeld}
+                    value={composerText}
+                    onChange={(next) => {
+                      setComposerText(next);
+                      if (composerError !== null) setComposerError(null);
+                    }}
+                    onSubmit={() => {
+                      void handleSendDirectMessage();
+                    }}
+                    placeholder={
+                      isPausedOrHeld
+                        ? gt("Resume this Bot before assigning new tasks…")
+                        : gt("Send a task or message to {name}…", {
+                            name: bot.name,
+                          })
+                    }
+                    ariaLabel={gt("Send a task or message to {name}…", {
+                      name: bot.name,
+                    })}
+                    submitLabel={gt("Send to Bot")}
+                    busy={sending}
+                    sendDisabled={sending || isPausedOrHeld || composerText.trim().length === 0}
+                  />
+                </>
+              )}
             </div>
           </div>
         ) : null}

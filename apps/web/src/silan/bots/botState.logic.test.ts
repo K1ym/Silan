@@ -16,16 +16,23 @@ import {
   SilanScopeId,
   SilanSpaceId,
   SilanSpaceMountId,
+  SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import { SilanNoteBlockId, type SilanNoteBlockData } from "@t3tools/contracts/silan/notes";
 import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  CREATE_GROUP_FORM_SECTION_ORDER,
   INITIAL_BOT_STREAM_OVERLAY,
   applyBotStreamOverlayToRoster,
   applyGroupAtMention,
+  applyPrimaryBotSpaceSelection,
+  buildBotInstructionsUpdateChange,
   buildGroupSilanRunRequest,
   buildGroupSilanTimelineEntries,
+  buildSkillNoteBlockDeleteMutation,
+  buildSkillNoteBlockEditMutation,
   clearBotDetailDialogSearch,
   clearBotGroupSearchOverlay,
   deriveBotAvatarRingState,
@@ -38,9 +45,11 @@ import {
   planGroupSpaceSwitch,
   reduceBotStreamOverlay,
   resolveBotDetailDialogState,
+  resolveBotDirectDispatchReadiness,
   resolveBotGroupOverlayState,
   resolveBotJoinedSpaces,
   resolveBotLaunchTarget,
+  resolveCreateGroupDialogMode,
   resolveEffectiveBotRunner,
   resolveGroupBoundSpace,
   resolveGroupDispatchTarget,
@@ -909,5 +918,210 @@ describe("botState.logic", () => {
         claudeRunner,
       ),
     ).toEqual({ kind: "ready", providerLabel: "Claude" });
+  });
+
+  it("builds Bot standing instructions and skill note block edit/delete mutations", () => {
+    const rev = SilanRevision.make(3);
+    expect(
+      buildBotInstructionsUpdateChange({
+        botId: BOT_A,
+        expectedRevision: rev,
+        currentInstructions: "Always run tests.",
+        nextInstructions: "  Always run tests.  ",
+      }),
+    ).toBeNull();
+    expect(
+      buildBotInstructionsUpdateChange({
+        botId: BOT_A,
+        expectedRevision: rev,
+        currentInstructions: "Always run tests.",
+        nextInstructions: "  Check migrations before editing.  ",
+      }),
+    ).toEqual({
+      action: "update",
+      botId: BOT_A,
+      expectedRevision: rev,
+      instructions: "Check migrations before editing.",
+    });
+    expect(
+      buildBotInstructionsUpdateChange({
+        botId: BOT_A,
+        expectedRevision: rev,
+        currentInstructions: "Always run tests.",
+        nextInstructions: "   ",
+      }),
+    ).toEqual({
+      action: "update",
+      botId: BOT_A,
+      expectedRevision: rev,
+      instructions: "",
+    });
+
+    const noteId = SilanWorkObjectId.make("note-skill-1");
+    const blockId = SilanNoteBlockId.make("blk-1");
+    const blockData: SilanNoteBlockData = {
+      id: blockId,
+      kind: "bullet",
+      parent_id: null,
+      order: 1000,
+      content: [{ type: "text", text: "Old rule" }],
+      props: {},
+    } as unknown as SilanNoteBlockData;
+
+    expect(
+      buildSkillNoteBlockEditMutation({
+        objectId: noteId,
+        expectedRevision: rev,
+        block: { id: blockId, data: blockData },
+        nextText: "  Old rule ",
+      }),
+    ).toBeNull();
+    expect(
+      buildSkillNoteBlockEditMutation({
+        objectId: noteId,
+        expectedRevision: rev,
+        block: { id: blockId, data: blockData },
+        nextText: "  Updated rule  ",
+      }),
+    ).toEqual({
+      action: "edit",
+      objectId: noteId,
+      expectedRevision: rev,
+      blocks: [
+        {
+          action: "put",
+          block: {
+            ...blockData,
+            content: [{ type: "text", text: "Updated rule" }],
+          },
+        },
+      ],
+    });
+    expect(
+      buildSkillNoteBlockEditMutation({
+        objectId: noteId,
+        expectedRevision: rev,
+        block: { id: blockId, data: blockData },
+        nextText: "   ",
+      }),
+    ).toEqual({
+      action: "edit",
+      objectId: noteId,
+      expectedRevision: rev,
+      blocks: [{ action: "delete", blockId }],
+    });
+    expect(
+      buildSkillNoteBlockDeleteMutation({
+        objectId: noteId,
+        expectedRevision: rev,
+        blockId,
+      }),
+    ).toEqual({
+      action: "edit",
+      objectId: noteId,
+      expectedRevision: rev,
+      blocks: [{ action: "delete", blockId }],
+    });
+  });
+
+  it("evaluates whether a Bot 1:1 page can dispatch directly or needs a mount/space", () => {
+    const spaceId = SilanSpaceId.make("space-research");
+    const mountId = SilanSpaceMountId.make("mount-1");
+    expect(
+      resolveBotDirectDispatchReadiness({
+        hasActiveDirectAssignment: true,
+        launchTarget: { kind: "none" },
+      }),
+    ).toEqual({ kind: "ready" });
+    expect(
+      resolveBotDirectDispatchReadiness({
+        hasActiveDirectAssignment: false,
+        launchTarget: {
+          kind: "spaceMount",
+          spaceId,
+          mountId,
+          projectId: PROJECT_ID,
+          spaceTitle: "Silan",
+          mountTitle: "eremion",
+          alreadyMember: true,
+        },
+      }),
+    ).toEqual({ kind: "ready" });
+    expect(
+      resolveBotDirectDispatchReadiness({
+        hasActiveDirectAssignment: false,
+        launchTarget: { kind: "legacyProject", projectId: PROJECT_ID },
+      }),
+    ).toEqual({ kind: "ready" });
+    expect(
+      resolveBotDirectDispatchReadiness({
+        hasActiveDirectAssignment: false,
+        launchTarget: { kind: "pureResearchOnly", spaceId, spaceTitle: "Weekly Research" },
+      }),
+    ).toEqual({ kind: "needsMount", spaceId, spaceTitle: "Weekly Research" });
+    expect(
+      resolveBotDirectDispatchReadiness({
+        hasActiveDirectAssignment: false,
+        launchTarget: { kind: "none" },
+      }),
+    ).toEqual({ kind: "needsSpace" });
+  });
+
+  it("orders Create Group required fields first, handles zero-Bot mode, and updates compact Bot space selection", () => {
+    expect(resolveCreateGroupDialogMode(0)).toBe("needsBot");
+    expect(resolveCreateGroupDialogMode(1)).toBe("form");
+    expect(CREATE_GROUP_FORM_SECTION_ORDER).toEqual(["goal", "members", "details"]);
+
+    const spaceA = SilanSpaceId.make("space-a");
+    const spaceB = SilanSpaceId.make("space-b");
+    const spaceC = SilanSpaceId.make("space-c");
+
+    expect(
+      applyPrimaryBotSpaceSelection({
+        rows: [],
+        nextSpaceId: spaceA,
+        defaultRole: "reviewer",
+        makeRowKey: () => "row-1",
+      }),
+    ).toEqual([{ rowKey: "row-1", spaceId: spaceA, role: "reviewer" }]);
+
+    expect(
+      applyPrimaryBotSpaceSelection({
+        rows: [
+          { rowKey: "row-1", spaceId: spaceA, role: "lead" },
+          { rowKey: "row-2", spaceId: spaceB, role: "reviewer" },
+        ],
+        nextSpaceId: spaceC,
+        defaultRole: "member",
+        makeRowKey: () => "row-new",
+      }),
+    ).toEqual([
+      { rowKey: "row-1", spaceId: spaceC, role: "lead" },
+      { rowKey: "row-2", spaceId: spaceB, role: "reviewer" },
+    ]);
+
+    expect(
+      applyPrimaryBotSpaceSelection({
+        rows: [
+          { rowKey: "row-1", spaceId: spaceA, role: "lead" },
+          { rowKey: "row-2", spaceId: spaceB, role: "reviewer" },
+        ],
+        nextSpaceId: spaceB,
+        defaultRole: "member",
+        makeRowKey: () => "row-new",
+      }),
+    ).toEqual([
+      { rowKey: "row-2", spaceId: spaceB, role: "reviewer" },
+      { rowKey: "row-1", spaceId: spaceA, role: "lead" },
+    ]);
+
+    expect(
+      applyPrimaryBotSpaceSelection({
+        rows: [{ rowKey: "row-1", spaceId: spaceA, role: "member" }],
+        nextSpaceId: null,
+        defaultRole: "member",
+        makeRowKey: () => "row-new",
+      }),
+    ).toEqual([]);
   });
 });

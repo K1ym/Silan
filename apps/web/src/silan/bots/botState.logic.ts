@@ -9,6 +9,7 @@ import {
 import type {
   SilanBotAccessLevel,
   SilanBotActivityState,
+  SilanBotChange,
   SilanBotDecision,
   SilanBotGroup,
   SilanBotGroupId,
@@ -29,9 +30,16 @@ import type {
   SilanConversationId,
   SilanConversationMessage,
   SilanMessageId,
+  SilanRevision,
   SilanSpaceId,
   SilanSpaceMountId,
+  SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanNoteBlock,
+  SilanNoteBlockData,
+  SilanNoteMutation,
+} from "@t3tools/contracts/silan/notes";
 import type {
   SilanRunRequest,
   SilanRunSummary,
@@ -1242,4 +1250,159 @@ export function buildGroupSilanTimelineEntries(
   }
 
   return entries;
+}
+
+function extractInlineNoteText(node: unknown): string {
+  if (typeof node === "string") return node;
+  if (!node || typeof node !== "object") return "";
+  const record = node as Record<string, unknown>;
+  if (typeof record.text === "string") return record.text;
+  if (typeof record.label === "string") return record.label;
+  if (Array.isArray(record.content)) {
+    return record.content.map(extractInlineNoteText).join("");
+  }
+  return "";
+}
+
+export function extractSkillNoteBlockPlainText(block: SilanNoteBlockData): string {
+  return block.content.map(extractInlineNoteText).join("").trim();
+}
+
+export function buildBotInstructionsUpdateChange(input: {
+  readonly botId: SilanBotId;
+  readonly expectedRevision: SilanRevision;
+  readonly currentInstructions: string;
+  readonly nextInstructions: string;
+}): Extract<SilanBotChange, { action: "update" }> | null {
+  const normalized = input.nextInstructions.trim();
+  if (normalized === input.currentInstructions.trim()) {
+    return null;
+  }
+  return {
+    action: "update",
+    botId: input.botId,
+    expectedRevision: input.expectedRevision,
+    instructions: normalized,
+  };
+}
+
+export function buildSkillNoteBlockEditMutation(input: {
+  readonly objectId: SilanWorkObjectId;
+  readonly expectedRevision: SilanRevision;
+  readonly block: {
+    readonly id: SilanNoteBlock["id"];
+    readonly data: SilanNoteBlockData;
+  };
+  readonly nextText: string;
+}): Extract<SilanNoteMutation, { action: "edit" }> | null {
+  const trimmed = input.nextText.trim();
+  if (trimmed.length === 0) {
+    return buildSkillNoteBlockDeleteMutation({
+      objectId: input.objectId,
+      expectedRevision: input.expectedRevision,
+      blockId: input.block.id,
+    });
+  }
+  if (trimmed === extractSkillNoteBlockPlainText(input.block.data)) {
+    return null;
+  }
+  return {
+    action: "edit",
+    objectId: input.objectId,
+    expectedRevision: input.expectedRevision,
+    blocks: [
+      {
+        action: "put",
+        block: {
+          ...input.block.data,
+          content: [{ type: "text", text: trimmed }],
+        } as unknown as SilanNoteBlockData,
+      },
+    ],
+  };
+}
+
+export function buildSkillNoteBlockDeleteMutation(input: {
+  readonly objectId: SilanWorkObjectId;
+  readonly expectedRevision: SilanRevision;
+  readonly blockId: SilanNoteBlock["id"];
+}): Extract<SilanNoteMutation, { action: "edit" }> {
+  return {
+    action: "edit",
+    objectId: input.objectId,
+    expectedRevision: input.expectedRevision,
+    blocks: [{ action: "delete", blockId: input.blockId }],
+  };
+}
+
+export type BotDirectDispatchReadiness =
+  | { readonly kind: "ready" }
+  | {
+      readonly kind: "needsMount";
+      readonly spaceId: SilanSpaceId;
+      readonly spaceTitle: string;
+    }
+  | { readonly kind: "needsSpace" };
+
+export function resolveBotDirectDispatchReadiness(input: {
+  readonly hasActiveDirectAssignment: boolean;
+  readonly launchTarget: ResolvedBotLaunchTarget;
+}): BotDirectDispatchReadiness {
+  if (input.hasActiveDirectAssignment) {
+    return { kind: "ready" };
+  }
+  if (input.launchTarget.kind === "pureResearchOnly") {
+    return {
+      kind: "needsMount",
+      spaceId: input.launchTarget.spaceId,
+      spaceTitle: input.launchTarget.spaceTitle,
+    };
+  }
+  if (input.launchTarget.kind === "none") {
+    return { kind: "needsSpace" };
+  }
+  return { kind: "ready" };
+}
+
+export type CreateGroupDialogMode = "needsBot" | "form";
+export const CREATE_GROUP_FORM_SECTION_ORDER = ["goal", "members", "details"] as const;
+
+export function resolveCreateGroupDialogMode(activeBotCount: number): CreateGroupDialogMode {
+  return activeBotCount < 1 ? "needsBot" : "form";
+}
+
+export interface DraftBotSpaceRowLike {
+  readonly rowKey: string;
+  readonly spaceId: SilanSpaceId;
+  readonly role: SilanBotProjectRole;
+}
+
+export function applyPrimaryBotSpaceSelection<T extends DraftBotSpaceRowLike>(input: {
+  readonly rows: ReadonlyArray<T>;
+  readonly nextSpaceId: SilanSpaceId | null;
+  readonly defaultRole: SilanBotProjectRole;
+  readonly makeRowKey: () => string;
+}): ReadonlyArray<DraftBotSpaceRowLike> {
+  if (input.nextSpaceId === null) {
+    return input.rows.length <= 1 ? [] : input.rows.slice(1);
+  }
+  const existingIndex = input.rows.findIndex((row) => row.spaceId === input.nextSpaceId);
+  if (existingIndex === 0) {
+    return input.rows;
+  }
+  if (existingIndex > 0) {
+    const matched = input.rows[existingIndex]!;
+    return [matched, ...input.rows.slice(0, existingIndex), ...input.rows.slice(existingIndex + 1)];
+  }
+  if (input.rows.length === 0) {
+    return [
+      {
+        rowKey: input.makeRowKey(),
+        spaceId: input.nextSpaceId,
+        role: input.defaultRole,
+      },
+    ];
+  }
+  const [first, ...rest] = input.rows;
+  return [{ ...first!, spaceId: input.nextSpaceId }, ...rest];
 }
