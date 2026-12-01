@@ -667,6 +667,24 @@ export function deriveBotLiveActivity(input: {
     };
   }
 
+  const needsYouThread = input.threads.find(
+    (entry) =>
+      entry.assignment.botId === input.bot.id &&
+      entry.assignment.workId === null &&
+      entry.status === "needsYou",
+  );
+  if (needsYouThread) {
+    return {
+      state: "needsYou",
+      ...withProject(needsYouThread.assignment.projectId),
+      threadId: needsYouThread.assignment.threadId,
+      ...(needsYouThread.assignment.headline === null
+        ? {}
+        : { headline: needsYouThread.assignment.headline }),
+      startedAt: needsYouThread.assignment.createdAt,
+    };
+  }
+
   // 2. Active working / thinking (check running before starting).
   const runningWork = input.works.find(
     (work) =>

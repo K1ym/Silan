@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import * as PortScanner from "../portDiscovery/PortScanner.ts";
+import * as PortScanner from "../preview/PortScanner.ts";
 import type { RedactableSecret } from "./credentialRedaction.ts";
 
 const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;

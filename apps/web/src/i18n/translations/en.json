@@ -13636,6 +13636,7 @@
   "555baad2a790e6bd": "{count} tasks already running",
   "3a541b0352042708": "No runners enabled. Enable one in Settings.",
   "092efe1ba907a0a9": "Uses a tool to write",
+  "a8cd18dc48bcdc99": "Uses saved credentials",
   "5e8218ee44ddbfbf": "It may have touched files outside the workspace: {paths}",
   "070feb5d92a26e83": "It may have touched files outside the workspace.",
   "f18c911583d91e69": "All acceptance checks passed",
