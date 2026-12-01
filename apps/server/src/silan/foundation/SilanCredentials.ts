@@ -9,6 +9,13 @@ import {
   SilanCredentialAuditEntry,
   SilanCredentialError,
   SilanCredentialId,
+  SilanCredentialRequestId,
+  SilanCredentialRequestRecord,
+  type SilanCredentialRequestOrigin,
+  type SilanCredentialRequestSaveMode,
+  type SilanCredentialRequestScope,
+  type SilanCredentialRequestStatus,
+  type SilanCredentialServiceKind,
   SilanCredentialSlug,
   type SilanCredentialActorKind,
   type SilanCredentialAuditAction,
@@ -28,8 +35,9 @@ import {
   type SilanUpdateCredentialScopeResult,
 } from "@t3tools/contracts/silan/credentials";
 import {
-  type SilanConversationId,
+  SilanConversationId,
   SilanPrincipalId,
+  SilanRunId,
   SilanScopeId,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
@@ -45,7 +53,14 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import {
+  redactCredentialValues,
+  type RedactableSecret,
+} from "../../secrets/credentialRedaction.ts";
+import * as RuntimeCredentialLease from "../../secrets/RuntimeCredentialLease.ts";
 import type { SilanOwner } from "./SilanStore.ts";
+
+export { redactCredentialValues, type RedactableSecret };
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
@@ -75,6 +90,7 @@ const encodeAllowedTargets = Schema.encodeSync(allowedTargetsCodec);
 const decodeAllowedTargets = Schema.decodeSync(allowedTargetsCodec);
 const decodeSummary = Schema.decodeUnknownSync(SilanCredentialSummary);
 const decodeAuditEntry = Schema.decodeUnknownSync(SilanCredentialAuditEntry);
+const decodeRequestRecord = Schema.decodeUnknownSync(SilanCredentialRequestRecord);
 const decodeSecretReferencePath = Schema.decodeSync(SecretReferencePath);
 const decodeCredentialSlug = Schema.decodeEffect(SilanCredentialSlug);
 
@@ -94,65 +110,6 @@ export function buildCredentialPreviewHint(
     }
   }
   return `••••${suffix}`;
-}
-
-export interface RedactableSecret {
-  readonly name: string;
-  readonly value: string;
-}
-
-export function redactCredentialValues<T>(input: T, secrets: ReadonlyArray<RedactableSecret>): T {
-  const replacements: Array<{ readonly needle: string; readonly label: string }> = [];
-  const seen = new Set<string>();
-  for (const secret of secrets) {
-    if (!secret.value) continue;
-    const label = `[REDACTED:${secret.name}]`;
-    const candidates = [secret.value];
-    if (secret.value.length >= 4) {
-      const urlEncoded = encodeURIComponent(secret.value);
-      if (urlEncoded !== secret.value) candidates.push(urlEncoded);
-    }
-    if (secret.value.length >= 6) {
-      const base64 = Buffer.from(secret.value, "utf8").toString("base64");
-      candidates.push(base64);
-      const base64Url = base64.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
-      if (base64Url !== base64) candidates.push(base64Url);
-    }
-    for (const needle of candidates) {
-      if (!needle || seen.has(needle)) continue;
-      seen.add(needle);
-      replacements.push({ needle, label });
-    }
-  }
-  if (replacements.length === 0) return input;
-  replacements.sort((a, b) => b.needle.length - a.needle.length);
-
-  const redactString = (text: string): string => {
-    let out = text;
-    for (const { needle, label } of replacements) {
-      if (out.includes(needle)) {
-        out = out.replaceAll(needle, label);
-      }
-    }
-    return out;
-  };
-
-  const walk = (value: unknown): unknown => {
-    if (typeof value === "string") return redactString(value);
-    if (Array.isArray(value)) return value.map(walk);
-    if (value !== null && typeof value === "object") {
-      const proto: unknown = Object.getPrototypeOf(value);
-      if (proto !== Object.prototype && proto !== null) return value;
-      const out: Record<string, unknown> = {};
-      for (const [key, entry] of Object.entries(value)) {
-        out[key] = walk(entry);
-      }
-      return out;
-    }
-    return value;
-  };
-
-  return walk(input) as T;
 }
 
 function deriveSlugBase(name: string): string {
@@ -272,6 +229,84 @@ export interface SilanListCredentialAuditInput {
   readonly limit?: number;
 }
 
+export interface SilanUpsertBridgedSecretRequestInput {
+  readonly requestId: SilanCredentialRequestId;
+  readonly conversationId: SilanConversationId | null;
+  readonly runId?: SilanRunId | null;
+  readonly spaceId: SilanSpaceId | null;
+  readonly status: SilanCredentialRequestStatus;
+  readonly label: string;
+  readonly reason: string;
+  readonly serviceKind?: SilanCredentialServiceKind | null;
+  readonly suggestedName?: string | null;
+  readonly suggestedEnvVar?: string | null;
+  readonly suggestedScope?: SilanCredentialRequestScope;
+  readonly saveMode?: SilanCredentialRequestSaveMode;
+  readonly url?: string | null;
+  readonly origin?: SilanCredentialRequestOrigin;
+  readonly at?: IsoDateTime;
+  readonly expiresAt?: IsoDateTime | null;
+}
+
+export interface SilanListCredentialRequestsInput {
+  readonly conversationId?: SilanConversationId;
+  readonly spaceId?: SilanSpaceId | null;
+  readonly status?: SilanCredentialRequestStatus;
+  readonly limit?: number;
+}
+
+interface CredentialRequestRow {
+  readonly requestId: string;
+  readonly environmentId: string;
+  readonly ownerScope: string;
+  readonly conversationId: string;
+  readonly runId: string | null;
+  readonly spaceId: string | null;
+  readonly status: string;
+  readonly label: string;
+  readonly reason: string;
+  readonly serviceKind: string | null;
+  readonly suggestedName: string | null;
+  readonly suggestedEnvVar: string | null;
+  readonly suggestedScope: string;
+  readonly saveMode: string;
+  readonly url: string | null;
+  readonly credentialId: string | null;
+  readonly autoContinue: number;
+  readonly expiresAt: string | null;
+  readonly createdAt: string;
+  readonly resolvedAt: string | null;
+}
+
+function rowToRequestRecord(
+  row: CredentialRequestRow,
+  origin?: SilanCredentialRequestOrigin,
+): SilanCredentialRequestRecord {
+  return decodeRequestRecord({
+    id: SilanCredentialRequestId.make(row.requestId),
+    environmentId: EnvironmentId.make(row.environmentId),
+    ownerScope: SilanScopeId.make(row.ownerScope),
+    conversationId: row.conversationId === "" ? null : SilanConversationId.make(row.conversationId),
+    runId: row.runId === null ? null : SilanRunId.make(row.runId),
+    spaceId: row.spaceId === null ? null : SilanSpaceId.make(row.spaceId),
+    status: row.status,
+    label: row.label,
+    reason: row.reason,
+    serviceKind: row.serviceKind,
+    suggestedName: row.suggestedName,
+    suggestedEnvVar: row.suggestedEnvVar,
+    suggestedScope: row.suggestedScope,
+    saveMode: row.saveMode,
+    url: row.url,
+    credentialId: row.credentialId === null ? null : SilanCredentialId.make(row.credentialId),
+    autoContinue: row.autoContinue === 1,
+    ...(origin === undefined ? {} : { origin }),
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+    resolvedAt: row.resolvedAt,
+  });
+}
+
 const fail = (reason: SilanCredentialError["reason"]) => new SilanCredentialError({ reason });
 
 const isSlugConflictSqlError = (error: unknown): boolean => {
@@ -287,6 +322,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const secrets = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
   const resolver = yield* Effect.serviceOption(SecretResolver.SecretResolver);
+  const runtimeLeases = yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease);
   const gate = yield* Semaphore.make(1);
 
   const credentialColumns = sql`
@@ -708,6 +744,9 @@ const make = Effect.gen(function* () {
   }, gate.withPermit);
 
   const wipeSecretStorage = Effect.fnUntraced(function* (row: CredentialRow) {
+    if (runtimeLeases._tag === "Some") {
+      yield* runtimeLeases.value.revokeCredential(row.credentialId);
+    }
     if (row.storageKind === "local" && secrets._tag === "Some") {
       yield* secrets.value
         .remove(credentialSecretKey(SilanCredentialId.make(row.credentialId)))
@@ -989,6 +1028,158 @@ const make = Effect.gen(function* () {
     gate.withPermit,
   );
 
+  // Read-only secret lookup used strictly for output/file redaction after a run ends;
+  // never records a usage audit or mutates last_used_at, and silently skips missing/revoked values.
+  const readSecretsForRedaction = Effect.fn("SilanCredentials.readSecretsForRedaction")(function* (
+    owner: SilanOwner,
+    credentialIds: ReadonlyArray<SilanCredentialId>,
+  ): Effect.fn.Return<ReadonlyArray<RedactableSecret>> {
+    const uniqueIds = [...new Set(credentialIds)];
+    if (uniqueIds.length === 0) return [];
+    const results: Array<RedactableSecret> = [];
+    for (const credentialId of uniqueIds) {
+      const row = yield* readRow(owner, credentialId);
+      if (!row || row.revokedAt !== null) continue;
+      if (row.storageKind === "local") {
+        if (secrets._tag === "None") continue;
+        const raw = yield* secrets.value
+          .get(credentialSecretKey(credentialId))
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isNone(raw)) continue;
+        const value = utf8Decoder.decode(raw.value);
+        if (value.length > 0) results.push({ name: row.name, value });
+      } else {
+        const extRef = externalRefForRow(row);
+        if (!extRef || resolver._tag === "None") continue;
+        const resolved = yield* resolver.value
+          .read([extRef])
+          .pipe(
+            Effect.map(([first]) => first),
+            Effect.orElseSucceed(() => undefined),
+          );
+        if (resolved && resolved.length > 0) results.push({ name: row.name, value: resolved });
+      }
+    }
+    return results;
+  });
+
+  const requestColumns = sql`
+    request_id AS requestId,
+    environment_id AS environmentId,
+    owner_scope AS ownerScope,
+    conversation_id AS conversationId,
+    run_id AS runId,
+    space_id AS spaceId,
+    status,
+    label,
+    reason,
+    service_kind AS serviceKind,
+    suggested_name AS suggestedName,
+    suggested_env_var AS suggestedEnvVar,
+    suggested_scope AS suggestedScope,
+    save_mode AS saveMode,
+    url,
+    credential_id AS credentialId,
+    auto_continue AS autoContinue,
+    expires_at AS expiresAt,
+    created_at AS createdAt,
+    resolved_at AS resolvedAt
+  `;
+
+  const upsertBridgedSecretRequest = Effect.fn("SilanCredentials.upsertBridgedSecretRequest")(
+    function* (
+      owner: SilanOwner,
+      input: SilanUpsertBridgedSecretRequestInput,
+    ): Effect.fn.Return<SilanCredentialRequestRecord, SilanCredentialError> {
+      const now = input.at ?? (yield* nowIso());
+      const conversationId = input.conversationId ?? "";
+      const runId = input.runId ?? null;
+      const spaceId = input.spaceId ?? null;
+      const label = input.label.trim().slice(0, 240) || "Secret";
+      const reason = input.reason.slice(0, 1_000);
+      const serviceKind = input.serviceKind ?? null;
+      const suggestedName = (input.suggestedName ?? label).trim().slice(0, 120) || null;
+      const suggestedEnvVar = input.suggestedEnvVar ?? null;
+      const suggestedScope: SilanCredentialRequestScope =
+        input.suggestedScope ?? (spaceId !== null ? "space" : "global");
+      const saveMode: SilanCredentialRequestSaveMode = input.saveMode ?? "vault";
+      const url = input.url?.slice(0, 2_048) ?? null;
+      const expiresAt = input.expiresAt ?? null;
+      const resolvedAt = input.status === "pending" ? null : now;
+
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* ensureScopeStateInTx(owner, now);
+            yield* sql`
+              INSERT INTO silan_credential_requests (
+                request_id, environment_id, owner_scope, conversation_id, run_id, space_id,
+                status, label, reason, service_kind, suggested_name, suggested_env_var,
+                suggested_scope, save_mode, url, credential_id, auto_continue,
+                expires_at, created_at, resolved_at
+              ) VALUES (
+                ${input.requestId}, ${owner.environmentId}, ${owner.ownerScope},
+                ${conversationId}, ${runId}, ${spaceId},
+                ${input.status}, ${label}, ${reason}, ${serviceKind}, ${suggestedName},
+                ${suggestedEnvVar}, ${suggestedScope}, ${saveMode}, ${url}, NULL, 0,
+                ${expiresAt}, ${now}, ${resolvedAt}
+              )
+              ON CONFLICT (environment_id, owner_scope, request_id) DO UPDATE SET
+                status = excluded.status,
+                label = excluded.label,
+                reason = excluded.reason,
+                url = excluded.url,
+                resolved_at = CASE
+                  WHEN excluded.status = 'pending' THEN NULL
+                  ELSE COALESCE(silan_credential_requests.resolved_at, excluded.resolved_at)
+                END
+            `;
+          }),
+        )
+        .pipe(Effect.mapError(() => fail("storageFailed")));
+
+      const [row] = yield* sql<CredentialRequestRow>`
+        SELECT ${requestColumns}
+        FROM silan_credential_requests
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND request_id = ${input.requestId}
+        LIMIT 1
+      `.pipe(Effect.orDie);
+      if (!row) return yield* fail("storageFailed");
+      return rowToRequestRecord(row, input.origin);
+    },
+    gate.withPermit,
+  );
+
+  const listCredentialRequests = Effect.fn("SilanCredentials.listCredentialRequests")(function* (
+    owner: SilanOwner,
+    input: SilanListCredentialRequestsInput = {},
+  ): Effect.fn.Return<ReadonlyArray<SilanCredentialRequestRecord>, SilanCredentialError> {
+    const limit = Math.max(1, Math.min(input.limit ?? 100, 500));
+    const convClause =
+      input.conversationId === undefined ? sql`1 = 1` : sql`conversation_id = ${input.conversationId}`;
+    const spaceClause =
+      input.spaceId === undefined
+        ? sql`1 = 1`
+        : input.spaceId === null
+          ? sql`space_id IS NULL`
+          : sql`space_id = ${input.spaceId}`;
+    const statusClause = input.status === undefined ? sql`1 = 1` : sql`status = ${input.status}`;
+    const rows = yield* sql<CredentialRequestRow>`
+      SELECT ${requestColumns}
+      FROM silan_credential_requests
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND ${convClause}
+        AND ${spaceClause}
+        AND ${statusClause}
+      ORDER BY created_at DESC, request_id DESC
+      LIMIT ${limit}
+    `.pipe(Effect.orDie);
+    return rows.map((row) => rowToRequestRecord(row));
+  });
+
   const purgeExpiredRequests = Effect.fn("SilanCredentials.purgeExpiredRequests")(function* (
     owner: SilanOwner,
     cutoff?: IsoDateTime,
@@ -1013,6 +1204,9 @@ const make = Effect.gen(function* () {
     revoke,
     validateBinding,
     resolveForExecution,
+    readSecretsForRedaction,
+    upsertBridgedSecretRequest,
+    listCredentialRequests,
     listAudit,
     purgeCredential,
     purgeSpaceCredentials,

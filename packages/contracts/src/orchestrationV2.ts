@@ -400,6 +400,10 @@ export const OrchestrationV2IdentityCapabilities = Schema.Struct({
 });
 export type OrchestrationV2IdentityCapabilities = typeof OrchestrationV2IdentityCapabilities.Type;
 
+export const OrchestrationV2RuntimeCredentialsSupport = Schema.Literals(["env", "none"]);
+export type OrchestrationV2RuntimeCredentialsSupport =
+  typeof OrchestrationV2RuntimeCredentialsSupport.Type;
+
 export const OrchestrationV2ProviderCapabilities = Schema.Struct({
   sessions: OrchestrationV2SessionCapabilities,
   threads: OrchestrationV2ThreadCapabilities,
@@ -416,8 +420,14 @@ export const OrchestrationV2ProviderCapabilities = Schema.Struct({
   runtimePolicy: OrchestrationV2RuntimePolicyCapabilities.pipe(
     Schema.withDecodingDefault(Effect.succeed({ enforcement: "client-boundary" as const })),
   ),
+  /** Whether the adapter injects per-launch runtime credentials into process env. Defaults to `"none"`. */
+  runtimeCredentials: Schema.optionalKey(OrchestrationV2RuntimeCredentialsSupport),
 });
 export type OrchestrationV2ProviderCapabilities = typeof OrchestrationV2ProviderCapabilities.Type;
+
+export const providerSupportsRuntimeCredentialsEnv = (
+  capabilities: Pick<OrchestrationV2ProviderCapabilities, "runtimeCredentials">,
+): boolean => capabilities.runtimeCredentials === "env";
 
 export const OrchestrationV2LimitRecovery = Schema.Struct({
   requestId: Schema.optional(CommandId),

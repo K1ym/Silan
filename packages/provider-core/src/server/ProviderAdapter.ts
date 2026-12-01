@@ -495,6 +495,18 @@ export class ProviderAdapterSessionStoppedError extends Schema.TaggedError<Provi
   }
 }
 
+export class ProviderAdapterRuntimeCredentialsUnsupportedError extends Schema.TaggedError<ProviderAdapterRuntimeCredentialsUnsupportedError>()(
+  "ProviderAdapterRuntimeCredentialsUnsupportedError",
+  {
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return `Provider adapter '${this.driver}' does not support runtime credential injection.`;
+  }
+}
+
 export const ProviderAdapterV2Error = Schema.Union([
   ProviderAdapterCapabilitiesError,
   ProviderAdapterOpenSessionError,
@@ -516,6 +528,7 @@ export const ProviderAdapterV2Error = Schema.Union([
   ProviderAdapterEventStreamError,
   ProviderAdapterProtocolError,
   ProviderAdapterSessionStoppedError,
+  ProviderAdapterRuntimeCredentialsUnsupportedError,
 ]);
 export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
 
@@ -539,6 +552,8 @@ export interface ProviderAdapterV2EnsureThreadInput {
   readonly providerSessionId?: ProviderSessionId;
   readonly existingProviderThread?: OrchestrationV2ProviderThread;
   readonly forceNewNativeThread?: boolean;
+  /** Ephemeral per-launch credential env vars from RuntimeCredentialLease; never persisted. */
+  readonly runtimeCredentialsEnv?: Readonly<Record<string, string>>;
 }
 
 export interface ProviderAdapterV2TurnInput {
@@ -559,6 +574,8 @@ export interface ProviderAdapterV2TurnInput {
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
   readonly appContext?: ReadonlyArray<{ readonly key: string; readonly text: string }>;
+  /** Ephemeral per-launch credential env vars from RuntimeCredentialLease; never persisted. */
+  readonly runtimeCredentialsEnv?: Readonly<Record<string, string>>;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<

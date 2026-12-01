@@ -1,3 +1,8 @@
+import {
+  SILAN_MAX_CREDENTIAL_BINDINGS,
+  SilanCredentialApprovalDisclosure,
+  SilanCredentialBindings,
+} from "./credentialSchemas.ts";
 import { SilanMcpOperation } from "./mcp.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -154,6 +159,7 @@ const proposalFields = {
   mcpOperation: Schema.optionalKey(SilanMcpOperation),
   grantedMemoryIds: Schema.optionalKey(grantedMemoryIds),
   memoryGrantReason: Schema.optionalKey(SilanMemoryGrantReason),
+  credentialBindings: Schema.optionalKey(SilanCredentialBindings),
 };
 
 export const SilanWorkProposal = Schema.Struct({
@@ -214,6 +220,7 @@ export const SilanWorkParameters = Schema.Struct({
   projectId: proposalFields.projectId,
   acceptance: proposalFields.acceptance,
   mcpOperation: proposalFields.mcpOperation,
+  credentialBindings: proposalFields.credentialBindings,
 });
 export type SilanWorkParameters = typeof SilanWorkParameters.Type;
 
@@ -379,6 +386,7 @@ export const SilanWorkPendingReason = Schema.Literals([
   "minutesExceeded",
   "concurrencyLimit",
   "noEnabledExecutors",
+  "credentialUse",
 ]);
 export type SilanWorkPendingReason = typeof SilanWorkPendingReason.Type;
 
@@ -432,6 +440,12 @@ export const SilanWorkApproval = Schema.Struct({
   /** Executor chosen at start when an askBefore rule sent the Work back to proposed. */
   selectedInstanceId: Schema.optionalKey(ProviderInstanceId),
   selectedModel: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  /** Non-secret disclosure of which credentials are bound to this Work or Bot. */
+  credentialDisclosures: Schema.optionalKey(
+    Schema.Array(SilanCredentialApprovalDisclosure).check(
+      Schema.isMaxLength(SILAN_MAX_CREDENTIAL_BINDINGS),
+    ),
+  ),
   startedAt: Schema.optionalKey(IsoDateTime),
 });
 export type SilanWorkApproval = typeof SilanWorkApproval.Type;
@@ -559,6 +573,9 @@ export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanW
     "mountMissing",
     "crossSpaceForbidden",
     "executorMismatch",
+    "credentialDenied",
+    "credentialRevoked",
+    "credentialUnsupported",
     "alreadyRunning",
     "notRunning",
     "invalidResultState",
@@ -581,6 +598,12 @@ export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanW
         return "The requested Space, mount, repository, or Bot is outside the active Space.";
       case "executorMismatch":
         return "This Work's approval is bound to a different executor.";
+      case "credentialDenied":
+        return "One or more bound credentials are not permitted for this Work.";
+      case "credentialRevoked":
+        return "A bound credential has been revoked and cannot be injected.";
+      case "credentialUnsupported":
+        return "The selected provider adapter does not support runtime credential injection.";
       default:
         return this.reason;
     }

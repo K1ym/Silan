@@ -1,3 +1,4 @@
+import { SilanCredentialRequestRecord } from "./credentialSchemas.ts";
 import { SilanInferenceCategory, SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
 import { SilanRunMemoryUse } from "./memory.ts";
 import { SilanWorkId, SilanWorkProgressStep, SilanWorkTestCount } from "./delegation.ts";
@@ -1261,6 +1262,11 @@ export const SilanStreamEvent = Schema.Union([
     ...streamPosition,
     conversationId: SilanConversationId,
     queuedMessages: Schema.Array(SilanQueuedMessage),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("credentialRequestUpdated"),
+    ...streamPosition,
+    request: SilanCredentialRequestRecord,
   }),
 ]);
 export type SilanStreamEvent = typeof SilanStreamEvent.Type;

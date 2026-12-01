@@ -9,6 +9,12 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
+import {
+  SILAN_MAX_CREDENTIAL_BINDINGS,
+  SilanCredentialApprovalDisclosure,
+  SilanCredentialBindings,
+  SilanCredentialLaunchApproval,
+} from "./credentialSchemas.ts";
 import { SilanWorkActions, SilanWorkId } from "./delegation.ts";
 import {
   SilanBotAccessLevel,
@@ -368,6 +374,12 @@ export const SilanBotThreadAssignment = Schema.Struct({
   groupId: Schema.NullOr(SilanBotGroupId),
   conversationId: Schema.NullOr(SilanConversationId),
   headline: Schema.NullOr(boundedTrimmed(240)),
+  credentialBindings: Schema.optionalKey(SilanCredentialBindings),
+  credentialDisclosures: Schema.optionalKey(
+    Schema.Array(SilanCredentialApprovalDisclosure).check(
+      Schema.isMaxLength(SILAN_MAX_CREDENTIAL_BINDINGS),
+    ),
+  ),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -769,6 +781,8 @@ export const SilanLaunchBotThreadInput = Schema.Struct({
   autoJoinRole: Schema.optionalKey(SilanBotProjectRole),
   baseRef: Schema.optionalKey(boundedTrimmed(256)),
   branch: Schema.optionalKey(boundedTrimmed(256)),
+  credentialBindings: Schema.optionalKey(SilanCredentialBindings),
+  credentialApproval: Schema.optionalKey(SilanCredentialLaunchApproval),
 });
 export type SilanLaunchBotThreadInput = typeof SilanLaunchBotThreadInput.Type;
 
@@ -868,6 +882,10 @@ export class SilanBotError extends Schema.TaggedError<SilanBotError>()("SilanBot
     "invalidOrgChain",
     "invalidTransition",
     "providerUnavailable",
+    "credentialNotApproved",
+    "credentialDenied",
+    "credentialRevoked",
+    "credentialUnsupported",
     "launchFailed",
     "cannotUndo",
     "failed",
@@ -903,6 +921,14 @@ export class SilanBotError extends Schema.TaggedError<SilanBotError>()("SilanBot
         return "This Bot reached its configured helper limit in the project.";
       case "invalidOrgChain":
         return "The reporting hierarchy contains a cycle or invalid target.";
+      case "credentialNotApproved":
+        return "Binding credentials to a Bot launch requires explicit user approval matching the exact bindings.";
+      case "credentialDenied":
+        return "One or more bound credentials are not permitted for this Bot launch.";
+      case "credentialRevoked":
+        return "A bound credential has been revoked and cannot be injected.";
+      case "credentialUnsupported":
+        return "The selected provider adapter does not support runtime credential injection.";
       default:
         return `Silan Bot operation failed (${this.reason}).`;
     }

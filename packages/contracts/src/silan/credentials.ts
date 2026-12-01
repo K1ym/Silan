@@ -1,9 +1,59 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "../baseSchemas.ts";
-import { SecretProviderId, SecretReferencePath } from "../secretReference.ts";
-import { SilanPrincipalId, SilanScopeId, SilanSpaceId, isWellFormedUnicode } from "./domain.ts";
+import { IsoDateTime, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { SilanSpaceId, isWellFormedUnicode } from "./domain.ts";
+import {
+  SILAN_MAX_CREDENTIAL_BINDINGS,
+  SilanCredentialActorKind,
+  SilanCredentialApprovalDisclosure,
+  SilanCredentialAuditAction,
+  SilanCredentialAuditEntry,
+  SilanCredentialBinding,
+  SilanCredentialBindings,
+  SilanCredentialEnvVarName,
+  SilanCredentialId,
+  SilanCredentialLaunchApproval,
+  SilanCredentialRequestId,
+  SilanCredentialRequestOrigin,
+  SilanCredentialRequestRecord,
+  SilanCredentialRequestSaveMode,
+  SilanCredentialRequestScope,
+  SilanCredentialRequestStatus,
+  SilanCredentialServiceKind,
+  SilanCredentialSlug,
+  SilanCredentialSource,
+  SilanCredentialStorageKind,
+  SilanCredentialSummary,
+  SilanCredentialTarget,
+  SilanCredentialUsagePolicy,
+} from "./credentialSchemas.ts";
 import { SilanAccessDeniedError } from "./protocol.ts";
+
+export {
+  SILAN_MAX_CREDENTIAL_BINDINGS,
+  SilanCredentialActorKind,
+  SilanCredentialApprovalDisclosure,
+  SilanCredentialAuditAction,
+  SilanCredentialAuditEntry,
+  SilanCredentialBinding,
+  SilanCredentialBindings,
+  SilanCredentialEnvVarName,
+  SilanCredentialId,
+  SilanCredentialLaunchApproval,
+  SilanCredentialRequestId,
+  SilanCredentialRequestOrigin,
+  SilanCredentialRequestRecord,
+  SilanCredentialRequestSaveMode,
+  SilanCredentialRequestScope,
+  SilanCredentialRequestStatus,
+  SilanCredentialServiceKind,
+  SilanCredentialSlug,
+  SilanCredentialSource,
+  SilanCredentialStorageKind,
+  SilanCredentialSummary,
+  SilanCredentialTarget,
+  SilanCredentialUsagePolicy,
+};
 
 const wellFormed = Schema.makeFilter<string>(
   (value) => isWellFormedUnicode(value) || "Expected well-formed Unicode",
@@ -11,110 +61,6 @@ const wellFormed = Schema.makeFilter<string>(
 
 const boundedTrimmed = (max: number) =>
   TrimmedNonEmptyString.check(wellFormed, Schema.isMaxLength(max));
-
-export const SilanCredentialId = TrimmedNonEmptyString.check(
-  wellFormed,
-  Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/u),
-).pipe(Schema.brand("SilanCredentialId"));
-export type SilanCredentialId = typeof SilanCredentialId.Type;
-
-export const SilanCredentialSlug = TrimmedNonEmptyString.check(
-  wellFormed,
-  Schema.isMaxLength(64),
-  Schema.isPattern(/^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/u),
-);
-export type SilanCredentialSlug = typeof SilanCredentialSlug.Type;
-
-export const SilanCredentialEnvVarName = Schema.String.check(
-  Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u),
-);
-export type SilanCredentialEnvVarName = typeof SilanCredentialEnvVarName.Type;
-
-export const SilanCredentialServiceKind = Schema.Literals([
-  "github",
-  "cloudflare",
-  "aws",
-  "openai",
-  "anthropic",
-  "npm",
-  "generic",
-]);
-export type SilanCredentialServiceKind = typeof SilanCredentialServiceKind.Type;
-
-export const SilanCredentialStorageKind = Schema.Literals(["local", "external_ref"]);
-export type SilanCredentialStorageKind = typeof SilanCredentialStorageKind.Type;
-
-export const SilanCredentialTarget = Schema.Literals(["silanMcp", "work", "bot"]);
-export type SilanCredentialTarget = typeof SilanCredentialTarget.Type;
-
-export const SilanCredentialUsagePolicy = Schema.Literals(["askBeforeUse", "autoInScope"]);
-export type SilanCredentialUsagePolicy = typeof SilanCredentialUsagePolicy.Type;
-
-export const SilanCredentialAuditAction = Schema.Literals([
-  "created",
-  "used",
-  "rotated",
-  "revoked",
-  "scope_changed",
-]);
-export type SilanCredentialAuditAction = typeof SilanCredentialAuditAction.Type;
-
-export const SilanCredentialActorKind = Schema.Literals(["user", "silanMcp", "work", "bot"]);
-export type SilanCredentialActorKind = typeof SilanCredentialActorKind.Type;
-
-const SilanCredentialPlaintextValue = Schema.String.check(
-  wellFormed,
-  Schema.isMinLength(1),
-  Schema.isMaxLength(16_384),
-  Schema.makeFilter((value) => !value.includes("\0") || "Secret value must not contain NUL bytes"),
-);
-
-export const SilanCredentialSource = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("local"),
-    value: SilanCredentialPlaintextValue,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("external_ref"),
-    externalProviderId: SecretProviderId,
-    externalReference: SecretReferencePath,
-  }),
-]);
-export type SilanCredentialSource = typeof SilanCredentialSource.Type;
-
-export const SilanCredentialSummary = Schema.Struct({
-  id: SilanCredentialId,
-  environmentId: EnvironmentId,
-  ownerScope: SilanScopeId,
-  principalId: SilanPrincipalId,
-  spaceId: Schema.NullOr(SilanSpaceId),
-  name: boundedTrimmed(120),
-  slug: SilanCredentialSlug,
-  serviceKind: SilanCredentialServiceKind,
-  envVarName: Schema.NullOr(SilanCredentialEnvVarName),
-  storageKind: SilanCredentialStorageKind,
-  externalProviderId: Schema.NullOr(SecretProviderId),
-  externalReference: Schema.NullOr(SecretReferencePath),
-  previewHint: Schema.String.check(Schema.isMaxLength(64)),
-  allowedTargets: Schema.Array(SilanCredentialTarget),
-  usagePolicy: SilanCredentialUsagePolicy,
-  lastUsedAt: Schema.NullOr(IsoDateTime),
-  rotatedAt: Schema.NullOr(IsoDateTime),
-  revokedAt: Schema.NullOr(IsoDateTime),
-  createdAt: IsoDateTime,
-  updatedAt: IsoDateTime,
-});
-export type SilanCredentialSummary = typeof SilanCredentialSummary.Type;
-
-export const SilanCredentialAuditEntry = Schema.Struct({
-  id: TrimmedNonEmptyString,
-  credentialId: SilanCredentialId,
-  action: SilanCredentialAuditAction,
-  actorKind: SilanCredentialActorKind,
-  actorRef: Schema.NullOr(Schema.String),
-  at: IsoDateTime,
-});
-export type SilanCredentialAuditEntry = typeof SilanCredentialAuditEntry.Type;
 
 export const SilanListCredentialsInput = Schema.Struct({
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
