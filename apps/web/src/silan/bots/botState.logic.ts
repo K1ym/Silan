@@ -215,6 +215,15 @@ export function evaluateBotDraftRunOutcome(
   return { status: "pending" };
 }
 
+export function shouldSubmitBotSkillNoteKeyDown(input: {
+  readonly key: string;
+  readonly shiftKey?: boolean;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
+}): boolean {
+  return input.key === "Enter" && !input.shiftKey && !input.isComposing && input.keyCode !== 229;
+}
+
 export type BotAvatarRingState = SilanBotActivityState | "paused";
 
 export function deriveBotAvatarRingState(

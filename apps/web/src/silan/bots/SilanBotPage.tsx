@@ -99,6 +99,7 @@ import {
   resolveBotDetailDialogState,
   resolveBotJoinedSpaces,
   resolveBotLaunchTarget,
+  shouldSubmitBotSkillNoteKeyDown,
   stripBotGuidancePrefix,
   type BotDetailDialog,
   type BotDetailSearch,
@@ -588,7 +589,14 @@ function BotSkillsAndNotesTab({
           value={newRuleText}
           onChange={(event) => setNewRuleText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") {
+            if (
+              shouldSubmitBotSkillNoteKeyDown({
+                key: event.key,
+                shiftKey: event.shiftKey,
+                isComposing: event.nativeEvent.isComposing,
+                keyCode: event.keyCode,
+              })
+            ) {
               event.preventDefault();
               void handleAddRuleBlock();
             }

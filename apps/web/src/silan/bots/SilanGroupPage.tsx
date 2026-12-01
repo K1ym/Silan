@@ -65,6 +65,7 @@ import {
   recordRecentSilanModel,
   resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
+  shouldSubmitSilanComposerKeyDown,
   toggleFavoriteSilanModel,
   type SilanComposerOverrideState,
 } from "../../components/silan/silanComposerPill.logic";
@@ -110,7 +111,7 @@ import { Toggle } from "../../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { newMessageId, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
@@ -1660,6 +1661,7 @@ export function SilanGroupPage({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
   const workspace = useSilanBotWorkspace(environmentId);
@@ -3388,7 +3390,8 @@ export function SilanGroupPage({
                               if (
                                 activeAtTrigger &&
                                 filteredAtOptions.length > 0 &&
-                                !event.nativeEvent.isComposing
+                                !event.nativeEvent.isComposing &&
+                                event.keyCode !== 229
                               ) {
                                 if (event.key === "ArrowDown") {
                                   event.preventDefault();
@@ -3415,10 +3418,19 @@ export function SilanGroupPage({
                                 }
                               }
                               if (
-                                event.key === "Enter" &&
-                                !event.shiftKey &&
-                                !event.nativeEvent.isComposing &&
-                                event.keyCode !== 229
+                                shouldSubmitSilanComposerKeyDown({
+                                  key: event.key,
+                                  shiftKey: event.shiftKey,
+                                  metaKey: event.metaKey,
+                                  ctrlKey: event.ctrlKey,
+                                  altKey: event.altKey,
+                                  isComposing: event.nativeEvent.isComposing,
+                                  keyCode: event.keyCode,
+                                  sendShortcut,
+                                  text: composerText,
+                                  platform:
+                                    typeof navigator === "undefined" ? "" : navigator.platform,
+                                })
                               ) {
                                 event.preventDefault();
                                 composerFormRef.current?.requestSubmit();

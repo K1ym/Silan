@@ -46,6 +46,7 @@ import {
   resolveGroupDispatchTarget,
   shouldGoBackOnBotsFlowCancel,
   shouldOpenCreateBotDialog,
+  shouldSubmitBotSkillNoteKeyDown,
   stripBotGuidancePrefix,
   summarizeGroupActiveWork,
   summarizeGroupMemberPresence,
@@ -331,6 +332,23 @@ describe("botState.logic", () => {
         ]),
       ),
     ).toEqual({ status: "failed", failure: "interrupted" });
+    expect(shouldSubmitBotSkillNoteKeyDown({ key: "Enter", isComposing: false, keyCode: 13 })).toBe(
+      true,
+    );
+    expect(shouldSubmitBotSkillNoteKeyDown({ key: "Enter", isComposing: true, keyCode: 13 })).toBe(
+      false,
+    );
+    expect(
+      shouldSubmitBotSkillNoteKeyDown({ key: "Enter", isComposing: false, keyCode: 229 }),
+    ).toBe(false);
+    expect(
+      shouldSubmitBotSkillNoteKeyDown({
+        key: "Enter",
+        shiftKey: true,
+        isComposing: false,
+        keyCode: 13,
+      }),
+    ).toBe(false);
     expect(
       validateCreateBotDraft({
         name: "阿匠",
