@@ -10,7 +10,7 @@ import {
 } from "@t3tools/contracts/silan/bots";
 import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
@@ -47,9 +47,11 @@ import {
   SilanMonogramAvatar,
   type BotRunnerUnavailableNotice,
 } from "../../silan/bots/SilanBotAvatar";
+import { silanEnvironmentSearch } from "../../silan/shell/silanSearch";
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 
 export type GroupSpaceTileState = "idle" | "working" | "needsYou";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadDetailsCard } from "../chat/ThreadDetailsCard";
@@ -76,6 +78,7 @@ import {
 } from "../ui/menu";
 import { PopoverCreateHandle } from "../ui/popover";
 import { Textarea } from "../ui/textarea";
+import { validateSilanSearch } from "./SilanConversation.logic";
 import { showSilanUndoToast } from "./silanUndoToast";
 
 export interface GroupBoundSpaceSummary {
@@ -89,6 +92,7 @@ export function SilanGroupDetailsCard({
   anchor,
   handle,
   environmentId,
+  explicitEnvironmentId,
   group,
   bots,
   spaces = [],
@@ -106,6 +110,7 @@ export function SilanGroupDetailsCard({
   readonly anchor: RefObject<Element | null>;
   readonly handle: ReturnType<typeof PopoverCreateHandle>;
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly group: SilanBotGroup;
   readonly bots: ReadonlyArray<SilanBotRosterEntry>;
   readonly spaces?: ReadonlyArray<GroupBoundSpaceSummary>;
@@ -121,6 +126,18 @@ export function SilanGroupDetailsCard({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const urlEnvironmentId = useLocation({
+    select: (location) =>
+      validateSilanSearch(location.search as Record<string, unknown>).environmentId,
+  });
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const envSearch = silanEnvironmentSearch(
+    explicitEnvironmentId ??
+      urlEnvironmentId ??
+      (primaryEnvironmentId !== null && environmentId !== primaryEnvironmentId
+        ? environmentId
+        : undefined),
+  );
   const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
   const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
   const setBotRunnerOverride = useAtomCommand(silanBots.setBotRunnerOverride, {
@@ -234,6 +251,7 @@ export function SilanGroupDetailsCard({
   const handleArchiveGroup = async () => {
     if (busy) return;
     const targetEnvironmentId = environmentId;
+    const targetEnvSearch = envSearch;
     const targetGroupId = group.id;
     const targetGroupTitle = group.title;
     setBusy(true);
@@ -259,7 +277,7 @@ export function SilanGroupDetailsCard({
 
     const archivedRevision = result.value.group.revision;
     appAtomRegistry.refresh(silan.botRosterAtom(targetEnvironmentId));
-    await navigate({ to: "/bots", search: { environmentId: targetEnvironmentId } });
+    await navigate({ to: "/bots", search: targetEnvSearch });
     handleCloseCard();
 
     showSilanUndoToast({
@@ -285,7 +303,7 @@ export function SilanGroupDetailsCard({
         void navigate({
           to: "/groups/$groupId",
           params: { groupId: targetGroupId },
-          search: { environmentId: targetEnvironmentId },
+          search: targetEnvSearch,
         });
       },
     });
@@ -611,7 +629,7 @@ export function SilanGroupDetailsCard({
                     <Link
                       to="/spaces/$spaceId"
                       params={{ spaceId: boundSpace.id }}
-                      search={{ environmentId }}
+                      search={envSearch}
                       data-silan-txt-act=""
                       className="inline-flex items-center gap-0.5 text-2xs"
                     >
@@ -627,7 +645,7 @@ export function SilanGroupDetailsCard({
                   <Link
                     to="/spaces/$spaceId"
                     params={{ spaceId: boundSpace.id }}
-                    search={{ environmentId }}
+                    search={envSearch}
                     className="flex min-w-0 flex-1 items-center gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   >
                     <SilanSpaceSeal
@@ -876,7 +894,7 @@ export function SilanGroupDetailsCard({
                         <Link
                           to="/bots/$botId"
                           params={{ botId: member.botId }}
-                          search={{ environmentId }}
+                          search={envSearch}
                           className="flex min-w-0 flex-1 items-center gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                         >
                           <SilanBotAvatar

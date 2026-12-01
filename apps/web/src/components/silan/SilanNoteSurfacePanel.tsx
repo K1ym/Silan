@@ -12,7 +12,7 @@ import { pageName } from "@t3tools/notes/core/block-tree";
 import { DocumentEditor } from "@t3tools/notes/editor/DocumentEditor";
 import { createReadingFolds } from "@t3tools/notes/editor/folds";
 import { LAND_EVENT, requestLanding } from "@t3tools/notes/editor/landing";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
@@ -38,15 +38,17 @@ import {
   useSilanNotesRestoredAuthors,
   useSilanNotesReviewed,
 } from "../../silan/notes/silanNotesStorage";
+import { silanEnvironmentSearch } from "../../silan/shell/silanSearch";
 import { focusSilanComposer } from "../../silan/shell/silanShellState";
 import { SilanEmptyIllustration } from "../../silan/silanEmptyIllustration";
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../../silan/spaces/silanSpacesQuery";
-import { useEnvironment } from "../../state/environments";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { useNoteFileStore } from "../../state/noteFiles";
 import { silan, silanDrafts } from "../../state/silan";
 import { Button, InlineButton } from "../ui/button";
 import { NotesSurface } from "./NotesSurface";
+import { validateSilanSearch } from "./SilanConversation.logic";
 import { SilanPaper, SilanPaperCallout } from "./SilanPaper";
 
 const validRef = Schema.is(SilanObjectRef);
@@ -82,14 +84,28 @@ function loadReadingFolds(environmentId: EnvironmentId) {
 export default function SilanNoteSurfacePanel({
   hostRef,
   environmentId,
+  explicitEnvironmentId,
   surface,
 }: {
   readonly hostRef: ScopedThreadRef;
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly surface: SilanNoteSurface;
 }) {
   const gt = useGT();
   const registry = useContext(RegistryContext);
+  const urlEnvironmentId = useLocation({
+    select: (location) =>
+      validateSilanSearch(location.search as Record<string, unknown>).environmentId,
+  });
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const envSearch = silanEnvironmentSearch(
+    explicitEnvironmentId ??
+      urlEnvironmentId ??
+      (primaryEnvironmentId !== null && environmentId !== primaryEnvironmentId
+        ? environmentId
+        : undefined),
+  );
   const environment = useEnvironment(environmentId);
   const online = environment?.connection.phase === "connected";
   const editor = silan.notes.editor(registry, environmentId);
@@ -414,7 +430,7 @@ export default function SilanNoteSurfacePanel({
           <span className="min-w-0 truncate text-muted-foreground">{statusText}</span>
           <Link
             to="/notes"
-            search={{ environmentId, ...(pageId ? { pageId } : {}) }}
+            search={{ ...envSearch, ...(pageId ? { pageId } : {}) }}
             onClick={() => {
               if (pageId) updatePanel(environmentId, { pageId });
             }}

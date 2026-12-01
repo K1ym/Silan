@@ -227,6 +227,9 @@ describe("Silan S9 floating details, topics popover, and right-panel tabs", () =
       expect(document.querySelector("[data-thread-details-panel='inline']")).not.toBeNull();
     });
     await expect.element(page.getByText("Verify migration 118 before cutover")).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: /Schema Guard/ }))
+      .toHaveAttribute("href", "/bots/bot-a");
 
     await page.viewport(760, 900);
     await vi.waitFor(() => {
