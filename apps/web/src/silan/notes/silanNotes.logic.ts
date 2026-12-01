@@ -608,6 +608,36 @@ export function resolveSilanNoteAuthorship(input: {
   return { byBlockId, unreviewedSilanBlockIds };
 }
 
+export type SilanNotesUrlSyncAction =
+  | { readonly kind: "noop" }
+  | { readonly kind: "sync-store"; readonly pageId: SilanWorkObjectId }
+  | { readonly kind: "replace-url"; readonly pageId: SilanWorkObjectId };
+
+/**
+ * Keeps `/notes?pageId=` authoritative without URL -> store -> URL feedback loops:
+ * - Syncs the store when the URL changes (deep link or Back/Forward).
+ * - Replaces bare `/notes` with the current store pageId so Back and link sharing work.
+ * - Ignores transient store diffs while an in-flight navigation updates the router.
+ */
+export function resolveSilanNotesUrlSync(input: {
+  readonly urlPageId: SilanWorkObjectId | undefined;
+  readonly storePageId: SilanWorkObjectId | null;
+  readonly lastSyncedUrlPageId: SilanWorkObjectId | undefined;
+  readonly hasSyncedOnce: boolean;
+}): SilanNotesUrlSyncAction {
+  const urlChanged = !input.hasSyncedOnce || input.urlPageId !== input.lastSyncedUrlPageId;
+  if (input.urlPageId !== undefined) {
+    if (urlChanged && input.urlPageId !== input.storePageId) {
+      return { kind: "sync-store", pageId: input.urlPageId };
+    }
+    return { kind: "noop" };
+  }
+  if (input.storePageId !== null) {
+    return { kind: "replace-url", pageId: input.storePageId };
+  }
+  return { kind: "noop" };
+}
+
 export type SilanSelectionRewritePreset = "tighten" | "tone" | "custom";
 
 /** Wire changes for a chat reply replacing its anchored excerpt in place:

@@ -18,6 +18,7 @@ import {
   extractNoteTocEntries,
   resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
+  resolveSilanNotesUrlSync,
   searchSilanNotePages,
   SILAN_NOTE_PINNED_PROP,
   SILAN_OTHER_SPACE_SECTION_ID,
@@ -448,5 +449,70 @@ describe("silanNotes.logic", () => {
     expect(placedY.order).toBeLessThan(c.order);
     expect(putById.get("b1")!.parent_id).toBe("y");
     expect(putById.get("y1")!.parent_id).toBe("y");
+  });
+
+  it("keeps /notes?pageId= authoritative on load and Back/Forward without URL->store->URL loops", () => {
+    const pageA = SilanWorkObjectId.make("note-a");
+    const pageB = SilanWorkObjectId.make("note-b");
+
+    // Initial deep link selects URL pageId over remembered store pageId.
+    expect(
+      resolveSilanNotesUrlSync({
+        urlPageId: pageB,
+        storePageId: pageA,
+        lastSyncedUrlPageId: undefined,
+        hasSyncedOnce: false,
+      }),
+    ).toEqual({ kind: "sync-store", pageId: pageB });
+
+    // Bare /notes with a remembered page replaces URL so Back returns to it and links are shareable.
+    expect(
+      resolveSilanNotesUrlSync({
+        urlPageId: undefined,
+        storePageId: pageA,
+        lastSyncedUrlPageId: undefined,
+        hasSyncedOnce: false,
+      }),
+    ).toEqual({ kind: "replace-url", pageId: pageA });
+
+    // Bare /notes with no page yet stays noop until auto-select fills storePageId.
+    expect(
+      resolveSilanNotesUrlSync({
+        urlPageId: undefined,
+        storePageId: null,
+        lastSyncedUrlPageId: undefined,
+        hasSyncedOnce: false,
+      }),
+    ).toEqual({ kind: "noop" });
+
+    // Browser Back/Forward changes urlPageId -> syncs store without pushing URL again.
+    expect(
+      resolveSilanNotesUrlSync({
+        urlPageId: pageA,
+        storePageId: pageB,
+        lastSyncedUrlPageId: pageB,
+        hasSyncedOnce: true,
+      }),
+    ).toEqual({ kind: "sync-store", pageId: pageA });
+
+    // In-flight sidebar click updates store to B before router commits urlPageId=B: do not clobber back to A.
+    expect(
+      resolveSilanNotesUrlSync({
+        urlPageId: pageA,
+        storePageId: pageB,
+        lastSyncedUrlPageId: pageA,
+        hasSyncedOnce: true,
+      }),
+    ).toEqual({ kind: "noop" });
+
+    // Once router catches up to B, stay noop.
+    expect(
+      resolveSilanNotesUrlSync({
+        urlPageId: pageB,
+        storePageId: pageB,
+        lastSyncedUrlPageId: pageA,
+        hasSyncedOnce: true,
+      }),
+    ).toEqual({ kind: "noop" });
   });
 });

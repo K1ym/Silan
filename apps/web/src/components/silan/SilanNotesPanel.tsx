@@ -66,6 +66,7 @@ import {
   type SilanNotesSpaceDescriptor,
 } from "../../silan/notes/silanNotes.logic";
 import { useSilanNotesReviewed } from "../../silan/notes/silanNotesStorage";
+import { openSilanNote } from "../../silan/shell/silanNavigation";
 import {
   focusSilanComposer,
   useSilanRememberedConversationId,
@@ -151,15 +152,20 @@ function formatUpdatedMeta(iso: string | undefined, gt: ReturnType<typeof useGT>
 
 export default function SilanNotesPanel({
   environmentId,
+  explicitEnvironmentId,
+  urlPageId,
   online,
   onClose,
 }: {
   environmentId: EnvironmentId;
+  explicitEnvironmentId?: EnvironmentId | undefined;
+  urlPageId?: SilanWorkObjectId | undefined;
   online: boolean;
   /** Without it the notes fill the page instead of a closable side panel. */
   onClose?: () => void;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const registry = useContext(RegistryContext);
   const editor = silan.notes.editor(registry, environmentId);
   const canWrite = useAtomValue(silan.notes.mutate.permissionAtom(environmentId));
@@ -213,7 +219,17 @@ export default function SilanNotesPanel({
 
   const choosePage = useStableCallback((id: string) => {
     setActiveReviewBlockId(null);
-    if (validId(id)) updatePanel(environmentId, { pageId: id });
+    if (!validId(id)) return;
+    if (onClose) {
+      updatePanel(environmentId, { pageId: id });
+      return;
+    }
+    void openSilanNote(navigate, {
+      environmentId,
+      explicitEnvironmentId,
+      pageId: id,
+      replace: urlPageId === id,
+    });
   });
 
   let folds = foldsByEditor.get(editor);

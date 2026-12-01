@@ -4,6 +4,7 @@ import { SilanWorkObjectId, type SilanSpaceId } from "@t3tools/contracts/silan/d
 import { newPageWrites, pagePatchWrites } from "@t3tools/notes/model/actions";
 import { canMovePage, descendantPageIds } from "@t3tools/notes/core/page-tree";
 import { pageName } from "@t3tools/notes/core/block-tree";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
@@ -18,6 +19,7 @@ import {
   type MouseEvent,
 } from "react";
 
+import { validateSilanNotesSearch } from "../../components/silan/SilanConversation.logic";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -43,6 +45,7 @@ import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { silan } from "../../state/silan";
 import { GlideMenu } from "../settings/GlideMenu";
+import { openSilanNote } from "../shell/silanNavigation";
 import { useSilanShellEnvironmentState } from "../shell/silanShellState";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
@@ -96,9 +99,12 @@ const EMPTY_SIDEBAR_SNAPSHOT: ReturnType<SilanNotesEditor["getSnapshot"]> = {
 
 export function SilanNotesSidebar() {
   const gt = useGT();
+  const navigate = useNavigate();
+  const location = useLocation();
   const registry = useContext(RegistryContext);
   const { isMobile, setOpenMobile } = useSidebar();
-  const { environmentId, selection } = useSilanShellEnvironmentState();
+  const { environmentId, explicitEnvironmentId, selection } = useSilanShellEnvironmentState();
+  const urlPageId = validateSilanNotesSearch(location.search as Record<string, unknown>).pageId;
   const online = selection.status === "ready";
   const canWritePerm = useAtomValue(
     environmentId === null ? noPermissionAtom : silan.notes.mutate.permissionAtom(environmentId),
@@ -133,7 +139,6 @@ export function SilanNotesSidebar() {
   const panelState = useRightPanelStore((store) =>
     environmentId ? store.silanNotesByEnvironment[environmentId] : undefined,
   );
-  const updatePanel = useRightPanelStore((store) => store.updateSilanNotesPanel);
   const activePageId = validId(panelState?.pageId) ? panelState.pageId : null;
 
   const {
@@ -202,6 +207,7 @@ export function SilanNotesSidebar() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep an active note open on `/notes` when notes exist.
   useEffect(() => {
     if (!environmentId || subview !== "main") return;
+    if (urlPageId !== undefined && editor?.pageLoadStatus(urlPageId) !== "error") return;
     if (activePageId && workspace.pages[activePageId]) return;
     const firstId =
       visibleRowIds[0] ??
@@ -209,9 +215,24 @@ export function SilanNotesSidebar() {
         | SilanWorkObjectId
         | undefined);
     if (firstId && validId(firstId)) {
-      updatePanel(environmentId, { pageId: firstId });
+      void openSilanNote(navigate, {
+        environmentId,
+        explicitEnvironmentId,
+        pageId: firstId,
+        replace: true,
+      });
     }
-  }, [activePageId, environmentId, subview, updatePanel, visibleRowIds, workspace.pages]);
+  }, [
+    activePageId,
+    editor,
+    environmentId,
+    explicitEnvironmentId,
+    navigate,
+    subview,
+    urlPageId,
+    visibleRowIds,
+    workspace.pages,
+  ]);
 
   // Clear multi-selection on Escape.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Support Escape to clear multi-selected sidebar rows.
@@ -249,7 +270,12 @@ export function SilanNotesSidebar() {
     if (!environmentId) return;
     setSelectedIds([]);
     lastClickedIdRef.current = id;
-    updatePanel(environmentId, { pageId: id });
+    void openSilanNote(navigate, {
+      environmentId,
+      explicitEnvironmentId,
+      pageId: id,
+      replace: urlPageId === id,
+    });
     if (isMobile) setOpenMobile(false);
   };
 
@@ -546,7 +572,14 @@ export function SilanNotesSidebar() {
                 <button
                   type="button"
                   onClick={() => {
-                    if (environmentId) updatePanel(environmentId, { pageId: item.id });
+                    if (environmentId) {
+                      void openSilanNote(navigate, {
+                        environmentId,
+                        explicitEnvironmentId,
+                        pageId: item.id,
+                        replace: urlPageId === item.id,
+                      });
+                    }
                   }}
                   className="min-w-0 flex-1 cursor-pointer truncate text-start outline-hidden"
                 >

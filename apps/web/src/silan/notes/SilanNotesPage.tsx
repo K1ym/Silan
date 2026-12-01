@@ -1,10 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveSilanSurfaceGate } from "@t3tools/client-runtime/state/silan";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { Atom } from "effect/reactivity";
-import { lazy, Suspense } from "react";
+import * as Schema from "effect/Schema";
+import { lazy, Suspense, useEffect, useRef } from "react";
 
-import type { SilanSearch } from "../../components/silan/SilanConversation.logic";
+import type { SilanNotesSearch } from "../../components/silan/SilanConversation.logic";
 import { silanEnvironmentSelectionAtom } from "../../components/silan/SilanConversation";
 import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
@@ -13,15 +17,65 @@ import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { silanNotesPanelRef, useRightPanelStore } from "../../rightPanelStore";
 import { silan } from "../../state/silan";
+import { openSilanNote } from "../shell/silanNavigation";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
+import { resolveSilanNotesUrlSync } from "./silanNotes.logic";
 
 const SilanNotesPanel = lazy(() => import("../../components/silan/SilanNotesPanel"));
 const noCapability = Atom.make(false);
+const validNotePageId = Schema.is(SilanWorkObjectId);
 
-export function SilanNotesPage({ search }: { readonly search: SilanSearch }) {
+export function SilanNotesPage({ search }: { readonly search: SilanNotesSearch }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
+  const storePageId = useRightPanelStore((store) => {
+    const candidate = environmentId ? store.silanNotesByEnvironment[environmentId]?.pageId : null;
+    return validNotePageId(candidate) ? candidate : null;
+  });
+  const urlSyncRef = useRef<{
+    environmentId: EnvironmentId | null;
+    hasSyncedOnce: boolean;
+    lastSyncedUrlPageId: SilanWorkObjectId | undefined;
+  }>({
+    environmentId: null,
+    hasSyncedOnce: false,
+    lastSyncedUrlPageId: undefined,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep `/notes?pageId=` authoritative with the notes panel store.
+  useEffect(() => {
+    if (environmentId === null) return;
+    if (urlSyncRef.current.environmentId !== environmentId) {
+      urlSyncRef.current = {
+        environmentId,
+        hasSyncedOnce: false,
+        lastSyncedUrlPageId: undefined,
+      };
+    }
+    const action = resolveSilanNotesUrlSync({
+      urlPageId: search.pageId,
+      storePageId,
+      lastSyncedUrlPageId: urlSyncRef.current.lastSyncedUrlPageId,
+      hasSyncedOnce: urlSyncRef.current.hasSyncedOnce,
+    });
+    urlSyncRef.current = {
+      environmentId,
+      hasSyncedOnce: true,
+      lastSyncedUrlPageId: search.pageId,
+    };
+    if (action.kind === "sync-store") {
+      useRightPanelStore.getState().updateSilanNotesPanel(environmentId, { pageId: action.pageId });
+    } else if (action.kind === "replace-url") {
+      void openSilanNote(navigate, {
+        environmentId,
+        explicitEnvironmentId: search.environmentId,
+        pageId: action.pageId,
+        replace: true,
+      });
+    }
+  }, [environmentId, navigate, search.environmentId, search.pageId, storePageId]);
   const notesSupported = useAtomValue(
     environmentId === null ? noCapability : silan.notesCapability(environmentId),
   );
@@ -49,6 +103,8 @@ export function SilanNotesPage({ search }: { readonly search: SilanSearch }) {
             <SilanNotesPanel
               key={environmentId}
               environmentId={environmentId}
+              explicitEnvironmentId={search.environmentId}
+              urlPageId={search.pageId}
               online={selection.status === "ready"}
             />
           </Suspense>
