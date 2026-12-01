@@ -6,7 +6,6 @@ import {
   isCommandPaletteMounted,
   useCommandPaletteStore,
 } from "../commandPaletteStore";
-import { silanShortcutSearch } from "../components/silan/SilanConversation.logic";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toastManager } from "../components/ui/toast";
@@ -14,6 +13,7 @@ import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { m } from "../i18n/messages";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
+import { openSilanHome, startNewSilanTopic } from "./silanShortcutNavigation";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 
@@ -39,10 +39,18 @@ export function installCommandPaletteCommands(
   router: AnyRouter,
   options: Pick<CommandScopeOptions, "keybindings"> = {},
 ): () => void {
+  const readRouteTarget = () => resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+  const isThreadRoute = () => readRouteTarget() !== null;
   const readRouteThreadRef = () => {
-    const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+    const target = readRouteTarget();
     return target?.kind === "server" ? target.threadRef : null;
   };
+  const toggleThreadOverlay =
+    (command: Parameters<typeof overlayModeForCommand>[0]): CommandHandler =>
+    (event) => {
+      if (!isThreadRoute()) return false;
+      return toggleOverlay(command)(event);
+    };
 
   // A child search (files, contents) goes back to the palette on Escape before
   // its own widgets or the dialog can treat the key as a close.
@@ -66,11 +74,11 @@ export function installCommandPaletteCommands(
     (event) => {
       consume(event);
       if (event.repeat) return;
-      dispatchCommandPalette({ _tag: "SetOpen", open: false });
-      void router.navigate({
-        to: "/silan",
-        search: silanShortcutSearch(router.state.location, action),
-      });
+      if (action === "new") {
+        startNewSilanTopic(router);
+        return;
+      }
+      openSilanHome(router);
     };
 
   const disposeCommands = registerCommands(
@@ -104,8 +112,8 @@ export function installCommandPaletteCommands(
         void router.navigate({ to: "/settings/usage" });
       },
       "commandPalette.toggle": toggleOverlay("commandPalette.toggle"),
-      "filePicker.toggle": toggleOverlay("filePicker.toggle"),
-      "projectSearch.toggle": toggleOverlay("projectSearch.toggle"),
+      "filePicker.toggle": toggleThreadOverlay("filePicker.toggle"),
+      "projectSearch.toggle": toggleThreadOverlay("projectSearch.toggle"),
     },
     {
       ...options,
@@ -113,6 +121,7 @@ export function installCommandPaletteCommands(
       context: () => {
         const threadRef = readRouteThreadRef();
         return {
+          silanSurface: !isThreadRoute(),
           terminalOpen: threadRef
             ? selectThreadTerminalUiState(
                 useTerminalUiStateStore.getState().terminalUiStateByThreadKey,

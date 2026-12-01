@@ -69,6 +69,10 @@ const silanRouteMemoryAtom = Atom.make<SilanRouteMemory>({
   conversationByEnvironment: new Map(),
 }).pipe(Atom.keepAlive, Atom.withLabel("silan-route-memory"));
 
+export function readSilanRouteMemory(): SilanRouteMemory {
+  return appAtomRegistry.get(silanRouteMemoryAtom);
+}
+
 export function rememberSilanRouteSelection(input: {
   readonly explicitEnvironmentId: EnvironmentId | undefined;
   readonly resolvedEnvironmentId: EnvironmentId | null;

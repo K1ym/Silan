@@ -1012,3 +1012,49 @@ describe("Usage shortcuts", () => {
     );
   });
 });
+
+describe("Silan surface keybinding isolation", () => {
+  it("routes Mod+N to silan.new and disables legacy thread/search shortcuts on Silan surfaces", () => {
+    const silanCtx = { platform: "MacIntel", context: { silanSurface: true } };
+    const threadCtx = { platform: "MacIntel", context: { silanSurface: false } };
+
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "n", metaKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        silanCtx,
+      ),
+      "silan.new",
+    );
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "n", metaKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        threadCtx,
+      ),
+      "chat.new",
+    );
+
+    for (const [chord, threadCommand] of [
+      [event({ key: "o", metaKey: true, shiftKey: true }), "chat.new"],
+      [event({ key: "n", metaKey: true, shiftKey: true }), "chat.newLocal"],
+      [event({ key: "n", metaKey: true, altKey: true }), "chat.newWithoutProject"],
+      [event({ key: "p", metaKey: true }), "filePicker.toggle"],
+      [event({ key: "f", metaKey: true, shiftKey: true }), "projectSearch.toggle"],
+    ] as const) {
+      assert.isNull(resolveShortcutCommand(chord, DEFAULT_RESOLVED_KEYBINDINGS, silanCtx));
+      assert.strictEqual(
+        resolveShortcutCommand(chord, DEFAULT_RESOLVED_KEYBINDINGS, threadCtx),
+        threadCommand,
+      );
+    }
+
+    assert.strictEqual(
+      resolveShortcutCommand(event({ key: "n", metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { silanSurface: true, terminalFocus: true },
+      }),
+      "terminal.new",
+    );
+  });
+});

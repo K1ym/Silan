@@ -51,7 +51,17 @@ describe("new thread commands", () => {
     using openPicker = vi.spyOn(commandPalette, "openCommandPalette").mockImplementation(() => {});
     using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
-    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    const router = {
+      state: {
+        matches: [
+          {
+            routeId: "/_chat/$environmentId/$threadId",
+            params: { environmentId: "local", threadId: "thread-1" },
+          },
+        ],
+        location: { pathname: "/local/thread-1", search: {} },
+      },
+    } as unknown as AnyRouter;
     using stack = new DisposableStack();
     stack.defer(installChatRouteCommands(router));
     const commands = register.mock.calls[0]![0];
@@ -74,6 +84,60 @@ describe("new thread commands", () => {
         projectId: scenario.count === 1 ? "active" : "idle",
       });
     }
+  });
+
+  it("never opens T3 draft threads or new-thread-in on Silan routes and routes legacy Mod+N to a new Silan topic", () => {
+    using _projects = vi
+      .spyOn(entities, "readProjects")
+      .mockReturnValue([project("active"), project("idle")]);
+    using openPicker = vi.spyOn(commandPalette, "openCommandPalette").mockImplementation(() => {});
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    const navigate = vi.fn(async () => {});
+    const router = {
+      navigate,
+      state: {
+        matches: [{ routeId: "/_chat/", pathname: "/", params: {} }],
+        location: {
+          pathname: "/",
+          search: { environmentId: "remote-1", conversationId: "conv-1" },
+        },
+      },
+    } as unknown as AnyRouter;
+    using stack = new DisposableStack();
+    stack.defer(installChatRouteCommands(router));
+    const commands = register.mock.calls[0]![0];
+    const scopeOptions = register.mock.calls[0]![1];
+    expect(scopeOptions?.context?.()).toMatchObject({ silanSurface: true });
+
+    const shiftO = {
+      key: "o",
+      shiftKey: true,
+      altKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    expect(commands["chat.new"]!(shiftO)).toBe(false);
+    expect(commands["chat.newLocal"]!(shiftO)).toBe(false);
+    expect(commands["chat.newWithoutProject"]!(shiftO)).toBe(false);
+    expect(openPicker).not.toHaveBeenCalled();
+    expect(startLocal).not.toHaveBeenCalled();
+
+    const modN = {
+      key: "n",
+      shiftKey: false,
+      altKey: false,
+      repeat: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    commands["chat.new"]!(modN);
+    expect(openPicker).not.toHaveBeenCalled();
+    expect(startLocal).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith({
+      to: "/",
+      search: { environmentId: "remote-1" },
+    });
   });
 });
 

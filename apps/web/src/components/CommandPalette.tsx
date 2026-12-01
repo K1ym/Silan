@@ -377,9 +377,13 @@ function CommandPaletteDialog(props: {
   const gt = useGT();
   const composerHandleRef = useComposerHandleContext();
   const { environments } = useEnvironments();
-  const hasSilanConversations = environments.some(
-    (environment) => environment.serverConfig?.silanConversations === true,
+  // Default to the Silan palette until a loaded serverConfig explicitly disables Silan.
+  const hasLoadedServerConfig = environments.some(
+    (environment) => environment.serverConfig !== null,
   );
+  const hasSilanConversations =
+    !hasLoadedServerConfig ||
+    environments.some((environment) => environment.serverConfig?.silanConversations === true);
   const isLegacyOpenIntent =
     props.openIntent?.kind === "add-project" ||
     props.openIntent?.kind === "new-thread-in" ||

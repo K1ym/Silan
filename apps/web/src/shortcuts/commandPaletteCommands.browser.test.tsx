@@ -1,4 +1,7 @@
-import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
+import {
+  compileResolvedKeybindingsConfig,
+  DEFAULT_RESOLVED_KEYBINDINGS,
+} from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -96,6 +99,37 @@ describe("command palette shortcuts", () => {
     });
     input.element().dispatchEvent(escape);
     expect(escape.defaultPrevented).toBe(true);
+  });
+
+  it("routes Mod+N to a new Silan topic and disables Mod+P / Mod+Shift+F outside thread routes", async () => {
+    setup();
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(
+      <>
+        <MountedPalette />
+        <textarea data-silan-composer-input="" aria-label="Silan composer" />
+      </>,
+      { router: "/?environmentId=remote-1&conversationId=conv-1" },
+    );
+    using commands = new DisposableStack();
+    commands.defer(
+      installCommandPaletteCommands(screen.router!, {
+        keybindings: () => DEFAULT_RESOLVED_KEYBINDINGS,
+      }),
+    );
+
+    await userEvent.keyboard("{Control>}p{/Control}");
+    expect(useCommandPaletteStore.getState().open).toBe(false);
+
+    await userEvent.keyboard("{Control>}{Shift>}f{/Shift}{/Control}");
+    expect(useCommandPaletteStore.getState().open).toBe(false);
+
+    await userEvent.keyboard("{Control>}n{/Control}");
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/");
+      expect(screen.router?.state.location.search).toEqual({ environmentId: "remote-1" });
+    });
+    await expect.element(page.getByRole("textbox", { name: "Silan composer" })).toHaveFocus();
   });
 });
 

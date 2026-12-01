@@ -18,6 +18,30 @@ const entities = vi.hoisted(() => ({
   activeThread: undefined as Thread | undefined,
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
+  environments: [
+    {
+      environmentId: "local" as EnvironmentId,
+      label: "Local",
+      entry: { target: { _tag: "PrimaryConnectionTarget" } },
+      connection: { phase: "connected" },
+      serverConfig: {
+        silanConversations: false,
+        environment: { platform: { os: "linux" }, capabilities: {} },
+        settings: {},
+      },
+    },
+  ] as ReadonlyArray<Record<string, unknown>>,
+}));
+vi.mock("../state/environments", async (original) => ({
+  ...(await original<typeof import("../state/environments")>()),
+  useEnvironments: () => ({
+    isReady: true,
+    networkStatus: "online" as never,
+    environments: entities.environments as never,
+    presentationById: new Map(),
+  }),
+  usePrimaryEnvironmentId: () =>
+    (entities.environments[0]?.environmentId as EnvironmentId | undefined) ?? null,
 }));
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
@@ -60,6 +84,19 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
   entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
+  entities.environments = state.environments ?? [
+    {
+      environmentId: EnvironmentId.make("local"),
+      label: "Local",
+      entry: { target: { _tag: "PrimaryConnectionTarget" } },
+      connection: { phase: "connected" },
+      serverConfig: {
+        silanConversations: false,
+        environment: { platform: { os: "linux" }, capabilities: {} },
+        settings: {},
+      },
+    },
+  ];
   entities.handleNewThread.mockClear();
 }
 
@@ -307,5 +344,27 @@ describe("CommandPalette open intents", () => {
         projectId: ProjectId.make("lima"),
       }),
     );
+  });
+
+  it("opens the Silan palette when no computer is connected or before serverConfig is ready", async () => {
+    for (const environments of [
+      [],
+      [
+        {
+          environmentId: EnvironmentId.make("local"),
+          label: "Local",
+          entry: { target: { _tag: "PrimaryConnectionTarget" } },
+          connection: { phase: "connecting" },
+          serverConfig: null,
+        },
+      ],
+    ]) {
+      setup({ environments });
+      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+      openCommandPalette({});
+      await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
+      expect(document.querySelector("[data-silan-palette]")).not.toBeNull();
+    }
   });
 });
