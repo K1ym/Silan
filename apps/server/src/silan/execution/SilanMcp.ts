@@ -333,11 +333,24 @@ const make = Effect.gen(function* () {
           : [],
       ),
     );
+    const proposableWrites = ready.flatMap((entry) =>
+      entry.tools.flatMap((tool) =>
+        tool.enabled && tool.category === "write"
+          ? [
+              {
+                server: entry.name,
+                tool: tool.original,
+                description: tool.description,
+                parameters: tool.parameters,
+              },
+            ]
+          : [],
+      ),
+    );
     return {
       tools,
-      canProposeWrite: ready.some(({ tools }) =>
-        tools.some(({ enabled, category }) => enabled && category === "write"),
-      ),
+      proposableWrites,
+      canProposeWrite: proposableWrites.length > 0,
     };
   });
 

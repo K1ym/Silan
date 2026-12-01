@@ -599,3 +599,46 @@ it("packs L0 pinned/rules/spaceCard and L1 compact catalog with note sections an
   expect(largeDynamic.memoryL1?.hint).toContain("openMemory");
   expect(largeDynamic.memoryL1?.hint).toContain("searchMemory");
 });
+
+it("includes enabled proposable MCP write tools in dynamic context even when no read tools are active", () => {
+  const compiled = compileSilanContext({
+    input: "Send the venue decision via Mail.",
+    materials: [],
+    tools: [],
+    externalMcpTools: [],
+    proposableMcpWrites: [
+      {
+        server: "Mail",
+        tool: "send",
+        description: "Send an email message.",
+        parameters: {
+          type: "object",
+          properties: { to: { type: "string" }, body: { type: "string" } },
+          required: ["to", "body"],
+        },
+      },
+    ],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+  });
+  const dynamic = JSON.parse(compiled?.messages[1]?.content ?? "{}") as {
+    externalMcp?: {
+      guidance?: string;
+      proposableWrites?: ReadonlyArray<{ server: string; tool: string; description: string }>;
+    };
+  };
+  expect(dynamic.externalMcp?.proposableWrites).toEqual([
+    {
+      server: "Mail",
+      tool: "send",
+      description: "Send an email message.",
+      parameters: {
+        type: "object",
+        properties: { to: { type: "string" }, body: { type: "string" } },
+        required: ["to", "body"],
+      },
+    },
+  ]);
+  expect(dynamic.externalMcp?.guidance).toContain("proposeMcpWrite");
+});

@@ -83,9 +83,18 @@ it.effect(
         });
         const {
           tools: [tool, ...unauthorized],
+          proposableWrites,
           canProposeWrite,
         } = yield* mcp.available(authorize);
         assert.isTrue(canProposeWrite);
+        assert.deepEqual(proposableWrites, [
+          {
+            server: "Fixture",
+            tool: "update",
+            description: "",
+            parameters: { type: "object" },
+          },
+        ]);
         assert.ok(tool);
         assert.deepEqual(unauthorized, []);
         assert.equal(tool.description, "Find the fixture");

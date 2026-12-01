@@ -1811,7 +1811,7 @@ const make = Effect.gen(function* () {
       (caller, input) => mcp?.configure(actions.authorizeClient(caller), input) ?? mcpUnavailable,
     ),
     runMcpTools: Effect.fn("SilanService.runMcpTools")(function* (job, run) {
-      if (!mcp) return { tools: [], canProposeWrite: false };
+      if (!mcp) return { tools: [], proposableWrites: [], canProposeWrite: false };
       const authorize = control
         .fenceRunning(job, run)
         .pipe(Effect.catchTags({ SqlError: Effect.die }));

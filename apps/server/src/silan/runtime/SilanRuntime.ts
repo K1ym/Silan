@@ -997,13 +997,13 @@ const make = Effect.gen(function* () {
       exchangeEpoch = basis.epoch;
       const nowMs = yield* Clock.currentTimeMillis;
       const [
-        { tools: externalTools, canProposeWrite },
+        { tools: externalTools, proposableWrites, canProposeWrite },
         { availableBots, currentGroup },
         nowSurface,
         currentSpace,
       ] = finalizing
         ? [
-            { tools: [], canProposeWrite: false },
+            { tools: [], proposableWrites: [], canProposeWrite: false },
             { availableBots: [], currentGroup: undefined },
             undefined,
             undefined,
@@ -1136,6 +1136,7 @@ const make = Effect.gen(function* () {
               ...(approvedArguments === undefined ? {} : { approvedArguments }),
             }),
           ),
+          proposableMcpWrites: proposableWrites,
           exchange: [
             ...ledger(),
             ...exchange.flatMap(({ messages }) => messages),

@@ -9519,6 +9519,13 @@ it.effect("runs a self-approved MCP write once and rejects repeats and altered a
       rounds += 1;
       if (rounds === 1) {
         assert.isUndefined(external);
+        const dynamic = JSON.parse(request.messages[1]?.content as string) as {
+          externalMcp?: { proposableWrites?: ReadonlyArray<{ server: string; tool: string }> };
+        };
+        assert.deepEqual(
+          dynamic.externalMcp?.proposableWrites?.map(({ server, tool }) => [server, tool]),
+          [["Fixture", "update"]],
+        );
         return toolReply("proposeMcpWrite", {
           server: "Fixture",
           tool: "update",
