@@ -9,12 +9,15 @@ import {
   SilanBotId,
   SilanConversationId,
   SilanConversationTitle,
+  SilanMemoryId,
   SilanPrincipalId,
   SilanRevision,
   SilanRunId,
   SilanScopeId,
   SilanMessageId,
+  SilanSpaceId,
   type SilanConversation,
+  type SilanMemory,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
@@ -24,6 +27,7 @@ import {
   DEFAULT_SILAN_TOPIC_DETAILS_VISIBILITY,
   filterAndGroupSilanTopics,
   resolveSilanRightPanelOpenAction,
+  resolveSilanTopicMemories,
   summarizeSilanTopicUsage,
   togglePinnedTopicId,
   toggleSilanTopicDetailsItem,
@@ -246,5 +250,70 @@ describe("SilanRightPanel.logic", () => {
         hasAssociatedWork: false,
       }),
     ).toBe("open-empty");
+  });
+
+  it("resolves topic memories from run.memoryUses and degrades gracefully for legacy topics", () => {
+    const convId = SilanConversationId.make("c-topic");
+    const otherConvId = SilanConversationId.make("c-other");
+    const makeMem = (id: string, conversationId: SilanConversationId, text: string): SilanMemory => ({
+      id: SilanMemoryId.make(id),
+      environmentId: EnvironmentId.make("env-1"),
+      ownerScope: SilanScopeId.make("owner"),
+      conversationId,
+      authorPrincipalId: SilanPrincipalId.make("user-1"),
+      revision: SilanRevision.make(1),
+      text,
+      kind: "practical",
+      origin: "userStated",
+      status: "active",
+      source: null,
+      reference: null,
+      supersededBy: null,
+      createdAt: IsoDateTime.make("2026-11-30T10:00:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-11-30T10:00:00.000Z"),
+    });
+
+    const inTopicMem = makeMem("m-in-topic", convId, "Created in this topic");
+    const otherTopicMem = makeMem("m-other", otherConvId, "Created in another topic");
+
+    // New runs with server-recorded memoryUses show only real high-signal memory accesses.
+    const fromServerUses = resolveSilanTopicMemories({
+      runs: [
+        {
+          memoryUses: [
+            {
+              memoryId: SilanMemoryId.make("m-bg-l0"),
+              layer: "L0",
+              accessKind: "injected",
+              summary: "Always reply briefly",
+            },
+            {
+              memoryId: SilanMemoryId.make("m-cross"),
+              layer: "L2",
+              accessKind: "opened",
+              summary: "Billing error E4092",
+              quote: "Billing error E4092 means duplicate invoice",
+              crossSpace: true,
+              sourceSpaceId: SilanSpaceId.make("space-b"),
+              sourceSpaceTitle: "Billing",
+              createdAt: IsoDateTime.make("2026-11-29T10:00:00.000Z"),
+            },
+          ],
+        },
+      ],
+      memories: [inTopicMem, otherTopicMem],
+      conversationId: convId,
+    });
+    expect(fromServerUses.map((item) => item.id)).toEqual([SilanMemoryId.make("m-cross")]);
+    expect(fromServerUses[0]?.crossSpace).toBe(true);
+    expect(fromServerUses[0]?.sourceSpaceTitle).toBe("Billing");
+
+    // Legacy topics without memoryUses fall back only to memories explicitly belonging to this conversation.
+    const legacy = resolveSilanTopicMemories({
+      runs: [{ memoryUses: undefined }],
+      memories: [inTopicMem, otherTopicMem],
+      conversationId: convId,
+    });
+    expect(legacy.map((item) => item.id)).toEqual([inTopicMem.id]);
   });
 });

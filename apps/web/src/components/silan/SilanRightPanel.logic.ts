@@ -2,10 +2,13 @@ import type {
   SilanConversation,
   SilanConversationId,
   SilanConversationMessage,
+  SilanMemory,
+  SilanMemoryId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 
+import { isHighSignalMemoryUse } from "../../silan/chat/stream/citations.logic";
 import { classifySilanWork } from "../../silan/chat/thinking/WorkApproval.logic";
 
 export const SILAN_PINNED_TOPICS_STORAGE_KEY = "silan:pinned-topics:v1";
@@ -366,4 +369,77 @@ export function summarizeSilanTopicUsage(input: {
     actors,
     contextWindow: latestContext,
   };
+}
+
+export interface SilanTopicMemoryItem {
+  readonly id: SilanMemoryId;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly memory?: SilanMemory | undefined;
+  readonly crossSpace?: true | undefined;
+  readonly sourceSpaceTitle?: string | undefined;
+}
+
+/**
+ * Resolves the memories shown in "This topic" from server-recorded `run.memoryUses`.
+ * Legacy topics whose runs carry no `memoryUses` degrade gracefully to memories created
+ * directly in this conversation without text-matching guesses.
+ */
+export function resolveSilanTopicMemories(input: {
+  readonly runs: ReadonlyArray<Pick<SilanRunSummary, "memoryUses">>;
+  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly conversationId: SilanConversationId;
+  readonly retainedPausedMemoryIds?: ReadonlySet<SilanMemoryId> | undefined;
+  readonly limit?: number | undefined;
+}): ReadonlyArray<SilanTopicMemoryItem> {
+  const limit = input.limit ?? 4;
+  const memoriesById = new Map(input.memories.map((memory) => [memory.id, memory] as const));
+  const hasServerUses = input.runs.some((run) => run.memoryUses !== undefined);
+  const items: SilanTopicMemoryItem[] = [];
+  const seen = new Set<SilanMemoryId>();
+
+  if (hasServerUses) {
+    for (const run of input.runs) {
+      for (const use of run.memoryUses ?? []) {
+        if (!isHighSignalMemoryUse(use) || use.memoryId === undefined) continue;
+        if (seen.has(use.memoryId)) continue;
+        const live = memoriesById.get(use.memoryId);
+        if (live) {
+          const retainedPaused =
+            live.status === "paused" && input.retainedPausedMemoryIds?.has(live.id) === true;
+          if (live.status !== "active" && !retainedPaused) continue;
+        }
+        const text = live?.text ?? use.quote ?? use.summary ?? "";
+        if (!text) continue;
+        seen.add(use.memoryId);
+        items.push({
+          id: use.memoryId,
+          text,
+          createdAt: live?.createdAt ?? use.createdAt ?? "",
+          ...(live ? { memory: live } : {}),
+          ...(use.crossSpace ? { crossSpace: true as const } : {}),
+          ...(use.sourceSpaceTitle ? { sourceSpaceTitle: use.sourceSpaceTitle } : {}),
+        });
+        if (items.length >= limit) return items;
+      }
+    }
+    return items;
+  }
+
+  for (const memory of input.memories) {
+    const retainedPaused =
+      memory.status === "paused" && input.retainedPausedMemoryIds?.has(memory.id) === true;
+    if (memory.status !== "active" && !retainedPaused) continue;
+    if (memory.conversationId !== input.conversationId) continue;
+    if (seen.has(memory.id)) continue;
+    seen.add(memory.id);
+    items.push({
+      id: memory.id,
+      text: memory.text,
+      createdAt: memory.createdAt,
+      memory,
+    });
+    if (items.length >= limit) break;
+  }
+  return items;
 }

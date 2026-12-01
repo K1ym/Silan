@@ -682,14 +682,19 @@ export function projectSilanTurnTrace(input: {
     const isEligibleMemory = (m: (typeof memories)[number]) =>
       m.status === "active" ||
       (m.status === "paused" && input.retainedPausedEntityKeys?.has(`memory:${m.id}`) === true);
+    const usedMemoryIds = new Set(
+      (input.run.memoryUses ?? []).flatMap((use) =>
+        use.memoryId !== undefined ? [use.memoryId] : [],
+      ),
+    );
     const candidate =
       memories.find(
         (m) =>
           isEligibleMemory(m) &&
-          ((input.conversationId !== undefined &&
-            m.conversationId === input.conversationId &&
-            withinTurnWindow(m.updatedAt)) ||
-            (combinedText.length > 0 && combinedText.includes(m.text))),
+          (usedMemoryIds.has(m.id) ||
+            (input.conversationId !== undefined &&
+              m.conversationId === input.conversationId &&
+              withinTurnWindow(m.updatedAt))),
       ) ?? memories.find(isEligibleMemory);
     if (!candidate) return undefined;
     const dateLabel = formatShortSilanMonthDay(candidate.createdAt);

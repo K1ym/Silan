@@ -102,6 +102,7 @@ import { SilanPaperQuote } from "./SilanPaper";
 import {
   DEFAULT_SILAN_TOPIC_DETAILS_VISIBILITY,
   SILAN_TOPIC_DETAILS_ITEMS_STORAGE_KEY,
+  resolveSilanTopicMemories,
   summarizeSilanTopicUsage,
   toggleSilanTopicDetailsItem,
   type SilanTopicDetailsItem,
@@ -330,20 +331,12 @@ export function SilanTopicDetailsCard({
   >(() => new Map());
 
   const combinedText = [...messages.map((msg) => msg.content), runTextsJoined].join("\n");
-  const topicMemories = memories
-    .filter((memory) => {
-      const retainedPaused = memory.status === "paused" && memoryPauseMap.has(memory.id);
-      if (memory.status !== "active" && !retainedPaused) return false;
-      if (memory.conversationId === conversationId) return true;
-      const dateLabel = formatShortSilanMonthDay(memory.createdAt);
-      const shortLabel = shortenSilanMemoryLabel(memory.text, dateLabel);
-      return (
-        combinedText.includes(memory.text) ||
-        combinedText.includes(`@${memory.text}`) ||
-        combinedText.includes(shortLabel)
-      );
-    })
-    .slice(0, 4);
+  const topicMemories = resolveSilanTopicMemories({
+    runs,
+    memories,
+    conversationId,
+    retainedPausedMemoryIds: new Set(memoryPauseMap.keys()),
+  });
 
   const referencedNoteIds = new Set<SilanWorkObjectId>();
   if (pinnedNoteId) referencedNoteIds.add(pinnedNoteId);
@@ -355,6 +348,9 @@ export function SilanTopicDetailsCard({
   for (const run of runs) {
     for (const act of run.activity ?? []) {
       if (act.kind === "note") referencedNoteIds.add(act.objectId);
+    }
+    for (const use of run.memoryUses ?? []) {
+      if (use.noteObjectId !== undefined) referencedNoteIds.add(use.noteObjectId);
     }
   }
   for (const page of notes) {
@@ -813,12 +809,13 @@ export function SilanTopicDetailsCard({
                 title={gt("Memories & notes")}
               >
                 <div className="flex flex-col gap-0.5">
-                  {topicMemories.map((memory) => {
-                    const dateLabel = formatShortSilanMonthDay(memory.createdAt);
-                    const shortLabel = shortenSilanMemoryLabel(memory.text);
+                  {topicMemories.map((item) => {
+                    const memory = item.memory;
+                    const dateLabel = item.createdAt ? formatShortSilanMonthDay(item.createdAt) : "";
+                    const shortLabel = shortenSilanMemoryLabel(item.text);
                     return (
                       <div
-                        key={memory.id}
+                        key={item.id}
                         className="group/mem-row flex min-h-8 items-center gap-2 rounded-lg px-2.5 text-xs hover:bg-silan-row"
                       >
                         <Tooltip>
@@ -831,7 +828,7 @@ export function SilanTopicDetailsCard({
                                     to: "/her",
                                     search: {
                                       ...silanEnvironmentSearch(explicitEnvironmentId),
-                                      focus: `memory:${memory.id}`,
+                                      focus: `memory:${item.id}`,
                                     },
                                   })
                                 }
@@ -847,26 +844,32 @@ export function SilanTopicDetailsCard({
                           </TooltipTrigger>
                           <TooltipPopup side="top" className="max-w-64">
                             <SilanPaperQuote tone="ochre" className="text-xs leading-5">
-                              {memory.text}
+                              {item.text}
                             </SilanPaperQuote>
                           </TooltipPopup>
                         </Tooltip>
                         {(() => {
-                          const pauseState = memoryPauseMap.get(memory.id);
-                          const isPaused = pauseState?.paused ?? memory.status === "paused";
+                          const pauseState = memory ? memoryPauseMap.get(memory.id) : undefined;
+                          const isPaused =
+                            pauseState?.paused ?? (memory ? memory.status === "paused" : false);
                           const isPending = pauseState?.pending ?? false;
                           const keepActionVisible = isPaused || isPending;
+                          const canPauseRow = canMutateMemory && memory !== undefined;
                           return (
                             <>
-                              {!keepActionVisible ? (
+                              {!keepActionVisible && dateLabel ? (
                                 <span
                                   data-silan-mono=""
-                                  className="shrink-0 text-2xs text-muted-foreground group-hover/mem-row:hidden group-focus-within/mem-row:hidden"
+                                  className={
+                                    canPauseRow
+                                      ? "shrink-0 text-2xs text-muted-foreground group-hover/mem-row:hidden group-focus-within/mem-row:hidden"
+                                      : "shrink-0 text-2xs text-muted-foreground"
+                                  }
                                 >
                                   {dateLabel}
                                 </span>
                               ) : null}
-                              {canMutateMemory ? (
+                              {canPauseRow ? (
                                 <span
                                   className={
                                     keepActionVisible

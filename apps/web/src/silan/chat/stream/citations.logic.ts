@@ -1,5 +1,6 @@
 import type { SilanObjectRef } from "@t3tools/contracts/silan/domain";
 import {
+  SilanRevision,
   type SilanConversationId,
   type SilanConversationMessage,
   type SilanMemory,
@@ -7,6 +8,7 @@ import {
   type SilanUnderstanding,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanRunMemoryUse } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
@@ -15,6 +17,15 @@ import {
   shortenSilanMemoryLabel,
 } from "../../../components/silan/SilanConversation.logic";
 import { type SilanCitationEntity, type SilanCitationSpaceScope } from "../stream/SilanEntityChip";
+
+export function isHighSignalMemoryUse(use: SilanRunMemoryUse): boolean {
+  return (
+    use.layer === "L2" ||
+    use.accessKind === "written" ||
+    use.accessKind === "grantedToBot" ||
+    use.crossSpace === true
+  );
+}
 
 export function startsNewDay(previous: string | undefined, current: string) {
   return (
@@ -155,94 +166,64 @@ export function resolveTurnCitations(input: {
     });
   }
 
-  const withinTurnWindow = (updatedAt: string) =>
-    updatedAt >= input.message.createdAt &&
-    (input.nextMessageCreatedAt === undefined || updatedAt <= input.nextMessageCreatedAt);
-
-  // Surface memories recorded/revised in this turn or explicitly `@`-referenced.
-  const hasMemoryActivity = (input.run.activity ?? []).some((entry) => entry.kind === "memory");
-  for (const memory of input.memories) {
-    const key = `memory:${memory.id}`;
-    const retainedPaused =
-      memory.status === "paused" && input.retainedPausedEntityKeys?.has(key) === true;
-    if (memory.status !== "active" && !retainedPaused) continue;
-    const dateLabel = formatShortSilanMonthDay(memory.createdAt);
-    const shortLabel = shortenSilanMemoryLabel(memory.text, dateLabel);
-    const mentioned =
-      combinedText.includes(`@${memory.text}`) ||
-      combinedText.includes(shortLabel) ||
-      (hasMemoryActivity &&
-        memory.conversationId === input.message.conversationId &&
-        withinTurnWindow(memory.updatedAt));
-    if (!mentioned) continue;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const fromTopicTitle = memory.conversationId
-      ? input.conversationTitles.get(memory.conversationId)
-      : undefined;
-    const spaceId = memory.reference?.kind === "space" ? memory.reference.id : null;
-    const spaceTitle = spaceId ? input.spacesById.get(spaceId)?.title : undefined;
-    const spaceScope: SilanCitationSpaceScope =
-      spaceId === null
-        ? { kind: "global" }
-        : spaceTitle
-          ? { kind: "space", spaceId, title: spaceTitle }
-          : { kind: "global" };
-    entities.push({
-      kind: "memory",
-      key,
-      memoryId: memory.id,
-      revision: memory.revision,
-      label: shortLabel,
-      origin: memory.origin,
-      dateLabel,
-      quote: memory.text,
-      ...(fromTopicTitle ? { fromTopicTitle } : {}),
-      spaceScope,
-      canPause: input.canPauseMemory,
-    });
-  }
-
-  // Surface understandings recorded/revised in this turn.
-  const hasUnderstandingActivity = (input.run.activity ?? []).some(
-    (entry) => entry.kind === "understanding",
-  );
-  if (hasUnderstandingActivity) {
-    for (const item of input.understandings) {
-      const key = `understanding:${item.id}`;
-      const retainedPaused =
-        item.status === "paused" && input.retainedPausedEntityKeys?.has(key) === true;
-      if (
-        (item.status !== "active" && !retainedPaused) ||
-        item.conversationId !== input.message.conversationId ||
-        !withinTurnWindow(item.updatedAt)
-      ) {
+  // Server-recorded memory & note accesses replace guessed text matching;
+  // legacy runs without `memoryUses` degrade gracefully without fabricating citations.
+  const memoryUses = input.run.memoryUses;
+  if (memoryUses !== undefined && memoryUses.length > 0) {
+    const memoriesById = new Map(input.memories.map((memory) => [memory.id, memory] as const));
+    for (const use of memoryUses) {
+      if (!isHighSignalMemoryUse(use)) continue;
+      if (use.noteObjectId !== undefined && use.memoryId === undefined) {
+        addNote(
+          use.noteObjectId,
+          "referencedNote",
+          input.isLatest && input.activeNoteReference?.objectId === use.noteObjectId,
+        );
         continue;
       }
+      if (use.memoryId === undefined) continue;
+      const key = `memory:${use.memoryId}`;
       if (seen.has(key)) continue;
+      const liveMemory = memoriesById.get(use.memoryId);
+      if (liveMemory) {
+        const retainedPaused =
+          liveMemory.status === "paused" && input.retainedPausedEntityKeys?.has(key) === true;
+        if (liveMemory.status !== "active" && !retainedPaused) continue;
+      }
+      const dateLabel = formatShortSilanMonthDay(
+        liveMemory?.createdAt ?? use.createdAt ?? input.message.createdAt,
+      );
+      const labelSource = use.summary ?? liveMemory?.text ?? use.quote ?? "";
+      const quote = use.quote ?? liveMemory?.text ?? use.summary ?? "";
+      if (!labelSource && !quote) continue;
       seen.add(key);
-      const dateLabel = formatShortSilanMonthDay(item.createdAt);
-      const fromTopicTitle = input.conversationTitles.get(item.conversationId);
-      const spaceId = item.spaceId ?? null;
-      const spaceTitle = spaceId ? input.spacesById.get(spaceId)?.title : undefined;
+      const fromConversationId = liveMemory?.conversationId ?? use.sourceConversationId ?? null;
+      const fromTopicTitle = fromConversationId
+        ? input.conversationTitles.get(fromConversationId)
+        : undefined;
+      const spaceId =
+        use.sourceSpaceId ??
+        (liveMemory?.reference?.kind === "space" ? liveMemory.reference.id : null);
+      const spaceTitle =
+        use.sourceSpaceTitle ?? (spaceId ? input.spacesById.get(spaceId)?.title : undefined);
       const spaceScope: SilanCitationSpaceScope =
-        spaceId === null
-          ? { kind: "global" }
-          : spaceTitle
-            ? { kind: "space", spaceId, title: spaceTitle }
-            : { kind: "global" };
+        spaceId !== null && spaceTitle
+          ? { kind: "space", spaceId, title: spaceTitle }
+          : { kind: "global" };
+      const origin: "userStated" | "silanInferred" =
+        liveMemory?.origin ?? (use.origin === "userStated" ? "userStated" : "silanInferred");
       entities.push({
-        kind: "understanding",
+        kind: "memory",
         key,
-        understandingId: item.id,
-        revision: item.revision,
-        label: shortenSilanMemoryLabel(item.text, dateLabel),
-        origin: item.origin,
+        memoryId: use.memoryId,
+        revision: liveMemory?.revision ?? use.memoryRevision ?? SilanRevision.make(1),
+        label: shortenSilanMemoryLabel(labelSource || quote, dateLabel),
+        origin,
         dateLabel,
-        quote: item.text,
+        quote: quote || labelSource,
         ...(fromTopicTitle ? { fromTopicTitle } : {}),
         spaceScope,
-        canPause: input.canPauseUnderstanding,
+        canPause: input.canPauseMemory && liveMemory !== undefined,
       });
     }
   }
