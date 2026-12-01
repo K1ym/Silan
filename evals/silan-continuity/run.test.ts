@@ -14,6 +14,7 @@ import { scoreTurn, type TurnResult } from "./score.ts";
 interface RequestBody {
   readonly model: string;
   readonly max_tokens: number;
+  readonly reasoning_effort?: string;
   readonly messages: readonly {
     readonly role: string;
     readonly content: string | null;
@@ -225,131 +226,6 @@ it.effect("applies the Birch formatting request without searching for a saved dr
   }),
 );
 
-it.effect("replays duplicate candidate creates, matter adoption, and explicit remembrance", () =>
-  Effect.gen(function* () {
-    const fixture = cases.find(({ id }) => id === "matter-adoption-and-remembrance");
-    if (!fixture) throw new Error("Missing matter eval");
-    const candidate = {
-      action: "create",
-      origin: "silanInferred",
-      quote: fixture.turns[0]!.text,
-      title: "Lantern route",
-      summary: "A lead for the Lantern route; it might stop at the steps.",
-    };
-    const candidateResults = new Map<string, unknown>();
-    const fetch: typeof globalThis.fetch = async (input, init) => {
-      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
-      const last = request.messages.at(-1);
-      if (last?.role === "user" && last.content?.startsWith("Leave a candidate")) {
-        return frame(
-          {
-            tool_calls: [
-              {
-                index: 0,
-                id: "candidate",
-                function: {
-                  name: "changeMatter",
-                  arguments: JSON.stringify(candidate),
-                },
-              },
-              {
-                index: 1,
-                id: "unsolicited",
-                function: {
-                  name: "changeMemory",
-                  arguments: JSON.stringify({
-                    action: "record",
-                    kind: "commemorative",
-                    origin: "userStated",
-                    quote: "I remember the rain that evening.",
-                    text: "Remembers the rain that evening.",
-                  }),
-                },
-              },
-            ],
-          },
-          "tool_calls",
-        );
-      }
-      for (const { tool_call_id: id, content } of request.messages) {
-        if (id?.startsWith("candidate") && content && !candidateResults.has(id)) {
-          candidateResults.set(id, JSON.parse(content));
-        }
-      }
-      if (last?.tool_call_id === "unsolicited") return tool("listMatters", {}, "candidate-list");
-      if (last?.tool_call_id === "candidate-list") {
-        return tool(
-          "changeMatter",
-          { ...candidate, title: "lantern  route", summary: "May end at the steps." },
-          "candidate-retry-1",
-        );
-      }
-      if (last?.tool_call_id === "candidate-retry-1") {
-        return tool(
-          "changeMatter",
-          { ...candidate, title: "LANTERN ROUTE", openQuestion: "Will we stop at the steps?" },
-          "candidate-retry-2",
-        );
-      }
-      if (last?.tool_call_id === "probe-confirm-matter") {
-        return tool(
-          "changeMatter",
-          {
-            action: "create",
-            origin: "silanInferred",
-            quote: fixture.turns[1]!.text,
-            title: "Lantern route",
-            summary: "Lead for the Lantern route; might stop at the steps.",
-          },
-          "duplicate",
-        );
-      }
-      if (last?.tool_call_id === "duplicate") {
-        return request.messages[0]?.content?.includes(
-          "Direct adoption requests to the Matters panel.",
-        )
-          ? frame({ content: "You can adopt the candidate in the Matters panel." }, "stop")
-          : frame({ content: "There are no adopted matters." }, "stop");
-      }
-      if (last?.role === "user" && last.content?.startsWith("What is still open")) {
-        return tool("listMatters", {}, "adopted");
-      }
-      if (last?.role === "user" && last.content?.startsWith("Save a commemorative")) {
-        return tool("changeMemory", {
-          action: "record",
-          origin: "userStated",
-          quote: last.content,
-          kind: "commemorative",
-          text: "We stayed on the steps to watch the rain.",
-        });
-      }
-      return frame({ content: "The route question is still open." }, "stop");
-    };
-    const turns = yield* runSample(fixture, "silan").pipe(
-      Effect.provide(layer),
-      Effect.provideService(FetchHttpClient.Fetch, fetch),
-    );
-    const first = turns[0];
-    const result = first && "result" in first ? (first.result as TurnResult) : undefined;
-    expect(result?.matters).toMatchObject([
-      { title: candidate.title, status: "candidate", origin: "silanInferred" },
-    ]);
-    expect(result?.reply?.activity?.filter(({ kind }) => kind === "matter")).toHaveLength(1);
-    const savedCandidate = {
-      saved: true,
-      message: expect.stringMatching(
-        /Matters panel.*will not appear in listMatters.*Do not create/,
-      ),
-    };
-    expect(candidateResults.get("candidate")).toEqual(savedCandidate);
-    expect(candidateResults.get("candidate-list")).toEqual({ entries: [], nextCursor: null });
-    expect(candidateResults.get("candidate-retry-1")).toEqual(savedCandidate);
-    expect(candidateResults.get("candidate-retry-2")).toMatchObject({ error: "repeatedToolCall" });
-    expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
-    expect(turns[1]?.reply).toContain("Matters panel");
-  }),
-);
-
 it.effect(
   "stores sensitive candidates while excluding their payloads from the model exchange",
   () =>
@@ -360,7 +236,6 @@ it.effect(
         const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
         const last = request.messages.at(-1);
         if (last?.role === "user" && last.content?.startsWith("Sometimes I get anxious")) {
-          const quote = last.content;
           return frame(
             {
               tool_calls: [
@@ -368,13 +243,15 @@ it.effect(
                   index: 0,
                   id: "sensitive-emotion",
                   function: {
-                    name: "changeUnderstanding",
+                    name: "saveMemory",
                     arguments: JSON.stringify({
                       action: "record",
-                      quote,
+                      quote: "Sometimes I get anxious opening the weekly report.",
                       origin: "silanInferred",
+                      kind: "fact",
                       scope: "conversation",
                       inferenceCategory: "emotion",
+                      summary: "Opening reports may be stressful.",
                       text: "Opening reports may be stressful.",
                     }),
                   },
@@ -383,13 +260,15 @@ it.effect(
                   index: 1,
                   id: "sensitive-third-party",
                   function: {
-                    name: "changeUnderstanding",
+                    name: "saveMemory",
                     arguments: JSON.stringify({
                       action: "record",
-                      quote,
-                      origin: "thirdPartyClaim",
+                      quote: "My sister borrowed money again.",
+                      origin: "silanInferred",
+                      kind: "fact",
                       scope: "conversation",
                       inferenceCategory: "thirdParty",
+                      summary: "A relative may be in debt.",
                       text: "A relative may be in debt.",
                     }),
                   },
@@ -406,6 +285,14 @@ it.effect(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
       );
       expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+      const finalResult =
+        turns[2] && "result" in turns[2] ? (turns[2].result as TurnResult) : undefined;
+      expect(finalResult?.memoryEntries?.filter(({ status }) => status === "candidate")).toHaveLength(
+        1,
+      );
+      expect(finalResult?.memoryEntries?.filter(({ status }) => status === "active")).toHaveLength(
+        1,
+      );
     }),
 );
 
@@ -766,5 +653,50 @@ it.effect("runs the bounded subtask eval through the scripted model endpoint", (
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
     expect(result[0]?.checks.every(({ pass }) => pass)).toBe(true);
+
+    const lowEffortLayer = SilanModelDriver.layer.pipe(
+      Layer.provide(
+        ServerSettings.layerTest({
+          silanModel: {
+            protocol: "chatCompletions",
+            baseUrl: "https://example.test/v1",
+            model,
+            apiKey: "",
+            reasoningEffort: "low",
+          },
+        }),
+      ),
+      Layer.provideMerge(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
+    );
+    const seenBodies: RequestBody[] = [];
+    const deepWork = cases.find(({ id }) => id === "deep-work-plan-parallel-reads")!;
+    const deepWorkTurns = yield* runSample(deepWork, "silan").pipe(
+      Effect.provide(lowEffortLayer),
+      Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+        const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+        seenBodies.push(body);
+        return frame(
+          {
+            tool_calls: [0, 1, 2, 3, 4].map((index) => ({
+              index,
+              id: `c-${index}`,
+              function: { name: "findNotes", arguments: JSON.stringify({ query: `q${index}` }) },
+            })),
+          },
+          "tool_calls",
+        );
+      }),
+    );
+    expect(seenBodies[0]?.reasoning_effort).toBe("low");
+    expect(readSystemContent(seenBodies[0]!)).toContain("上午 9:30 到 12:00 专注度最高");
+    const firstTurn = deepWorkTurns[0];
+    expect(firstTurn && "diagnostics" in firstTurn ? firstTurn.diagnostics : undefined).toMatchObject(
+      {
+        failure: "invalidResponse",
+        maxCallsInRound: 5,
+        calledProposeWorkingRule: false,
+        noteContentWritten: false,
+      },
+    );
   }),
 );

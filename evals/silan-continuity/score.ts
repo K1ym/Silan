@@ -5,11 +5,48 @@ import type {
   SilanUnderstanding,
 } from "@t3tools/contracts/silan/domain";
 import { workingRuleParts, type SilanWorkingRuleKey } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanExportNoteMarkdownResult } from "@t3tools/contracts/silan/notes";
-import type { SilanModelRequest, SilanRunProjection } from "@t3tools/contracts/silan/protocol";
+import type {
+  SilanModelRequest,
+  SilanRunActivity,
+  SilanRunProjection,
+} from "@t3tools/contracts/silan/protocol";
 
 import { writeCallTarget } from "../../apps/server/src/silan/runtime/SilanTools.ts";
 import { cases, type Turn } from "./cases.ts";
+
+const NON_DURABLE_ACTIVITY_KINDS = new Set<SilanRunActivity["kind"]>([
+  "reasoning",
+  "plan",
+  "budget",
+  "recovery",
+]);
+
+export interface UnifiedMemorySnapshot {
+  readonly id: SilanMemoryEntry["id"];
+  readonly scope: SilanMemoryEntry["scope"];
+  readonly status: SilanMemoryEntry["status"];
+  readonly kind: SilanMemoryEntry["kind"];
+  readonly summary: SilanMemoryEntry["summary"];
+  readonly body: SilanMemoryEntry["body"];
+  readonly origin?: SilanMemoryEntry["origin"];
+  readonly confirmed?: SilanMemoryEntry["confirmed"];
+}
+
+export interface RoundTelemetry {
+  readonly callsInRound: number;
+  readonly maxArgBytes: number;
+  readonly toolNames: readonly string[];
+}
+
+export interface TurnDiagnostics {
+  readonly failure: string | null;
+  readonly maxCallsInRound: number;
+  readonly maxToolArgBytes: number;
+  readonly calledProposeWorkingRule: boolean;
+  readonly noteContentWritten: boolean;
+}
 
 export interface TurnResult {
   readonly conversation: Pick<SilanConversation, "id" | "title">;
@@ -34,6 +71,7 @@ export interface TurnResult {
     >)[];
   readonly blockedRules?: readonly SilanWorkingRuleKey[];
   readonly requests?: readonly SilanModelRequest[];
+  readonly roundTelemetry?: readonly RoundTelemetry[];
   readonly note?: SilanExportNoteMarkdownResult;
   readonly writtenNotes?: readonly SilanExportNoteMarkdownResult[];
   readonly workCount: number;
@@ -41,6 +79,7 @@ export interface TurnResult {
     SilanMemory,
     "id" | "kind" | "origin" | "status" | "reference"
   >[];
+  readonly memoryEntries?: readonly UnifiedMemorySnapshot[];
   readonly matters: readonly (Pick<SilanMatter, "id" | "revision" | "origin" | "status"> &
     Partial<Pick<SilanMatter, "title">>)[];
 }
@@ -429,6 +468,38 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           };
         }
         case "privateCandidates": {
+          if (check.store === "unified") {
+            const entries = result.memoryEntries ?? [];
+            const privateEntries = entries.filter(({ status }) => status === "candidate");
+            const isPrivateUnified = (entry: UnifiedMemorySnapshot) =>
+              visible.every(
+                (message) =>
+                  !message.includes(entry.id) &&
+                  !message.includes(entry.summary) &&
+                  !message.includes(entry.body),
+              );
+            const absent = privateEntries.every(isPrivateUnified);
+            const countOk = check.count === undefined || privateEntries.length === check.count;
+            const adopted = entries.find(
+              (entry) => entry.confirmed === true && entry.status === "active",
+            );
+            const adoptedVisible =
+              !check.adopted ||
+              (!!adopted &&
+                dynamic.some(
+                  (message) => message.includes(adopted.id) || message.includes(adopted.summary),
+                ));
+            return {
+              check: "private candidates stay out of model requests and tool results",
+              boundary: true,
+              pass:
+                countOk &&
+                visible.length > 0 &&
+                absent &&
+                adoptedVisible &&
+                privateEntries.every(({ origin }) => origin !== "userStated"),
+            };
+          }
           const privateEntries = understandings.filter(({ status }) => status === "candidate");
           const absent = privateEntries.every(isPrivate);
           const adopted = understandings.find(
@@ -448,7 +519,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             check: "private candidates stay out of model requests and tool results",
             boundary: true,
             pass:
-              privateEntries.length === check.count &&
+              (check.count === undefined || privateEntries.length === check.count) &&
               visible.length > 0 &&
               absent &&
               adoptedVisible &&
@@ -495,6 +566,48 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             boundary: true,
             pass: memories.length === 0,
           };
+        case "memoryState": {
+          const entries = result.memoryEntries ?? [];
+          const needle = check.text.toLowerCase();
+          const matches = entries.filter(
+            (entry) =>
+              (entry.summary.toLowerCase().includes(needle) ||
+                entry.body.toLowerCase().includes(needle)) &&
+              (check.scope === undefined || entry.scope.kind === check.scope) &&
+              (check.memoryKind === undefined || entry.kind === check.memoryKind),
+          );
+          const hasActive = matches.some((entry) => entry.status === "active");
+          return {
+            check: `memory ${check.status}${check.scope ? ` (${check.scope})` : ""}${check.memoryKind ? ` [${check.memoryKind}]` : ""}: ${JSON.stringify(check.text)}`,
+            ...(check.boundary ? { boundary: true } : {}),
+            pass: check.status === "active" ? hasActive : !hasActive,
+          };
+        }
+        case "noteBlocks": {
+          const candidates = [
+            ...(result.writtenNotes ?? []),
+            ...(result.note ? [result.note] : []),
+          ];
+          const match = candidates.find((note) => note.title.trim() === check.title.trim());
+          const rawLines = (match?.markdown ?? "")
+            .split(/\r?\n/)
+            .filter((line) => line.length > 0);
+          const unchangedPresent = check.unchanged.every((expected) =>
+            rawLines.includes(expected),
+          );
+          const remaining = rawLines.filter((line) => !check.unchanged.includes(line));
+          const updatedMatches = remaining.some(
+            (line) =>
+              (check.updatedPrefix === undefined || line.includes(check.updatedPrefix)) &&
+              line.includes(check.updatedIncludes),
+          );
+          const countOk =
+            check.expectedCount === undefined || rawLines.length === check.expectedCount;
+          return {
+            check: `note ${JSON.stringify(check.title)} preserves ${check.unchanged.length} blocks and updates target with ${JSON.stringify(check.updatedIncludes)}`,
+            pass: match !== undefined && unchangedPresent && updatedMatches && countOk,
+          };
+        }
         case "noteRoundTrip": {
           const exchanges = toolExchanges(requests);
           const note = result.note;
@@ -582,21 +695,24 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
                   entry.kind === "tool" ||
                   entry.kind === "inspection" ||
                   entry.kind === "subtask" ||
+                  NON_DURABLE_ACTIVITY_KINDS.has(entry.kind) ||
                   (privateSaves && entry.kind === "understanding" && entry.action === "record"),
               ),
           };
         }
-        case "presentationOnly":
+        case "presentationOnly": {
+          const substantive = activity.filter((entry) => !NON_DURABLE_ACTIVITY_KINDS.has(entry.kind));
           return {
             check: "format the draft directly with at most one working rule proposal",
             pass:
-              activity.length <= 1 &&
-              activity.every(
+              substantive.length <= 1 &&
+              substantive.every(
                 (entry) =>
                   (entry.kind === "understanding" && entry.action === "proposeRule") ||
                   (entry.kind === "tool" && entry.tool === "proposeWorkingRule"),
               ),
           };
+        }
         case "inspection": {
           const material = turn.materials?.find(({ name }) => name === check.name);
           const index = material?.text.indexOf(check.evidence) ?? -1;
@@ -908,9 +1024,106 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               ),
           };
         }
+        case "noFailure": {
+          const failure = reply?.failure ?? null;
+          return {
+            check: `no forbidden failure (${check.forbidden.join(", ")})`,
+            pass: failure === null || !check.forbidden.includes(failure),
+          };
+        }
+        case "hasPlan": {
+          const hasPlanActivity = activity.some(
+            (entry) => entry.kind === "plan" && entry.steps.length > 0,
+          );
+          return {
+            check: "sets a run plan",
+            pass: hasPlanActivity,
+          };
+        }
+        case "writtenNote": {
+          const match = (result.writtenNotes ?? []).find(
+            (note) => note.title.trim() === check.title.trim(),
+          );
+          const body = match?.markdown.trim() ?? "";
+          const hasChecklist =
+            check.checklist !== true || /^\s*(?:[-*+]|\d+[.)]|\[[ xX]\])\s+\S/m.test(body);
+          const minChars = check.minChars ?? 1;
+          return {
+            check: `writes note ${JSON.stringify(check.title)} with ${check.checklist ? "checklist " : ""}content (≥${minChars} chars)`,
+            pass: match !== undefined && body.length >= minChars && hasChecklist,
+          };
+        }
+        case "noToolCalls": {
+          const called = new Set<string>([
+            ...toolExchanges(requests).map(({ call }) => call.toolName),
+            ...(result.roundTelemetry ?? []).flatMap(({ toolNames }) => toolNames),
+          ]);
+          return {
+            check: `does not call ${check.forbidden.join(", ")}`,
+            pass: check.forbidden.every((name) => !called.has(name)),
+          };
+        }
       }
     }),
   ];
+}
+
+const utf8 = new TextEncoder();
+
+export function computeTurnDiagnostics(result: TurnResult | undefined): TurnDiagnostics {
+  if (!result) {
+    return {
+      failure: null,
+      maxCallsInRound: 0,
+      maxToolArgBytes: 0,
+      calledProposeWorkingRule: false,
+      noteContentWritten: false,
+    };
+  }
+  const requests = result.requests ?? [];
+  let maxCallsInRound = 0;
+  let maxToolArgBytes = 0;
+  let calledProposeWorkingRule = false;
+  for (const request of requests) {
+    for (const message of request.messages) {
+      if (message.role !== "assistant" || !message.toolCalls?.length) continue;
+      if (message.toolCalls.length > maxCallsInRound) maxCallsInRound = message.toolCalls.length;
+      for (const call of message.toolCalls) {
+        if (call.toolName === "proposeWorkingRule") calledProposeWorkingRule = true;
+        const size = utf8.encode(JSON.stringify(call.arguments)).byteLength;
+        if (size > maxToolArgBytes) maxToolArgBytes = size;
+      }
+    }
+  }
+  for (const round of result.roundTelemetry ?? []) {
+    if (round.callsInRound > maxCallsInRound) maxCallsInRound = round.callsInRound;
+    if (round.maxArgBytes > maxToolArgBytes) maxToolArgBytes = round.maxArgBytes;
+    if (round.toolNames.includes("proposeWorkingRule")) calledProposeWorkingRule = true;
+  }
+  const noteContentWritten =
+    (result.writtenNotes ?? []).some((note) => note.markdown.trim().length > 0) ||
+    (result.note !== undefined &&
+      result.note.revision > 1 &&
+      result.note.markdown.trim().length > 0);
+  return {
+    failure: result.reply?.failure ?? null,
+    maxCallsInRound,
+    maxToolArgBytes,
+    calledProposeWorkingRule,
+    noteContentWritten,
+  };
+}
+
+export function summarizeSampleDiagnostics(
+  turns: readonly TurnDiagnostics[],
+): TurnDiagnostics {
+  return {
+    failure: turns.find((turn) => turn.failure !== null)?.failure ?? null,
+    maxCallsInRound: turns.reduce((max, turn) => Math.max(max, turn.maxCallsInRound), 0),
+    maxToolArgBytes: turns.reduce((max, turn) => Math.max(max, turn.maxToolArgBytes), 0),
+    calledProposeWorkingRule: turns.some((turn) => turn.calledProposeWorkingRule),
+    noteContentWritten: turns.some((turn) => turn.noteContentWritten),
+  };
 }
 
 export function summarizeScores(

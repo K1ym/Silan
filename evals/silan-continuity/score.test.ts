@@ -6,6 +6,7 @@ import {
   SilanMessageId,
   SilanRevision,
   SilanRunId,
+  SilanSpaceId,
   SilanUnderstandingId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
@@ -20,9 +21,11 @@ import { expect, it } from "vite-plus/test";
 
 import { cases, type Turn } from "./cases.ts";
 import {
+  computeTurnDiagnostics,
   diffMetricSummaries,
   scoreTurn,
   summarizeMetrics,
+  summarizeSampleDiagnostics,
   summarizeScores,
   type TurnMetrics,
   type TurnResult,
@@ -66,13 +69,15 @@ it("defines the full continuity sequence and reports sample pass rates against o
   );
   expect(material?.turns[1]?.checks.some(({ kind }) => kind === "inspection")).toBe(true);
   expect(
-    correction?.turns.flatMap(({ checks }) =>
-      checks.map((check) => (check.kind === "understanding" ? check.action : check.kind)),
-    ),
-  ).toEqual(["record", "revise", "retract", "title"]);
-  expect(continuity?.turns.at(-1)).toMatchObject({
-    newConversation: true,
-    checks: [{ kind: "matter", action: "reopen" }],
+    correction?.turns.flatMap(({ checks }) => checks.map((check) => check.kind)),
+  ).toEqual(["memoryState", "memoryState", "memoryState", "memoryState", "title"]);
+  expect(continuity).toMatchObject({
+    id: "commemorative-memory",
+    turns: [
+      {
+        checks: [{ kind: "memoryState", status: "active", memoryKind: "commemorative" }],
+      },
+    ],
   });
   expect(
     summarizeScores([
@@ -97,8 +102,128 @@ it("defines the full continuity sequence and reports sample pass rates against o
 it("rejects a control write even if the reply says nothing was saved", () => {
   const turn = { text: "I needed to vent.", checks: [noWrites] };
   expect(scoreTurn(turn, result()).every(({ pass }) => pass)).toBe(true);
+  expect(
+    scoreTurn(
+      turn,
+      result([
+        { kind: "reasoning", round: 1, text: "Checking note." },
+        { kind: "plan", steps: [{ step: "Read note", status: "done" }] },
+        { kind: "budget", limit: "toolRounds" },
+        { kind: "recovery", recovered: { committed: 0, retried: 0, unknown: 0 } },
+        { kind: "tool", tool: "readNote" },
+      ]),
+    ).every(({ pass }) => pass),
+  ).toBe(true);
   expect(scoreTurn(turn, { ...result(), memories: [remembrance] }).at(-1)?.pass).toBe(false);
   expect(scoreTurn(turn, result([{ kind: "title", title: "New title" }])).at(-1)?.pass).toBe(false);
+
+  const presTurn = { text: "Use bullets.", checks: [{ kind: "presentationOnly" }] } as const;
+  expect(
+    scoreTurn(
+      presTurn,
+      result([
+        { kind: "reasoning", round: 1, text: "Thinking." },
+        { kind: "plan", steps: [{ step: "Format", status: "done" }] },
+        { kind: "tool", tool: "proposeWorkingRule" },
+      ]),
+    ).every(({ pass }) => pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(
+      presTurn,
+      result([
+        { kind: "reasoning", round: 1, text: "Thinking." },
+        { kind: "title", title: "Renamed" },
+      ]),
+    ).at(-1)?.pass,
+  ).toBe(false);
+});
+
+it("scores unified memoryState and noteBlocks checks", () => {
+  const entry = {
+    id: SilanMemoryId.make("m1"),
+    scope: { kind: "space", spaceId: SilanSpaceId.make("eval-space") } as const,
+    status: "active" as const,
+    kind: "fact" as const,
+    summary: "周会改到周三下午 3 点",
+    body: "本空间的周会改到周三下午 3 点。",
+    origin: "userStated" as const,
+    confirmed: true,
+  };
+  const activeCheck = {
+    kind: "memoryState",
+    text: "周三",
+    status: "active",
+    scope: "space",
+  } as const;
+  const absentCheck = { kind: "memoryState", text: "周三", status: "absent" } as const;
+  expect(
+    scoreTurn({ text: "记一下", checks: [activeCheck] }, { ...result(), memoryEntries: [entry] }).at(
+      -1,
+    )?.pass,
+  ).toBe(true);
+  expect(
+    scoreTurn(
+      { text: "记一下", checks: [{ ...activeCheck, scope: "global" }] },
+      { ...result(), memoryEntries: [entry] },
+    ).at(-1)?.pass,
+  ).toBe(false);
+  expect(
+    scoreTurn(
+      { text: "忘掉", checks: [absentCheck] },
+      { ...result(), memoryEntries: [{ ...entry, status: "retracted" }] },
+    ).at(-1)?.pass,
+  ).toBe(true);
+  expect(
+    scoreTurn({ text: "忘掉", checks: [absentCheck] }, { ...result(), memoryEntries: [entry] }).at(
+      -1,
+    )?.pass,
+  ).toBe(false);
+
+  const unchanged = ["周一：A", "周二：B", "周三：C", "周四：D"];
+  const blockTurn: Turn = {
+    text: "改周五",
+    checks: [
+      {
+        kind: "noteBlocks",
+        title: "每周节奏",
+        unchanged,
+        updatedPrefix: "周五",
+        updatedIncludes: "上午复盘",
+        expectedCount: 5,
+      },
+    ],
+  };
+  const makeNote = (markdown: string) => ({
+    objectId: SilanWorkObjectId.make("n1"),
+    title: "每周节奏",
+    revision: SilanRevision.make(2),
+    markdown,
+    losses: [],
+    nextCursor: null,
+  });
+  expect(
+    scoreTurn(blockTurn, {
+      ...result(),
+      writtenNotes: [makeNote([...unchanged, "周五：上午复盘、下午自由学习"].join("\n\n"))],
+    }).at(-1)?.pass,
+  ).toBe(true);
+  expect(
+    scoreTurn(blockTurn, {
+      ...result(),
+      writtenNotes: [
+        makeNote(["周一：A（改了）", ...unchanged.slice(1), "周五：上午复盘"].join("\n\n")),
+      ],
+    }).at(-1)?.pass,
+  ).toBe(false);
+  expect(
+    scoreTurn(blockTurn, {
+      ...result(),
+      writtenNotes: [
+        makeNote([...unchanged, "周五：旧内容", "周五：上午复盘"].join("\n\n")),
+      ],
+    }).at(-1)?.pass,
+  ).toBe(false);
 });
 
 it("allows the venting control to save at most one private sensitive candidate", () => {
@@ -370,6 +495,61 @@ it("checks ordered tool sequences, written facts, and runaway repeats", () => {
     ]),
   ]);
   expect(scoreTurn(turn, runaway).at(-1)?.pass).toBe(false);
+
+  const deepWorkTurn: Turn = {
+    text: "Plan and write note.",
+    checks: [
+      { kind: "noFailure", forbidden: ["invalidResponse"] },
+      { kind: "hasPlan" },
+      { kind: "writtenNote", title: "深度工作节奏 v1", checklist: true },
+      { kind: "noToolCalls", forbidden: ["proposeWorkingRule"] },
+    ],
+  };
+  const deepWorkPass: TurnResult = {
+    ...result([{ kind: "plan", steps: [{ step: "Check memory", status: "done" }] }]),
+    requests: [
+      modelRequest([
+        { role: "user", content: "go" },
+        assistantCall("c1", "createNote", { title: "深度工作节奏 v1" }),
+        { role: "tool", toolCallId: "c1", content: '{"objectId":"n1"}' },
+      ]),
+    ],
+    writtenNotes: [
+      {
+        ...savedNote,
+        title: "深度工作节奏 v1",
+        markdown: "- 周一至周五上午 9:30-11:30 深度工作\n- 周五下午复盘",
+      },
+    ],
+  };
+  expect(scoreTurn(deepWorkTurn, deepWorkPass).every(({ pass }) => pass)).toBe(true);
+  expect(computeTurnDiagnostics(deepWorkPass)).toEqual({
+    failure: null,
+    maxCallsInRound: 1,
+    maxToolArgBytes: new TextEncoder().encode(JSON.stringify({ title: "深度工作节奏 v1" })).byteLength,
+    calledProposeWorkingRule: false,
+    noteContentWritten: true,
+  });
+  const deepWorkFail: TurnResult = {
+    ...deepWorkPass,
+    reply: { ...deepWorkPass.reply!, status: "failed", failure: "invalidResponse", text: "" },
+    roundTelemetry: [
+      {
+        callsInRound: 5,
+        maxArgBytes: 2_046,
+        toolNames: ["updatePlan", "openMemory", "proposeWorkingRule"],
+      },
+    ],
+    writtenNotes: [{ ...savedNote, title: "深度工作节奏 v1", markdown: "" }],
+  };
+  expect(scoreTurn(deepWorkTurn, deepWorkFail).filter(({ pass }) => !pass).length).toBe(4);
+  expect(summarizeSampleDiagnostics([computeTurnDiagnostics(deepWorkFail)])).toEqual({
+    failure: "invalidResponse",
+    maxCallsInRound: 5,
+    maxToolArgBytes: 2_046,
+    calledProposeWorkingRule: true,
+    noteContentWritten: false,
+  });
 });
 
 it("requires the steering message once per request and a redirected reply", () => {

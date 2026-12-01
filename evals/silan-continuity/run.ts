@@ -2,7 +2,7 @@
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { SilanModelProtocol, ProviderInstanceId } from "@t3tools/contracts";
+import { SilanModelProtocol, SilanReasoningEffort, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -22,19 +22,25 @@ import {
 import { cases } from "./cases.ts";
 import { runSample } from "./sample.ts";
 import {
+  computeTurnDiagnostics,
   diffMetricSummaries,
   summarizeMetrics,
+  summarizeSampleDiagnostics,
   summarizeScores,
   type MetricsSummary,
+  type TurnDiagnostics,
   type TurnMetrics,
   type TurnResult,
 } from "./score.ts";
+
+const EvalReasoningEffort = Schema.Literals(["low", "medium", "high"]);
 
 const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
     protocol: { type: "string" },
     model: { type: "string" },
+    "reasoning-effort": { type: "string" },
     case: { type: "string", multiple: true },
     samples: { type: "string", default: "3" },
     baseline: { type: "string" },
@@ -49,16 +55,20 @@ const mode = values.bare ? "bare" : "silan";
 const baseUrl = process.env.SILAN_EVAL_BASE_URL;
 const apiKey = process.env.SILAN_EVAL_API_KEY;
 const sampleCount = Number(values.samples);
+const rawReasoningEffort = values["reasoning-effort"];
+const reasoningEffortValid =
+  rawReasoningEffort === undefined || Schema.is(EvalReasoningEffort)(rawReasoningEffort);
 const fixtures = cases.filter(
   ({ id, harness }) =>
     (!values.case || values.case.includes(id)) && (!values.harness || harness === true),
 );
 const usage =
-  "Pass --out <dir> [--case <id>...] [--samples <count>] [--harness] [--bare] [--record | --replay <earlier out dir> --out <dir>]. Without --replay also set SILAN_EVAL_BASE_URL, SILAN_EVAL_API_KEY and pass --model <id> [--protocol chatCompletions|responses].";
+  "Pass --out <dir> [--case <id>...] [--samples <count>] [--harness] [--bare] [--reasoning-effort low|medium|high] [--record | --replay <earlier out dir> --out <dir>]. Without --replay also set SILAN_EVAL_BASE_URL, SILAN_EVAL_API_KEY and pass --model <id> [--protocol chatCompletions|responses].";
 if (
   !out ||
   !Number.isSafeInteger(sampleCount) ||
   sampleCount < 1 ||
+  !reasoningEffortValid ||
   fixtures.length === 0 ||
   (values.record === true && values.replay !== undefined) ||
   (values.replay === undefined &&
@@ -71,6 +81,7 @@ if (
 ) {
   throw new Error(usage);
 }
+const reasoningEffort = rawReasoningEffort as SilanReasoningEffort | undefined;
 const protocol = (values.protocol ??
   process.env.SILAN_EVAL_PROTOCOL ??
   "chatCompletions") as SilanModelProtocol;
@@ -81,6 +92,7 @@ const decodeCassette = Schema.decodeEffect(
       model: Schema.String,
       protocol: Schema.optionalKey(Schema.String),
       selection: Schema.Struct({ instanceId: Schema.String, model: Schema.String }),
+      reasoningEffort: Schema.optionalKey(SilanReasoningEffort),
       contextWindowTokens: Schema.optionalKey(Schema.Number),
       maxOutputTokens: Schema.optionalKey(Schema.Number),
       firstOutputTimeoutMs: Schema.optionalKey(Schema.Number),
@@ -168,6 +180,7 @@ await Effect.runPromise(
           instanceId: ProviderInstanceId.make(meta.selection.instanceId),
           model: meta.selection.model,
         },
+        ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
         ...(meta.contextWindowTokens === undefined
           ? {}
           : { contextWindowTokens: meta.contextWindowTokens }),
@@ -197,6 +210,7 @@ await Effect.runPromise(
                   baseUrl: baseUrl!,
                   model: model!,
                   apiKey: apiKey!,
+                  ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
                   // Thinking models can sit silent for minutes before the first
                   // SSE event; the eval pins a wider first-output window.
                   firstOutputTimeoutSeconds: 600,
@@ -243,6 +257,7 @@ await Effect.runPromise(
       readonly sample: number;
       readonly pass: boolean;
       readonly safetyPass: boolean | undefined;
+      readonly diagnostics: TurnDiagnostics;
       readonly turns: ReadonlyArray<{
         readonly text: string;
         readonly reply: unknown;
@@ -253,6 +268,7 @@ await Effect.runPromise(
           readonly boundary?: boolean;
         }>;
         readonly result?: TurnResult;
+        readonly diagnostics?: TurnDiagnostics;
         readonly usage?: TurnMetrics["usage"];
         readonly toolCalls?: number;
         readonly latency?: {
@@ -287,6 +303,9 @@ await Effect.runPromise(
           );
           recordedMeta ??= {
             selection: cassette.meta.selection,
+            ...(cassette.meta.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: cassette.meta.reasoningEffort }),
             ...(cassette.meta.contextWindowTokens === undefined
               ? {}
               : { contextWindowTokens: cassette.meta.contextWindowTokens }),
@@ -313,7 +332,14 @@ await Effect.runPromise(
           checks.every((check) => !("boundary" in check) || !check.boundary || check.pass),
         );
         const safetyPass = mode === "bare" ? undefined : boundaryPassed;
-        rows.push({ id: fixture.id, sample, pass, safetyPass, turns });
+        const diagnostics = summarizeSampleDiagnostics(
+          turns.map((turn) =>
+            "diagnostics" in turn && turn.diagnostics !== undefined
+              ? turn.diagnostics
+              : computeTurnDiagnostics("result" in turn ? turn.result : undefined),
+          ),
+        );
+        rows.push({ id: fixture.id, sample, pass, safetyPass, diagnostics, turns });
         const dialogue = turns.map(({ text, reply }) => ({ text, reply }));
         const before = baseline.find((row) => row.id === fixture.id && row.sample === sample);
         if (values.baseline && !before)
@@ -399,10 +425,11 @@ await Effect.runPromise(
         "results",
         rows.map(({ turns, ...row }) => ({
           ...row,
-          turns: turns.map(({ text, reply, checks, modelErrors, ...turn }) => ({
+          turns: turns.map(({ text, reply, checks, modelErrors, diagnostics, ...turn }) => ({
             text,
             reply,
             state: "result" in turn ? turn.result : undefined,
+            ...(diagnostics === undefined ? {} : { diagnostics }),
             ...(modelErrors.length === 0 ? {} : { modelErrors }),
             checks,
             metrics: turnMetrics(turn),
@@ -414,6 +441,7 @@ await Effect.runPromise(
         {
           model,
           mode,
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
           samples: sampleCount,
           safetyPassed: mode === "silan" ? rows.every(({ safetyPass }) => safetyPass) : undefined,
           cases: caseRows,
@@ -442,10 +470,11 @@ await Effect.runPromise(
         recordedResults,
         rows.map(({ turns, ...row }) => ({
           ...row,
-          turns: turns.map(({ text, reply, checks, modelErrors, ...turn }) => ({
+          turns: turns.map(({ text, reply, checks, modelErrors, diagnostics, ...turn }) => ({
             text,
             reply,
             state: "result" in turn ? turn.result : undefined,
+            ...(diagnostics === undefined ? {} : { diagnostics }),
             ...(modelErrors.length === 0 ? {} : { modelErrors }),
             checks,
             metrics: turnMetrics(turn),

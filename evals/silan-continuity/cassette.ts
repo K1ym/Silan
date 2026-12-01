@@ -25,6 +25,7 @@ export interface CassetteCall {
 
 export interface CassetteMeta {
   readonly selection: SilanModelBinding["selection"];
+  readonly reasoningEffort?: SilanModelBinding["reasoningEffort"];
   readonly contextWindowTokens?: number;
   readonly maxOutputTokens?: number;
   readonly firstOutputTimeoutMs?: number;
@@ -324,6 +325,7 @@ export function recordCassette(): Cassette {
     -readonly [K in keyof CassetteMeta]: CassetteMeta[K] | undefined;
   } = {
     selection: undefined,
+    reasoningEffort: undefined,
     contextWindowTokens: undefined,
     maxOutputTokens: undefined,
     firstOutputTimeoutMs: undefined,
@@ -336,6 +338,7 @@ export function recordCassette(): Cassette {
     binding: (live) =>
       Effect.map(live, (binding) => {
         meta.selection ??= binding.selection;
+        meta.reasoningEffort ??= binding.reasoningEffort;
         meta.contextWindowTokens ??= binding.contextWindowTokens;
         meta.maxOutputTokens ??= binding.maxOutputTokens;
         meta.firstOutputTimeoutMs ??= binding.firstOutputTimeoutMs;
@@ -393,6 +396,7 @@ export function replayCassette(calls: readonly CassetteCall[], meta: CassetteMet
     binding: () =>
       Effect.succeed({
         selection: meta.selection,
+        ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
         ...(meta.contextWindowTokens === undefined
           ? {}
           : { contextWindowTokens: meta.contextWindowTokens }),

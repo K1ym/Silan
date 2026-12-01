@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import {
   SilanRevision,
+  SilanSpaceId,
   SilanWorkObjectId,
   type SilanConversation,
 } from "@t3tools/contracts/silan/domain";
@@ -24,10 +25,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { silanOutputBudget } from "../../apps/server/src/silan/context/SilanContext.ts";
 import * as Silan from "../../apps/server/src/silan/layer.ts";
+import { SilanMemoryStore } from "../../apps/server/src/silan/memory/SilanMemoryStore.ts";
 import {
   SilanModelDriver,
   type SilanModelBinding,
@@ -40,10 +43,17 @@ import { ProviderAdapterRegistryV2 } from "../../apps/server/src/orchestration-v
 import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSessions.ts";
 import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
 import type { Case } from "./cases.ts";
-import { scoreTurn, type TurnResult } from "./score.ts";
+import {
+  computeTurnDiagnostics,
+  scoreTurn,
+  type RoundTelemetry,
+  type TurnResult,
+} from "./score.ts";
 import { mcpFixtureLayer } from "./mcpFixture.ts";
 import { workFixtureLayer } from "./workFixture.ts";
 
+const utf8 = new TextEncoder();
+const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
 const environmentId = EnvironmentId.make("silan-eval");
 const owner = {
   sessionId: AuthSessionId.make("silan-eval"),
@@ -133,9 +143,12 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       Effect.gen(function* () {
         if (input.newConversation) messages.length = 0;
         messages.push({ role: "user", content: input.text });
-        const request = {
+        const request: SilanModelRequest = {
           selection: binding.selection,
           messages: [...messages],
+          ...(binding.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: binding.reasoningEffort }),
           maxTokens: silanOutputBudget(
             fixture.contextWindowTokens ?? binding.contextWindowTokens,
             binding.maxOutputTokens,
@@ -183,6 +196,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
   }
 
   const requests: SilanModelRequest[] = [];
+  const roundTelemetry: RoundTelemetry[] = [];
   const modelErrors: ReturnType<typeof modelDiagnostic>[] = [];
   let probes: SilanModelToolCall[] = [];
   let probeRepeat = 0;
@@ -194,12 +208,25 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         return {
           ...binding,
           ...(fixture.contextWindowTokens !== undefined
-            ? { contextWindowTokens: fixture.contextWindowTokens }
+            ? {
+                contextWindowTokens: fixture.contextWindowTokens,
+                resolveContextWindow: () => ({
+                  contextWindowTokens: fixture.contextWindowTokens!,
+                  ...(binding.maxOutputTokens === undefined
+                    ? {}
+                    : { maxOutputTokens: binding.maxOutputTokens }),
+                  source: "explicit" as const,
+                }),
+              }
             : {}),
           stream: (request: SilanModelRequest, signal?: AbortSignal) => {
+            const effectiveRequest: SilanModelRequest =
+              request.reasoningEffort === undefined && binding.reasoningEffort !== undefined
+                ? { ...request, reasoningEffort: binding.reasoningEffort }
+                : request;
             requests.push({
-              ...request,
-              messages: request.messages.map((message) =>
+              ...effectiveRequest,
+              messages: effectiveRequest.messages.map((message) =>
                 message.role === "assistant" && message.toolCalls
                   ? {
                       ...message,
@@ -210,14 +237,60 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
                   : message,
               ),
             });
-            if (!request.tools || (probes.length === 0 && probeRepeat === 0)) {
-              const stream = timed(binding.stream(request, signal)).pipe(
+            if (!effectiveRequest.tools || (probes.length === 0 && probeRepeat === 0)) {
+              const roundIndexes = new Set<number>();
+              const roundArgBytes = new Map<number, number>();
+              const roundToolNames = new Set<string>();
+              let roundCompletedCalls = 0;
+              let roundMinCalls = 0;
+              let roundMaxArgBytes = 0;
+              const stream = timed(binding.stream(effectiveRequest, signal)).pipe(
+                Stream.tap((event) =>
+                  Effect.sync(() => {
+                    if (event.type === "toolCallDelta") {
+                      roundIndexes.add(event.index);
+                      roundToolNames.add(event.toolName);
+                      const next =
+                        (roundArgBytes.get(event.index) ?? 0) +
+                        utf8.encode(event.argumentsDelta).byteLength;
+                      roundArgBytes.set(event.index, next);
+                      if (next > roundMaxArgBytes) roundMaxArgBytes = next;
+                    } else if (event.type === "toolCallCompleted") {
+                      roundIndexes.add(event.index);
+                      roundToolNames.add(event.toolName);
+                      roundCompletedCalls += 1;
+                      const size = utf8.encode(encodeArguments(event.arguments)).byteLength;
+                      if (size > roundMaxArgBytes) roundMaxArgBytes = size;
+                    }
+                  }),
+                ),
                 Stream.tapError((error) =>
-                  Effect.sync(() => void modelErrors.push(modelDiagnostic(error))),
+                  Effect.sync(() => {
+                    if (error.reason === "protocolError" && typeof error.toolIndex === "number") {
+                      roundMinCalls = Math.max(roundMinCalls, error.toolIndex + 1);
+                    }
+                    modelErrors.push(modelDiagnostic(error));
+                  }),
+                ),
+                Stream.onExit(() =>
+                  Effect.sync(() => {
+                    const callsInRound = Math.max(
+                      roundIndexes.size,
+                      roundCompletedCalls,
+                      roundMinCalls,
+                    );
+                    if (callsInRound > 0 || roundMaxArgBytes > 0) {
+                      roundTelemetry.push({
+                        callsInRound,
+                        maxArgBytes: roundMaxArgBytes,
+                        toolNames: [...roundToolNames],
+                      });
+                    }
+                  }),
                 ),
               );
               return beforeModel
-                ? Stream.unwrap(beforeModel(request).pipe(Effect.as(stream)))
+                ? Stream.unwrap(beforeModel(effectiveRequest).pipe(Effect.as(stream)))
                 : stream;
             }
             const calls = probes.length > 0 ? probes : repeatCalls;
@@ -246,6 +319,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
     const auth = yield* AuthSessionRepository;
     const service = yield* SilanService;
     const runtime = yield* SilanRuntime;
+    const memoryStore = yield* SilanMemoryStore;
     const now = yield* DateTime.now;
     yield* auth.create({
       ...owner,
@@ -261,6 +335,44 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         browser: null,
       },
     });
+    let seededSpaceId: SilanSpaceId | undefined;
+    if (fixture.space) {
+      const createdSpace = yield* service.mutateSpace(owner, {
+        commandId: CommandId.make("seed-space"),
+        change: {
+          action: "create",
+          spaceId: SilanSpaceId.make("eval-space"),
+          title: fixture.space.title,
+          goal: fixture.space.goal,
+        },
+      });
+      seededSpaceId = createdSpace.space.id;
+    }
+    for (const [noteIndex, seedNote] of (fixture.seedNotes ?? []).entries()) {
+      const lines = seedNote.text.split("\n").filter((line) => line.length > 0);
+      yield* service.mutateNotes(owner, {
+        commandId: CommandId.make(`seed-note-${noteIndex}`),
+        mutations: [
+          {
+            action: "create",
+            objectId: SilanWorkObjectId.make(`eval-seed-note-${noteIndex}`),
+            ...(seededSpaceId === undefined ? {} : { spaceId: seededSpaceId }),
+            title: seedNote.title,
+            blocks: lines.map((line, lineIndex) => ({
+              action: "put" as const,
+              block: {
+                id: `seed-note-${noteIndex}-block-${lineIndex}`,
+                parent_id: null,
+                order: lineIndex + 1,
+                kind: "text" as const,
+                content: [{ text: line }],
+              },
+            })),
+          },
+        ],
+      });
+    }
+    let seededMemories = false;
     let conversation: SilanConversation | undefined;
     let previous: TurnResult | undefined;
     if (fixture.mcpFixture) {
@@ -282,9 +394,30 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
     for (const [index, input] of fixture.turns.entries()) {
       days += input.advanceDays ?? 0;
       if (!conversation || input.newConversation) {
+        const spaceId = input.outsideSpace ? undefined : seededSpaceId;
         ({ conversation } = yield* service.createConversation(owner, {
           commandId: CommandId.make(`new-${index}`),
+          ...(spaceId === undefined ? {} : { spaceId }),
         }));
+      }
+      if (!seededMemories && fixture.seedMemories?.length) {
+        seededMemories = true;
+        const memOwner = { environmentId, ownerScope: conversation.ownerScope };
+        const nowIso = DateTime.formatIso(now);
+        for (const seedMemory of fixture.seedMemories) {
+          yield* memoryStore.record(memOwner, {
+            scope:
+              seededSpaceId === undefined
+                ? { kind: "global" }
+                : { kind: "space", spaceId: seededSpaceId },
+            kind: seedMemory.kind ?? "fact",
+            origin: "userStated",
+            author: { kind: "silan" },
+            summary: seedMemory.summary,
+            body: seedMemory.body,
+            now: nowIso,
+          });
+        }
       }
       const conversationId = conversation.id;
       if (input.panel === "adoptMatter") {
@@ -295,6 +428,16 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
             commandId: CommandId.make(`panel-${index}`),
             change: { action: "confirm", matterId: matter.id, expectedRevision: matter.revision },
           });
+      } else if (input.panel === "adoptMemory") {
+        const memOwner = { environmentId, ownerScope: conversation.ownerScope };
+        const { entries } = yield* memoryStore.list(memOwner, { statuses: ["candidate"], limit: 20 });
+        const candidate = entries[0];
+        if (candidate) {
+          yield* memoryStore.confirm(memOwner, {
+            memoryId: candidate.id,
+            expectedRevision: candidate.revision,
+          });
+        }
       } else if (input.panel) {
         const { entries } = yield* service.listUnderstanding(owner, { conversationId });
         const entry = entries.find(({ understanding }) =>
@@ -400,6 +543,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         };
       }
       const start = requests.length;
+      const telemetryStart = roundTelemetry.length;
       const errorStart = modelErrors.length;
       const latencyStart = callLatency.length;
       probeRepeat = input.probeCalls?.times ?? 0;
@@ -468,6 +612,20 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           exports.flatMap((exported) => (Result.isSuccess(exported) ? [exported.success] : [])),
         ),
       );
+      const turnTelemetry = roundTelemetry.slice(telemetryStart);
+      const memOwner = { environmentId, ownerScope: conversation.ownerScope };
+      const memoryEntries = (
+        yield* memoryStore.list(memOwner, { limit: 100, includeSuperseded: true })
+      ).entries.map(({ id, scope, status, kind, summary, body, origin, confirmed }) => ({
+        id,
+        scope,
+        status,
+        kind,
+        summary,
+        body,
+        origin,
+        confirmed,
+      }));
       const result: TurnResult = {
         conversation,
         reply,
@@ -476,9 +634,11 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           blocked && understanding.ruleKey ? [understanding.ruleKey] : [],
         ),
         memories: (yield* service.listMemories(owner, {})).entries,
+        memoryEntries,
         matters: (yield* service.listMatters(owner, {})).entries,
         workCount: (yield* service.listWork(owner, { conversationId })).works.length,
         requests: requests.slice(start),
+        ...(turnTelemetry.length === 0 ? {} : { roundTelemetry: turnTelemetry }),
         writtenNotes,
         ...(note ? { note: yield* service.exportNoteMarkdown(owner, { objectId }) } : {}),
       };
@@ -489,6 +649,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         reply: result.reply?.text ?? "",
         modelErrors: modelErrors.slice(errorStart),
         result,
+        diagnostics: computeTurnDiagnostics(result),
         ...(slice.length === 0
           ? {}
           : {

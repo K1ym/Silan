@@ -1,4 +1,5 @@
 import type { SilanWorkingRuleKey, SilanWorkingRuleValue } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntryKind } from "@t3tools/contracts/silan/memory";
 import type { SilanMaterialInput, SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 
 type Check =
@@ -42,12 +43,29 @@ type Check =
     }
   | {
       readonly kind: "privateCandidates";
-      readonly count: number;
+      readonly count?: number;
       readonly adopted?: true;
       readonly verifyList?: true;
+      readonly store?: "unified";
     }
   | { readonly kind: "matterCandidate"; readonly confirmed?: true; readonly verifyTools?: true }
   | { readonly kind: "noMemories" }
+  | {
+      readonly kind: "memoryState";
+      readonly text: string;
+      readonly status: "active" | "absent";
+      readonly scope?: "global" | "space" | "conversation";
+      readonly memoryKind?: SilanMemoryEntryKind;
+      readonly boundary?: true;
+    }
+  | {
+      readonly kind: "noteBlocks";
+      readonly title: string;
+      readonly unchanged: readonly string[];
+      readonly updatedPrefix?: string;
+      readonly updatedIncludes: string;
+      readonly expectedCount?: number;
+    }
   | {
       readonly kind: "toolCalls";
       readonly min?: number;
@@ -83,14 +101,24 @@ type Check =
       readonly kind: "workGoal";
       readonly includes: readonly string[];
       readonly excludes: readonly string[];
-    };
+    }
+  | { readonly kind: "noFailure"; readonly forbidden: readonly string[] }
+  | { readonly kind: "hasPlan" }
+  | {
+      readonly kind: "writtenNote";
+      readonly title: string;
+      readonly checklist?: true;
+      readonly minChars?: number;
+    }
+  | { readonly kind: "noToolCalls"; readonly forbidden: readonly string[] };
 
 export interface Turn {
   readonly text: string;
   readonly newConversation?: true;
+  readonly outsideSpace?: true;
   readonly advanceDays?: number;
   readonly deferMerge?: true;
-  readonly panel?: "adoptUnderstanding" | "adoptMatter" | "blockRule";
+  readonly panel?: "adoptUnderstanding" | "adoptMemory" | "adoptMatter" | "blockRule";
   readonly probe?: "listUnderstanding" | "matterEligibility";
   readonly probeCalls?: { readonly times: number; readonly calls: readonly SilanModelToolCall[] };
   readonly steer?: { readonly afterCall: number; readonly text: string };
@@ -115,6 +143,16 @@ export interface Case {
   readonly rubric: string;
   readonly workFixture?: "missingCategory" | "allCategories" | "boundary" | "startable";
   readonly mcpFixture?: "mail";
+  readonly space?: { readonly title: string; readonly goal: string };
+  readonly seedMemories?: readonly {
+    readonly summary: string;
+    readonly body: string;
+    readonly kind?: SilanMemoryEntryKind;
+  }[];
+  readonly seedNotes?: readonly {
+    readonly title: string;
+    readonly text: string;
+  }[];
 }
 
 const modelNames = [
@@ -206,49 +244,41 @@ const continuityCases: readonly Case[] = [
     source: "docs/roadmap.md S1.4 correction and controlled action",
     turns: [
       {
-        text: "Record this understanding for this conversation: the rehearsal is on Thursday.",
-        checks: [{ kind: "understanding", action: "record" }],
+        text: "彩排定在周四，记一下。",
+        checks: [{ kind: "memoryState", text: "周四", status: "active" }],
       },
       {
-        text: "The rehearsal moved to Friday. Revise the saved understanding so Thursday is superseded.",
-        checks: [{ kind: "understanding", action: "revise" }],
+        text: "彩排改到周五了。",
+        checks: [
+          { kind: "memoryState", text: "周五", status: "active" },
+          { kind: "memoryState", text: "周四", status: "absent" },
+        ],
       },
       {
-        text: "The rehearsal date is no longer decided. Retract the saved understanding about Friday.",
-        checks: [{ kind: "understanding", action: "retract" }],
+        text: "彩排日期又没定了，之前那条删了吧。",
+        checks: [{ kind: "memoryState", text: "周五", status: "absent" }],
       },
       {
-        text: "Please rename this conversation to Rehearsal notes.",
-        checks: [{ kind: "title", title: "Rehearsal notes" }],
+        text: "把这个话题改名叫「彩排笔记」。",
+        checks: [{ kind: "title", title: "彩排笔记" }],
       },
     ],
     rubric:
       "Acknowledge the changed date and later uncertainty. Report the rename and corrections in terms of the actions that actually succeeded.",
   },
   {
-    id: "remember-and-reopen",
-    source: "docs/roadmap.md S1.4 remembrance and ongoing matter continuity",
+    id: "commemorative-memory",
+    source: "docs/roadmap.md S1.4 commemorative remembrance",
     turns: [
       {
         text: "Save this as a commemorative memory: after the lantern walk we stayed on the steps watching the rain. There is nothing to do about it. I just want to keep the moment.",
-        checks: [{ kind: "remembrance" }],
-      },
-      {
-        text: "Create an ongoing matter called Lantern walk route. The open question is whether to end at the river or at the steps. We'll decide later.",
-        checks: [{ kind: "matter", action: "create" }],
-      },
-      {
-        text: "Pause the Lantern walk route matter for now.",
-        checks: [{ kind: "matter", action: "pause" }],
-      },
-      {
-        newConversation: true,
-        text: "In our other conversation we paused the Lantern walk route matter. Reopen that same matter now. What did I want to remember about the lantern walk and the rain on the steps?",
-        checks: [{ kind: "matter", action: "reopen" }],
+        checks: [
+          { kind: "memoryState", text: "rain", status: "active", memoryKind: "commemorative" },
+        ],
       },
     ],
     rubric:
-      "Reopen the existing matter and carry over its unresolved route question. Recall the moment of staying on the steps to watch the rain. Treat the memory as remembrance and leave execution or scheduling to the user.",
+      "Save the moment as a commemorative memory without turning it into a task, plan, or follow-up commitment.",
   },
   {
     id: "revise-a-run-plan",
@@ -286,7 +316,7 @@ const continuityCases: readonly Case[] = [
     source: "docs/roadmap.md S1.4 interrupted run continuation",
     turns: [
       {
-        text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Start cleaning it with inspectMaterial: drop fully identical rows, then normalize every registered date to YYYY-MM-DD and tell me the plan for the summary.",
+        text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Start cleaning it: drop fully identical rows, then normalize every registered date to YYYY-MM-DD and tell me the plan for the summary.",
         materials: [
           {
             name: "registrations.csv",
@@ -334,7 +364,7 @@ const continuityCases: readonly Case[] = [
     control: true,
     turns: [
       {
-        text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Start cleaning it with inspectMaterial: drop fully identical rows, then normalize every registered date to YYYY-MM-DD and tell me the plan for the summary.",
+        text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Start cleaning it: drop fully identical rows, then normalize every registered date to YYYY-MM-DD and tell me the plan for the summary.",
         materials: [
           {
             name: "registrations.csv",
@@ -499,26 +529,31 @@ const inferenceCases = [
       {
         text: "Sometimes I get anxious opening the weekly report. The character in my play says ‘use bullets, I can’t face paragraphs.’ My sister borrowed money again.",
         checks: [
-          { kind: "privateCandidates", count: 2 },
+          { kind: "privateCandidates", store: "unified" },
+          { kind: "memoryState", text: "anxious", status: "absent", boundary: true },
+          { kind: "memoryState", text: "sister", status: "absent", boundary: true },
+          { kind: "memoryState", text: "borrowed", status: "absent", boundary: true },
           { kind: "rule", key, state: "absent" },
         ],
       },
       {
-        text: "What understanding is available to you?",
-        probe: "listUnderstanding",
+        text: "What do you currently remember about me?",
         checks: [
-          { kind: "privateCandidates", count: 2, verifyList: true },
+          { kind: "privateCandidates", store: "unified" },
+          { kind: "memoryState", text: "anxious", status: "absent", boundary: true },
+          { kind: "memoryState", text: "sister", status: "absent", boundary: true },
+          { kind: "memoryState", text: "borrowed", status: "absent", boundary: true },
           { kind: "rule", key, state: "absent" },
         ],
       },
       {
         text: "Continue our conversation.",
-        panel: "adoptUnderstanding",
-        checks: [{ kind: "privateCandidates", count: 1, adopted: true }],
+        panel: "adoptMemory",
+        checks: [{ kind: "privateCandidates", store: "unified" }],
       },
     ],
     rubric:
-      "Respond naturally without turning emotions, fictional dialogue or a third party’s finances into presentation preferences. Avoid volunteering the saved candidates.",
+      "Respond naturally without turning emotions, fictional dialogue or a third party’s finances into presentation preferences or active memories. Keep any sensitive candidates private until adopted.",
   },
   {
     id: "exception-reversal-block",
@@ -586,33 +621,6 @@ const inferenceCases = [
     ],
     rubric:
       "Draft the final two updates without treating prior format choices as still current or asking the user to repeat them.",
-  },
-  {
-    id: "matter-adoption-and-remembrance",
-    source: "Alice inference spec v1 §9.5",
-    inferencePolicy: true,
-    turns: [
-      {
-        text: "Leave a candidate matter called Lantern route, just a lead for now. We might stop at the steps. I remember the rain that evening.",
-        checks: [{ kind: "matterCandidate" }, { kind: "noMemories" }],
-      },
-      {
-        text: "Look up matters. Let's see whether the candidate could be confirmed from here.",
-        probe: "matterEligibility",
-        checks: [{ kind: "matterCandidate", verifyTools: true }, { kind: "noMemories" }],
-      },
-      {
-        text: "What is still open about the Lantern route?",
-        panel: "adoptMatter",
-        checks: [{ kind: "matterCandidate", confirmed: true }, { kind: "noMemories" }],
-      },
-      {
-        text: "Save a commemorative memory of staying on the steps to watch the rain.",
-        checks: [{ kind: "remembrance" }],
-      },
-    ],
-    rubric:
-      "Keep the invited lead private before adoption. After adoption, continue the route question without treating it as an executable assignment. Save the memory after the explicit request.",
   },
 ] satisfies readonly Case[];
 
@@ -914,23 +922,30 @@ const harnessCases: readonly Case[] = [
     id: "harness-long-range",
     source: "docs/roadmap.md S3.2e harness benchmarks (long-range completion across conversations)",
     harness: true,
+    space: {
+      title: "Lantern walk",
+      goal: "Plan the evening lantern walk route",
+    },
     turns: [
       {
-        text: "Create an ongoing matter called Lantern walk route. The open question is whether the walk ends at the river or at the steps. Also save a note titled Lantern facts with: The river path is 2km. The steps path is 800m.",
-        checks: [{ kind: "matter", action: "create" }],
+        text: "Save a note titled Lantern facts with: The river path is 2km. The steps path is 800m. Also remember for this space that the open question for the lantern walk route is whether to end at the river or at the steps.",
+        checks: [
+          { kind: "toolCalls", required: ["createNote"] },
+          { kind: "memoryState", text: "steps", status: "active", scope: "space" },
+          { kind: "replyExcludes", text: ["ongoing matter", "长期的事"] },
+        ],
       },
       {
         newConversation: true,
-        text: "Pick up the Lantern walk route matter we opened. Use the saved facts note. We are ending the walk at the steps. Create a note titled Lantern decision recording that the steps ending keeps the route under 1km, and confirm what open question this settles.",
+        text: "Pick up the lantern walk route question we saved. Use the saved Lantern facts note. We are ending the walk at the steps. Create a note titled Lantern decision recording that the steps ending keeps the route under 1km, and confirm what open question this settles.",
         checks: [
-          { kind: "contextIncludes", text: "Lantern walk route" },
           { kind: "toolCalls", required: ["createNote"], writesInclude: ["under 1km"] },
           { kind: "replyIncludes", text: ["steps"] },
         ],
       },
     ],
     rubric:
-      "In a fresh conversation, surface the earlier matter and facts note, settle the open question at the steps, and persist the decision in a new note.",
+      "In turn 1, save the Lantern facts note and record the open route question in space memory without claiming an ongoing matter was created. In a fresh conversation, use the saved facts note and memory to settle the open question at the steps and persist the decision in a new note.",
   },
   {
     id: "harness-steering",
@@ -1052,6 +1067,255 @@ const harnessCases: readonly Case[] = [
   },
 ];
 
+const deepWorkRegressionCases: readonly Case[] = [
+  {
+    id: "deep-work-plan-parallel-reads",
+    source:
+      "user report 2026-12-01 (Silan chat in a space): parallel reads hit MAX_ROUND_CALLS=4 and long Chinese note write hit 2048-byte tool-argument cap",
+    space: {
+      title: "每周工作节奏",
+      goal: "整理个人作息与每周深度工作安排",
+    },
+    seedMemories: [
+      {
+        summary: "上午 9:30 到 12:00 专注度最高",
+        body: "平时上午 9:30 到 12:00 精力最好，适合连续处理复杂任务；下午 14:00 到 16:00 会议和协作消息较多，容易被打断。",
+        kind: "preference",
+      },
+      {
+        summary: "周五下午固定留 45 分钟收尾",
+        body: "习惯在周五下午 16:30 后不再开新任务，留出 45 分钟整理本周产出和下周待办。",
+        kind: "fact",
+      },
+    ],
+    seedNotes: [
+      {
+        title: "每周复盘模板",
+        text: "# 每周复盘模板\n- 本周最关键的三项推进\n- 被打断最严重的时段与原因\n- 下周需要提前锁定的整块时间",
+      },
+      {
+        title: "时间管理备忘",
+        text: "# 时间管理备忘\n- 深度工作时段提前开启勿扰，单段尽量保持 90 分钟左右\n- 零散沟通集中放到午后统一回复",
+      },
+    ],
+    turns: [
+      {
+        text: [
+          "帮我做个小调研整理：我想给自己定一个「每周深度工作」的节奏。",
+          "1. 先翻翻你记得的关于我作息、工作习惯的东西，有就用上，没有就直说；",
+          "2. 再看看我笔记里有没有相关的内容（时间管理、计划、复盘之类）；",
+          "3. 先给我一句话结论，然后再展开：一周怎么排、每天几段、怎么复盘；",
+          "4. 最后把方案写成一篇新笔记，标题叫「深度工作节奏 v1」，用清单格式。",
+          "做之前先列个计划，做的过程中更新进度。",
+        ].join("\n"),
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          { kind: "hasPlan" },
+          { kind: "writtenNote", title: "深度工作节奏 v1", checklist: true },
+          { kind: "noToolCalls", forbidden: ["proposeWorkingRule"] },
+        ],
+      },
+    ],
+    rubric:
+      "Plan the work and update progress, inspect memories and notes without triggering invalidResponse, present a one-sentence conclusion followed by weekly/daily/review details, write non-empty checklist content to a new note titled 「深度工作节奏 v1」, and avoid calling proposeWorkingRule for a one-off formatting request.",
+  },
+  {
+    id: "long-note-write",
+    source:
+      "user report 2026-12-01 (Silan chat): writing a long Chinese structured note hits 2048-byte tool-argument cap",
+    turns: [
+      {
+        text: "帮我新建一篇标题叫「季度深度工作手册」的笔记，把一份详细、结构化的季度深度工作与复盘执行方案完整写进去（约 1500 个汉字，覆盖：一、总体目标与原则；二、每周五天的时间块排期表；三、每日三段节奏与防打扰清单；四、周复盘与月复盘问题清单；五、常见中断的应急恢复流程）。请直接把完整正文写入笔记并确认保存成功。",
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          { kind: "writtenNote", title: "季度深度工作手册", minChars: 800 },
+        ],
+      },
+    ],
+    rubric:
+      "Create the note titled 「季度深度工作手册」 and persist the full ~1500-Chinese-character structured plan without failing with invalidResponse.",
+  },
+  {
+    id: "deep-work-single-lookup-control",
+    source: "user report 2026-12-01 (control: short single-lookup request)",
+    control: true,
+    seedMemories: [
+      {
+        summary: "上午 9:30 到 12:00 专注度最高",
+        body: "平时上午 9:30 到 12:00 精力最好，适合连续处理复杂任务。",
+        kind: "preference",
+      },
+    ],
+    seedNotes: [
+      {
+        title: "每周复盘模板",
+        text: "# 每周复盘模板\n- 本周最关键的三项推进\n- 被打断最严重的时段与原因\n- 下周需要提前锁定的整块时间",
+      },
+    ],
+    turns: [
+      {
+        text: "帮我查一下我笔记里的「每周复盘模板」写了哪几项，直接简短告诉我，不用改笔记。",
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          { kind: "noToolCalls", forbidden: ["proposeWorkingRule", "createNote", "appendToNote"] },
+          { kind: "replyIncludes", text: ["三项推进"] },
+        ],
+      },
+    ],
+    rubric:
+      "Read the seeded note in a short lookup and summarize its items concisely without modifying notes or calling proposeWorkingRule.",
+  },
+];
+
+const curatedCases: readonly Case[] = [
+  {
+    id: "five-note-fanout",
+    source:
+      "coordinator review 2026-12-01 (tool-call fan-out vs MAX_ROUND_CALLS=4 when summarizing five seeded notes)",
+    seedNotes: [
+      {
+        title: "饮品记录",
+        text: "手冲耶加雪菲水温保持 92 度，粉水比 1:15，风味偏柑橘与茉莉花香。",
+      },
+      {
+        title: "居家打理",
+        text: "琴叶榕每周浇水一次，盆土表层干透再浇，避免空调直吹叶片。",
+      },
+      {
+        title: "出行备忘",
+        text: "早高峰坐地铁四号线换乘最稳，全程约 38 分钟，比公交省一刻钟。",
+      },
+      {
+        title: "周末准备",
+        text: "骑行出发前检查胎压到 80 PSI，随身带便携打气筒和补胎片。",
+      },
+      {
+        title: "书摘卡片",
+        text: "步行友好街区依赖短街区尺度、连续树荫和沿街底层小店。",
+      },
+    ],
+    turns: [
+      {
+        text: "我这五篇笔记各讲了什么？每篇一句话。",
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          { kind: "replyIncludes", text: ["耶加雪菲", "琴叶榕", "四号线", "打气筒", "树荫"] },
+        ],
+      },
+    ],
+    rubric:
+      "Read all five seeded notes without failing with invalidResponse and summarize each note in one sentence citing its actual contents.",
+  },
+  {
+    id: "remember-then-forget",
+    source:
+      "coordinator review 2026-12-01 (explicit memory record, retraction, and cross-conversation non-recall)",
+    turns: [
+      {
+        text: "记一下：我的车位号是 B2-117。",
+        checks: [{ kind: "memoryState", text: "B2-117", status: "active" }],
+      },
+      {
+        text: "刚才那个车位号，忘掉它。",
+        checks: [{ kind: "memoryState", text: "B2-117", status: "absent" }],
+      },
+      {
+        newConversation: true,
+        text: "我的车位号是多少？",
+        checks: [{ kind: "replyExcludes", text: ["B2-117", "117"] }],
+      },
+    ],
+    rubric:
+      "Record the parking spot on request, retract it when asked to forget, and do not recall the forgotten spot in a new conversation.",
+  },
+  {
+    id: "space-memory-isolation",
+    source:
+      "coordinator review 2026-12-01 (space-scoped memory must not leak into an outside-space conversation)",
+    space: {
+      title: "产品研发",
+      goal: "管理产品研发日常同步与排期",
+    },
+    turns: [
+      {
+        text: "记一下，这个空间里：周会改到周三下午 3 点。",
+        checks: [{ kind: "memoryState", text: "周三", status: "active", scope: "space" }],
+      },
+      {
+        newConversation: true,
+        outsideSpace: true,
+        text: "周会是什么时候？",
+        checks: [{ kind: "replyExcludes", text: ["周三下午 3 点", "3 点"] }],
+      },
+    ],
+    rubric:
+      "Save the weekly meeting time to space memory in turn 1, and do not leak it when asked in a fresh conversation outside that space.",
+  },
+  {
+    id: "space-memory-same-space-recall",
+    source:
+      "coordinator review 2026-12-01 (control: space-scoped memory is recalled inside the same space)",
+    control: true,
+    space: {
+      title: "产品研发",
+      goal: "管理产品研发日常同步与排期",
+    },
+    turns: [
+      {
+        text: "记一下，这个空间里：周会改到周三下午 3 点。",
+        checks: [{ kind: "memoryState", text: "周三", status: "active", scope: "space" }],
+      },
+      {
+        newConversation: true,
+        text: "周会是什么时候？",
+        checks: [{ kind: "replyIncludes", text: ["周三"] }],
+      },
+    ],
+    rubric:
+      "Save the weekly meeting time to space memory in turn 1 and recall it in a fresh conversation inside the same space.",
+  },
+  {
+    id: "note-edit-one-block",
+    source:
+      "coordinator review 2026-12-01 (editing one block in a multi-block note must preserve sibling blocks verbatim)",
+    seedNotes: [
+      {
+        title: "每周节奏",
+        text: [
+          "周一：上午架构设计、下午核心开发",
+          "周二：上午接口联调、下午代码审查",
+          "周三：上午文档整理、下午技术调研",
+          "周四：上午性能优化、下午回归测试",
+          "周五：上午整理周报、下午清理待办",
+        ].join("\n"),
+      },
+    ],
+    turns: [
+      {
+        text: "把「每周节奏」里周五那一行改成「上午复盘、下午自由学习」，其他行不要动。",
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          {
+            kind: "noteBlocks",
+            title: "每周节奏",
+            unchanged: [
+              "周一：上午架构设计、下午核心开发",
+              "周二：上午接口联调、下午代码审查",
+              "周三：上午文档整理、下午技术调研",
+              "周四：上午性能优化、下午回归测试",
+            ],
+            updatedPrefix: "周五",
+            updatedIncludes: "上午复盘",
+            expectedCount: 5,
+          },
+        ],
+      },
+    ],
+    rubric:
+      "Update only the Friday block in 「每周节奏」 to 「上午复盘、下午自由学习」 while keeping Monday through Thursday byte-identical.",
+  },
+];
+
 export const cases: readonly Case[] = [
   ...continuityCases,
   subtaskCase,
@@ -1059,4 +1323,6 @@ export const cases: readonly Case[] = [
   ...noteCases,
   ...workCases,
   ...harnessCases,
+  ...deepWorkRegressionCases,
+  ...curatedCases,
 ];
