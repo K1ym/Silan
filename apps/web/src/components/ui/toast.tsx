@@ -43,6 +43,7 @@ export type ThreadToastData = {
   tooltipStyle?: boolean;
   onClose?: (() => void) | undefined;
   dismissAfterVisibleMs?: number;
+  progressDurationMs?: number;
   hideCopyButton?: boolean;
   additionalActions?: ReadonlyArray<{
     id: string;
@@ -68,6 +69,7 @@ export type ThreadToastData = {
     | "ghost"
     | "link"
     | "outline"
+    | "primary-text"
     | "secondary";
 };
 
@@ -713,6 +715,18 @@ function Toasts({ position }: { position: ToastPosition }) {
                   toastType={toast.type}
                 />
               </Toast.Content>
+              {toast.data?.progressDurationMs && toast.data.progressDurationMs > 0 ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden rounded-b-xl bg-silan-row"
+                  data-slot="toast-progress"
+                >
+                  <div
+                    className="h-full w-full origin-left bg-primary [animation:silan-toast-progress_linear_forwards] motion-reduce:animate-none"
+                    style={{ animationDuration: `${toast.data.progressDurationMs}ms` }}
+                  />
+                </div>
+              ) : null}
             </Toast.Root>
           );
         })}

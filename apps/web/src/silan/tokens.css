@@ -207,6 +207,15 @@
   pointer-events: none;
 }
 
+@keyframes silan-toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
 /* Tier 1: Ultra-narrow (< 640px, e.g. 390px) — 0px outer bezel, full-bleed paper, right-rounded drawer. */
 @media (max-width: 639px) {
   :root {

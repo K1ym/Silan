@@ -56,6 +56,14 @@ const buttonVariants = cva(
           "border-transparent bg-silan-row text-destructive-foreground [:hover,[data-pressed]]:bg-silan-row-on",
           TACTILE_PRESS_CLASS,
         ],
+        "destructive-text": [
+          "[--control-icon-color:currentColor] border-transparent text-destructive-foreground [:hover,[data-pressed]]:bg-destructive/10 dark:[:hover,[data-pressed]]:bg-destructive/16",
+          TACTILE_PRESS_CLASS,
+        ],
+        "primary-text": [
+          "[--control-icon-color:currentColor] border-transparent text-primary [:hover,[data-pressed]]:bg-primary/10",
+          TACTILE_PRESS_CLASS,
+        ],
         ghost: [
           "[--control-icon-color:var(--contrast-muted-foreground)] border-transparent text-foreground [:hover]:bg-silan-row [[data-pressed],[data-popup-open],[aria-expanded=true]]:bg-silan-row-on",
           TACTILE_PRESS_CLASS,
