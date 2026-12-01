@@ -3000,6 +3000,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
           }}
           environmentId={environmentId}
           bots={bots.filter((bot) => bot.lifecycle === "active")}
+          rosterPending={workspace.isPending}
           {...(search.withBotId === undefined ? {} : { initialMemberBotId: search.withBotId })}
         />
       ) : null}

@@ -249,6 +249,7 @@ export function CreateGroupDialog({
   initialMemberBotId,
   initialSpaceId,
   initialProjectId,
+  rosterPending = false,
   onCreated,
 }: {
   readonly open: boolean;
@@ -258,6 +259,7 @@ export function CreateGroupDialog({
   readonly initialMemberBotId?: string;
   readonly initialSpaceId?: SilanSpaceId | null;
   readonly initialProjectId?: ProjectId | null;
+  readonly rosterPending?: boolean;
   readonly onCreated?: (groupId: SilanBotGroupId) => void;
 }) {
   const gt = useGT();
@@ -475,7 +477,10 @@ export function CreateGroupDialog({
   );
   const selectedLeadBot =
     leadSelection === SILAN_LEAD_VALUE ? null : bots.find((b) => b.id === leadSelection);
-  const dialogMode = resolveCreateGroupDialogMode(bots.length);
+  const dialogMode = resolveCreateGroupDialogMode({
+    activeBotCount: bots.length,
+    rosterPending,
+  });
 
   const handleOpenCreateBotFirst = () => {
     onOpenChange(false);
@@ -752,7 +757,11 @@ export function CreateGroupDialog({
         </DialogHeader>
 
         <DialogPanel>
-          {dialogMode === "needsBot" ? (
+          {dialogMode === "loading" ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              {gt("Loading Bot roster…")}
+            </p>
+          ) : dialogMode === "needsBot" ? (
             <div
               data-silan-bot-mist=""
               data-testid="create-group-zero-bots"
@@ -795,7 +804,7 @@ export function CreateGroupDialog({
           >
             {gt("Cancel")}
           </Button>
-          {dialogMode === "needsBot" ? null : (
+          {dialogMode === "form" ? (
             <Button
               type="button"
               variant="default"
@@ -804,7 +813,7 @@ export function CreateGroupDialog({
             >
               {submitting ? gt("Starting…") : gt("Start Group")}
             </Button>
-          )}
+          ) : null}
         </DialogFooter>
       </DialogPopup>
     </Dialog>

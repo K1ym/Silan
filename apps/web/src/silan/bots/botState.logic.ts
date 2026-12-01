@@ -1380,11 +1380,15 @@ export function resolveBotDirectDispatchReadiness(input: {
   return { kind: "ready" };
 }
 
-export type CreateGroupDialogMode = "needsBot" | "form";
+export type CreateGroupDialogMode = "loading" | "needsBot" | "form";
 export const CREATE_GROUP_FORM_SECTION_ORDER = ["goal", "members", "details"] as const;
 
-export function resolveCreateGroupDialogMode(activeBotCount: number): CreateGroupDialogMode {
-  return activeBotCount < 1 ? "needsBot" : "form";
+export function resolveCreateGroupDialogMode(input: {
+  readonly activeBotCount: number;
+  readonly rosterPending: boolean;
+}): CreateGroupDialogMode {
+  if (input.activeBotCount > 0) return "form";
+  return input.rosterPending ? "loading" : "needsBot";
 }
 
 export interface DraftBotSpaceRowLike {

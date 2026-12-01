@@ -1128,8 +1128,14 @@ describe("botState.logic", () => {
   });
 
   it("orders Create Group required fields first, handles zero-Bot mode, and updates compact Bot space selection", () => {
-    expect(resolveCreateGroupDialogMode(0)).toBe("needsBot");
-    expect(resolveCreateGroupDialogMode(1)).toBe("form");
+    expect(resolveCreateGroupDialogMode({ activeBotCount: 0, rosterPending: false })).toBe(
+      "needsBot",
+    );
+    expect(resolveCreateGroupDialogMode({ activeBotCount: 1, rosterPending: false })).toBe("form");
+    // A roster still loading has no Bots yet; that is not the zero-Bot state.
+    expect(resolveCreateGroupDialogMode({ activeBotCount: 0, rosterPending: true })).toBe(
+      "loading",
+    );
     expect(CREATE_GROUP_FORM_SECTION_ORDER).toEqual(["goal", "members", "details"]);
 
     const spaceA = SilanSpaceId.make("space-a");
