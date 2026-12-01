@@ -37,7 +37,7 @@ export const SILAN_MODEL_PRESETS: ReadonlyArray<SilanModelPreset> = [
     id: "openai",
     label: "OpenAI",
     baseUrl: "https://api.openai.com/v1",
-    suggestedModel: "gpt-5.4",
+    suggestedModel: "gpt-6.2-sol",
     driverKind: ProviderDriverKind.make("openai"),
   },
   {
@@ -45,21 +45,21 @@ export const SILAN_MODEL_PRESETS: ReadonlyArray<SilanModelPreset> = [
     // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream product name
     label: "Gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    suggestedModel: "gemini-2.5-pro",
+    suggestedModel: "gemini-4-neon",
     driverKind: null,
   },
   {
     id: "anthropic",
     label: "Anthropic",
     baseUrl: "https://api.anthropic.com/v1",
-    suggestedModel: "claude-sonnet-4-6",
+    suggestedModel: "claude-sonnet-5-5",
     driverKind: ProviderDriverKind.make("anthropic"),
   },
   {
     id: "openrouter",
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1",
-    suggestedModel: "openai/gpt-5.4",
+    suggestedModel: "openai/gpt-6.2-sol",
     driverKind: ProviderDriverKind.make("openrouter"),
   },
   {
@@ -374,11 +374,11 @@ export interface SilanModelCapabilities {
 export function inferSilanModelCapabilities(modelId: string): SilanModelCapabilities {
   const normalized = modelId.trim().toLowerCase();
   const vision =
-    /(gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|o3|o4-mini|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku-4|gemini-1\.5|gemini-2|gemini-3|qwen2\.5-vl|qwen3-vl|llama-4|pixtral|llava|vision)/.test(
+    /(gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|gpt-6|o3|o4-mini|claude-3|claude-4|claude-5|claude-sonnet|claude-opus|claude-fable|claude-haiku-[45]|gemini-1\.5|gemini-2|gemini-3|gemini-4|qwen2\.5-vl|qwen3-vl|grok-4|llama-4|pixtral|llava|vision)/.test(
       normalized,
     ) && !/embedding|whisper|tts|moderation|audio-only/.test(normalized);
   const thinking =
-    /(^|[/-])(o1|o3|o4)(-|$)|gpt-5|gemini-2\.5|gemini-3|claude-3\.7|claude-4|claude-sonnet-4|claude-opus-4|deepseek-r1|deepseek-reasoner|qwq|qwen3|thinking|reasoner/.test(
+    /(^|[/-])(o1|o3|o4)(-|$)|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|claude-3\.7|claude-4|claude-5|claude-sonnet-[45]|claude-opus-[45]|claude-haiku-5|claude-fable|deepseek-r1|deepseek-reasoner|qwq|qwen3|grok-3-mini|grok-4|thinking|reasoner/.test(
       normalized,
     );
   return { vision, thinking };

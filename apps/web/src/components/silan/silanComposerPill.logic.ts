@@ -163,6 +163,17 @@ export function resolveSilanModelThinking(modelId: string): SilanModelThinkingSp
   if (KNOWN_BINARY_THINKING_MODEL_PATTERN.test(normalized)) {
     return { kind: "binary", levels: ["none", "high"], isUnrecognized: false };
   }
+  if (
+    /gpt-6|gemini-4|claude-5|claude-sonnet-5|claude-opus-5|claude-haiku-5|claude-fable/.test(
+      normalized,
+    )
+  ) {
+    return {
+      kind: "levels",
+      levels: ["low", "medium", "high", "xhigh"],
+      isUnrecognized: false,
+    };
+  }
   if (/gpt-5/.test(normalized)) {
     return {
       kind: "levels",

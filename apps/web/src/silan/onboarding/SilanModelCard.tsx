@@ -429,7 +429,7 @@ export function SilanModelCard({
   };
 
   const activePreset = SILAN_MODEL_PRESETS.find((preset) => preset.id === draft.preset);
-  const modelPlaceholder = activePreset?.suggestedModel || "gpt-5.4";
+  const modelPlaceholder = activePreset?.suggestedModel || "gpt-6.2-sol";
   const keyOptional = !requiresSilanApiKey(draft.baseUrl);
   const efforts: Record<SilanReasoningEffort | "default", string> = {
     default: gt("Model default"),

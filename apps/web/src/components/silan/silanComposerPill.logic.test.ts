@@ -37,6 +37,7 @@ const savedGemini = {
     "openai/gpt-4o",
     "google/gemini-2.5-pro",
     "gemini-4-hydrogen",
+    "relay/mercury-alias-v1",
     "deepseek-r1-toggle",
     "claude-haiku-4-5",
   ],
@@ -75,6 +76,21 @@ describe("silanComposerPill logic", () => {
       levels: ["none", "high"],
       isUnrecognized: false,
     });
+    expect(resolveSilanModelThinking("openai/gpt-6.2-sol")).toEqual({
+      kind: "levels",
+      levels: ["low", "medium", "high", "xhigh"],
+      isUnrecognized: false,
+    });
+    expect(resolveSilanModelThinking("gemini-4-neon")).toEqual({
+      kind: "levels",
+      levels: ["low", "medium", "high", "xhigh"],
+      isUnrecognized: false,
+    });
+    expect(resolveSilanModelThinking("claude-sonnet-5-5")).toEqual({
+      kind: "levels",
+      levels: ["low", "medium", "high", "xhigh"],
+      isUnrecognized: false,
+    });
     expect(resolveSilanModelThinking("openai/gpt-5.4")).toEqual({
       kind: "levels",
       levels: ["none", "low", "medium", "high", "xhigh"],
@@ -85,7 +101,7 @@ describe("silanComposerPill logic", () => {
       levels: ["none", "low", "medium", "high"],
       isUnrecognized: false,
     });
-    expect(resolveSilanModelThinking("gemini-4-hydrogen")).toEqual({
+    expect(resolveSilanModelThinking("relay/mercury-alias-v1")).toEqual({
       kind: "generic",
       levels: ["low", "medium", "high"],
       isUnrecognized: true,
@@ -131,11 +147,11 @@ describe("silanComposerPill logic", () => {
       "google/gemini-2.5-pro",
     );
 
-    // Unrecognized gateway alias (`gemini-4-hydrogen`) sends NO reasoning param on default even when
+    // Unrecognized gateway alias (`relay/mercury-alias-v1`) sends NO reasoning param on default even when
     // global `reasoningEffort` is set, and sends explicit effort once adjusted by the user.
     const unknownDefaultState = applyComposerModelSelection(
       INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
-      "gemini-4-hydrogen",
+      "relay/mercury-alias-v1",
       "topic",
     );
     const unknownDefault = resolveEffectiveComposerSelection({
@@ -147,13 +163,13 @@ describe("silanComposerPill logic", () => {
     expect(
       buildSilanRunRequestOverrides({ selection: unknownDefault, savedModel: savedGemini }),
     ).toEqual({
-      model: "gemini-4-hydrogen",
+      model: "relay/mercury-alias-v1",
       reasoningEffort: null,
     });
     const { reasoningEffort: _unusedEffort, ...savedWithoutGlobalEffort } = savedGemini;
     const savedUnknownWithoutGlobal = {
       ...savedWithoutGlobalEffort,
-      model: "gemini-4-hydrogen",
+      model: "relay/mercury-alias-v1",
     };
     const unknownNoGlobal = resolveEffectiveComposerSelection({
       state: INITIAL_SILAN_COMPOSER_OVERRIDE_STATE,
@@ -175,7 +191,7 @@ describe("silanComposerPill logic", () => {
     expect(
       buildSilanRunRequestOverrides({ selection: unknownManual, savedModel: savedGemini }),
     ).toEqual({
-      model: "gemini-4-hydrogen",
+      model: "relay/mercury-alias-v1",
       reasoningEffort: "high",
     });
 

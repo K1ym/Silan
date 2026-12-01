@@ -154,8 +154,8 @@ function setup() {
   state.listSilanModels.mockReset().mockResolvedValue(
     AsyncResult.success({
       models: [
-        { id: "claude-sonnet-4-6", name: "claude-sonnet-4-6" },
-        { id: "claude-haiku-4-5", name: "claude-haiku-4-5" },
+        { id: "claude-sonnet-5-5", name: "claude-sonnet-5-5" },
+        { id: "claude-haiku-5-5", name: "claude-haiku-5-5" },
       ],
     }),
   );
@@ -210,7 +210,7 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
       model: {
         protocol: "chatCompletions",
         baseUrl: "https://api.anthropic.com/v1",
-        model: "claude-sonnet-4-6",
+        model: "claude-sonnet-5-5",
         apiKey: "sk-ant-secret-9999",
       },
     },
@@ -221,7 +221,7 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
   await userEvent.click(
     screen.getByRole("button", { name: "Edit connection or import more models" }),
   );
-  await userEvent.click(screen.getByRole("checkbox", { name: "claude-haiku-4-5" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }));
   await expect.element(screen.getByText("(2 imported)")).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
@@ -233,7 +233,7 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
         protocol: "chatCompletions",
         baseUrl: "https://api.anthropic.com/v1",
         apiKey: "sk-ant-secret-9999",
-        testModel: "claude-sonnet-4-6",
+        testModel: "claude-sonnet-5-5",
       },
     }),
   );
@@ -246,8 +246,8 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
       model: {
         protocol: "chatCompletions",
         baseUrl: "https://api.anthropic.com/v1",
-        model: "claude-sonnet-4-6",
-        models: ["claude-sonnet-4-6", "claude-haiku-4-5"],
+        model: "claude-sonnet-5-5",
+        models: ["claude-sonnet-5-5", "claude-haiku-5-5"],
         apiKey: "sk-ant-secret-9999",
       },
     },

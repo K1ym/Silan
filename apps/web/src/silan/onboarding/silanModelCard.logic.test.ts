@@ -42,12 +42,15 @@ describe("Silan model preset detection and selection", () => {
     expect(anthropic).toMatchObject({
       preset: "anthropic",
       baseUrl: "https://api.anthropic.com/v1",
-      model: "claude-sonnet-4-6",
+      model: "claude-sonnet-5-5",
       protocol: "chatCompletions",
     });
 
-    const openrouter = applySilanModelPreset(anthropic, "openrouter");
-    expect(openrouter.model).toBe("openai/gpt-5.4");
+    const gemini = applySilanModelPreset(anthropic, "gemini");
+    expect(gemini.model).toBe("gemini-4-neon");
+
+    const openrouter = applySilanModelPreset(gemini, "openrouter");
+    expect(openrouter.model).toBe("openai/gpt-6.2-sol");
 
     const customized = applySilanModelPreset(
       { ...openrouter, model: "deepseek/deepseek-r1" },
@@ -209,6 +212,26 @@ describe("Silan model display helpers", () => {
   });
 
   it("infers vision and thinking capabilities and manages multi-model picker state", () => {
+    expect(inferSilanModelCapabilities("openai/gpt-6.2-sol")).toEqual({
+      vision: true,
+      thinking: true,
+    });
+    expect(inferSilanModelCapabilities("gemini-4-neon")).toEqual({
+      vision: true,
+      thinking: true,
+    });
+    expect(inferSilanModelCapabilities("claude-sonnet-5-5")).toEqual({
+      vision: true,
+      thinking: true,
+    });
+    expect(inferSilanModelCapabilities("claude-haiku-5-5")).toEqual({
+      vision: true,
+      thinking: true,
+    });
+    expect(inferSilanModelCapabilities("claude-haiku-4-5")).toEqual({
+      vision: true,
+      thinking: false,
+    });
     expect(inferSilanModelCapabilities("google/gemini-2.5-pro")).toEqual({
       vision: true,
       thinking: true,
@@ -288,17 +311,21 @@ describe("Silan model display helpers", () => {
 
     expect(
       pickAutoDefaultSilanModel(
-        ["text-embedding-3-large", "whisper-1", "gpt-5.4", "gpt-4o"],
+        ["text-embedding-3-large", "whisper-1", "gpt-5.4", "gpt-6.2-sol", "gpt-4o"],
         "openai",
         "",
       ),
-    ).toBe("gpt-5.4");
+    ).toBe("gpt-6.2-sol");
     expect(
       pickAutoDefaultSilanModel(["text-embedding-3-small", "gemini-4-hydrogen"], "custom", ""),
     ).toBe("gemini-4-hydrogen");
     expect(
-      pickAutoDefaultSilanModel(["gpt-5.4", "claude-sonnet-4-6"], "openai", "claude-sonnet-4-6"),
-    ).toBe("claude-sonnet-4-6");
+      pickAutoDefaultSilanModel(
+        ["gpt-6.2-sol", "claude-sonnet-5-5"],
+        "openai",
+        "claude-sonnet-5-5",
+      ),
+    ).toBe("claude-sonnet-5-5");
 
     expect(formatEndpointDisplay("https://api.anecumen.com/v1")).toBe("api.anecumen.com");
     expect(formatEndpointDisplay("https://api.openai.com/v1", true)).toBe("api.openai.com/v1");
