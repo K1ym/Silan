@@ -814,12 +814,11 @@ export function SilanCommandPaletteDialog(props: {
             data-highlighted=""
             className="disabled:opacity-50"
           >
-            <span
-              data-silan-palette-act-icon="cobalt"
-              className="grid size-5.5 shrink-0 place-items-center rounded-md"
-            >
-              <PlusIcon className="size-3.5" aria-hidden="true" />
-            </span>
+            <PlusIcon
+              className="size-4 shrink-0 text-primary"
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
             <span className="min-w-0 truncate font-medium">
               {query.trim() ? (
                 submode === "create-and-move" ? (
@@ -943,17 +942,16 @@ function PaletteRowContent(input: {
 }) {
   const gt = useGT();
   const { row, query, isHighlighted, isChineseLocale, botStatusLabel } = input;
+  const rowIconClass = cn(
+    "size-4 shrink-0",
+    isHighlighted ? "text-primary" : "text-muted-foreground",
+  );
 
   switch (row.kind) {
     case "create-space":
       return (
         <>
-          <span
-            data-silan-palette-act-icon="cobalt"
-            className="grid size-5.5 shrink-0 place-items-center rounded-md"
-          >
-            <PlusIcon className="size-3.5" aria-hidden="true" />
-          </span>
+          <PlusIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="font-medium">
             <T>New space…</T>
           </span>
@@ -971,9 +969,7 @@ function PaletteRowContent(input: {
     case "enter-move-space":
       return (
         <>
-          <span className="grid size-5.5 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
-            <ArrowRightIcon className="size-3.5" aria-hidden="true" />
-          </span>
+          <ArrowRightIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="hidden sm:inline">
             <T>Move current topic to space…</T>
           </span>
@@ -1023,10 +1019,7 @@ function PaletteRowContent(input: {
       const topicTitle = row.title || gt("Untitled conversation");
       return (
         <>
-          <MessageCircleIcon
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden="true"
-          />
+          <MessageCircleIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
             <HighlightedText text={topicTitle} query={query} />
           </span>
@@ -1053,7 +1046,7 @@ function PaletteRowContent(input: {
       const noteTitle = row.title || gt("Untitled");
       return (
         <>
-          <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <FileTextIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
             {isChineseLocale ? (
               <>
@@ -1088,12 +1081,7 @@ function PaletteRowContent(input: {
     case "create-bot":
       return (
         <>
-          <span
-            data-silan-palette-act-icon="cobalt"
-            className="grid size-5.5 shrink-0 place-items-center rounded-md"
-          >
-            <PlusIcon className="size-3.5" aria-hidden="true" />
-          </span>
+          <PlusIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="font-medium">
             <T>New Bot</T>
           </span>
@@ -1106,9 +1094,7 @@ function PaletteRowContent(input: {
     case "draft-bot":
       return (
         <>
-          <span className="grid size-5.5 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
-            <BotIcon className="size-3.5" aria-hidden="true" />
-          </span>
+          <BotIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
             <T>Ask Silan to draft a Bot…</T>
           </span>
@@ -1173,7 +1159,7 @@ function PaletteRowContent(input: {
     case "group":
       return (
         <>
-          <UsersIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <UsersIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="shrink-0">
             <HighlightedText text={row.title} query={query} />
           </span>
@@ -1191,12 +1177,7 @@ function PaletteRowContent(input: {
     case "new-topic":
       return (
         <>
-          <span
-            data-silan-palette-act-icon="cobalt"
-            className="grid size-5.5 shrink-0 place-items-center rounded-md"
-          >
-            <SquarePenIcon className="size-3.5" aria-hidden="true" />
-          </span>
+          <SquarePenIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate font-medium">
             <HighlightedText text={gt("New topic")} query={query} />
           </span>
@@ -1209,7 +1190,7 @@ function PaletteRowContent(input: {
     case "open-inbox":
       return (
         <>
-          <InboxIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <InboxIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
             <HighlightedText
               text={gt("Needs you", { $context: "silan sidebar header button" })}
@@ -1225,7 +1206,7 @@ function PaletteRowContent(input: {
     case "open-her":
       return (
         <>
-          <BookIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <BookIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
             <HighlightedText
               text={gt("Remembers", { $context: "silan sidebar header button" })}
@@ -1241,12 +1222,7 @@ function PaletteRowContent(input: {
     case "send-feedback":
       return (
         <>
-          <span
-            data-silan-palette-act-icon="cobalt"
-            className="grid size-5.5 shrink-0 place-items-center rounded-md"
-          >
-            <MessageSquareIcon className="size-3.5" aria-hidden="true" />
-          </span>
+          <MessageSquareIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate font-medium">
             <HighlightedText text={gt("Send feedback")} query={query} />
           </span>
@@ -1262,7 +1238,7 @@ function PaletteRowContent(input: {
     case "setting":
       return (
         <>
-          <SettingsIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <SettingsIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
             <T>Settings</T>
             {" · "}
@@ -1311,12 +1287,7 @@ function PaletteRowContent(input: {
     case "create-and-move-space":
       return (
         <>
-          <span
-            data-silan-palette-act-icon="cobalt"
-            className="grid size-5.5 shrink-0 place-items-center rounded-md"
-          >
-            <PlusIcon className="size-3.5" aria-hidden="true" />
-          </span>
+          <PlusIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate font-medium text-primary">
             {row.prefillTitle ? (
               gt('Create new space "{title}" and move this topic…', { title: row.prefillTitle })

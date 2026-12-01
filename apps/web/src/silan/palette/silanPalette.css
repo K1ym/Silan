@@ -135,11 +135,6 @@
   }
 }
 
-[data-silan-palette-act-icon="cobalt"] {
-  background: var(--silan-palette-cobalt-tint);
-  color: var(--primary);
-}
-
 [data-silan-palette-act-badge] {
   display: inline-flex;
   height: 1.5rem;
