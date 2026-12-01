@@ -7,6 +7,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  IsoDateTime,
   MessageId,
   NodeId,
   ProjectId,
@@ -17,7 +18,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
-  type AuthenticatedSession,
+  type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -44,6 +45,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -204,11 +206,15 @@ function makeEmptyThreadProjection(input: {
     providerTurns: [],
     nodes: [],
     turnItems: input.turnItems ?? [],
+    visibleTurnItems: [],
+    plans: [],
     runtimeRequests: [],
     subagents: [],
     checkpoints: [],
+    checkpointScopes: [],
     contextHandoffs: [],
     contextTransfers: [],
+    updatedAt: input.now,
   };
 }
 
@@ -245,9 +251,6 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
         lineage: {
           rootThreadId: ThreadId.make("t-claude"),
           parentThreadId: null,
-          forkedFromThreadId: null,
-          forkedFromRunId: null,
-          forkedFromNodeId: null,
           relationshipToParent: null,
         },
       },
@@ -285,7 +288,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
         const protocolLogger = makeCodexAppServerProtocolLogger({
           providerSessionId: ProviderSessionId.make("ps-codex-1"),
           nativeEventLogger: {
-            write: (entry) =>
+            write: (entry: unknown) =>
               Effect.sync(() => {
                 loggedEntries.push(entry);
               }),
@@ -302,7 +305,8 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
             enabled: true,
             binaryPath: "codex",
             homePath: "",
-            launchArgs: [],
+            shadowHomePath: "",
+            launchArgs: "",
             customModels: [],
           },
           environment: {},
@@ -666,7 +670,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const now = yield* DateTime.now;
-        const nowIso = DateTime.formatIso(now);
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
 
         const projectId = ProjectId.make("silan-cred-project");
         const runId = RunId.make("work-run-1");
@@ -677,7 +681,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
 
         const makeAdapter = (
           driver: string,
-          capabilities: typeof CodexProviderCapabilitiesV2,
+          capabilities: OrchestrationV2ProviderCapabilities,
         ): ProviderAdapterV2["Service"] => ({
           instanceId: ProviderInstanceId.make(driver),
           driver: ProviderDriverKind.make(driver),
@@ -719,6 +723,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
                   deletedAt: null,
                 },
               ],
+              updatedAt: nowIso,
             }),
             getById: (id) =>
               Effect.succeed(
@@ -1040,6 +1045,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
           const secretItemId = TurnItemId.make("turn-item-secret-1");
           yield* Queue.offer(events, {
             sequence: 10,
+            commandId: null,
             event: {
               id: EventId.make("ev-secret-req-pending"),
               type: "turn-item.updated",
@@ -1089,6 +1095,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
           // Resolve secret_request -> saved.
           yield* Queue.offer(events, {
             sequence: 11,
+            commandId: null,
             event: {
               id: EventId.make("ev-secret-req-saved"),
               type: "turn-item.updated",
@@ -1159,6 +1166,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
           ];
           yield* Queue.offer(events, {
             sequence: 12,
+            commandId: null,
             event: {
               id: EventId.make("ev-run-completed"),
               type: "run.updated",
@@ -1352,14 +1360,14 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
         const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
         const subscribed = yield* Deferred.make<void>();
         const now = yield* DateTime.now;
-        const nowIso = DateTime.formatIso(now);
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
         const projectId = ProjectId.make("bot-cred-proj");
         const runId = RunId.make("bot-run-1");
         const nodeId = NodeId.make("bot-node-1");
 
         const makeAdapter = (
           driver: string,
-          capabilities: typeof ClaudeProviderCapabilitiesV2,
+          capabilities: OrchestrationV2ProviderCapabilities,
         ): ProviderAdapterV2["Service"] => ({
           instanceId: ProviderInstanceId.make(driver),
           driver: ProviderDriverKind.make(driver),
@@ -1394,20 +1402,19 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
                   deletedAt: null,
                 },
               ],
+              updatedAt: nowIso,
             }),
             getById: () =>
-              Effect.succeed(
-                Option.some({
-                  id: projectId,
-                  title: "Bot Cred Repo",
-                  workspaceRoot: process.cwd(),
-                  defaultModelSelection: null,
-                  scripts: [],
-                  createdAt: nowIso,
-                  updatedAt: nowIso,
-                  deletedAt: null,
-                }),
-              ),
+              Effect.succeedSome({
+                id: projectId,
+                title: "Bot Cred Repo",
+                workspaceRoot: process.cwd(),
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                deletedAt: null,
+              }),
           }),
           Layer.effect(
             ThreadLaunchService.ThreadLaunchService,
@@ -1661,6 +1668,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
           yield* Deferred.await(subscribed);
           yield* Queue.offer(events, {
             sequence: 5,
+            commandId: null,
             event: {
               id: EventId.make("ev-bot-secret-req"),
               type: "turn-item.updated",
@@ -1703,6 +1711,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
           awaitingBotComplete = true;
           yield* Queue.offer(events, {
             sequence: 6,
+            commandId: null,
             event: {
               id: EventId.make("ev-bot-run-done"),
               type: "run.updated",

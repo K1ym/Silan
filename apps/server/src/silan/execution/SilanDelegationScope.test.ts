@@ -48,7 +48,10 @@ it("self-approves inside scope", () => {
 
 it("keeps proposal pending for each user-set gate", () => {
   const cases: ReadonlyArray<
-    [Partial<typeof base.settings> | Partial<typeof base>, SilanWorkPendingReason]
+    [
+      Partial<typeof base.settings> | Partial<Parameters<typeof evaluateSelfApproval>[0]>,
+      SilanWorkPendingReason,
+    ]
   > = [
     [{ approval: "user" }, "approvalMode"],
     [{ askUser: true }, "userRequested"],
