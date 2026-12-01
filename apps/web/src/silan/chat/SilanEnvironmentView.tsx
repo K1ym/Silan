@@ -89,7 +89,11 @@ export function SilanEnvironmentView({
   readonly topicDetailsPopoverHandle: ReturnType<typeof PopoverCreateHandle>;
   readonly detailsCardMode: "inline" | "popover";
   readonly forceDetailsPopover: boolean;
-  readonly select: (id: EnvironmentId, conversationId?: SilanConversationId) => Promise<void>;
+  readonly select: (
+    id: EnvironmentId,
+    conversationId?: SilanConversationId,
+    options?: { readonly replace?: boolean; readonly pinEnvironment?: boolean },
+  ) => Promise<void>;
   readonly panel: SilanPanel | null;
   readonly closePanel: () => void;
   readonly mattersSupported: boolean;
@@ -105,7 +109,7 @@ export function SilanEnvironmentView({
   readonly runnerOverrides?: ReadonlyArray<SilanBotRunnerOverride> | undefined;
   readonly activeGroup: import("@t3tools/contracts/silan/bots").SilanBotGroup | null;
   readonly embeddedInPanel?: boolean | undefined;
-  readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
+  readonly onWriteReplyToNote?: ((markdown: string) => Promise<boolean>) | undefined;
 }) {
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
   const streamAtom = silan.streamErrorAtom(environmentId);
@@ -198,7 +202,7 @@ export function SilanEnvironmentView({
                 status={status}
                 environmentId={environmentId}
                 onSelectEnvironment={(nextId) => {
-                  void select(nextId);
+                  void select(nextId, undefined, { pinEnvironment: true });
                 }}
               />
             </div>
@@ -321,10 +325,17 @@ export function SilanEnvironmentView({
                   onNewTopic={() => void select(environmentId)}
                   onDraftBot={() => setDraftBotDialogOpen(true)}
                   canSave={canSaveMessage}
-                  onCreated={(id) => select(environmentId, id)}
+                  onCreated={(id) => select(environmentId, id, { replace: true })}
                   onConflict={detail.refresh}
                   onDenied={onDenied}
-                  pinEnvironment={() => select(environmentId, conversationId ?? undefined)}
+                  pinEnvironment={() =>
+                    explicitEnvironmentId === environmentId
+                      ? Promise.resolve()
+                      : select(environmentId, conversationId ?? undefined, {
+                          replace: true,
+                          pinEnvironment: true,
+                        })
+                  }
                   placeholderOverride={embeddedInPanel ? "" : undefined}
                   maxWidthClass={showNewTopicStage || embeddedInPanel ? "max-w-none" : "max-w-180"}
                 />

@@ -22,6 +22,7 @@ import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, PauseIcon, RotateCcwIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { silanTopicPanelRef, type SilanWorkSubtab } from "../../../rightPanelStore";
+import { silanHomeSearch } from "../../shell/silanNavigation";
 import { rememberSilanRouteSelection } from "../../shell/silanShellState";
 import { InChatBotDraftCard } from "../../bots/InChatBotDraftCard";
 import { serverEnvironment } from "../../../state/server";
@@ -38,11 +39,17 @@ import {
   describeSilanRunFailure,
   filterSilanTraceCoveredCitations,
   groupSilanTurnCitations,
+  runWriteReplyToNote,
   type SilanCitationActionKind,
   type SilanRunFailureAction,
   type SilanRunFailureDescription,
+  type WriteReplyToNoteState,
 } from "../../../components/silan/SilanConversation.logic";
-import { SilanEntityChip, type SilanCitationEntity } from "../stream/SilanEntityChip";
+import {
+  SilanEntityChip,
+  type SilanCitationEntity,
+  type SilanEntityPauseState,
+} from "../stream/SilanEntityChip";
 import { SilanTurnTrace } from "../thinking/SilanTurnTrace";
 import { useSilanStreamBuffer } from "../stream/useSilanStreamBuffer";
 import { SilanRecoveryCard } from "../thinking/WorkApproval";
@@ -68,6 +75,8 @@ export function SilanResponse({
   activeNoteReference,
   canPauseMemory,
   canPauseUnderstanding,
+  retainedPausedEntityKeys,
+  getEntityPauseState,
   onOpenNotes,
   onOpenWorkInPanel,
   onWriteReplyToNote,
@@ -79,6 +88,7 @@ export function SilanResponse({
   busy,
   modelConfigured,
   canSubmit,
+  recoveryError,
   onRecover,
   onContinueAfterProviderReady,
   followEnd,
@@ -102,17 +112,22 @@ export function SilanResponse({
   readonly activeNoteReference: SilanObjectRef | null;
   readonly canPauseMemory: boolean;
   readonly canPauseUnderstanding: boolean;
+  readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
+  readonly getEntityPauseState?:
+    | ((entity: SilanCitationEntity) => SilanEntityPauseState | undefined)
+    | undefined;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
-  readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
+  readonly onWriteReplyToNote?: ((markdown: string) => Promise<boolean>) | undefined;
   readonly onOpenEntity: (entity: SilanCitationEntity) => void;
   readonly onClearNoteReference: (entity: Extract<SilanCitationEntity, { kind: "note" }>) => void;
-  readonly onPauseEntity: (entity: SilanCitationEntity) => void;
+  readonly onPauseEntity: (entity: SilanCitationEntity, action: "pause" | "resume") => void;
   readonly isLatest: boolean;
   readonly nextMessageCreatedAt?: string | undefined;
   readonly busy: boolean;
   readonly modelConfigured: boolean;
   readonly canSubmit: boolean;
+  readonly recoveryError?: string | null | undefined;
   readonly onRecover: (
     runId: SilanRunId,
     action: "continue" | "continueNewTurn" | "resend",
@@ -199,6 +214,7 @@ export function SilanResponse({
     nextMessageCreatedAt,
     canPauseMemory,
     canPauseUnderstanding,
+    retainedPausedEntityKeys,
   });
   const citationGroups = groupSilanTurnCitations(
     filterSilanTraceCoveredCitations(citations, {
@@ -247,6 +263,8 @@ export function SilanResponse({
         fileAttachments={fileAttachments}
         canPauseMemory={canPauseMemory}
         canPauseUnderstanding={canPauseUnderstanding}
+        retainedPausedEntityKeys={retainedPausedEntityKeys}
+        getEntityPauseState={getEntityPauseState}
         onOpenNotes={onOpenNotes}
         onOpenWorkInPanel={(work) => onOpenWorkInPanel(work)}
         onOpenEntity={onOpenEntity}
@@ -261,11 +279,11 @@ export function SilanResponse({
             conversationId: targetConversationId,
           });
           void navigate({
-            to: "/silan",
-            search: {
-              environmentId: explicitEnvironmentId ?? environmentId,
+            to: "/",
+            search: silanHomeSearch({
+              explicitEnvironmentId,
               conversationId: targetConversationId,
-            },
+            }),
           });
         }}
       />
@@ -281,6 +299,7 @@ export function SilanResponse({
                   onOpenEntity={onOpenEntity}
                   onClearNoteReference={onClearNoteReference}
                   onPauseEntity={onPauseEntity}
+                  pauseState={getEntityPauseState?.(entity)}
                 />
               ))}
             </div>
@@ -300,7 +319,12 @@ export function SilanResponse({
           }
           fork={
             canFork && message.lifecycle === "active" ? (
-              <ForkMessage environmentId={environmentId} message={message} includeReply />
+              <ForkMessage
+                environmentId={environmentId}
+                explicitEnvironmentId={explicitEnvironmentId}
+                message={message}
+                includeReply
+              />
             ) : undefined
           }
         />
@@ -383,6 +407,11 @@ export function SilanResponse({
             }
           }}
         />
+      ) : null}
+      {recoveryError ? (
+        <p role="alert" className="text-xs text-destructive">
+          {recoveryError}
+        </p>
       ) : null}
     </article>
   );
@@ -562,12 +591,13 @@ function SilanResponseText({
   readonly text: string;
   readonly streaming: boolean;
   readonly interrupted?: boolean | undefined;
-  readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
+  readonly onWriteReplyToNote?: ((markdown: string) => Promise<boolean>) | undefined;
   readonly modelBadge?: string | undefined;
   readonly fork?: ReactNode;
 }) {
   const gt = useGT();
-  const [writtenToNote, setWrittenToNote] = useState(false);
+  const [writeState, setWriteState] = useState<WriteReplyToNoteState>("idle");
+  const isWriteDisabled = writeState === "writing" || writeState === "written";
 
   return (
     <div data-silan-reply="" data-interrupted={interrupted ? "true" : undefined}>
@@ -584,16 +614,30 @@ function SilanResponseText({
           <Button
             type="button"
             size="xs"
-            variant={writtenToNote ? "secondary" : "default"}
+            variant={writeState === "written" ? "secondary" : "default"}
+            disabled={isWriteDisabled}
+            aria-busy={writeState === "writing" || undefined}
             data-silan-write-to-note=""
             onClick={() => {
-              onWriteReplyToNote(text);
-              setWrittenToNote(true);
+              void runWriteReplyToNote({
+                currentState: writeState,
+                markdown: text,
+                write: onWriteReplyToNote,
+                setState: setWriteState,
+              });
             }}
           >
-            {writtenToNote
-              ? gt("Written to note", { $context: "silan side chat written to note confirmation" })
-              : gt("Write to this note", { $context: "silan side chat write reply to note" })}
+            {writeState === "writing"
+              ? gt("Writing…", { $context: "silan side chat writing reply to note" })
+              : writeState === "written"
+                ? gt("Written to note", {
+                    $context: "silan side chat written to note confirmation",
+                  })
+                : writeState === "failed"
+                  ? gt("Write failed · Try again", {
+                      $context: "silan side chat write reply to note failed retry",
+                    })
+                  : gt("Write to this note", { $context: "silan side chat write reply to note" })}
           </Button>
         </div>
       ) : null}

@@ -1,3 +1,4 @@
+import { hasSilanErrorTag } from "@t3tools/client-runtime/state/silan";
 import {
   isSilanRunRetryable,
   type SilanRunActivity,
@@ -8,11 +9,13 @@ import {
 import { EnvironmentId } from "@t3tools/contracts";
 import {
   SilanConversationId,
+  type SilanObjectRef,
   SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { silanHomeSearch } from "../../silan/shell/silanNavigation";
 
 const environmentIdFromSearch = Schema.decodeUnknownOption(EnvironmentId);
 const conversationIdFromSearch = Schema.decodeUnknownOption(SilanConversationId);
@@ -419,4 +422,204 @@ export function nextSilanScrollFollowState(input: SilanScrollFollowInput): boole
     return false;
   }
   return distanceFromBottom <= SILAN_SCROLL_FOLLOW_BOTTOM_THRESHOLD_PX;
+}
+
+export type WriteReplyToNoteState = "idle" | "writing" | "written" | "failed";
+
+export async function runWriteReplyToNote(input: {
+  readonly currentState: WriteReplyToNoteState;
+  readonly markdown: string;
+  readonly write: (markdown: string) => Promise<boolean>;
+  readonly setState: (next: WriteReplyToNoteState) => void;
+}): Promise<boolean> {
+  if (input.currentState === "writing" || input.currentState === "written") {
+    return false;
+  }
+  input.setState("writing");
+  try {
+    const ok = await input.write(input.markdown);
+    input.setState(ok ? "written" : "failed");
+    return ok;
+  } catch {
+    input.setState("failed");
+    return false;
+  }
+}
+
+export function buildSilanConversationSelectNav(input: {
+  readonly currentExplicitEnvironmentId: EnvironmentId | undefined;
+  readonly targetEnvironmentId: EnvironmentId;
+  readonly conversationId?: SilanConversationId | undefined;
+  readonly replace?: boolean | undefined;
+  readonly pinEnvironment?: boolean | undefined;
+}): {
+  readonly to: "/";
+  readonly search: {
+    readonly environmentId?: EnvironmentId;
+    readonly conversationId?: SilanConversationId;
+  };
+  readonly replace: boolean;
+  readonly rememberedExplicitEnvironmentId: EnvironmentId | undefined;
+} {
+  const explicitEnvironmentId =
+    input.pinEnvironment || input.currentExplicitEnvironmentId !== undefined
+      ? input.targetEnvironmentId
+      : undefined;
+  return {
+    to: "/",
+    search: silanHomeSearch({
+      explicitEnvironmentId,
+      conversationId: input.conversationId,
+    }),
+    replace: Boolean(input.replace),
+    rememberedExplicitEnvironmentId: explicitEnvironmentId,
+  };
+}
+
+export interface SilanComposerMentionItem {
+  readonly key: string;
+  readonly label: string;
+  readonly token: string;
+  readonly noteId?: SilanWorkObjectId;
+}
+
+function removeMentionTokenFromText(text: string, token: string): string {
+  return text
+    .replace(token, "")
+    .replace(/\s{2,}/gu, " ")
+    .trim();
+}
+
+function lastRemainingNoteRef(
+  mentions: ReadonlyArray<SilanComposerMentionItem>,
+): SilanObjectRef | null {
+  for (let i = mentions.length - 1; i >= 0; i -= 1) {
+    const noteId = mentions[i]?.noteId;
+    if (noteId !== undefined) {
+      return { kind: "note", objectId: noteId };
+    }
+  }
+  return null;
+}
+
+export function reconcileComposerMentionsOnTextChange(input: {
+  readonly nextText: string;
+  readonly selectedMentions: ReadonlyArray<SilanComposerMentionItem>;
+  readonly noteReference: SilanObjectRef | null;
+}): {
+  readonly nextMentions: ReadonlyArray<SilanComposerMentionItem>;
+  readonly nextNoteReference: SilanObjectRef | null;
+  readonly noteReferenceChanged: boolean;
+} {
+  const nextMentions: SilanComposerMentionItem[] = [];
+  const removedNoteIds = new Set<SilanWorkObjectId>();
+  for (const mention of input.selectedMentions) {
+    if (input.nextText.includes(mention.token)) {
+      nextMentions.push(mention);
+    } else if (mention.noteId !== undefined) {
+      removedNoteIds.add(mention.noteId);
+    }
+  }
+  if (
+    input.noteReference !== null &&
+    !input.noteReference.blockIds?.length &&
+    removedNoteIds.has(input.noteReference.objectId)
+  ) {
+    return {
+      nextMentions,
+      nextNoteReference: lastRemainingNoteRef(nextMentions),
+      noteReferenceChanged: true,
+    };
+  }
+  return {
+    nextMentions,
+    nextNoteReference: input.noteReference,
+    noteReferenceChanged: false,
+  };
+}
+
+export function removeComposerMention(input: {
+  readonly text: string;
+  readonly mention: SilanComposerMentionItem;
+  readonly selectedMentions: ReadonlyArray<SilanComposerMentionItem>;
+  readonly noteReference: SilanObjectRef | null;
+}): {
+  readonly nextText: string;
+  readonly nextMentions: ReadonlyArray<SilanComposerMentionItem>;
+  readonly nextNoteReference: SilanObjectRef | null;
+  readonly noteReferenceChanged: boolean;
+} {
+  const nextText = removeMentionTokenFromText(input.text, input.mention.token);
+  const nextMentions = input.selectedMentions.filter((item) => item.key !== input.mention.key);
+  if (
+    input.mention.noteId !== undefined &&
+    input.noteReference?.objectId === input.mention.noteId
+  ) {
+    return {
+      nextText,
+      nextMentions,
+      nextNoteReference: lastRemainingNoteRef(nextMentions),
+      noteReferenceChanged: true,
+    };
+  }
+  return {
+    nextText,
+    nextMentions,
+    nextNoteReference: input.noteReference,
+    noteReferenceChanged: false,
+  };
+}
+
+export function clearAttachedNoteMention(input: {
+  readonly text: string;
+  readonly attachedNote: SilanObjectRef;
+  readonly selectedMentions: ReadonlyArray<SilanComposerMentionItem>;
+}): {
+  readonly nextText: string;
+  readonly nextMentions: ReadonlyArray<SilanComposerMentionItem>;
+  readonly nextNoteReference: SilanObjectRef | null;
+} {
+  let nextText = input.text;
+  const nextMentions: SilanComposerMentionItem[] = [];
+  for (const mention of input.selectedMentions) {
+    if (mention.noteId === input.attachedNote.objectId) {
+      nextText = removeMentionTokenFromText(nextText, mention.token);
+    } else {
+      nextMentions.push(mention);
+    }
+  }
+  return {
+    nextText,
+    nextMentions,
+    nextNoteReference: lastRemainingNoteRef(nextMentions),
+  };
+}
+
+export function formatSilanRecoveryFailureMessage(
+  failure: unknown,
+  gt: (text: string) => string,
+): string {
+  if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) {
+    return gt("The conversation changed. Try again.");
+  }
+  if (
+    hasSilanErrorTag(failure, "SilanRunRequestError") &&
+    failure &&
+    typeof failure === "object" &&
+    "reason" in failure
+  ) {
+    switch (failure.reason) {
+      case "busy":
+        return gt("Wait for the current response before continuing.");
+      case "unconfigured":
+        return gt("The selected model is unavailable.");
+      case "invalidContinuation":
+        return gt("The conversation changed. Try again.");
+      case "oversizedInput":
+        return gt("Shorten the message to send it to the model.");
+      default:
+        break;
+    }
+  }
+  return gt("Could not continue this turn. Try again.");
 }

@@ -1,11 +1,19 @@
-import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId } from "@t3tools/contracts";
+import { SilanConversationId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  buildSilanConversationSelectNav,
+  clearAttachedNoteMention,
   describeSilanRunFailure,
   detectSilanComposerTrigger,
   filterSilanTraceCoveredCitations,
+  formatSilanRecoveryFailureMessage,
   groupSilanTurnCitations,
   nextSilanScrollFollowState,
+  reconcileComposerMentionsOnTextChange,
+  removeComposerMention,
   resolveSilanPendingDisplay,
+  runWriteReplyToNote,
   silanComposerAction,
   silanShortcutSearch,
   isSilanEntryPath,
@@ -254,4 +262,172 @@ it("follows streaming growth at bottom, stops on user scroll-up, and resumes bac
       userInitiated: true,
     }),
   ).toBe(true);
+});
+
+it("drives write-to-note state through writing -> written or failed without duplicate writes", async () => {
+  const states: string[] = [];
+  const writeSuccess = vi.fn(async () => true);
+  await runWriteReplyToNote({
+    currentState: "idle",
+    markdown: "Reply body",
+    write: writeSuccess,
+    setState: (next) => states.push(next),
+  });
+  expect(writeSuccess).toHaveBeenCalledTimes(1);
+  expect(states).toEqual(["writing", "written"]);
+
+  // Ignored while writing or after written
+  await runWriteReplyToNote({
+    currentState: "writing",
+    markdown: "Reply body",
+    write: writeSuccess,
+    setState: (next) => states.push(next),
+  });
+  await runWriteReplyToNote({
+    currentState: "written",
+    markdown: "Reply body",
+    write: writeSuccess,
+    setState: (next) => states.push(next),
+  });
+  expect(writeSuccess).toHaveBeenCalledTimes(1);
+
+  // Failure returns to failed so user can retry
+  const failStates: string[] = [];
+  await runWriteReplyToNote({
+    currentState: "idle",
+    markdown: "Reply body",
+    write: async () => false,
+    setState: (next) => failStates.push(next),
+  });
+  expect(failStates).toEqual(["writing", "failed"]);
+
+  const retryStates: string[] = [];
+  await runWriteReplyToNote({
+    currentState: "failed",
+    markdown: "Reply body",
+    write: async () => true,
+    setState: (next) => retryStates.push(next),
+  });
+  expect(retryStates).toEqual(["writing", "written"]);
+});
+
+it("routes Silan topic selections to / and replaces history on first-send creation or env pin", () => {
+  const env = EnvironmentId.make("remote");
+  const conv = SilanConversationId.make("conv-1");
+
+  expect(
+    buildSilanConversationSelectNav({
+      currentExplicitEnvironmentId: undefined,
+      targetEnvironmentId: env,
+      conversationId: conv,
+      replace: true,
+    }),
+  ).toEqual({
+    to: "/",
+    search: { conversationId: conv },
+    replace: true,
+    rememberedExplicitEnvironmentId: undefined,
+  });
+
+  expect(
+    buildSilanConversationSelectNav({
+      currentExplicitEnvironmentId: env,
+      targetEnvironmentId: env,
+      conversationId: conv,
+    }),
+  ).toEqual({
+    to: "/",
+    search: { environmentId: env, conversationId: conv },
+    replace: false,
+    rememberedExplicitEnvironmentId: env,
+  });
+
+  expect(
+    buildSilanConversationSelectNav({
+      currentExplicitEnvironmentId: undefined,
+      targetEnvironmentId: env,
+      pinEnvironment: true,
+      replace: true,
+    }),
+  ).toEqual({
+    to: "/",
+    search: { environmentId: env },
+    replace: true,
+    rememberedExplicitEnvironmentId: env,
+  });
+});
+
+it("keeps inline note mentions and noteReference synchronized as one source of truth", () => {
+  const noteA = SilanWorkObjectId.make("note-a");
+  const noteB = SilanWorkObjectId.make("note-b");
+  const mentionA = { key: `note:${noteA}`, label: "Spec", token: "《Spec》", noteId: noteA };
+  const mentionB = { key: `note:${noteB}`, label: "Plan", token: "《Plan》", noteId: noteB };
+
+  // Clicking × on the attached note chip removes the inline 《title》 marker and mention together.
+  expect(
+    clearAttachedNoteMention({
+      text: "Check 《Spec》 please",
+      attachedNote: { kind: "note", objectId: noteA },
+      selectedMentions: [mentionA],
+    }),
+  ).toEqual({
+    nextText: "Check please",
+    nextMentions: [],
+    nextNoteReference: null,
+  });
+
+  // Deleting 《Spec》 from the text clears the mention-originated noteReference.
+  expect(
+    reconcileComposerMentionsOnTextChange({
+      nextText: "Check  please",
+      selectedMentions: [mentionA],
+      noteReference: { kind: "note", objectId: noteA },
+    }),
+  ).toEqual({
+    nextMentions: [],
+    nextNoteReference: null,
+    noteReferenceChanged: true,
+  });
+
+  // Deleting text does NOT clear an explicit block selection from the Notes panel.
+  expect(
+    reconcileComposerMentionsOnTextChange({
+      nextText: "Updated question",
+      selectedMentions: [],
+      noteReference: { kind: "note", objectId: noteB, blockIds: ["b1"] },
+    }),
+  ).toEqual({
+    nextMentions: [],
+    nextNoteReference: { kind: "note", objectId: noteB, blockIds: ["b1"] },
+    noteReferenceChanged: false,
+  });
+
+  // Removing the active note mention promotes the remaining note mention if another exists.
+  expect(
+    removeComposerMention({
+      text: "Compare 《Spec》 and 《Plan》",
+      mention: mentionB,
+      selectedMentions: [mentionA, mentionB],
+      noteReference: { kind: "note", objectId: noteB },
+    }),
+  ).toEqual({
+    nextText: "Compare 《Spec》 and",
+    nextMentions: [mentionA],
+    nextNoteReference: { kind: "note", objectId: noteA },
+    noteReferenceChanged: true,
+  });
+});
+
+it("formats user-facing errors for run recovery and provider-ready continuation failures", () => {
+  const id = (text: string) => text;
+  expect(formatSilanRecoveryFailureMessage({ _tag: "SilanRevisionConflictError" }, id)).toContain(
+    "changed",
+  );
+  expect(
+    formatSilanRecoveryFailureMessage({ _tag: "SilanRunRequestError", reason: "busy" }, id),
+  ).toContain("Wait");
+  expect(
+    formatSilanRecoveryFailureMessage({ _tag: "SilanRunRequestError", reason: "unconfigured" }, id),
+  ).toContain("unavailable");
+  expect(formatSilanRecoveryFailureMessage(new Error("network down"), id)).toContain("Try again");
 });

@@ -5,16 +5,19 @@ import { useGT } from "gt-react";
 import { GitForkIcon } from "lucide-react";
 import { useState } from "react";
 import { randomUUID } from "../../../lib/utils";
+import { silanHomeSearch } from "../../shell/silanNavigation";
 import { silan } from "../../../state/silan";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { Button } from "../../../components/ui/button";
 
 export function ForkMessage({
   environmentId,
+  explicitEnvironmentId,
   message,
   includeReply,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly message: SilanConversationMessage;
   readonly includeReply?: true;
 }) {
@@ -38,8 +41,11 @@ export function ForkMessage({
     setPending(false);
     if (result._tag === "Success") {
       await navigate({
-        to: "/silan",
-        search: { environmentId, conversationId: result.value.conversation.id },
+        to: "/",
+        search: silanHomeSearch({
+          explicitEnvironmentId,
+          conversationId: result.value.conversation.id,
+        }),
       });
     }
   };

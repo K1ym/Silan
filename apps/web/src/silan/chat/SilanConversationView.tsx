@@ -48,7 +48,10 @@ import { SidebarInset } from "../../components/ui/sidebar";
 import { Toggle } from "../../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
-import { type SilanSearch } from "../../components/silan/SilanConversation.logic";
+import {
+  buildSilanConversationSelectNav,
+  type SilanSearch,
+} from "../../components/silan/SilanConversation.logic";
 import {
   resolveSilanRightPanelOpenAction,
   SILAN_PINNED_TOPICS_STORAGE_KEY,
@@ -88,15 +91,27 @@ export function SilanConversation({
   const selectedEnvironmentKnown = environments.some(
     (environment) => environment.environmentId === id,
   );
-  const select = (environmentId: EnvironmentId, conversationId?: SilanConversationId) => {
+  const select = (
+    environmentId: EnvironmentId,
+    conversationId?: SilanConversationId,
+    options?: { readonly replace?: boolean; readonly pinEnvironment?: boolean },
+  ) => {
+    const nav = buildSilanConversationSelectNav({
+      currentExplicitEnvironmentId: search.environmentId,
+      targetEnvironmentId: environmentId,
+      conversationId,
+      replace: options?.replace,
+      pinEnvironment: options?.pinEnvironment ?? selection.status === "select-environment",
+    });
     rememberSilanRouteSelection({
-      explicitEnvironmentId: environmentId,
+      explicitEnvironmentId: nav.rememberedExplicitEnvironmentId,
       resolvedEnvironmentId: environmentId,
       conversationId,
     });
     return navigate({
-      to: "/silan",
-      search: { environmentId, ...(conversationId === undefined ? {} : { conversationId }) },
+      to: nav.to,
+      search: nav.search,
+      ...(nav.replace ? { replace: true } : {}),
     });
   };
 

@@ -111,14 +111,14 @@ export default function SilanChatSurfacePanel({
     },
   );
 
-  const handleWriteReplyToNote = useStableCallback(async (markdown: string) => {
-    if (!targetWritePageId || !canWriteNotes) return;
+  const handleWriteReplyToNote = useStableCallback(async (markdown: string): Promise<boolean> => {
+    if (!targetWritePageId || !canWriteNotes) return false;
     const targetPage = editor.getState().pages[targetWritePageId];
-    if (!targetPage || targetPage.archived || !editor.canEdit(targetWritePageId)) return;
+    if (!targetPage || targetPage.archived || !editor.canEdit(targetWritePageId)) return false;
     const fragment = markdownToBlockTree(markdown, () => createId("block"));
-    if (Object.keys(fragment.by_id).length === 0) return;
+    if (Object.keys(fragment.by_id).length === 0) return false;
     const expectedRevision = editor.getSnapshot().summaries.get(targetWritePageId)?.revision;
-    if (expectedRevision === undefined) return;
+    if (expectedRevision === undefined) return false;
     const anchoredIds =
       hasBlockSelection && writePlacement === "replace" ? (surface.noteBlockIds ?? []) : [];
     const blocks = anchoredIds.length
@@ -135,7 +135,8 @@ export default function SilanChatSurfacePanel({
                 block: JSON.parse(JSON.stringify(mutation.block)) as SilanNoteBlockData,
               },
         );
-    if (!blocks || blocks.length === 0) return;
+    if (!blocks || blocks.length === 0) return false;
+    setWriteFailed(false);
     const result = await applyRewrite({
       environmentId,
       input: {
@@ -153,9 +154,10 @@ export default function SilanChatSurfacePanel({
       useRightPanelStore.getState().updateSilanNotesPanel(environmentId, {
         pageId: targetWritePageId,
       });
-      return;
+      return true;
     }
     if (!isAtomCommandInterrupted(result)) setWriteFailed(true);
+    return false;
   });
 
   const targetWritePage = targetWritePageId ? workspace.pages[targetWritePageId] : undefined;

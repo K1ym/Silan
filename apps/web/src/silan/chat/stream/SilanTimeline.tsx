@@ -5,6 +5,7 @@ import { resolveSilanClientTimeZone } from "@t3tools/client-runtime/operations/s
 import { hasSilanErrorTag, isSilanAccessDenied } from "@t3tools/client-runtime/state/silan";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  SilanRevision,
   type SilanCodingProviderSetupCard,
   type SilanConversation as Conversation,
   type SilanConversationId,
@@ -51,8 +52,11 @@ import { Empty, EmptyHeader, EmptyTitle } from "../../../components/ui/empty";
 import { type CodingProviderSetupReadyItem } from "../../../components/silan/CodingProviderSetupCard";
 import { SilanMessageAttachments } from "../../../components/silan/SilanComposerPillControls";
 import { useSilanQueueStore } from "../../../components/silan/silanQueueStore";
-import { nextSilanScrollFollowState } from "../../../components/silan/SilanConversation.logic";
-import { type SilanCitationEntity } from "../stream/SilanEntityChip";
+import {
+  formatSilanRecoveryFailureMessage,
+  nextSilanScrollFollowState,
+} from "../../../components/silan/SilanConversation.logic";
+import { type SilanCitationEntity, type SilanEntityPauseState } from "../stream/SilanEntityChip";
 import { classifySilanWork, partitionConversationWorks } from "../thinking/WorkApproval.logic";
 import { useConversationWorks, WorkEntries, WorkListError } from "../thinking/WorkApproval";
 import { emptyRuns, emptyUnderstandings, noBusy } from "../state";
@@ -103,7 +107,7 @@ export function SilanTimeline({
   readonly noteReference: SilanObjectRef | null;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
-  readonly onWriteReplyToNote?: ((markdown: string) => void) | undefined;
+  readonly onWriteReplyToNote?: ((markdown: string) => Promise<boolean>) | undefined;
   readonly modelConfigured: boolean;
   readonly canSave: boolean;
   readonly detailFailure: unknown;
@@ -160,6 +164,13 @@ export function SilanTimeline({
   );
   const appendUserMessage = useAtomCommand(silan.appendUserMessage, { reportFailure: false });
   const [recoveringRunId, setRecoveringRunId] = useState<SilanRunId | null>(null);
+  const [recoveryError, setRecoveryError] = useState<{
+    readonly runId: SilanRunId;
+    readonly message: string;
+  } | null>(null);
+  const [entityPauseMap, setEntityPauseMap] = useState<
+    ReadonlyMap<string, SilanEntityPauseState & { readonly revision: SilanRevision }>
+  >(() => new Map());
   const scrollKey = silanConversationScrollKey(environmentId, conversationId);
   const settledScrollKeyRef = useRef<string | null>(null);
   const pendingRestoreScrollTopRef = useRef<number | null>(null);
@@ -324,33 +335,113 @@ export function SilanTimeline({
     navigateToSilanCompanion(router, { kind: "bot", botId: entity.botId }, explicitEnvironmentId);
   };
 
-  const handlePauseEntity = async (entity: SilanCitationEntity) => {
+  const entityPauseKey = (entity: SilanCitationEntity): string | null =>
+    entity.kind === "memory"
+      ? `memory:${entity.memoryId}`
+      : entity.kind === "understanding"
+        ? `understanding:${entity.understandingId}`
+        : null;
+
+  const getEntityPauseState = (entity: SilanCitationEntity): SilanEntityPauseState | undefined => {
+    const key = entityPauseKey(entity);
+    return key ? entityPauseMap.get(key) : undefined;
+  };
+
+  const retainedPausedEntityKeys =
+    entityPauseMap.size > 0 ? new Set(entityPauseMap.keys()) : undefined;
+
+  const handlePauseEntity = async (entity: SilanCitationEntity, action: "pause" | "resume") => {
+    const key = entityPauseKey(entity);
+    if (!key) return;
+    const existing = entityPauseMap.get(key);
+    if (existing?.pending) return;
+
     if (entity.kind === "memory" && canMutateMemory) {
-      await mutateMemory({
+      const expectedRevision = SilanRevision.make(
+        Math.max(entity.revision, existing?.revision ?? 0),
+      );
+      const previousPaused = existing?.paused ?? false;
+      setEntityPauseMap((prev) =>
+        new Map(prev).set(key, {
+          paused: previousPaused,
+          pending: true,
+          revision: expectedRevision,
+        }),
+      );
+      const result = await mutateMemory({
         environmentId,
         input: {
           commandId: CommandId.make(randomUUID()),
           change: {
-            action: "pause",
+            action,
             memoryId: entity.memoryId,
-            expectedRevision: entity.revision,
+            expectedRevision,
           },
         },
       });
+      if (result._tag === "Success") {
+        setEntityPauseMap((prev) =>
+          new Map(prev).set(key, {
+            paused: action === "pause",
+            pending: false,
+            revision: result.value.revision,
+          }),
+        );
+        return;
+      }
+      if (isSilanAccessDenied(squashAtomCommandFailure(result))) onDenied();
+      setEntityPauseMap((prev) =>
+        new Map(prev).set(key, {
+          paused: previousPaused,
+          pending: false,
+          failed: true,
+          revision: expectedRevision,
+        }),
+      );
       return;
     }
     if (entity.kind === "understanding" && canMutateUnderstanding) {
-      await mutateUnderstanding({
+      const expectedRevision = SilanRevision.make(
+        Math.max(entity.revision, existing?.revision ?? 0),
+      );
+      const previousPaused = existing?.paused ?? false;
+      setEntityPauseMap((prev) =>
+        new Map(prev).set(key, {
+          paused: previousPaused,
+          pending: true,
+          revision: expectedRevision,
+        }),
+      );
+      const result = await mutateUnderstanding({
         environmentId,
         input: {
           commandId: CommandId.make(randomUUID()),
           change: {
-            action: "pause",
+            action,
             understandingId: entity.understandingId,
-            expectedRevision: entity.revision,
+            expectedRevision,
           },
         },
       });
+      if (result._tag === "Success") {
+        setEntityPauseMap((prev) =>
+          new Map(prev).set(key, {
+            paused: action === "pause",
+            pending: false,
+            revision: result.value.understanding.revision,
+          }),
+        );
+        return;
+      }
+      if (isSilanAccessDenied(squashAtomCommandFailure(result))) onDenied();
+      setEntityPauseMap((prev) =>
+        new Map(prev).set(key, {
+          paused: previousPaused,
+          pending: false,
+          failed: true,
+          revision: expectedRevision,
+        }),
+      );
     }
   };
 
@@ -371,6 +462,7 @@ export function SilanTimeline({
   ) {
     if (!conversation || !canSave || !canAppend || recoveringRunId !== null) return;
     setRecoveringRunId(runId);
+    setRecoveryError(null);
     const timeZone = resolveSilanClientTimeZone();
     const result = await appendUserMessage({
       environmentId,
@@ -398,8 +490,15 @@ export function SilanTimeline({
     setRecoveringRunId(null);
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
-      if (isSilanAccessDenied(failure)) onDenied();
-      else if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) onConflict();
+      if (isSilanAccessDenied(failure)) {
+        onDenied();
+      } else {
+        if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) onConflict();
+        setRecoveryError({
+          runId,
+          message: formatSilanRecoveryFailureMessage(failure, gt),
+        });
+      }
     }
   }
 
@@ -410,6 +509,7 @@ export function SilanTimeline({
   ) {
     if (!conversation || !canSave || !canAppend || recoveringRunId !== null) return;
     setRecoveringRunId(runId);
+    setRecoveryError(null);
     const timeZone = resolveSilanClientTimeZone();
     const names = readyProviders.map((provider) => provider.displayName).join(", ");
     const content = card.requestedBotName
@@ -437,8 +537,15 @@ export function SilanTimeline({
     setRecoveringRunId(null);
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
-      if (isSilanAccessDenied(failure)) onDenied();
-      else if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) onConflict();
+      if (isSilanAccessDenied(failure)) {
+        onDenied();
+      } else {
+        if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) onConflict();
+        setRecoveryError({
+          runId,
+          message: formatSilanRecoveryFailureMessage(failure, gt),
+        });
+      }
     }
   }
 
@@ -572,7 +679,11 @@ export function SilanTimeline({
                     >
                       {conversationId && canFork && message.lifecycle === "active" ? (
                         <span className="opacity-0 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
-                          <ForkMessage environmentId={environmentId} message={message} />
+                          <ForkMessage
+                            environmentId={environmentId}
+                            explicitEnvironmentId={explicitEnvironmentId}
+                            message={message}
+                          />
                         </span>
                       ) : null}
                       <div className="flex max-w-3/4 flex-col items-end gap-1.5">
@@ -615,17 +726,24 @@ export function SilanTimeline({
                         activeNoteReference={noteReference}
                         canPauseMemory={canMutateMemory}
                         canPauseUnderstanding={canMutateUnderstanding}
+                        retainedPausedEntityKeys={retainedPausedEntityKeys}
+                        getEntityPauseState={getEntityPauseState}
                         onOpenNotes={onOpenNotes}
                         onOpenWorkInPanel={onOpenWorkInPanel}
                         onWriteReplyToNote={onWriteReplyToNote}
                         onOpenEntity={handleOpenEntity}
                         onClearNoteReference={handleClearNoteReference}
-                        onPauseEntity={(entity) => void handlePauseEntity(entity)}
+                        onPauseEntity={(entity, action) => void handlePauseEntity(entity, action)}
                         isLatest={isLatest}
                         nextMessageCreatedAt={visibleMessages[index + 1]?.createdAt}
                         busy={runBusy || recoveringRunId !== null}
                         modelConfigured={modelConfigured}
                         canSubmit={canSave && canAppend}
+                        recoveryError={
+                          recoveryError && runIdByMessageId.get(message.id) === recoveryError.runId
+                            ? recoveryError.message
+                            : null
+                        }
                         onRecover={(runId, action) =>
                           void recoverRun(runId, action, message.content)
                         }
