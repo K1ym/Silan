@@ -73,6 +73,7 @@ const FxProviderCapabilitiesV2 = {
     supportsSubagents: true,
     emitsSubagentLifecycle: true,
   },
+  runtimeCredentials: "none",
 } satisfies OrchestrationV2ProviderCapabilities;
 
 const FxSubagentRequest = Schema.Union([

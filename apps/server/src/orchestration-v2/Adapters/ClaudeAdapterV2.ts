@@ -163,6 +163,11 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import {
+  redactCredentialValues,
+  type RedactableSecret,
+} from "../../secrets/credentialRedaction.ts";
+import * as RuntimeCredentialLease from "../../secrets/RuntimeCredentialLease.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import { resolveClaudeSdkExecutablePath } from "../../provider/Drivers/ClaudeExecutable.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
@@ -664,6 +669,7 @@ export const ClaudeProviderCapabilitiesV2 = {
   runtimePolicy: {
     enforcement: "native",
   },
+  runtimeCredentials: "env",
 } satisfies OrchestrationV2ProviderCapabilities;
 
 const CLAUDE_CODE_PRESET_TOOLS = {
@@ -1306,6 +1312,7 @@ function makeClaudeAgentSdkProtocolLogger(input: {
   readonly nativeEventLogger: ProviderEventLoggers.EventNdjsonLogger | undefined;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  readonly getRedactableSecrets?: () => ReadonlyArray<RedactableSecret>;
 }): ClaudeAgentSdkProtocolLogger | undefined {
   const { nativeEventLogger } = input;
   if (nativeEventLogger === undefined) {
@@ -1314,6 +1321,9 @@ function makeClaudeAgentSdkProtocolLogger(input: {
 
   return (event) => {
     if (!shouldPersistProviderEvent("native", event)) return Effect.void;
+    const bounded = boundProviderEventForLogging(event);
+    const secrets = input.getRedactableSecrets?.() ?? [];
+    const logged = secrets.length > 0 ? redactCredentialValues(bounded, secrets) : bounded;
     return nativeEventLogger
       .write(
         {
@@ -1321,7 +1331,7 @@ function makeClaudeAgentSdkProtocolLogger(input: {
           protocol: CLAUDE_AGENT_SDK_QUERY_PROTOCOL,
           kind: "protocol",
           providerSessionId: input.providerSessionId,
-          event: boundProviderEventForLogging(event),
+          event: logged,
         },
         input.threadId,
       )
@@ -1501,6 +1511,9 @@ export const layerQueryRunner: Layer.Layer<
     const runFork = Effect.runForkWith(yield* Effect.context<never>());
     const hostEnvironment = yield* HostProcess.Environment;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    const runtimeLeases = Option.getOrUndefined(
+      yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease),
+    );
     const processRunner = yield* ProcessRunner.make();
     const readProcessTable = processRunner
       .run({ command: "ps", args: ["-A", "-o", "pid=,ppid=,pgid=,lstart="], timeout: "5 seconds" })
@@ -1527,6 +1540,11 @@ export const layerQueryRunner: Layer.Layer<
         nativeEventLogger,
         threadId: input.threadId,
         providerSessionId: input.providerSessionId,
+        ...(runtimeLeases === undefined
+          ? {}
+          : {
+              getRedactableSecrets: () => runtimeLeases.getSecretsForThreadSync(input.threadId),
+            }),
       });
       const logProtocolEvent = (event: ClaudeAgentSdkProtocolLogEvent) =>
         protocolLogger === undefined ? Effect.void : protocolLogger(event);
@@ -2174,6 +2192,7 @@ export function claudeQueryEnvironment(
   appThread: Pick<OrchestrationV2AppThread, "lineage">,
   subagentPromptCacheTtl: "5m" | "1h" | undefined,
   resume = false,
+  runtimeCredentialsEnv?: Readonly<Record<string, string>>,
 ): NodeJS.ProcessEnv {
   const promptCacheTtl =
     appThread.lineage.relationshipToParent === "subagent" &&
@@ -2182,11 +2201,14 @@ export function claudeQueryEnvironment(
       ? subagentPromptCacheTtl
       : undefined;
   const blockingMcpConnect = resume && environment.MCP_CONNECTION_NONBLOCKING === undefined;
-  if (promptCacheTtl === undefined && !blockingMcpConnect) {
+  const hasRuntimeCredentials =
+    runtimeCredentialsEnv !== undefined && Object.keys(runtimeCredentialsEnv).length > 0;
+  if (promptCacheTtl === undefined && !blockingMcpConnect && !hasRuntimeCredentials) {
     return environment;
   }
   return {
     ...environment,
+    ...(runtimeCredentialsEnv ?? {}),
     ...(promptCacheTtl === undefined ? {} : { CLAUDE_CODE_PROMPT_CACHE_TTL: promptCacheTtl }),
     ...(blockingMcpConnect ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
   };
@@ -13105,6 +13127,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
                 : undefined,
               shouldResume,
+              turnInput.runtimeCredentialsEnv,
             ),
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
             ...(mcpOverrides.allowedTools === undefined

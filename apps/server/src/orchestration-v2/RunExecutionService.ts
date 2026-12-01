@@ -668,6 +668,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly runtimeCredentialsEnv?: Readonly<Record<string, string>>;
 }
 
 type RunBaselineInput = Pick<
@@ -2225,6 +2226,9 @@ export const layer: Layer.Layer<
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
+          ...(input.runtimeCredentialsEnv === undefined
+            ? {}
+            : { runtimeCredentialsEnv: input.runtimeCredentialsEnv }),
         };
         // Check after the context read: ingestion can settle the run while
         // it awaits. A failed ownership read fails the start below.

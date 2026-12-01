@@ -176,6 +176,7 @@ export const CursorProviderCapabilitiesV2 = {
   runtimePolicy: {
     enforcement: "native",
   },
+  runtimeCredentials: "none",
 } satisfies OrchestrationV2ProviderCapabilities;
 
 export interface CursorRuntimeAgentPolicy {

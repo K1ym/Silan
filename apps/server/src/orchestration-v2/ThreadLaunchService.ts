@@ -13,9 +13,10 @@ import {
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ThreadProjection,
-  type ProviderDriverKind,
+  ProviderDriverKind,
   type ProviderInteractionMode,
   ProjectId,
+  providerSupportsRuntimeCredentialsEnv,
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
@@ -60,7 +61,9 @@ import type * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as RuntimeCredentialLease from "../secrets/RuntimeCredentialLease.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -114,6 +117,8 @@ export interface ThreadLaunchInput {
   readonly linkOrigin?: OrchestrationV2LinkOrigin;
   /** The parent there, when that environment's agent delegated this as a task. */
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
+  /** Short-lived runtime credentials held in memory only for this launch; never persisted. */
+  readonly runtimeCredentials?: ReadonlyArray<RuntimeCredentialLease.RuntimeCredentialLeaseEntry>;
 }
 
 type PreparationInput = Pick<
@@ -151,6 +156,7 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
       "dispatch-message",
       "release-run",
       "fail-run",
+      "runtime-credentials",
     ]),
     commandId: CommandId,
     projectId: ProjectId,
@@ -218,6 +224,23 @@ export class ThreadLaunchNotRepositoryError extends Schema.TaggedError<ThreadLau
   }
 }
 
+export class ThreadLaunchRuntimeCredentialsUnsupportedError extends Schema.TaggedError<ThreadLaunchRuntimeCredentialsUnsupportedError>()(
+  "ThreadLaunchRuntimeCredentialsUnsupportedError",
+  {
+    instanceId: Schema.String,
+    driver: Schema.optional(ProviderDriverKind),
+    commandId: CommandId,
+    projectId: ProjectId,
+    threadId: Schema.optional(ThreadId),
+  },
+) {
+  override get message(): string {
+    return this.driver === undefined
+      ? `Provider instance '${this.instanceId}' does not support runtime credential injection.`
+      : `Provider adapter '${this.driver}' (${this.instanceId}) does not support runtime credential injection.`;
+  }
+}
+
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
@@ -280,6 +303,12 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const eventSink = yield* EventSink.EventSinkV2;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+  const adapters = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProviderAdapterRegistry.ProviderAdapterRegistryV2),
+  );
+  const runtimeLeases = Option.getOrUndefined(
+    yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease),
+  );
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -1114,25 +1143,39 @@ const make = Effect.gen(function* () {
     cause: unknown,
     retryPersistence = true,
   ) => {
+    const releaseLease =
+      runtimeLeases === undefined
+        ? Effect.void
+        : runId === null
+          ? runtimeLeases.releaseThread(threadId).pipe(Effect.asVoid)
+          : runtimeLeases.releaseRun(threadId, runId).pipe(Effect.asVoid);
     if (runId === null) {
-      return Effect.logWarning("Thread workspace preparation failed", {
-        commandId: input.commandId,
-        threadId,
-        cause,
-      });
+      return releaseLease.pipe(
+        Effect.andThen(
+          Effect.logWarning("Thread workspace preparation failed", {
+            commandId: input.commandId,
+            threadId,
+            cause,
+          }),
+        ),
+      );
     }
-    const persistFailure = threads.dispatch({
-      type: "prepared-run.fail",
-      commandId: CommandId.make(`${input.commandId}:fail`),
-      threadId,
-      runId,
-      failure: makeProviderFailure({
-        cause,
-        message: failureDetail(cause),
-        class: "validation_error",
-        retryable: false,
-      }),
-    });
+    const persistFailure = releaseLease.pipe(
+      Effect.andThen(
+        threads.dispatch({
+          type: "prepared-run.fail",
+          commandId: CommandId.make(`${input.commandId}:fail`),
+          threadId,
+          runId,
+          failure: makeProviderFailure({
+            cause,
+            message: failureDetail(cause),
+            class: "validation_error",
+            retryable: false,
+          }),
+        }),
+      ),
+    );
     const runIsPreparing = threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] }).pipe(
       Effect.map((current) =>
         current.runs.some((run) => run.id === runId && run.status === "preparing"),
@@ -1281,6 +1324,69 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         instanceId: input.modelSelection.instanceId,
       });
+      const runtimeCredentials = input.runtimeCredentials;
+      if (runtimeCredentials !== undefined && runtimeCredentials.length > 0) {
+        if (runtimeLeases === undefined || adapters === undefined) {
+          return yield* mapError(
+            input,
+            "runtime-credentials",
+            input.threadId,
+          )(
+            new ThreadLaunchRuntimeCredentialsUnsupportedError({
+              instanceId: input.modelSelection.instanceId,
+              commandId: input.commandId,
+              projectId: input.projectId,
+              ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+            }),
+          );
+        }
+        const adapterInfo = yield* (
+          adapters.getMetadata
+            ? adapters.getMetadata(input.modelSelection.instanceId)
+            : adapters
+                .get(input.modelSelection.instanceId)
+                .pipe(
+                  Effect.flatMap((adapter) =>
+                    adapter
+                      .getCapabilities()
+                      .pipe(Effect.map((capabilities) => ({ driver: adapter.driver, capabilities }))),
+                  ),
+                )
+        ).pipe(Effect.mapError(mapError(input, "runtime-credentials", input.threadId)));
+        if (!providerSupportsRuntimeCredentialsEnv(adapterInfo.capabilities)) {
+          return yield* mapError(
+            input,
+            "runtime-credentials",
+            input.threadId,
+          )(
+            new ThreadLaunchRuntimeCredentialsUnsupportedError({
+              instanceId: input.modelSelection.instanceId,
+              driver: adapterInfo.driver,
+              commandId: input.commandId,
+              projectId: input.projectId,
+              ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+            }),
+          );
+        }
+        for (const entry of runtimeCredentials) {
+          if (
+            !RuntimeCredentialLease.isAllowedRuntimeCredentialEnvVar(entry.envVar) ||
+            entry.value.length === 0 ||
+            entry.value.includes("\0")
+          ) {
+            return yield* mapError(
+              input,
+              "runtime-credentials",
+              input.threadId,
+            )(
+              new RuntimeCredentialLease.RuntimeCredentialLeaseInvalidEnvVarError({
+                envVar: entry.envVar,
+              }),
+            );
+          }
+        }
+      }
+      let acquiredLeaseId: string | undefined;
       return yield* Effect.gen(function* () {
         // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
         const reusableLaunchReceipt =
@@ -1458,6 +1564,20 @@ const make = Effect.gen(function* () {
           }
         }
 
+        if (
+          runtimeCredentials !== undefined &&
+          runtimeCredentials.length > 0 &&
+          runtimeLeases !== undefined
+        ) {
+          acquiredLeaseId = yield* runtimeLeases
+            .acquire({
+              threadId,
+              ...(runId === null ? {} : { runId }),
+              entries: runtimeCredentials,
+            })
+            .pipe(Effect.mapError(mapError(input, "runtime-credentials", threadId)));
+        }
+
         // Fork preparation before the full projection read; it is only part of the reply.
         const shouldSchedule = runId === null ? Option.isNone(launchReceipt) : true;
         if (shouldSchedule && (yield* reservePreparation(input.commandId))) {
@@ -1513,7 +1633,13 @@ const make = Effect.gen(function* () {
               : messageWasAlreadyAccepted,
           ...(messageSequence === undefined ? {} : { sequence: messageSequence }),
         };
-      });
+      }).pipe(
+        Effect.onError(() =>
+          acquiredLeaseId !== undefined && runtimeLeases !== undefined
+            ? runtimeLeases.releaseLease(acquiredLeaseId).pipe(Effect.asVoid)
+            : Effect.void,
+        ),
+      );
     },
   );
 

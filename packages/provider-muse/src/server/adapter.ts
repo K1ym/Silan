@@ -198,6 +198,7 @@ const MuseProviderCapabilitiesV2 = {
     nativeItemIds: "strong",
     nativeRequestIds: "strong",
   },
+  runtimeCredentials: "none",
 } satisfies OrchestrationV2ProviderCapabilities;
 
 export interface MuseAdapterV2Options {

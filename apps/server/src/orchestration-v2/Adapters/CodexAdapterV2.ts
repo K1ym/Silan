@@ -107,6 +107,11 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
+import {
+  redactCredentialValues,
+  type RedactableSecret,
+} from "../../secrets/credentialRedaction.ts";
+import * as RuntimeCredentialLease from "../../secrets/RuntimeCredentialLease.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
@@ -354,6 +359,7 @@ export const CodexProviderCapabilitiesV2 = {
   runtimePolicy: {
     enforcement: "native",
   },
+  runtimeCredentials: "env",
 } satisfies OrchestrationV2ProviderCapabilities;
 
 function toProtocolError(
@@ -1524,6 +1530,7 @@ function codexThreadRuntimeParams(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly runtimeCredentialsEnv?: Readonly<Record<string, string>>;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1531,6 +1538,13 @@ function codexThreadRuntimeParams(input: {
   readonly approvalPolicy?: "never";
   readonly sandbox?: "workspace-write";
 } {
+  const runtimeCredentialConfig: Record<string, string> = {};
+  if (input.runtimeCredentialsEnv !== undefined) {
+    for (const [key, value] of Object.entries(input.runtimeCredentialsEnv)) {
+      if (key === PortScanner.AGENT_THREAD_ENV) continue;
+      runtimeCredentialConfig[`shell_environment_policy.set.${key}`] = value;
+    }
+  }
   const isolatedWork = input.threadId !== null && IdAllocator.isSilanWorkThread(input.threadId);
   if (isolatedWork) {
     return {
@@ -1553,6 +1567,7 @@ function codexThreadRuntimeParams(input: {
         "sandbox_workspace_write.exclude_slash_tmp": true,
         "sandbox_workspace_write.exclude_tmpdir_env_var": true,
         "shell_environment_policy.inherit": "none",
+        ...runtimeCredentialConfig,
         web_search: "disabled",
       },
     };
@@ -1571,6 +1586,7 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...runtimeCredentialConfig,
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
@@ -1722,6 +1738,7 @@ function makeCodexProtocolThreadRouter() {
 export function makeCodexAppServerProtocolLogger(input: {
   readonly nativeEventLogger: ProviderEventLoggers.EventNdjsonLogger | undefined;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  readonly getRedactableSecrets?: (threadId: ThreadId | null) => ReadonlyArray<RedactableSecret>;
 }): CodexClient.CodexAppServerClientOptions["logger"] | undefined {
   const { nativeEventLogger } = input;
   if (nativeEventLogger === undefined) {
@@ -1732,6 +1749,9 @@ export function makeCodexAppServerProtocolLogger(input: {
   return (event) => {
     if (!shouldPersistProviderEvent("native", event)) return Effect.void;
     const threadId = event.stage === "decoded" ? routeThread(event.direction, event.payload) : null;
+    const keyRedacted = redactCodexProtocolValue(boundProviderEventForLogging(event));
+    const secrets = input.getRedactableSecrets?.(threadId) ?? [];
+    const logged = secrets.length > 0 ? redactCredentialValues(keyRedacted, secrets) : keyRedacted;
     return nativeEventLogger
       .write(
         {
@@ -1739,12 +1759,34 @@ export function makeCodexAppServerProtocolLogger(input: {
           protocol: "codex.app-server",
           kind: "protocol",
           providerSessionId: input.providerSessionId,
-          event: redactCodexProtocolValue(boundProviderEventForLogging(event)),
+          event: logged,
         },
         threadId,
       )
       .pipe(Effect.ignore);
   };
+}
+
+function redactShellEnvironmentPolicy(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return redactCodexProtocolValue(value);
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([key, nested]) => {
+      if (key === "set" && nested !== null && typeof nested === "object" && !Array.isArray(nested)) {
+        return [
+          key,
+          Object.fromEntries(
+            Object.entries(nested).map(([envKey, envValue]) => [
+              envKey,
+              envKey === PortScanner.AGENT_THREAD_ENV ? envValue : "[REDACTED]",
+            ]),
+          ),
+        ];
+      }
+      return [key, redactCodexProtocolValue(nested)];
+    }),
+  );
 }
 
 function redactCodexProtocolValue(value: unknown): unknown {
@@ -1781,12 +1823,19 @@ function redactCodexProtocolValue(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key) ? "[REDACTED]" : redactCodexProtocolValue(nested),
+      key === "shell_environment_policy"
+        ? redactShellEnvironmentPolicy(nested)
+        : isSensitiveCodexProtocolKey(key)
+          ? "[REDACTED]"
+          : redactCodexProtocolValue(nested),
     ]),
   );
 }
 
 function isSensitiveCodexProtocolKey(key: string): boolean {
+  if (key.startsWith("shell_environment_policy.set.") && key !== CODEX_THREAD_ENV_CONFIG_KEY) {
+    return true;
+  }
   const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
   return (
     normalized.endsWith("authorization") ||
@@ -1810,6 +1859,9 @@ export const layerAppServerClientFactory: Layer.Layer<
     const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    const runtimeLeases = Option.getOrUndefined(
+      yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease),
+    );
 
     return CodexAppServerClientFactory.of({
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
@@ -1844,6 +1896,14 @@ export const layerAppServerClientFactory: Layer.Layer<
         const protocolLogger = makeCodexAppServerProtocolLogger({
           nativeEventLogger,
           providerSessionId: input.providerSessionId,
+          ...(runtimeLeases === undefined
+            ? {}
+            : {
+                getRedactableSecrets: (threadId) =>
+                  threadId !== null
+                    ? runtimeLeases.getSecretsForThreadSync(threadId)
+                    : runtimeLeases.getAllActiveSecretsSync(),
+              }),
         });
         const clientOptions: CodexClient.CodexAppServerClientOptions =
           protocolLogger === undefined
@@ -1954,8 +2014,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   adapterOptions: CodexAdapterV2Options,
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const runtimeLeases = Option.getOrUndefined(
+    yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease),
+  );
   const readMcpSession = (threadId: ThreadId | null) =>
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
+  const readRuntimeCredentialsEnv = (threadId: ThreadId | null) =>
+    threadId === null || runtimeLeases === undefined
+      ? Effect.undefined
+      : runtimeLeases.getEnvForThread(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const continuationRequests = adapterOptions.continuationRequests;
 
@@ -7872,11 +7939,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) =>
           request.pipe(
             Effect.catchIf(isCodexThreadNotFoundError, () =>
-              readMcpSession(providerThread.appThreadId).pipe(
-                Effect.flatMap((mcpSession) =>
+              Effect.all([
+                readMcpSession(providerThread.appThreadId),
+                readRuntimeCredentialsEnv(providerThread.appThreadId),
+              ]).pipe(
+                Effect.flatMap(([mcpSession, runtimeCredentialsEnv]) =>
                   resolveThreadRuntimeParams({
                     threadId: providerThread.appThreadId,
                     mcpSession,
+                    ...(runtimeCredentialsEnv === undefined ? {} : { runtimeCredentialsEnv }),
                     ...silanWorkResumeSettings(providerThread.appThreadId),
                   }).pipe(
                     Effect.flatMap((params) =>
@@ -8044,13 +8115,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
           ensureThread: (threadInput) =>
             ensureInitialized.pipe(
-              Effect.andThen(mcpSessions.read(threadInput.threadId)),
-              Effect.flatMap((mcpSession) =>
+              Effect.andThen(
+                Effect.all([
+                  mcpSessions.read(threadInput.threadId),
+                  threadInput.runtimeCredentialsEnv !== undefined
+                    ? Effect.succeed(threadInput.runtimeCredentialsEnv)
+                    : readRuntimeCredentialsEnv(threadInput.threadId),
+                ]),
+              ),
+              Effect.flatMap(([mcpSession, runtimeCredentialsEnv]) =>
                 resolveThreadRuntimeParams({
                   threadId: threadInput.threadId,
                   mcpSession,
                   modelSelection: threadInput.modelSelection,
                   runtimePolicy: threadInput.runtimePolicy,
+                  ...(runtimeCredentialsEnv === undefined ? {} : { runtimeCredentialsEnv }),
                 }).pipe(
                   Effect.flatMap((params) =>
                     client.request("thread/start", {
@@ -8086,11 +8165,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
+              const runtimeCredentialsEnv = yield* readRuntimeCredentialsEnv(appThreadId);
               const resume = resumeNativeThread(nativeThreadId, {
                 excludeTurns: true,
                 ...(yield* resolveThreadRuntimeParams({
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
+                  ...(runtimeCredentialsEnv === undefined ? {} : { runtimeCredentialsEnv }),
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : { modelSelection: threadInput.modelSelection }),

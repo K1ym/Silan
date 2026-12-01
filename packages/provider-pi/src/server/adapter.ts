@@ -195,6 +195,7 @@ const PiProviderCapabilitiesV2 = {
     nativeItemIds: "strong",
     nativeRequestIds: "strong",
   },
+  runtimeCredentials: "none",
 } satisfies OrchestrationV2ProviderCapabilities;
 
 export interface PiAdapterV2Options {

@@ -125,6 +125,7 @@ const GrokProviderCapabilitiesV2 = {
     // Cancelling a Grok prompt kills its running foreground tool.
     supportsSteeringByInterruptRestart: false,
   },
+  runtimeCredentials: "none",
 } satisfies OrchestrationV2ProviderCapabilities;
 
 const XAI_INTERJECT_METHOD = "_x.ai/interject";

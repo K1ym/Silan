@@ -38,6 +38,8 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import { redactCredentialValues } from "../secrets/credentialRedaction.ts";
+import * as RuntimeCredentialLease from "../secrets/RuntimeCredentialLease.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
   "EventSinkWriteError",
@@ -287,6 +289,9 @@ const layerBase: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const runtimeLeases = Option.getOrUndefined(
+      yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease),
+    );
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
     const liveEventsByType = new Map<
       OrchestrationV2DomainEvent["type"],
@@ -309,6 +314,24 @@ const layerBase: Layer.Layer<
         .getThread(threadId)
         .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
     );
+    const isTerminalRunStatus = (status: OrchestrationV2Run["status"]): boolean =>
+      status === "completed" ||
+      status === "failed" ||
+      status === "interrupted" ||
+      status === "cancelled" ||
+      status === "rolled_back";
+
+    const releaseEndedRunLeases = Effect.fnUntraced(function* (
+      events: ReadonlyArray<OrchestrationV2StoredEvent>,
+    ) {
+      if (runtimeLeases === undefined) return;
+      for (const stored of events) {
+        if (stored.event.type === "run.updated" && isTerminalRunStatus(stored.event.payload.status)) {
+          yield* runtimeLeases.releaseRun(stored.event.threadId, stored.event.payload.id);
+        }
+      }
+    });
+
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
     const publishStoredEvents = (
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -319,6 +342,7 @@ const layerBase: Layer.Layer<
         .pipe(
           Effect.andThen(eventStore.publishCommitted(events)),
           Effect.andThen(publishLiveEvents(events)),
+          Effect.andThen(releaseEndedRunLeases(events)),
         );
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
@@ -396,6 +420,16 @@ const layerBase: Layer.Layer<
         });
       });
 
+    const redactDomainEvent = (event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent => {
+      if (runtimeLeases === undefined) return event;
+      const secrets = runtimeLeases.getSecretsForThreadSync(event.threadId);
+      if (secrets.length === 0) return event;
+      return {
+        ...event,
+        payload: redactCredentialValues(event.payload, secrets),
+      } as OrchestrationV2DomainEvent;
+    };
+
     const normalizeEvents = (events: ReadonlyArray<OrchestrationV2DomainEvent>) => {
       const runOrdinals = new Map(
         events.flatMap((event) =>
@@ -406,15 +440,17 @@ const layerBase: Layer.Layer<
       );
       return Effect.forEach(
         events,
-        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
-          event.type === "turn-item.updated"
+        (rawEvent): Effect.Effect<OrchestrationV2DomainEvent, unknown> => {
+          const event = redactDomainEvent(rawEvent);
+          return event.type === "turn-item.updated"
             ? turnItemPositions
                 .normalize(
                   event.payload,
                   event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
                 )
                 .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+            : Effect.succeed(event);
+        },
         { concurrency: 1 },
       );
     };

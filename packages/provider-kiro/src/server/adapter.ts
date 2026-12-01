@@ -88,6 +88,7 @@ const KiroProviderCapabilitiesV2 = {
     supportsSubagents: true,
     emitsSubagentLifecycle: true,
   },
+  runtimeCredentials: "none",
 } satisfies OrchestrationV2ProviderCapabilities;
 
 const KiroCompactResult = Schema.Struct({ success: Schema.Boolean });

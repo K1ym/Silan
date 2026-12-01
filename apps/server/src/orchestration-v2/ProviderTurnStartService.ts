@@ -16,6 +16,7 @@ import {
   type OrchestrationV2TurnItem,
   isCompactionCommandMessage,
   parseGoalCommand,
+  providerSupportsRuntimeCredentialsEnv,
   RunId,
   RunAttemptId,
   NodeId,
@@ -62,6 +63,7 @@ import { deliverContextHandoffs, withInlineContext } from "./ContextHandoffDeliv
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as RuntimeCredentialLease from "../secrets/RuntimeCredentialLease.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
@@ -285,6 +287,9 @@ export const layer: Layer.Layer<
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const runtimeLeases = Option.getOrUndefined(
+      yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease),
+    );
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -971,6 +976,27 @@ export const layer: Layer.Layer<
       }
       const session = sessionResult.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      const runtimeCredentialsEnv =
+        runtimeLeases === undefined
+          ? undefined
+          : yield* runtimeLeases.getEnvForThread(projection.thread.id);
+      if (
+        runtimeCredentialsEnv !== undefined &&
+        !providerSupportsRuntimeCredentialsEnv(session.providerSession.capabilities)
+      ) {
+        if (runtimeLeases !== undefined) {
+          yield* runtimeLeases.releaseRun(projection.thread.id, run.id);
+        }
+        yield* settleStartFailure({
+          signal: "provider-thread-load-failure",
+          title: "Provider adapter does not support runtime credentials",
+          error: new ProviderAdapter.ProviderAdapterRuntimeCredentialsUnsupportedError({
+            driver: session.driver,
+            threadId: projection.thread.id,
+          }),
+        });
+        return;
+      }
       const loadFromProvider = Effect.fn("ProviderTurnStartService.loadFromProvider")(function* (
         load: Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapter.ProviderAdapterV2Error>,
       ) {
@@ -1430,6 +1456,7 @@ export const layer: Layer.Layer<
                 : { ...providerThread, forkedFrom: null },
               // The failed fork may have left the adapter's session half-switched.
               ...(nativeForkFailed ? { forceNewNativeThread: true } : {}),
+              ...(runtimeCredentialsEnv === undefined ? {} : { runtimeCredentialsEnv }),
             }),
           );
           if (loaded === undefined) return undefined;
@@ -1515,6 +1542,7 @@ export const layer: Layer.Layer<
               runtimePolicy: resolvedRuntimePolicy,
               providerSessionId,
               existingProviderThread: providerThread,
+              ...(runtimeCredentialsEnv === undefined ? {} : { runtimeCredentialsEnv }),
             }),
           );
         }
@@ -1648,6 +1676,7 @@ export const layer: Layer.Layer<
             ...(opensFreshSession && resumed._tag === "Failure"
               ? {}
               : { forceNewNativeThread: true }),
+            ...(runtimeCredentialsEnv === undefined ? {} : { runtimeCredentialsEnv }),
           }),
         );
         if (replacement === undefined) return undefined;
@@ -2143,6 +2172,7 @@ export const layer: Layer.Layer<
         },
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
+        ...(runtimeCredentialsEnv === undefined ? {} : { runtimeCredentialsEnv }),
       });
     });
 
