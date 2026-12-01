@@ -4,7 +4,7 @@ import {
   resolveSilanSurfaceGate,
   type SilanHeaderFlowerKind,
 } from "@t3tools/client-runtime/state/silan";
-import { Link, useLocation, useRouter } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   FileTextIcon,
@@ -13,13 +13,27 @@ import {
   PanelLeftIcon,
   SettingsIcon,
 } from "lucide-react";
-import { lazy, Suspense, useState, type ReactElement, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 
 import { useCloudAuthSnapshot } from "../../cloud/cloudAuthBridge";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import type { AppSidebarShell } from "../../components/AppSidebarLayout";
 import { SettingsSidebarNav } from "../../components/settings/SettingsSidebarNav";
-import { isSettingsPath } from "../../components/sidebar/mainAppLocation";
+import {
+  isAppModalPage,
+  isSettingsPath,
+  useCloseAppModal,
+  useLeaveAppModal,
+} from "../../components/sidebar/mainAppLocation";
 import silanDoneIcon from "../../../../../assets/silan/status/silan-done.svg?url";
 import silanErrorIcon from "../../../../../assets/silan/status/silan-error.svg?url";
 import silanIdleIcon from "../../../../../assets/silan/status/silan-idle.svg?url";
@@ -42,6 +56,14 @@ import {
   SilanComputerGatePopover,
   SilanUnconnectedSidebarSkeleton,
 } from "./SilanComputerGatePopover";
+import {
+  resolveSilanCollapsedHomeAction,
+  resolveSilanRailSettingsAction,
+  silanEnvironmentSearch,
+  silanHomeSearch,
+  silanSettingsSearch,
+  useSilanReturnToChat,
+} from "./silanNavigation";
 import { SilanNow } from "./SilanNow";
 import { SilanSidebarHeader } from "./SilanSidebarHeader";
 import { SilanSidebarList } from "./SilanSidebarList";
@@ -95,13 +117,21 @@ function isNotesPath(pathname: string) {
 function isSilanWorkspaceRailActive(pathname: string) {
   return !isNotesPath(pathname) && !isSettingsPath(pathname);
 }
+function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>): boolean {
+  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
+}
+
 /** The icon rail: Silan and Notes on top; collapsing the panel and Settings at the bottom. */
 function SilanRail() {
   const gt = useGT();
+  const navigate = useNavigate();
   const router = useRouter();
   const pathname = useLocation({ select: (location) => location.pathname });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const { state, isMobile, toggleSidebar, setOpenMobile } = useSidebar();
+  const { state, isMobile, setOpen, toggleSidebar, setOpenMobile } = useSidebar();
+  const closeAppModal = useCloseAppModal();
+  const leaveAppModal = useLeaveAppModal();
+  const returnToChat = useSilanReturnToChat();
   const {
     onSilanRoute,
     explicitEnvironmentId,
@@ -117,7 +147,7 @@ function SilanRail() {
   const isNoComputer = isSilanComputerGated(selection);
   const collapsed = !isMobile && state === "collapsed";
   const [nowPopoverOpen, setNowPopoverOpen] = useState(false);
-  const effectiveNowPopoverOpen = collapsed && nowPopoverOpen;
+  const effectiveNowPopoverOpen = collapsed && onSilanRoute && nowPopoverOpen;
   const railBusyBots = collapsed
     ? resolveSilanSidebarBots({
         offline: Boolean(offline),
@@ -137,8 +167,24 @@ function SilanRail() {
   const toggleLabel = toggleShortcut
     ? gt("Toggle main sidebar ({shortcut})", { shortcut: toggleShortcut })
     : gt("Toggle main sidebar");
+  const silanLabel = "Silan";
+  const current = (active: boolean) => (active ? ("page" as const) : undefined);
+  const chatRailActive = isSilanWorkspaceRailActive(pathname);
+  const notesRailActive = isNotesPath(pathname);
+  const settingsRailActive = isSettingsPath(pathname);
+
+  const wasOnSettingsRef = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the collapsed desktop sidebar when entering Settings so the settings directory stays reachable
+  useEffect(() => {
+    const enteredSettings = settingsRailActive && !wasOnSettingsRef.current;
+    wasOnSettingsRef.current = settingsRailActive;
+    if (enteredSettings && collapsed) {
+      setOpen(true);
+    }
+  }, [collapsed, setOpen, settingsRailActive]);
+
   const handleRailNavigate = () => {
-    if (onSilanRoute || pathname === "/notes") {
+    if (!isSettingsPath(pathname)) {
       rememberSilanRouteSelection({
         explicitEnvironmentId,
         resolvedEnvironmentId: environmentId,
@@ -147,11 +193,62 @@ function SilanRail() {
     }
     if (isMobile) setOpenMobile(false);
   };
-  const silanLabel = "Silan";
-  const current = (active: boolean) => (active ? ("page" as const) : undefined);
-  const chatRailActive = isSilanWorkspaceRailActive(pathname);
-  const notesRailActive = isNotesPath(pathname);
-  const settingsRailActive = isSettingsPath(pathname);
+
+  const homeSearch = silanHomeSearch({
+    explicitEnvironmentId,
+    conversationId: activeConversationId,
+  });
+  const envSearch = silanEnvironmentSearch(explicitEnvironmentId);
+  const settingsSearch = silanSettingsSearch(explicitEnvironmentId);
+
+  const handleChatClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    void returnToChat({ onBeforeNavigate: handleRailNavigate });
+  };
+
+  const handleNotesClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    handleRailNavigate();
+    if (!isAppModalPage(pathname)) return;
+    event.preventDefault();
+    const targetHref = router.buildLocation({ to: "/notes", search: envSearch }).href;
+    void leaveAppModal(
+      ({ replace }) =>
+        navigate({
+          to: "/notes",
+          search: envSearch,
+          ...(replace ? { replace: true } : {}),
+        }),
+      { targetHref },
+    );
+  };
+
+  const handleSettingsClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    if (resolveSilanRailSettingsAction(settingsRailActive) === "close") {
+      event.preventDefault();
+      if (isMobile) setOpenMobile(false);
+      void closeAppModal();
+      return;
+    }
+    handleRailNavigate();
+    if (collapsed) setOpen(true);
+  };
+
+  const collapsedSilanBadge = (
+    <>
+      <img alt="" src={COLLAPSED_STATUS_ICON[headerState.kind]} className="size-6.5 rounded-md" />
+      {waitingCount > 0 ? (
+        <span
+          data-silan-rail-badge=""
+          className="pointer-events-none absolute top-0 right-0 tabular-nums"
+        >
+          {waitingCount}
+        </span>
+      ) : null}
+    </>
+  );
 
   return (
     <nav
@@ -164,49 +261,54 @@ function SilanRail() {
       )}
     >
       {collapsed ? (
-        <Popover open={effectiveNowPopoverOpen} onOpenChange={setNowPopoverOpen}>
+        resolveSilanCollapsedHomeAction(onSilanRoute) === "popover" ? (
+          <Popover open={effectiveNowPopoverOpen} onOpenChange={setNowPopoverOpen}>
+            <RailTooltip label={silanLabel}>
+              <PopoverTrigger
+                render={
+                  <button
+                    type="button"
+                    data-silan-rail-btn=""
+                    data-active={chatRailActive ? "" : undefined}
+                    aria-label={silanLabel}
+                    aria-current={current(chatRailActive)}
+                    className={railItemClass}
+                  />
+                }
+              >
+                {collapsedSilanBadge}
+              </PopoverTrigger>
+            </RailTooltip>
+            <PopoverPopup side="right" align="start" sideOffset={8} padding="none" width="sm">
+              <SilanNow surface="popover" onAfterNavigate={() => setNowPopoverOpen(false)} />
+            </PopoverPopup>
+          </Popover>
+        ) : (
           <RailTooltip label={silanLabel}>
-            <PopoverTrigger
-              render={
-                <button
-                  type="button"
-                  data-silan-rail-btn=""
-                  data-active={chatRailActive ? "" : undefined}
-                  aria-label={silanLabel}
-                  aria-current={current(chatRailActive)}
-                  className={railItemClass}
-                />
-              }
+            <button
+              type="button"
+              data-silan-rail-btn=""
+              data-active={chatRailActive ? "" : undefined}
+              aria-label={silanLabel}
+              aria-current={current(chatRailActive)}
+              className={railItemClass}
+              onClick={() => void returnToChat({ onBeforeNavigate: handleRailNavigate })}
             >
-              <img
-                alt=""
-                src={COLLAPSED_STATUS_ICON[headerState.kind]}
-                className="size-6.5 rounded-md"
-              />
-              {waitingCount > 0 ? (
-                <span
-                  data-silan-rail-badge=""
-                  className="pointer-events-none absolute top-0 right-0 tabular-nums"
-                >
-                  {waitingCount}
-                </span>
-              ) : null}
-            </PopoverTrigger>
+              {collapsedSilanBadge}
+            </button>
           </RailTooltip>
-          <PopoverPopup side="right" align="start" sideOffset={8} padding="none" width="sm">
-            <SilanNow surface="popover" onAfterNavigate={() => setNowPopoverOpen(false)} />
-          </PopoverPopup>
-        </Popover>
+        )
       ) : (
         <RailTooltip label={silanLabel}>
           <Link
             to="/"
+            search={homeSearch}
             data-silan-rail-btn=""
             data-active={chatRailActive ? "" : undefined}
             aria-label={silanLabel}
             aria-current={current(chatRailActive)}
             className={railItemClass}
-            onClick={handleRailNavigate}
+            onClick={handleChatClick}
           >
             <MessageCircleIcon className="size-4.5" strokeWidth={1.5} />
           </Link>
@@ -236,12 +338,13 @@ function SilanRail() {
         <RailTooltip label={gt("Notes")}>
           <Link
             to="/notes"
+            search={envSearch}
             data-silan-rail-btn=""
             data-active={notesRailActive ? "" : undefined}
             aria-label={gt("Notes")}
             aria-current={current(notesRailActive)}
             className={railItemClass}
-            onClick={handleRailNavigate}
+            onClick={handleNotesClick}
           >
             <FileTextIcon className="size-4.5" strokeWidth={1.5} />
           </Link>
@@ -268,6 +371,24 @@ function SilanRail() {
                   className={railItemClass}
                   onClick={() => {
                     handleRailNavigate();
+                    if (isAppModalPage(pathname)) {
+                      const targetHref = router.buildLocation({
+                        to: "/bots/$botId",
+                        params: { botId: bot.id },
+                        search: envSearch,
+                      }).href;
+                      void leaveAppModal(
+                        ({ replace }) =>
+                          navigate({
+                            to: "/bots/$botId",
+                            params: { botId: bot.id },
+                            search: envSearch,
+                            ...(replace ? { replace: true } : {}),
+                          }),
+                        { targetHref },
+                      );
+                      return;
+                    }
                     navigateToSilanCompanion(
                       router,
                       { kind: "bot", botId: bot.id },
@@ -298,12 +419,13 @@ function SilanRail() {
       <RailTooltip label={gt("Settings")}>
         <Link
           to="/settings"
+          search={settingsSearch}
           data-silan-rail-btn=""
           data-active={settingsRailActive ? "" : undefined}
           aria-label={gt("Settings")}
           aria-current={current(settingsRailActive)}
           className={railItemClass}
-          onClick={handleRailNavigate}
+          onClick={handleSettingsClick}
         >
           <SettingsIcon className="size-4.5" strokeWidth={1.5} />
         </Link>
@@ -324,9 +446,14 @@ function SilanNarrowTriggerDot() {
 /** 44px horizontal bottom bar inside the < 960px drawer: [对话 | 笔记] switcher + [⚙] Settings. */
 function SilanDrawerBottomBar() {
   const gt = useGT();
+  const navigate = useNavigate();
+  const router = useRouter();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { setOpenMobile } = useSidebar();
-  const { onSilanRoute, explicitEnvironmentId, environmentId, activeConversationId, selection } =
+  const closeAppModal = useCloseAppModal();
+  const leaveAppModal = useLeaveAppModal();
+  const returnToChat = useSilanReturnToChat();
+  const { explicitEnvironmentId, environmentId, activeConversationId, selection } =
     useSilanShellEnvironmentState();
   const isNoComputer = isSilanComputerGated(selection);
 
@@ -335,7 +462,7 @@ function SilanDrawerBottomBar() {
   const settingsActive = isSettingsPath(pathname);
 
   const handleNavigate = () => {
-    if (onSilanRoute || pathname === "/notes") {
+    if (!isSettingsPath(pathname)) {
       rememberSilanRouteSelection({
         explicitEnvironmentId,
         resolvedEnvironmentId: environmentId,
@@ -345,15 +472,57 @@ function SilanDrawerBottomBar() {
     setOpenMobile(false);
   };
 
+  const homeSearch = silanHomeSearch({
+    explicitEnvironmentId,
+    conversationId: activeConversationId,
+  });
+  const envSearch = silanEnvironmentSearch(explicitEnvironmentId);
+  const settingsSearch = silanSettingsSearch(explicitEnvironmentId);
+
+  const handleChatClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    void returnToChat({ onBeforeNavigate: handleNavigate });
+  };
+
+  const handleNotesClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    handleNavigate();
+    if (!isAppModalPage(pathname)) return;
+    event.preventDefault();
+    const targetHref = router.buildLocation({ to: "/notes", search: envSearch }).href;
+    void leaveAppModal(
+      ({ replace }) =>
+        navigate({
+          to: "/notes",
+          search: envSearch,
+          ...(replace ? { replace: true } : {}),
+        }),
+      { targetHref },
+    );
+  };
+
+  const handleSettingsClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    if (resolveSilanRailSettingsAction(settingsActive) === "close") {
+      event.preventDefault();
+      setOpenMobile(false);
+      void closeAppModal();
+      return;
+    }
+    handleNavigate();
+  };
+
   return (
     <div data-silan-drawer-foot="">
       <div data-silan-drawer-seg="" role="navigation" aria-label={gt("Primary views")}>
         <Link
           to="/"
+          search={homeSearch}
           data-silan-drawer-seg-btn=""
           data-active={chatActive ? "" : undefined}
           aria-current={chatActive ? "page" : undefined}
-          onClick={handleNavigate}
+          onClick={handleChatClick}
         >
           <MessageCircleIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.6} />
           <span>{gt("Chat", { $context: "silan drawer bottom nav" })}</span>
@@ -379,10 +548,11 @@ function SilanDrawerBottomBar() {
         ) : (
           <Link
             to="/notes"
+            search={envSearch}
             data-silan-drawer-seg-btn=""
             data-active={notesActive ? "" : undefined}
             aria-current={notesActive ? "page" : undefined}
-            onClick={handleNavigate}
+            onClick={handleNotesClick}
           >
             <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.6} />
             <span>{gt("Notes")}</span>
@@ -391,11 +561,12 @@ function SilanDrawerBottomBar() {
       </div>
       <Link
         to="/settings"
+        search={settingsSearch}
         data-silan-drawer-icon-btn=""
         data-active={settingsActive ? "" : undefined}
         aria-label={gt("Settings")}
         aria-current={settingsActive ? "page" : undefined}
-        onClick={handleNavigate}
+        onClick={handleSettingsClick}
       >
         <SettingsIcon aria-hidden="true" className="size-4" strokeWidth={1.6} />
       </Link>

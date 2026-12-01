@@ -1,8 +1,14 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SilanConversationId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
-import type { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 
+import { useLeaveAppModal } from "../../components/sidebar/mainAppLocation";
 import { useRightPanelStore } from "../../rightPanelStore";
+import {
+  focusSilanComposer,
+  setSilanActivePanel,
+  useSilanShellEnvironmentState,
+} from "./silanShellState";
 
 type Navigate = ReturnType<typeof useNavigate>;
 
@@ -16,6 +22,13 @@ export function silanEnvironmentSearch(explicitEnvironmentId: EnvironmentId | un
   return explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId };
 }
 
+/** Settings routes use `machine` to scope to a specific environment. */
+export function silanSettingsSearch(explicitEnvironmentId: EnvironmentId | undefined): {
+  readonly machine?: string;
+} {
+  return explicitEnvironmentId === undefined ? {} : { machine: explicitEnvironmentId };
+}
+
 /** `/` is the canonical chat entry; `/silan` only stays as an alias for old links. */
 export function silanHomeSearch(input: {
   readonly explicitEnvironmentId: EnvironmentId | undefined;
@@ -24,6 +37,89 @@ export function silanHomeSearch(input: {
   return {
     ...silanEnvironmentSearch(input.explicitEnvironmentId),
     ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
+  };
+}
+
+export type SilanReturnToChatTarget =
+  | { readonly kind: "focus" }
+  | {
+      readonly kind: "navigate";
+      readonly to: "/";
+      readonly search: {
+        readonly environmentId?: EnvironmentId;
+        readonly conversationId?: SilanConversationId;
+      };
+    };
+
+export function resolveSilanReturnToChatTarget(input: {
+  readonly onSilanRoute: boolean;
+  readonly explicitEnvironmentId: EnvironmentId | undefined;
+  readonly activeConversationId: SilanConversationId | undefined;
+  readonly fallbackConversationId?: SilanConversationId | undefined;
+}): SilanReturnToChatTarget {
+  if (input.onSilanRoute) {
+    return { kind: "focus" };
+  }
+  return {
+    kind: "navigate",
+    to: "/",
+    search: silanHomeSearch({
+      explicitEnvironmentId: input.explicitEnvironmentId,
+      conversationId: input.activeConversationId ?? input.fallbackConversationId,
+    }),
+  };
+}
+
+export function resolveSilanCollapsedHomeAction(onSilanRoute: boolean): "popover" | "returnToChat" {
+  return onSilanRoute ? "popover" : "returnToChat";
+}
+
+export function resolveSilanRailSettingsAction(settingsActive: boolean): "close" | "open" {
+  return settingsActive ? "close" : "open";
+}
+
+/**
+ * Shared "return to chat" primitive: navigates to `/` carrying the remembered explicit
+ * environment and conversation (leaving Settings cleanly if active), then focuses the composer.
+ */
+export function useSilanReturnToChat() {
+  const navigate = useNavigate();
+  const router = useRouter();
+  const leaveAppModal = useLeaveAppModal();
+  const { onSilanRoute, explicitEnvironmentId, activeConversationId } =
+    useSilanShellEnvironmentState();
+
+  return (options?: {
+    readonly fallbackConversationId?: SilanConversationId | undefined;
+    readonly onBeforeNavigate?: (() => void) | undefined;
+  }): Promise<void> => {
+    options?.onBeforeNavigate?.();
+    setSilanActivePanel(null);
+    const target = resolveSilanReturnToChatTarget({
+      onSilanRoute,
+      explicitEnvironmentId,
+      activeConversationId,
+      fallbackConversationId: options?.fallbackConversationId,
+    });
+    if (target.kind === "focus") {
+      focusSilanComposer();
+      return Promise.resolve();
+    }
+    const targetHref = router.buildLocation({
+      to: target.to,
+      search: target.search,
+    }).href;
+    return leaveAppModal(
+      ({ replace }) =>
+        navigate({
+          to: target.to,
+          search: target.search,
+          ...(replace ? { replace: true } : {}),
+        }),
+      { targetHref },
+    ).then(() => {
+      focusSilanComposer();
+    });
   };
 }
 

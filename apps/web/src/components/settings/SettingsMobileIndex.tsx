@@ -268,7 +268,7 @@ export function SettingsMobileDetailHeader({ pathname }: { readonly pathname: st
           type="button"
           data-settings-mobile-back=""
           onClick={() => {
-            void navigate({ to: "/settings" });
+            void navigate({ to: "/settings", search: true });
           }}
           className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
@@ -326,6 +326,7 @@ export function SettingsMobileIndex() {
   const handleOpenSection = (to: SettingsPath) => {
     void navigate({
       to,
+      search: true,
       hash: "",
       hashScrollIntoView: false,
     });
@@ -337,6 +338,7 @@ export function SettingsMobileIndex() {
     revealSettingsSearchTarget(targetId);
     void navigate({
       to: item.to,
+      search: true,
       hash: targetId,
       hashScrollIntoView: false,
       state: { settingsTargetHighlight: true },

@@ -408,6 +408,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     if (isMobile) setOpenMobile(false);
     void navigate({
       to,
+      search: true,
       hash: "",
       replace: true,
       hashScrollIntoView: false,
@@ -429,6 +430,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     }
     void navigate({
       to: item.to,
+      search: true,
       hash: targetId,
       replace: true,
       hashScrollIntoView: false,

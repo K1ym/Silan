@@ -51,9 +51,9 @@ import { resolveSilanTopicDisplayTitle } from "../spaces/silanSpaces.logic";
 import { useSilanSpacesState } from "../spaces/silanSpacesState";
 import { parseActiveSilanSpaceId } from "./silanCompanionNavigation";
 import { resolveSilanMachineDisplayLabel } from "./silanMachineLabel.logic";
+import { useSilanReturnToChat } from "./silanNavigation";
 import {
   dismissSilanNowDoneItem,
-  focusSilanComposer,
   rememberSilanRouteSelection,
   setSilanActivePanel,
   useSilanRememberedConversationId,
@@ -610,22 +610,12 @@ export function SilanNow({
     });
   };
 
+  const returnToChat = useSilanReturnToChat();
+
   const handleIdleClick = () => {
-    closeSurfaces();
-    setSilanActivePanel(null);
-    if (onSilanRoute) {
-      focusSilanComposer();
-      return;
-    }
-    const returnConvId = activeConversationId ?? targetTopic?.id;
-    void navigate({
-      to: "/silan",
-      search: {
-        ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
-        ...(returnConvId === undefined ? {} : { conversationId: returnConvId }),
-      },
-    }).then(() => {
-      focusSilanComposer();
+    void returnToChat({
+      fallbackConversationId: targetTopic?.id,
+      onBeforeNavigate: closeSurfaces,
     });
   };
 
