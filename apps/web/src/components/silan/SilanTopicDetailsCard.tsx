@@ -107,6 +107,7 @@ import {
   type SilanTopicDetailsItem,
 } from "./SilanRightPanel.logic";
 import type { WorkAvatarState } from "../../silan/chat/thinking/WorkApproval.logic";
+import { silanEnvironmentSearch } from "../../silan/shell/silanNavigation";
 
 const TopicDetailsVisibilitySchema = Schema.Struct({
   workspace: Schema.Boolean,
@@ -825,7 +826,15 @@ export function SilanTopicDetailsCard({
                             render={
                               <button
                                 type="button"
-                                onClick={() => setSilanActivePanel("memory")}
+                                onClick={() =>
+                                  void navigate({
+                                    to: "/her",
+                                    search: {
+                                      ...silanEnvironmentSearch(explicitEnvironmentId),
+                                      focus: `memory:${memory.id}`,
+                                    },
+                                  })
+                                }
                                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start outline-none"
                               />
                             }
