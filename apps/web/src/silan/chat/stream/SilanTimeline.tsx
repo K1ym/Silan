@@ -44,6 +44,7 @@ import {
 import { SilanSpaceProposalSlot } from "../../spaces";
 import { useSilanSpaces } from "../../spaces/silanSpacesQuery";
 import { useEnvironmentQuery } from "../../../state/query";
+import { serverEnvironment } from "../../../state/server";
 import { silan, silanDrafts } from "../../../state/silan";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../../timestampFormat";
@@ -51,19 +52,33 @@ import { Button } from "../../../components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "../../../components/ui/empty";
 import { type CodingProviderSetupReadyItem } from "../../../components/silan/CodingProviderSetupCard";
 import { SilanMessageAttachments } from "../../../components/silan/SilanComposerPillControls";
+import {
+  buildSilanComposerModelChoices,
+  buildSilanRunRequestOverrides,
+  resetOnceComposerOverrides,
+  resolveEffectiveComposerSelection,
+} from "../../../components/silan/silanComposerPill.logic";
 import { useSilanQueueStore } from "../../../components/silan/silanQueueStore";
 import {
   formatSilanRecoveryFailureMessage,
   nextSilanScrollFollowState,
 } from "../../../components/silan/SilanConversation.logic";
+import {
+  composerOverrideScopeKey,
+  readComposerOverrideState,
+  writeComposerOverrideState,
+} from "../composer/composerOverridesStore";
 import { type SilanCitationEntity, type SilanEntityPauseState } from "../stream/SilanEntityChip";
 import { classifySilanWork, partitionConversationWorks } from "../thinking/WorkApproval.logic";
 import { useConversationWorks, WorkEntries, WorkListError } from "../thinking/WorkApproval";
 import { emptyRuns, emptyUnderstandings, noBusy } from "../state";
 import type { SilanOptimisticUserMessage } from "../types";
 import { startsNewDay } from "./citations.logic";
+import { CopyMessageButton } from "./CopyMessageButton";
 import { ForkMessage } from "./ForkMessage";
+import { shouldRetryAsResendWithModelOverride } from "./runRecovery.logic";
 import { SilanResponse } from "./SilanResponse";
+import { SilanUserBubble } from "./SilanUserBubble";
 
 export function SilanTimeline({
   environmentId,
@@ -82,6 +97,7 @@ export function SilanTimeline({
   onOpenNotes,
   onOpenWorkInPanel,
   onWriteReplyToNote,
+  onOpenModelPicker,
   modelConfigured,
   canSave,
   detailFailure,
@@ -108,6 +124,7 @@ export function SilanTimeline({
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
   readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
   readonly onWriteReplyToNote?: ((markdown: string) => Promise<boolean>) | undefined;
+  readonly onOpenModelPicker?: (() => void) | undefined;
   readonly modelConfigured: boolean;
   readonly canSave: boolean;
   readonly detailFailure: unknown;
@@ -158,6 +175,7 @@ export function SilanTimeline({
   const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
   const bots = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value.bots : [];
 
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const runs = useAtomValue(conversationId ? silan.runs(environmentId)(conversationId) : emptyRuns);
   const runBusy = useAtomValue(
     conversationId ? silan.runBusy(environmentId)(conversationId) : noBusy,
@@ -458,16 +476,35 @@ export function SilanTimeline({
   async function recoverRun(
     runId: SilanRunId,
     action: "continue" | "continueNewTurn" | "resend",
-    originalContent: string,
+    sourceMessage: SilanConversationMessage,
   ) {
     if (!conversation || !canSave || !canAppend || recoveringRunId !== null) return;
     setRecoveringRunId(runId);
     setRecoveryError(null);
     const timeZone = resolveSilanClientTimeZone();
+    const scopeKey = composerOverrideScopeKey(environmentId, conversation.id);
+    const savedModel = serverConfig?.settings.silanModel ?? null;
+    const overrideState = readComposerOverrideState(scopeKey);
+    const choices = buildSilanComposerModelChoices(savedModel);
+    const selection = resolveEffectiveComposerSelection({
+      state: overrideState,
+      savedModel,
+      choices,
+    });
+    const runOverrides = buildSilanRunRequestOverrides({ selection, savedModel });
+    const runSummary = runs.get(sourceMessage.id);
+    const effectiveAction =
+      action === "continue" &&
+      shouldRetryAsResendWithModelOverride({
+        runModel: runSummary?.model,
+        overrideModel: runOverrides.model,
+      })
+        ? "resend"
+        : action;
     const result = await appendUserMessage({
       environmentId,
       input:
-        action === "continue"
+        effectiveAction === "continue"
           ? {
               commandId: CommandId.make(randomUUID()),
               conversationId: conversation.id,
@@ -479,15 +516,29 @@ export function SilanTimeline({
               conversationId: conversation.id,
               expectedRevision: conversation.revision,
               content:
-                action === "resend" ? originalContent : gt("Continue from where you stopped."),
+                effectiveAction === "resend"
+                  ? sourceMessage.content
+                  : gt("Continue from where you stopped."),
+              ...(effectiveAction === "resend" && sourceMessage.attachments?.length
+                ? { attachments: sourceMessage.attachments }
+                : {}),
               clientMetadata: {
                 surface: isElectron ? "desktop" : "web",
                 ...(timeZone === undefined ? {} : { timeZone }),
               },
-              runRequest: { materials: [] },
+              runRequest: {
+                materials: [],
+                ...runOverrides,
+              },
             },
     });
     setRecoveringRunId(null);
+    if (result._tag === "Success") {
+      if (effectiveAction !== "continue") {
+        writeComposerOverrideState(scopeKey, resetOnceComposerOverrides(overrideState));
+      }
+      return;
+    }
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
       if (isSilanAccessDenied(failure)) {
@@ -677,13 +728,19 @@ export function SilanTimeline({
                       className="group/timeline-row flex items-center justify-end gap-2"
                       aria-label={gt("You")}
                     >
-                      {conversationId && canFork && message.lifecycle === "active" ? (
-                        <span className="opacity-0 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
-                          <ForkMessage
-                            environmentId={environmentId}
-                            explicitEnvironmentId={explicitEnvironmentId}
-                            message={message}
-                          />
+                      {message.content.trim().length > 0 ||
+                      (conversationId && canFork && message.lifecycle === "active") ? (
+                        <span className="inline-flex items-center gap-0.5 opacity-0 transition-opacity duration-(--silan-dur-press,120ms) ease-out motion-reduce:transition-none group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
+                          {message.content.trim().length > 0 ? (
+                            <CopyMessageButton text={message.content} />
+                          ) : null}
+                          {conversationId && canFork && message.lifecycle === "active" ? (
+                            <ForkMessage
+                              environmentId={environmentId}
+                              explicitEnvironmentId={explicitEnvironmentId}
+                              message={message}
+                            />
+                          ) : null}
                         </span>
                       ) : null}
                       <div className="flex max-w-3/4 flex-col items-end gap-1.5">
@@ -694,16 +751,13 @@ export function SilanTimeline({
                           />
                         ) : null}
                         {message.content.trim().length > 0 ? (
-                          <div
-                            dir="auto"
-                            data-silan-prose=""
+                          <SilanUserBubble
                             data-silan-cloud-landed={
                               isLatest && lastLandedContent === message.content ? "true" : undefined
                             }
-                            className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 wrap-anywhere whitespace-pre-wrap"
                           >
                             {message.content}
-                          </div>
+                          </SilanUserBubble>
                         ) : null}
                       </div>
                     </article>
@@ -744,12 +798,11 @@ export function SilanTimeline({
                             ? recoveryError.message
                             : null
                         }
-                        onRecover={(runId, action) =>
-                          void recoverRun(runId, action, message.content)
-                        }
+                        onRecover={(runId, action) => void recoverRun(runId, action, message)}
                         onContinueAfterProviderReady={(runId, card, readyProviders) =>
                           void continueAfterCodingProviderReady(runId, card, readyProviders)
                         }
+                        onOpenModelPicker={onOpenModelPicker}
                         followEnd={followEnd}
                         canFork={canFork}
                       />
@@ -789,18 +842,15 @@ export function SilanTimeline({
                       />
                     ) : null}
                     {visibleOptimisticMessage.content.trim().length > 0 ? (
-                      <div
-                        dir="auto"
-                        data-silan-prose=""
+                      <SilanUserBubble
                         data-silan-cloud-landed={
                           lastLandedContent === visibleOptimisticMessage.content
                             ? "true"
                             : undefined
                         }
-                        className="rounded-2xl rounded-ee-xs bg-silan-mist px-4 py-2 wrap-anywhere whitespace-pre-wrap"
                       >
                         {visibleOptimisticMessage.content}
-                      </div>
+                      </SilanUserBubble>
                     ) : null}
                   </div>
                 </article>

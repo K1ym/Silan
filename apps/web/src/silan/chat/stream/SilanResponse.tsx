@@ -55,7 +55,9 @@ import { useSilanStreamBuffer } from "../stream/useSilanStreamBuffer";
 import { SilanRecoveryCard } from "../thinking/WorkApproval";
 import { emptyActiveTools, emptyLiveReasoning, emptyRunText } from "../state";
 import { resolveTurnCitations } from "./citations.logic";
+import { CopyMessageButton } from "./CopyMessageButton";
 import { ForkMessage } from "./ForkMessage";
+import { resolveSilanFailureActionTarget } from "./runRecovery.logic";
 
 export function SilanResponse({
   environmentId,
@@ -91,6 +93,7 @@ export function SilanResponse({
   recoveryError,
   onRecover,
   onContinueAfterProviderReady,
+  onOpenModelPicker,
   followEnd,
   canFork,
 }: {
@@ -137,6 +140,7 @@ export function SilanResponse({
     card: SilanCodingProviderSetupCard,
     readyProviders: ReadonlyArray<CodingProviderSetupReadyItem>,
   ) => void;
+  readonly onOpenModelPicker?: (() => void) | undefined;
   readonly followEnd: (countAsUpdate?: boolean) => void;
 }) {
   const gt = useGT();
@@ -396,7 +400,16 @@ export function SilanResponse({
       {failure ? (
         <SilanRunFailureNotice
           failure={failure}
+          explicitEnvironmentId={explicitEnvironmentId}
           busy={busy}
+          canResendVision={
+            failure.kind === "visionUnsupported" &&
+            isLatest &&
+            !busy &&
+            modelConfigured &&
+            canSubmit
+          }
+          onOpenModelPicker={onOpenModelPicker}
           onAction={(action) => {
             if (action === "retry" || action === "retryLater" || action === "continue") {
               onRecover(run.id, "continue");
@@ -418,11 +431,17 @@ export function SilanResponse({
 }
 function SilanRunFailureNotice({
   failure,
+  explicitEnvironmentId,
   busy,
+  canResendVision,
+  onOpenModelPicker,
   onAction,
 }: {
   readonly failure: SilanRunFailureDescription;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly busy: boolean;
+  readonly canResendVision: boolean;
+  readonly onOpenModelPicker?: (() => void) | undefined;
   readonly onAction: (action: SilanRunFailureAction) => void;
 }) {
   const gt = useGT();
@@ -520,11 +539,15 @@ function SilanRunFailureNotice({
   }
 
   const linkActions = failure.actions.filter(
-    (action) => action === "settings" || action === "changeModel" || action === "raiseLimit",
+    (action): action is "settings" | "changeModel" | "raiseLimit" =>
+      action === "settings" || action === "changeModel" || action === "raiseLimit",
   );
-  const runActions = failure.actions.filter(
-    (action) => action !== "settings" && action !== "changeModel" && action !== "raiseLimit",
-  );
+  const runActions: ReadonlyArray<SilanRunFailureAction> = [
+    ...failure.actions.filter(
+      (action) => action !== "settings" && action !== "changeModel" && action !== "raiseLimit",
+    ),
+    ...(canResendVision ? (["resend"] as const) : []),
+  ];
 
   return (
     <SilanRecoveryCard
@@ -542,20 +565,40 @@ function SilanRunFailureNotice({
       leftLinks={
         linkActions.length > 0 ? (
           <>
-            {linkActions.map((action) => (
-              <InlineButton
-                key={action}
-                tone="muted"
-                render={
-                  <Link
-                    to={action === "changeModel" ? "/settings/silan-model" : "/settings/providers"}
-                  />
-                }
-              >
-                <span>{actionLabels[action]}</span>
-                <ArrowUpRightIcon aria-hidden="true" className="size-3" />
-              </InlineButton>
-            ))}
+            {linkActions.map((action) => {
+              const target = resolveSilanFailureActionTarget({
+                action,
+                explicitEnvironmentId,
+                hasInPlaceModelPicker: Boolean(onOpenModelPicker),
+              });
+              if (target.kind === "openModelPicker" && onOpenModelPicker) {
+                return (
+                  <InlineButton key={action} tone="muted" onClick={onOpenModelPicker}>
+                    <span>{actionLabels[action]}</span>
+                  </InlineButton>
+                );
+              }
+              const navTarget =
+                target.kind === "navigate"
+                  ? target
+                  : {
+                      to: "/settings/silan-model" as const,
+                      search: {},
+                      hash: "silan-model",
+                    };
+              return (
+                <InlineButton
+                  key={action}
+                  tone="muted"
+                  render={
+                    <Link to={navTarget.to} search={navTarget.search} hash={navTarget.hash} />
+                  }
+                >
+                  <span>{actionLabels[action]}</span>
+                  <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+                </InlineButton>
+              );
+            })}
           </>
         ) : undefined
       }
@@ -571,7 +614,11 @@ function SilanRunFailureNotice({
                 onClick={() => onAction(action)}
               >
                 <RotateCcwIcon aria-hidden="true" className="size-3" />
-                <span>{actionLabels[action]}</span>
+                <span>
+                  {action === "resend" && failure.kind === "visionUnsupported"
+                    ? actionLabels.retry
+                    : actionLabels[action]}
+                </span>
               </button>
             ))}
           </>
@@ -641,15 +688,16 @@ function SilanResponseText({
           </Button>
         </div>
       ) : null}
-      {modelBadge || fork ? (
-        <div className="mt-1 flex items-center gap-2">
+      {modelBadge || fork || text.trim().length > 0 ? (
+        <div className="mt-1 flex min-h-7 items-center gap-2">
           {modelBadge ? (
             <span data-silan-mono="" className="text-2xs text-muted-foreground/80">
               {modelBadge}
             </span>
           ) : null}
-          {fork ? (
-            <div className="opacity-0 group-hover/silan-reply:opacity-100 group-focus-within/silan-reply:opacity-100">
+          {text.trim().length > 0 || fork ? (
+            <div className="inline-flex items-center gap-0.5 opacity-0 transition-opacity duration-(--silan-dur-press,120ms) ease-out motion-reduce:transition-none group-hover/silan-reply:opacity-100 group-focus-within/silan-reply:opacity-100">
+              {text.trim().length > 0 ? <CopyMessageButton text={text} /> : null}
               {fork}
             </div>
           ) : null}

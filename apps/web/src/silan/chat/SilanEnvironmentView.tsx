@@ -31,6 +31,7 @@ import { PopoverCreateHandle } from "../../components/ui/popover";
 import { MattersPanel } from "../../components/silan/MattersPanel";
 import { MemoryPanel } from "../../components/silan/MemoryPanel";
 import { SilanCodingToolsHintStrip } from "../../components/silan/SilanCodingToolsHintStrip";
+import { type SilanComposerPopoverKind } from "../../components/silan/SilanComposerPillControls";
 import {
   SilanTopicDetailsCard,
   type TopicBotSummary,
@@ -151,6 +152,7 @@ export function SilanEnvironmentView({
     null,
   );
   const [draftBotDialogOpen, setDraftBotDialogOpen] = useState(false);
+  const [composerPopover, setComposerPopover] = useState<SilanComposerPopoverKind>(null);
   const requestDenied = deniedSession !== undefined && deniedSession === session;
   const onDenied = () => setDeniedSession(session);
   if (
@@ -225,6 +227,7 @@ export function SilanEnvironmentView({
               onOpenNotes={onOpenNotes}
               onOpenWorkInPanel={onOpenWorkInPanel}
               onWriteReplyToNote={onWriteReplyToNote}
+              onOpenModelPicker={modelReady ? () => setComposerPopover("model") : undefined}
               modelConfigured={modelReady}
               canSave={canSaveMessage}
               detailFailure={detail.failure}
@@ -338,6 +341,8 @@ export function SilanEnvironmentView({
                   }
                   placeholderOverride={embeddedInPanel ? "" : undefined}
                   maxWidthClass={showNewTopicStage || embeddedInPanel ? "max-w-none" : "max-w-180"}
+                  openPopover={composerPopover}
+                  onOpenPopoverChange={setComposerPopover}
                 />
                 {showNewTopicStage &&
                 status === "ready" &&

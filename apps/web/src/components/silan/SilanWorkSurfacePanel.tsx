@@ -42,6 +42,7 @@ import {
   useSilanShellEnvironmentState,
 } from "../../silan/shell/silanShellState";
 import { recordSilanExpandToThread } from "../../silan/shell/silanThreadReturn";
+import { SILAN_USER_BUBBLE_CLASS } from "../../silan/chat/stream/SilanUserBubble";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { useProject, useQuietThreadShell, useThreadVisibleTurnItems } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
@@ -511,7 +512,10 @@ export default function SilanWorkSurfacePanel({
                     msgItem.type === "user_message" ? (
                       <div
                         key={msgItem.id}
-                        className="ms-auto max-w-[85%] rounded-2xl rounded-ee-xs bg-silan-mist px-3 py-1.5 text-xs leading-5 text-foreground whitespace-pre-wrap wrap-anywhere"
+                        dir="auto"
+                        data-silan-prose=""
+                        data-silan-user-bubble=""
+                        className={cn(SILAN_USER_BUBBLE_CLASS, "ms-auto max-w-[85%]")}
                       >
                         {msgItem.text}
                       </div>

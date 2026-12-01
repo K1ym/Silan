@@ -6,9 +6,11 @@ import { GitForkIcon } from "lucide-react";
 import { useState } from "react";
 import { randomUUID } from "../../../lib/utils";
 import { silanHomeSearch } from "../../shell/silanNavigation";
+import { rememberSilanRouteSelection } from "../../shell/silanShellState";
 import { silan } from "../../../state/silan";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { Button } from "../../../components/ui/button";
+import { toastManager } from "../../../components/ui/toast";
 
 export function ForkMessage({
   environmentId,
@@ -29,36 +31,66 @@ export function ForkMessage({
   const create = async () => {
     if (pending) return;
     setPending(true);
+    const originalConversationId = message.conversationId;
     const result = await fork({
       environmentId,
       input: {
         commandId: CommandId.make(randomUUID()),
-        conversationId: message.conversationId,
+        conversationId: originalConversationId,
         messageId: message.id,
         ...(includeReply === undefined ? {} : { includeReply }),
       },
     });
     setPending(false);
     if (result._tag === "Success") {
+      const forkedConversationId = result.value.conversation.id;
+      rememberSilanRouteSelection({
+        explicitEnvironmentId,
+        resolvedEnvironmentId: environmentId,
+        conversationId: forkedConversationId,
+      });
       await navigate({
         to: "/",
         search: silanHomeSearch({
           explicitEnvironmentId,
-          conversationId: result.value.conversation.id,
+          conversationId: forkedConversationId,
         }),
+      });
+      toastManager.add({
+        type: "info",
+        title: gt("Created a new branch from this message", {
+          $context: "silan fork created toast",
+        }),
+        actionProps: {
+          children: gt("Back to original topic", { $context: "silan fork toast action" }),
+          onClick: () => {
+            rememberSilanRouteSelection({
+              explicitEnvironmentId,
+              resolvedEnvironmentId: environmentId,
+              conversationId: originalConversationId,
+            });
+            void navigate({
+              to: "/",
+              search: silanHomeSearch({
+                explicitEnvironmentId,
+                conversationId: originalConversationId,
+              }),
+            });
+          },
+        },
       });
     }
   };
   return (
     <Button
-      size="icon-xs"
+      size="icon-sm"
       variant="ghost"
       aria-label={label}
       title={label}
       disabled={pending}
       onClick={() => void create()}
     >
-      <GitForkIcon />
+      <GitForkIcon strokeWidth={1.5} />
     </Button>
   );
 }
