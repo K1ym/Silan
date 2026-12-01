@@ -574,3 +574,101 @@ it("prunes unreachable tools dynamically and achieves substantial per-round toke
     "moveNoteBlocks",
   ]);
 });
+
+it.effect(
+  "recognizes colloquial Chinese and English saveMemory retract phrasings while keeping exact-quote and intent guards",
+  () =>
+    Effect.gen(function* () {
+      const retractCases = [
+        { user: "彩排日期又没定了，之前那条删了吧。", quote: "之前那条删了吧", ok: true },
+        { user: "把那条记忆删掉吧。", quote: "把那条记忆删掉吧", ok: true },
+        { user: "这条去掉。", quote: "这条去掉", ok: true },
+        { user: "刚才那个车位号，忘掉它。", quote: "忘掉它", ok: true },
+        { user: "之前记的不要了。", quote: "不要了", ok: true },
+        { user: "Please remove that rehearsal note.", quote: "remove that rehearsal note", ok: true },
+        { user: "Delete that entry.", quote: "Delete that entry", ok: true },
+        { user: "Forget my parking spot.", quote: "Forget my parking spot", ok: true },
+        { user: "彩排改到周五了。", quote: "之前那条删了吧", ok: false },
+        { user: "彩排改到周五了。", quote: "彩排改到周五了", ok: false },
+      ] as const;
+
+      let activeCase: (typeof retractCases)[number] = retractCases[0];
+      let targetMemoryId = SilanMemoryId.make("mem-retract-placeholder");
+      let lastToolResponse: Record<string, unknown> | undefined;
+      let calledInTurn = false;
+      const driver = makeTestLayer((request) => {
+        if (!calledInTurn) {
+          calledInTurn = true;
+          return toolReply(
+            "saveMemory",
+            {
+              action: "retract",
+              memoryId: targetMemoryId,
+              expectedRevision: 1,
+              quote: activeCase.quote,
+            },
+            `retract-${activeCase.quote}`,
+          );
+        }
+        const toolMsg = request.messages.findLast((msg) => msg.role === "tool");
+        lastToolResponse = toolMsg
+          ? (JSON.parse(toolMsg.content) as Record<string, unknown>)
+          : undefined;
+        return reply("Handled.");
+      });
+
+      yield* Effect.gen(function* () {
+        yield* registerOwner();
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const memoryStore = yield* SilanMemoryStore;
+
+        const created = yield* service.createConversation(owner, {
+          commandId: CommandId.make("conv-retract-phrases"),
+          conversationId: SilanConversationId.make("conv-retract-phrases"),
+          title: "Retract check",
+        });
+        const memOwner = { environmentId, ownerScope: created.conversation.ownerScope };
+        let revision = created.conversation.revision;
+
+        for (const [index, testCase] of retractCases.entries()) {
+          activeCase = testCase;
+          calledInTurn = false;
+          lastToolResponse = undefined;
+          const entry = yield* memoryStore.record(memOwner, {
+            scope: { kind: "conversation", conversationId: created.conversation.id },
+            conversationId: created.conversation.id,
+            kind: "fact",
+            origin: "userStated",
+            author: { kind: "silan" },
+            summary: `Rehearsal fact ${index}`,
+            body: `Rehearsal fact ${index}`,
+            now: "2026-12-01T08:00:00.000Z",
+          });
+          targetMemoryId = entry.id;
+          const appended = yield* service.appendUserMessage(owner, {
+            conversationId: created.conversation.id,
+            commandId: CommandId.make(`retract-msg-${index}`),
+            expectedRevision: revision,
+            content: testCase.user,
+            runRequest: { materials: [] },
+          });
+          revision = appended.conversation.revision;
+          yield* runtime.drain("foreground");
+          if (testCase.ok) {
+            assert.equal(
+              lastToolResponse?.status,
+              "retracted",
+              `Expected retract to succeed for ${testCase.user}`,
+            );
+          } else {
+            assert.equal(
+              lastToolResponse?.error,
+              "invalidArguments",
+              `Expected retract to reject ${testCase.user} with quote ${testCase.quote}`,
+            );
+          }
+        }
+      }).pipe(Effect.provide(driver));
+    }),
+);
