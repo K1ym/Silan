@@ -263,11 +263,13 @@ const make = Effect.gen(function* () {
     const root = yield* sandboxBase(true);
 
     if (work.resource.kind === "projectWorktree") {
-      if (work.spaceId !== undefined && work.mountId !== undefined && spaces) {
+      const targetProjectId = work.resource.projectId;
+      let targetWorkspaceRoot: string | undefined;
+      if (work.spaceId !== undefined && spaces) {
         const resolvedMount = yield* spaces.resolveSpaceMount(owner, {
           spaceId: work.spaceId,
           mountId: work.mountId,
-          projectId: work.resource.projectId,
+          projectId: targetProjectId,
         });
         if (!resolvedMount.ok) {
           return yield* fail(
@@ -278,30 +280,38 @@ const make = Effect.gen(function* () {
                 : "invalidScope",
           );
         }
+        if (resolvedMount.mount.workspaceRoot === null) {
+          return yield* fail("mountMissing");
+        }
+        targetWorkspaceRoot = resolvedMount.mount.workspaceRoot;
+        if (!execution?.available.gitWorktrees) {
+          return yield* sandboxError();
+        }
+      } else {
+        if (!execution?.available.projects || !execution.available.gitWorktrees) {
+          return yield* sandboxError();
+        }
+        const projectOption = yield* execution
+          .getProject(targetProjectId)
+          .pipe(Effect.mapError(sandboxError));
+        const project = Option.getOrUndefined(projectOption);
+        if (!project) return yield* fail("invalidScope");
+        targetWorkspaceRoot = project.workspaceRoot;
       }
-      if (!execution?.available.projects || !execution.available.gitWorktrees) {
-        return yield* sandboxError();
-      }
-      const targetProjectId = work.resource.projectId;
-      const projectOption = yield* execution
-        .getProject(targetProjectId)
-        .pipe(Effect.mapError(sandboxError));
-      const project = Option.getOrUndefined(projectOption);
-      if (!project) return yield* fail("invalidScope");
 
       const suffix = (yield* random.uuidV4()).replaceAll("-", "").slice(0, 12);
       const rawWorktreeDir = root.path.join(root.directory, `wt-${work.id}-${suffix}`);
       const candidateBranch = `silan/work/${work.id.slice(0, 12)}-${suffix.slice(0, 6)}`;
       const { branch } = yield* execution
         .createWorktree({
-          cwd: project.workspaceRoot,
+          cwd: targetWorkspaceRoot,
           directory: rawWorktreeDir,
           branch: candidateBranch,
         })
         .pipe(Effect.mapError(sandboxError));
 
       const cleanupWorktree = execution
-        .removeWorktree(project.workspaceRoot, rawWorktreeDir)
+        .removeWorktree(targetWorkspaceRoot, rawWorktreeDir)
         .pipe(
           Effect.ignore,
           Effect.andThen(
@@ -585,11 +595,26 @@ const make = Effect.gen(function* () {
           if (activeSpaceId !== null) {
             if (proposal.target !== "sandbox") {
               if (!spaces) return yield* sandboxError();
-              const resolved = yield* spaces.resolveSpaceMount(owner, {
+              const conversationMountId =
+                proposal.mountId === undefined && proposal.projectId === undefined
+                  ? (conversation.mountId ?? undefined)
+                  : undefined;
+              let resolved = yield* spaces.resolveSpaceMount(owner, {
                 spaceId: activeSpaceId,
-                mountId: proposal.mountId,
+                mountId: proposal.mountId ?? conversationMountId,
                 projectId: proposal.projectId,
               });
+              if (
+                !resolved.ok &&
+                resolved.reason === "mountNotFound" &&
+                proposal.mountId === undefined &&
+                conversationMountId !== undefined
+              ) {
+                resolved = yield* spaces.resolveSpaceMount(owner, {
+                  spaceId: activeSpaceId,
+                  projectId: proposal.projectId,
+                });
+              }
               if (!resolved.ok) {
                 switch (resolved.reason) {
                   case "mountRequired":
@@ -604,18 +629,12 @@ const make = Effect.gen(function* () {
                     return yield* fail("invalidScope");
                 }
               }
+              if (resolved.mount.workspaceRoot === null) {
+                return yield* fail("mountMissing");
+              }
               resolvedMountId = resolved.mount.id;
               resolvedProjectId = resolved.mount.projectId;
-              targetWorkspaceRoot = resolved.mount.workspaceRoot ?? undefined;
-              if (targetWorkspaceRoot === undefined) {
-                if (!execution?.available.projects) return yield* sandboxError();
-                const projectOption = yield* execution
-                  .getProject(resolvedProjectId)
-                  .pipe(Effect.mapError(() => fail("mountMissing")));
-                const project = Option.getOrUndefined(projectOption);
-                if (!project || project.deletedAt !== null) return yield* fail("mountMissing");
-                targetWorkspaceRoot = project.workspaceRoot;
-              }
+              targetWorkspaceRoot = resolved.mount.workspaceRoot;
             }
           } else {
             if (proposal.mountId !== undefined) {

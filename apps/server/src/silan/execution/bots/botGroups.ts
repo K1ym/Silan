@@ -333,7 +333,7 @@ export function makeBotGroups(
 
   const launchBotThread = Effect.fn("SilanBotService.launchBotThread")(
     function* (authorize: Authorize, input: SilanLaunchBotThreadInput, notify: PublishBotEvent) {
-      if (!execution?.available.projects || !execution.available.threadLaunch) {
+      if (!execution?.available.threadLaunch) {
         return yield* fail("providerUnavailable");
       }
       type PreparedLaunch = {
@@ -342,6 +342,8 @@ export function makeBotGroups(
         readonly resolvedProjectId: ProjectId;
         readonly resolvedSpaceId: SilanSpaceId | null;
         readonly resolvedMountId: SilanSpaceMountId | null;
+        readonly resolvedWorkspaceRoot: string | undefined;
+        readonly resolvedProjectTitle: string;
         readonly discussionOnly: boolean;
         readonly discussionGroup: SilanBotGroup | undefined;
         readonly plan: ApprovedBotLaunchPlan;
@@ -365,6 +367,9 @@ export function makeBotGroups(
         const targetSpaceId = input.spaceId ?? null;
         let resolvedProjectId: ProjectId | undefined;
         let resolvedMountId: SilanSpaceMountId | null = null;
+        let resolvedMountWorkspaceRoot: string | undefined;
+        let resolvedMountTitle: string | undefined;
+        let resolvedMountRepoRoot: string | null | undefined;
         let discussionOnly = false;
 
         if (targetSpaceId !== null) {
@@ -408,8 +413,15 @@ export function makeBotGroups(
               }
             }
           } else {
+            if (resolved.mount.workspaceRoot === null) {
+              return yield* fail("mountMissing");
+            }
             resolvedProjectId = resolved.mount.projectId;
             resolvedMountId = resolved.mount.id;
+            resolvedMountWorkspaceRoot = resolved.mount.workspaceRoot;
+            resolvedMountTitle =
+              resolved.mount.label ?? resolved.mount.repoTitle ?? resolved.mount.workspaceRoot;
+            resolvedMountRepoRoot = resolved.mount.repoRoot;
           }
         } else {
           if (input.mountId !== undefined) return yield* fail("crossSpaceForbidden");
@@ -454,18 +466,23 @@ export function makeBotGroups(
         let projectTitle = discussionGroup?.title ?? GROUP_DISCUSSION_PROJECT_TITLE;
         let projectWorkspaceRoot: string | undefined;
         if (!discussionOnly) {
-          if (resolvedProjectId === undefined) {
-            return yield* fail(targetSpaceId !== null ? "mountMissing" : "projectNotFound");
+          if (targetSpaceId !== null) {
+            if (resolvedProjectId === undefined || resolvedMountWorkspaceRoot === undefined) {
+              return yield* fail("mountMissing");
+            }
+            projectTitle = resolvedMountTitle ?? projectTitle;
+            projectWorkspaceRoot = resolvedMountWorkspaceRoot;
+          } else {
+            if (!execution.available.projects) return yield* fail("providerUnavailable");
+            if (resolvedProjectId === undefined) return yield* fail("projectNotFound");
+            const projectOption = yield* execution
+              .getProject(resolvedProjectId)
+              .pipe(Effect.mapError(() => fail("projectNotFound")));
+            const project = Option.getOrUndefined(projectOption);
+            if (!project || project.deletedAt !== null) return yield* fail("projectNotFound");
+            projectTitle = project.title;
+            projectWorkspaceRoot = project.workspaceRoot;
           }
-          const projectOption = yield* execution
-            .getProject(resolvedProjectId)
-            .pipe(Effect.mapError(() => fail("projectNotFound")));
-          const project = Option.getOrUndefined(projectOption);
-          if (!project || project.deletedAt !== null) {
-            return yield* fail(targetSpaceId !== null ? "mountMissing" : "projectNotFound");
-          }
-          projectTitle = project.title;
-          projectWorkspaceRoot = project.workspaceRoot;
         }
 
         const effectiveRunner = yield* shared
@@ -480,10 +497,13 @@ export function makeBotGroups(
         });
 
         const repoRoot =
-          !discussionOnly && execution.available.gitWorkflow && projectWorkspaceRoot !== undefined
-            ? yield* execution
-                .getRepositoryRoot(projectWorkspaceRoot)
-                .pipe(Effect.orElseSucceed(() => null))
+          !discussionOnly && projectWorkspaceRoot !== undefined
+            ? (resolvedMountRepoRoot ??
+              (execution.available.gitWorkflow
+                ? yield* execution
+                    .getRepositoryRoot(projectWorkspaceRoot)
+                    .pipe(Effect.orElseSucceed(() => null))
+                : null))
             : null;
         const isGitRepository = !discussionOnly && repoRoot !== null;
 
@@ -707,6 +727,8 @@ export function makeBotGroups(
           resolvedProjectId: resolvedProjectId!,
           resolvedSpaceId: targetSpaceId,
           resolvedMountId,
+          resolvedWorkspaceRoot: projectWorkspaceRoot,
+          resolvedProjectTitle: projectTitle,
           discussionOnly,
           discussionGroup,
           plan: verdict.plan,
@@ -880,29 +902,41 @@ export function makeBotGroups(
       const owner = yield* authorize;
 
       if (launchInput && allocatedThreadId) {
+        const launch = launchInput;
         const launched = yield* Effect.result(
-          execution.launchThread({
-            commandId: CommandId.make(`silan-bot:launch:${allocatedThreadId}`),
-            threadId: allocatedThreadId,
-            projectId: launchInput.resolvedProjectId,
-            title: launchInput.threadTitle,
-            modelSelection: {
-              instanceId: launchInput.effectiveRunner.instanceId,
-              model: launchInput.effectiveRunner.model,
-            },
-            runtimeMode: launchInput.plan.runtimeMode,
-            interactionMode: launchInput.plan.interactionMode,
-            workspaceStrategy: launchInput.workspaceStrategy,
-            ...(guidanceText === undefined
-              ? {}
-              : {
-                  initialMessage: {
-                    text: guidanceText,
-                    attachments: [],
-                  },
-                }),
-            createdBy: "user",
-            creationSource: "server",
+          Effect.gen(function* () {
+            const targetProjectId =
+              !launch.discussionOnly &&
+              launch.resolvedSpaceId !== null &&
+              launch.resolvedWorkspaceRoot !== undefined &&
+              execution.available.projects &&
+              Object.hasOwn(execution, "ensureExecutionProject") &&
+              execution.ensureExecutionProject
+                ? yield* execution.ensureExecutionProject({
+                    commandId: CommandId.make(`silan-bot:mount-project:${allocatedThreadId}`),
+                    projectId: launch.resolvedProjectId,
+                    workspaceRoot: launch.resolvedWorkspaceRoot,
+                    title: launch.resolvedProjectTitle,
+                  })
+                : launch.resolvedProjectId;
+            return yield* execution.launchThread({
+              commandId: CommandId.make(`silan-bot:launch:${allocatedThreadId}`),
+              threadId: allocatedThreadId,
+              projectId: targetProjectId,
+              title: launch.threadTitle,
+              modelSelection: {
+                instanceId: launch.effectiveRunner.instanceId,
+                model: launch.effectiveRunner.model,
+              },
+              runtimeMode: launch.plan.runtimeMode,
+              interactionMode: launch.plan.interactionMode,
+              workspaceStrategy: launch.workspaceStrategy,
+              ...(guidanceText === undefined
+                ? {}
+                : { initialMessage: { text: guidanceText, attachments: [] } }),
+              createdBy: "user",
+              creationSource: "server",
+            });
           }),
         );
 

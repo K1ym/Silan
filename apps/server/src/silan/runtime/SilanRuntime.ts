@@ -1121,6 +1121,7 @@ const make = Effect.gen(function* () {
             title: conversation.title,
             revision: conversation.revision,
             ...(conversation.spaceId ? { spaceId: conversation.spaceId } : {}),
+            ...(conversation.mountId ? { mountId: conversation.mountId } : {}),
           },
           ...(currentSpace ? { currentSpace } : {}),
           ...(currentGroup ? { currentGroup } : {}),

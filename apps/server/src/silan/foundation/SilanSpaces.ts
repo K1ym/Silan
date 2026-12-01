@@ -33,11 +33,14 @@ import {
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
 import {
   type SilanExecutionError,
   SilanExecutionPort,
@@ -95,10 +98,25 @@ type MountRow = {
   readonly kind: "project";
   readonly projectId: ProjectId;
   readonly label: string | null;
+  readonly workspaceRoot: string | null;
+  readonly repoTitle: string | null;
+  readonly repoRoot: string | null;
+  readonly currentBranch: string | null;
+  readonly defaultBranch: string | null;
+  readonly needsRelink: number;
   readonly isDefault: number;
   readonly sortOrder: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+};
+
+type PreparedMountTarget = {
+  readonly projectId: ProjectId;
+  readonly workspaceRoot: string;
+  readonly repoTitle: string;
+  readonly repoRoot: string | null;
+  readonly currentBranch: string | null;
+  readonly defaultBranch: string | null;
 };
 
 const transitions = {
@@ -173,6 +191,11 @@ const make = Effect.gen(function* () {
   const runs = yield* SilanRunStore;
   const random = yield* SecureRandom.SecureRandom;
   const execution = Option.getOrUndefined(yield* Effect.serviceOption(SilanExecutionPort));
+  const workspacePaths = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkspacePaths.WorkspacePaths),
+  );
+  const fs = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const pathService = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
 
   const spaceColumns = sql`
     position, space_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
@@ -187,6 +210,9 @@ const make = Effect.gen(function* () {
   const mountColumns = sql`
     mount_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
     space_id AS spaceId, revision, kind, project_id AS projectId, label,
+    workspace_root AS workspaceRoot, repo_title AS repoTitle,
+    repo_root AS repoRoot, current_branch AS currentBranch, default_branch AS defaultBranch,
+    needs_relink AS needsRelink,
     is_default AS isDefault, sort_order AS sortOrder,
     created_at AS createdAt, updated_at AS updatedAt
   `;
@@ -221,43 +247,38 @@ const make = Effect.gen(function* () {
     `;
   }, Effect.orDie);
 
-  const hydrateMountRows = Effect.fn("SilanSpaces.hydrateMountRows")(function* (
-    rows: ReadonlyArray<MountRow>,
-  ) {
-    if (rows.length === 0) return [] as ReadonlyArray<SilanSpaceMount>;
-    const uniqueProjectIds = [...new Set(rows.map((row) => row.projectId))];
-    const byProjectId = new Map<ProjectId, Project>();
-    if (execution?.available.projects) {
-      yield* Effect.forEach(
-        uniqueProjectIds,
-        (projectId) =>
-          execution.getProject(projectId).pipe(
-            Effect.orElseSucceed(() => Option.none<Project>()),
-            Effect.tap((found) =>
-              Effect.sync(() => {
-                if (Option.isSome(found) && found.value.deletedAt === null) {
-                  byProjectId.set(projectId, found.value);
-                }
-              }),
-            ),
-          ),
-        { concurrency: 8, discard: true },
-      );
-    }
-    return rows.map((row) => {
-      const project = byProjectId.get(row.projectId);
-      const ready =
-        project !== undefined && !isReservedSilanWorkProject(row.projectId, row.environmentId);
+  const hydrateMountRows = (rows: ReadonlyArray<MountRow>): ReadonlyArray<SilanSpaceMount> =>
+    rows.map((row) => {
+      const workspaceRoot =
+        row.workspaceRoot !== null && row.workspaceRoot.trim().length > 0
+          ? row.workspaceRoot
+          : null;
+      const reserved = isReservedSilanWorkProject(row.projectId, row.environmentId);
+      const needsRelink = row.needsRelink === 1 || workspaceRoot === null || reserved;
+      const ready = !needsRelink;
       return decodeMount({
-        ...row,
+        id: row.id,
+        environmentId: row.environmentId,
+        ownerScope: row.ownerScope,
+        spaceId: row.spaceId,
+        revision: row.revision,
+        kind: row.kind,
+        projectId: row.projectId,
+        label: row.label,
         isDefault: row.isDefault === 1,
-        repoTitle: ready ? project.title : null,
-        workspaceRoot: ready ? project.workspaceRoot : null,
+        sortOrder: row.sortOrder,
+        repoTitle: ready ? (row.repoTitle ?? fallbackTitleFromWorkspaceRoot(workspaceRoot!)) : null,
+        workspaceRoot: ready ? workspaceRoot : null,
+        repoRoot: ready ? row.repoRoot : null,
+        currentBranch: ready ? row.currentBranch : null,
+        defaultBranch: ready ? row.defaultBranch : null,
+        needsRelink,
         status: ready ? "ready" : "missing",
         missing: !ready,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
       });
     });
-  });
 
   const readMountsForSpaces = Effect.fn("SilanSpaces.readMountsForSpaces")(function* (
     owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
@@ -270,8 +291,7 @@ const make = Effect.gen(function* () {
       WHERE ${scoped(owner)} AND space_id IN ${sql.in(spaceIds)}
       ORDER BY sort_order ASC, created_at ASC, mount_id ASC
     `.pipe(Effect.orDie);
-    const hydrated = yield* hydrateMountRows(rows);
-    for (const mount of hydrated) {
+    for (const mount of hydrateMountRows(rows)) {
       const bucket = grouped.get(mount.spaceId);
       if (bucket) bucket.push(mount);
       else grouped.set(mount.spaceId, [mount]);
@@ -297,8 +317,7 @@ const make = Effect.gen(function* () {
       LIMIT 1
     `.pipe(Effect.orDie);
     if (rows.length === 0) return undefined;
-    const hydrated = yield* hydrateMountRows(rows);
-    return hydrated[0];
+    return hydrateMountRows(rows)[0];
   });
 
   const resolveSpaceMount = Effect.fn("SilanSpaces.resolveSpaceMount")(function* (
@@ -851,6 +870,36 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  const probeGitMetadata = Effect.fn("SilanSpaces.probeGitMetadata")(function* (
+    workspaceRoot: string,
+  ) {
+    if (!execution?.available.gitWorkflow && !execution?.available.gitWorktrees) {
+      return { repoRoot: null, currentBranch: null, defaultBranch: null };
+    }
+    if (Object.hasOwn(execution, "inspectGitDirectory") && execution.inspectGitDirectory) {
+      return yield* execution.inspectGitDirectory(workspaceRoot).pipe(
+        Effect.orElseSucceed(() => ({
+          repoRoot: null,
+          currentBranch: null,
+          defaultBranch: null,
+        })),
+      );
+    }
+    if (!execution.available.gitWorkflow) {
+      return { repoRoot: null, currentBranch: null, defaultBranch: null };
+    }
+    const repoRoot = yield* execution
+      .getRepositoryRoot(workspaceRoot)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (repoRoot === null) {
+      return { repoRoot: null, currentBranch: null, defaultBranch: null };
+    }
+    const currentBranch = yield* execution
+      .getCurrentBranch(workspaceRoot)
+      .pipe(Effect.orElseSucceed(() => null));
+    return { repoRoot, currentBranch, defaultBranch: null };
+  });
+
   const requireExistingProject = Effect.fn("SilanSpaces.requireExistingProject")(function* (
     owner: SilanOwner,
     projectId: ProjectId,
@@ -871,8 +920,170 @@ const make = Effect.gen(function* () {
     if (Option.isNone(found) || found.value.deletedAt !== null) {
       return yield* new SilanSpaceError({ reason: "projectNotFound" });
     }
-    return found.value;
+    const workspaceRoot = found.value.workspaceRoot.trim();
+    if (workspaceRoot.length === 0) {
+      return yield* new SilanSpaceError({
+        reason: "invalidWorkspace",
+        detail: "Project workspace root is empty.",
+      });
+    }
+    const git = yield* probeGitMetadata(workspaceRoot);
+    return {
+      projectId: found.value.id,
+      workspaceRoot,
+      repoTitle: found.value.title,
+      ...git,
+    } satisfies PreparedMountTarget;
   });
+
+  const prepareLocalWorkspaceTarget = Effect.fn("SilanSpaces.prepareLocalWorkspaceTarget")(
+    function* (
+      owner: SilanOwner,
+      input: {
+        readonly commandId: CommandId;
+        readonly workspaceRoot: string;
+        readonly title?: string | undefined;
+        readonly createWorkspaceRootIfMissing?: boolean | undefined;
+      },
+    ) {
+      if (input.workspaceRoot.includes("\0")) {
+        return yield* new SilanSpaceError({
+          reason: "invalidWorkspace",
+          detail: "Workspace path contains an invalid character.",
+        });
+      }
+      let normalizedRoot = input.workspaceRoot.trim();
+      if (normalizedRoot.length === 0) {
+        return yield* new SilanSpaceError({
+          reason: "invalidWorkspace",
+          detail: "Workspace path cannot be empty.",
+        });
+      }
+      if (workspacePaths) {
+        normalizedRoot = yield* workspacePaths
+          .normalizeWorkspaceRoot(
+            normalizedRoot,
+            input.createWorkspaceRootIfMissing === undefined
+              ? undefined
+              : { createIfMissing: input.createWorkspaceRootIfMissing },
+          )
+          .pipe(
+            Effect.mapError(
+              (err) => new SilanSpaceError({ reason: "invalidWorkspace", detail: err.message }),
+            ),
+          );
+      } else if (!execution?.available.projects && fs && pathService) {
+        if (!pathService.isAbsolute(normalizedRoot)) {
+          return yield* new SilanSpaceError({
+            reason: "invalidWorkspace",
+            detail: `Workspace root must be an absolute path: ${normalizedRoot}`,
+          });
+        }
+        const resolved = pathService.resolve(normalizedRoot);
+        const existing = yield* fs.stat(resolved).pipe(
+          Effect.matchEffect({
+            onFailure: (cause) =>
+              cause.reason._tag === "NotFound"
+                ? Effect.succeed(null)
+                : Effect.fail(
+                    new SilanSpaceError({
+                      reason: "invalidWorkspace",
+                      detail: `Failed to inspect workspace root: ${resolved}`,
+                    }),
+                  ),
+            onSuccess: Effect.succeed,
+          }),
+        );
+        if (existing === null) {
+          if (input.createWorkspaceRootIfMissing === true) {
+            yield* fs.makeDirectory(resolved, { recursive: true }).pipe(
+              Effect.mapError(
+                () =>
+                  new SilanSpaceError({
+                    reason: "invalidWorkspace",
+                    detail: `Failed to create workspace root: ${resolved}`,
+                  }),
+              ),
+            );
+          } else {
+            return yield* new SilanSpaceError({
+              reason: "invalidWorkspace",
+              detail: `Workspace root does not exist: ${resolved}`,
+            });
+          }
+        } else if (existing.type !== "Directory") {
+          return yield* new SilanSpaceError({
+            reason: "invalidWorkspace",
+            detail: `Workspace root is not a directory: ${resolved}`,
+          });
+        }
+        normalizedRoot = resolved;
+      }
+
+      let projectId: ProjectId;
+      let repoTitle = input.title ?? fallbackTitleFromWorkspaceRoot(normalizedRoot);
+      let workspaceRoot = normalizedRoot;
+
+      if (execution?.available.projects) {
+        const newProjectId = ProjectId.make(yield* random.uuidV4());
+        const bootstrapped = yield* execution
+          .bootstrapProject({
+            commandId: CommandId.make(`silan-space-mount:${input.commandId}`),
+            projectId: newProjectId,
+            title: repoTitle,
+            workspaceRoot: normalizedRoot,
+            ...(input.createWorkspaceRootIfMissing === undefined
+              ? {}
+              : { createWorkspaceRootIfMissing: input.createWorkspaceRootIfMissing }),
+          })
+          .pipe(
+            Effect.map(({ project }) => ({
+              projectId: project.id,
+              workspaceRoot: project.workspaceRoot,
+              repoTitle: project.title,
+            })),
+            Effect.catchTags({
+              SilanExecutionProjectConflictError: (conflict) =>
+                execution.getProject(conflict.conflictingProjectId).pipe(
+                  Effect.orElseSucceed(() => Option.none<Project>()),
+                  Effect.map((found) =>
+                    Option.isSome(found) && found.value.deletedAt === null
+                      ? {
+                          projectId: found.value.id,
+                          workspaceRoot: found.value.workspaceRoot,
+                          repoTitle: found.value.title,
+                        }
+                      : {
+                          projectId: conflict.conflictingProjectId,
+                          workspaceRoot: normalizedRoot,
+                          repoTitle,
+                        },
+                  ),
+                ),
+              SilanExecutionError: (err) => Effect.fail(mapBootstrapProjectError(err)),
+            }),
+          );
+        projectId = bootstrapped.projectId;
+        workspaceRoot = bootstrapped.workspaceRoot;
+        repoTitle = bootstrapped.repoTitle;
+      } else if (workspacePaths || (fs && pathService)) {
+        projectId = ProjectId.make(`silan-mount:${yield* random.uuidV4()}`);
+      } else {
+        return yield* new SilanSpaceError({ reason: "projectFailed" });
+      }
+
+      if (isReservedSilanWorkProject(projectId, owner.environmentId)) {
+        return yield* new SilanSpaceError({ reason: "reservedProject" });
+      }
+      const git = yield* probeGitMetadata(workspaceRoot);
+      return {
+        projectId,
+        workspaceRoot,
+        repoTitle,
+        ...git,
+      } satisfies PreparedMountTarget;
+    },
+  );
 
   const mutateMount = Effect.fn("SilanSpaces.mutateMount")(function* (
     authorize: Effect.Effect<SilanOwner, SilanAccessDeniedError>,
@@ -880,7 +1091,7 @@ const make = Effect.gen(function* () {
   ) {
     const { change, commandId } = input;
 
-    const prepareProjectId =
+    const prepareMountTarget =
       change.action === "createAndAttachProject"
         ? Effect.gen(function* () {
             const owner = yield* authorize;
@@ -890,41 +1101,35 @@ const make = Effect.gen(function* () {
               LIMIT 1
             `.pipe(Effect.orDie);
             if (!spaceExists) return yield* new SilanSpaceError({ reason: "notFound" });
-            if (!execution?.available.projects) {
-              return yield* new SilanSpaceError({ reason: "projectFailed" });
-            }
-
-            const newProjectId = ProjectId.make(yield* random.uuidV4());
-            const resolved = yield* execution
-              .bootstrapProject({
-                commandId: CommandId.make(`silan-space-mount:${commandId}`),
-                projectId: newProjectId,
-                title: change.title ?? fallbackTitleFromWorkspaceRoot(change.workspaceRoot),
-                workspaceRoot: change.workspaceRoot,
-                ...(change.createWorkspaceRootIfMissing === undefined
-                  ? {}
-                  : { createWorkspaceRootIfMissing: change.createWorkspaceRootIfMissing }),
-              })
-              .pipe(
-                Effect.map(({ project }) => project.id),
-                Effect.catchTags({
-                  SilanExecutionProjectConflictError: (conflict) =>
-                    Effect.succeed(conflict.conflictingProjectId),
-                  SilanExecutionError: (err) => Effect.fail(mapBootstrapProjectError(err)),
-                }),
-              );
-            if (isReservedSilanWorkProject(resolved, owner.environmentId)) {
-              return yield* new SilanSpaceError({ reason: "reservedProject" });
-            }
-            return resolved;
+            return yield* prepareLocalWorkspaceTarget(owner, {
+              commandId,
+              workspaceRoot: change.workspaceRoot,
+              title: change.title,
+              createWorkspaceRootIfMissing: change.createWorkspaceRootIfMissing,
+            });
           })
-        : change.action === "attachProject" || change.action === "rebindMount"
+        : change.action === "attachProject"
           ? Effect.gen(function* () {
               const owner = yield* authorize;
-              const verified = yield* requireExistingProject(owner, change.projectId);
-              return verified.id;
+              return yield* requireExistingProject(owner, change.projectId);
             })
-          : undefined;
+          : change.action === "rebindMount"
+            ? Effect.gen(function* () {
+                const owner = yield* authorize;
+                if (change.workspaceRoot !== undefined) {
+                  return yield* prepareLocalWorkspaceTarget(owner, {
+                    commandId,
+                    workspaceRoot: change.workspaceRoot,
+                    title: change.title,
+                    createWorkspaceRootIfMissing: change.createWorkspaceRootIfMissing,
+                  });
+                }
+                if (change.projectId !== undefined) {
+                  return yield* requireExistingProject(owner, change.projectId);
+                }
+                return yield* new SilanSpaceError({ reason: "invalidChange" });
+              })
+            : undefined;
 
     return yield* store
       .commitBotCommand({
@@ -936,8 +1141,8 @@ const make = Effect.gen(function* () {
           change.spaceId,
           "mountId" in change ? (change.mountId ?? null) : null,
           "expectedRevision" in change ? change.expectedRevision : null,
-          "projectId" in change ? change.projectId : null,
-          "workspaceRoot" in change ? change.workspaceRoot : null,
+          "projectId" in change ? (change.projectId ?? null) : null,
+          "workspaceRoot" in change ? (change.workspaceRoot ?? null) : null,
           "title" in change ? (change.title ?? null) : null,
           "createWorkspaceRootIfMissing" in change
             ? (change.createWorkspaceRootIfMissing ?? null)
@@ -948,9 +1153,9 @@ const make = Effect.gen(function* () {
         ],
         codec: mountReceiptCodec,
         revisionOf: (result) => result.mount?.revision ?? SilanRevision.make(1),
-        ...(prepareProjectId === undefined ? {} : { prepare: prepareProjectId }),
+        ...(prepareMountTarget === undefined ? {} : { prepare: prepareMountTarget }),
         mutate: Effect.fn("SilanSpaces.applyMountMutation")(
-          function* (owner, now, preparedProjectId) {
+          function* (owner, now, preparedMountTarget) {
             const [spaceExists] = yield* sql`
               SELECT 1 FROM silan_spaces
               WHERE ${scoped(owner)} AND space_id = ${change.spaceId}
@@ -959,12 +1164,15 @@ const make = Effect.gen(function* () {
             if (!spaceExists) return yield* new SilanSpaceError({ reason: "notFound" });
 
             if (change.action === "attachProject" || change.action === "createAndAttachProject") {
-              const targetProjectId = yield* preparedProjectId;
-              if (!targetProjectId) return yield* new SilanSpaceError({ reason: "projectFailed" });
+              const target = yield* preparedMountTarget;
+              if (!target) return yield* new SilanSpaceError({ reason: "projectFailed" });
               const [duplicate] = yield* sql`
                 SELECT 1 FROM silan_space_mounts
                 WHERE ${scoped(owner)} AND space_id = ${change.spaceId}
-                  AND kind = 'project' AND project_id = ${targetProjectId}
+                  AND (
+                    (kind = 'project' AND project_id = ${target.projectId})
+                    OR workspace_root = ${target.workspaceRoot}
+                  )
                 LIMIT 1
               `;
               if (duplicate) return yield* new SilanSpaceError({ reason: "mountExists" });
@@ -990,10 +1198,14 @@ const make = Effect.gen(function* () {
               const [inserted] = yield* sql`
                 INSERT INTO silan_space_mounts (
                   environment_id, owner_scope, mount_id, space_id, revision, kind,
-                  project_id, label, is_default, sort_order, created_at, updated_at
+                  project_id, label, workspace_root, repo_title, repo_root,
+                  current_branch, default_branch, needs_relink,
+                  is_default, sort_order, created_at, updated_at
                 ) VALUES (
                   ${owner.environmentId}, ${owner.ownerScope}, ${mountId}, ${change.spaceId},
-                  1, 'project', ${targetProjectId}, ${change.label ?? null},
+                  1, 'project', ${target.projectId}, ${change.label ?? null},
+                  ${target.workspaceRoot}, ${target.repoTitle}, ${target.repoRoot},
+                  ${target.currentBranch}, ${target.defaultBranch}, 0,
                   ${Number(makeDefault)}, ${sortOrder}, ${now}, ${now}
                 )
                 ON CONFLICT (environment_id, owner_scope, mount_id) DO NOTHING
@@ -1040,12 +1252,15 @@ const make = Effect.gen(function* () {
             }
 
             if (change.action === "rebindMount") {
-              const targetProjectId = yield* preparedProjectId;
-              if (!targetProjectId) return yield* new SilanSpaceError({ reason: "projectFailed" });
+              const target = yield* preparedMountTarget;
+              if (!target) return yield* new SilanSpaceError({ reason: "projectFailed" });
               const [duplicate] = yield* sql`
                 SELECT 1 FROM silan_space_mounts
                 WHERE ${scoped(owner)} AND space_id = ${change.spaceId}
-                  AND kind = 'project' AND project_id = ${targetProjectId}
+                  AND (
+                    (kind = 'project' AND project_id = ${target.projectId})
+                    OR workspace_root = ${target.workspaceRoot}
+                  )
                   AND mount_id <> ${change.mountId}
                 LIMIT 1
               `;
@@ -1053,7 +1268,15 @@ const make = Effect.gen(function* () {
               const nextRevision = SilanRevision.make(current.revision + 1);
               yield* sql`
                 UPDATE silan_space_mounts
-                SET project_id = ${targetProjectId}, revision = ${nextRevision}, updated_at = ${now}
+                SET project_id = ${target.projectId},
+                  workspace_root = ${target.workspaceRoot},
+                  repo_title = ${target.repoTitle},
+                  repo_root = ${target.repoRoot},
+                  current_branch = ${target.currentBranch},
+                  default_branch = ${target.defaultBranch},
+                  needs_relink = 0,
+                  revision = ${nextRevision},
+                  updated_at = ${now}
                 WHERE ${scoped(owner)} AND mount_id = ${change.mountId}
               `;
               const mounts = yield* listSpaceMounts(owner, change.spaceId);

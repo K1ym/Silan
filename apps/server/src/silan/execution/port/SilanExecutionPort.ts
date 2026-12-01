@@ -155,6 +155,20 @@ export class SilanExecutionPort extends Context.Service<
       input: ProjectUpdatePayload & ProjectCommand,
     ) => Effect.Effect<Project, SilanExecutionError>;
     readonly listProjects: () => Effect.Effect<ReadonlyArray<Project>, SilanExecutionError>;
+    readonly ensureExecutionProject?: (input: {
+      readonly commandId: CommandId;
+      readonly projectId?: ProjectId | undefined;
+      readonly workspaceRoot: string;
+      readonly title: string;
+    }) => Effect.Effect<ProjectId, SilanExecutionError>;
+    readonly inspectGitDirectory?: (cwd: string) => Effect.Effect<
+      {
+        readonly repoRoot: string | null;
+        readonly currentBranch: string | null;
+        readonly defaultBranch: string | null;
+      },
+      SilanExecutionError
+    >;
     readonly getRepositoryRoot: (cwd: string) => Effect.Effect<string | null, SilanExecutionError>;
     readonly getCurrentBranch: (cwd: string) => Effect.Effect<string | null, SilanExecutionError>;
     readonly getGitStatus: (

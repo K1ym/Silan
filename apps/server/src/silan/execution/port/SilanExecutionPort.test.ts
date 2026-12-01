@@ -804,3 +804,133 @@ it.effect("claims and releases pending attachments through the port", () => {
     assert.isFalse(yield* fs.exists(claimedPath));
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "bridges ensureExecutionProject and inspectGitDirectory through T3ExecutionPortLive",
+  () => {
+    const existingId = ProjectId.make("proj-existing");
+    const conflictId = ProjectId.make("proj-conflict");
+    const now = DateTime.formatIso(DateTime.makeUnsafe("2026-11-30T00:00:00.000Z"));
+    const existingProject: Project = {
+      id: existingId,
+      title: "Existing",
+      workspaceRoot: "/repos/existing",
+      repositoryIdentity: null,
+      faviconPath: null,
+      defaultModelSelection: null,
+      defaultThreadEnvMode: "local",
+      autoPull: false,
+      projectIcon: null,
+      scripts: [],
+      pinnedAt: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    let bootstrapCalls = 0;
+
+    const layer = T3ExecutionPortLive.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              Effect.succeed(id === existingId ? Option.some(existingProject) : Option.none()),
+            bootstrap: (input) => {
+              bootstrapCalls += 1;
+              if (input.workspaceRoot === "/repos/conflict") {
+                return Effect.fail(
+                  new ProjectService.ProjectConflictError({
+                    projectId: input.projectId,
+                    workspaceRoot: input.workspaceRoot,
+                    conflictingProjectId: conflictId,
+                  }),
+                );
+              }
+              return Effect.succeed({
+                project: {
+                  ...existingProject,
+                  id: input.projectId,
+                  title: input.title,
+                  workspaceRoot: input.workspaceRoot,
+                },
+                created: true,
+              });
+            },
+          }),
+          Layer.mock(GitWorkflowService.GitWorkflowService)({
+            repositoryRoot: (cwd) =>
+              Effect.succeed(cwd === "/repos/non-git" ? null : "/repos/git-root"),
+            currentBranch: () => Effect.succeed("feat/branch"),
+          }),
+          Layer.mock(GitVcsDriver.GitVcsDriver)({
+            execute: (input) => {
+              if (input.args.includes("refs/remotes/origin/HEAD")) {
+                return Effect.succeed({
+                  exitCode: 0,
+                  stdout: "origin/main\n",
+                  stderr: "",
+                  stdoutTruncated: false,
+                });
+              }
+              return Effect.succeed({
+                exitCode: 1,
+                stdout: "",
+                stderr: "",
+                stdoutTruncated: false,
+              });
+            },
+          }),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const port = yield* SilanExecutionPort.SilanExecutionPort;
+      assert.ok(port.ensureExecutionProject);
+      assert.ok(port.inspectGitDirectory);
+
+      // Existing project id is returned without bootstrapping.
+      const reused = yield* port.ensureExecutionProject({
+        commandId: CommandId.make("bridge-reuse"),
+        projectId: existingId,
+        workspaceRoot: "/repos/existing",
+        title: "Existing",
+      });
+      assert.equal(reused, existingId);
+      assert.equal(bootstrapCalls, 0);
+
+      // Missing project id bootstraps a bridge project.
+      const createdId = ProjectId.make("proj-new-bridge");
+      const created = yield* port.ensureExecutionProject({
+        commandId: CommandId.make("bridge-create"),
+        projectId: createdId,
+        workspaceRoot: "/repos/new",
+        title: "New",
+      });
+      assert.equal(created, createdId);
+      assert.equal(bootstrapCalls, 1);
+
+      // Conflict resolves to the conflicting T3 project id.
+      const conflicted = yield* port.ensureExecutionProject({
+        commandId: CommandId.make("bridge-conflict"),
+        projectId: ProjectId.make("proj-other"),
+        workspaceRoot: "/repos/conflict",
+        title: "Conflict",
+      });
+      assert.equal(conflicted, conflictId);
+
+      // inspectGitDirectory returns repoRoot, currentBranch, defaultBranch (or nulls for non-git).
+      assert.deepStrictEqual(yield* port.inspectGitDirectory("/repos/git-root/sub"), {
+        repoRoot: "/repos/git-root",
+        currentBranch: "feat/branch",
+        defaultBranch: "main",
+      });
+      assert.deepStrictEqual(yield* port.inspectGitDirectory("/repos/non-git"), {
+        repoRoot: null,
+        currentBranch: null,
+        defaultBranch: null,
+      });
+    }).pipe(Effect.provide(layer));
+  },
+);

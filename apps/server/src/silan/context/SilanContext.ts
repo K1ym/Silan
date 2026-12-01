@@ -143,6 +143,7 @@ export type MaterialMetadata = Pick<
 type ConversationContext = Pick<SilanConversation, "title" | "revision"> & {
   readonly conversationId: SilanConversation["id"];
   readonly spaceId?: SilanSpaceId | null | undefined;
+  readonly mountId?: SilanSpaceMountId | null | undefined;
 };
 
 type CurrentSpaceMountContext = {
@@ -150,6 +151,10 @@ type CurrentSpaceMountContext = {
   readonly projectId: ProjectId;
   readonly label: string | null;
   readonly repoTitle: string | null;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly repoRoot?: string | null | undefined;
+  readonly currentBranch?: string | null | undefined;
+  readonly defaultBranch?: string | null | undefined;
   readonly isDefault: boolean;
   readonly status: SilanSpaceMountStatus;
 };

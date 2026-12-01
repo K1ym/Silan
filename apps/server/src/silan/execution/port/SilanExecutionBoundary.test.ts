@@ -125,6 +125,40 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+const LEGACY_SERVER_GET_PROJECT_ALLOWLIST = new Set<string>([
+  "execution/SilanDelegationService.ts",
+  "execution/SilanWorkPolicy.ts",
+  "execution/bots/botGroups.ts",
+  "foundation/SilanSpaces.ts",
+]);
+
+it.effect("ratchets T3 getProject bridge calls across silan business modules (shrink-only)", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const silanDir = path.resolve(import.meta.dirname, "../..");
+    const businessFiles = (yield* collectTsFiles(silanDir)).filter((filePath) =>
+      isBusinessSilanFile(toPosix(path.relative(silanDir, filePath))),
+    );
+    const violations: string[] = [];
+    const matchedAllowlist = new Set<string>();
+    for (const filePath of businessFiles) {
+      const rel = toPosix(path.relative(silanDir, filePath));
+      const source = yield* fs.readFileString(filePath);
+      if (!/\.getProject\s*\(/.test(source)) continue;
+      if (LEGACY_SERVER_GET_PROJECT_ALLOWLIST.has(rel)) {
+        matchedAllowlist.add(rel);
+      } else {
+        violations.push(rel);
+      }
+    }
+    expect(violations).toEqual([]);
+    expect([...matchedAllowlist].toSorted()).toEqual(
+      [...LEGACY_SERVER_GET_PROJECT_ALLOWLIST].toSorted(),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("keeps execution/bots submodules strictly acyclic", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

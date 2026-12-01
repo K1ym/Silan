@@ -1,4 +1,5 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { ProjectId, type ThreadId } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -71,6 +72,7 @@ const make = Effect.gen(function* () {
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
   const documents = Option.getOrUndefined(yield* Effect.serviceOption(DocumentText.DocumentText));
+  const random = Option.getOrUndefined(yield* Effect.serviceOption(SecureRandom.SecureRandom));
   const attachments =
     config && fileSystem && documents ? { config, fileSystem, documents } : undefined;
 
@@ -168,6 +170,117 @@ const make = Effect.gen(function* () {
       return withBackend(projects, "listProjects", (service) =>
         service.snapshot.pipe(Effect.map(({ projects }) => projects)),
       );
+    }),
+    ensureExecutionProject: Effect.fn("SilanExecutionPort.ensureExecutionProject")(
+      function* (input) {
+        const service = yield* requireBackend(projects, "ensureExecutionProject");
+        if (input.projectId !== undefined) {
+          const existing = yield* service.getById(input.projectId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new Execution.SilanExecutionError({
+                  operation: "ensureExecutionProject",
+                  reason: "failed",
+                  cause,
+                }),
+            ),
+          );
+          if (Option.isSome(existing) && existing.value.deletedAt === null) {
+            return existing.value.id;
+          }
+        }
+        const fallbackProjectId =
+          input.projectId ??
+          ProjectId.make(random ? yield* random.uuidV4() : `silan-exec:${input.commandId}`);
+        return yield* service
+          .bootstrap({
+            commandId: input.commandId,
+            projectId: fallbackProjectId,
+            title: input.title,
+            workspaceRoot: input.workspaceRoot,
+          })
+          .pipe(
+            Effect.map(({ project }) => project.id),
+            Effect.catchTags({
+              ProjectConflictError: (conflict) => Effect.succeed(conflict.conflictingProjectId),
+            }),
+            Effect.mapError(
+              (cause) =>
+                new Execution.SilanExecutionError({
+                  operation: "ensureExecutionProject",
+                  reason: "failed",
+                  cause,
+                }),
+            ),
+          );
+      },
+    ),
+    inspectGitDirectory: Effect.fn("SilanExecutionPort.inspectGitDirectory")(function* (cwd) {
+      if (!gitWorkflow && !git) {
+        return yield* new Execution.SilanExecutionError({
+          operation: "inspectGitDirectory",
+          reason: "unavailable",
+        });
+      }
+      const repoRoot = gitWorkflow
+        ? yield* gitWorkflow.repositoryRoot(cwd).pipe(Effect.orElseSucceed(() => null))
+        : yield* git!
+            .execute({
+              operation: "silan.mount.repoRoot",
+              cwd,
+              args: ["rev-parse", "--show-toplevel"],
+              allowNonZeroExit: true,
+            })
+            .pipe(
+              Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? stdout.trim() || null : null)),
+              Effect.orElseSucceed(() => null),
+            );
+      if (repoRoot === null) {
+        return { repoRoot: null, currentBranch: null, defaultBranch: null };
+      }
+      const currentBranch = gitWorkflow
+        ? yield* gitWorkflow.currentBranch(cwd).pipe(Effect.orElseSucceed(() => null))
+        : yield* git!
+            .execute({
+              operation: "silan.mount.currentBranch",
+              cwd,
+              args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+              allowNonZeroExit: true,
+            })
+            .pipe(
+              Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? stdout.trim() || null : null)),
+              Effect.orElseSucceed(() => null),
+            );
+      const defaultBranch = git
+        ? yield* Effect.gen(function* () {
+            const originHead = yield* git
+              .execute({
+                operation: "silan.mount.originHead",
+                cwd: repoRoot,
+                args: ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+                allowNonZeroExit: true,
+              })
+              .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "" })));
+            if (originHead.exitCode === 0) {
+              const ref = originHead.stdout.trim();
+              const stripped = ref.startsWith("origin/") ? ref.slice("origin/".length) : ref;
+              if (stripped.length > 0) return stripped;
+            }
+            for (const candidate of ["main", "master"] as const) {
+              const verified = yield* git
+                .execute({
+                  operation: "silan.mount.defaultBranchCandidate",
+                  cwd: repoRoot,
+                  args: ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`],
+                  allowNonZeroExit: true,
+                })
+                .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "" })));
+              if (verified.exitCode === 0) return candidate;
+            }
+            return null;
+          })
+        : null;
+      return { repoRoot, currentBranch, defaultBranch };
     }),
     getRepositoryRoot: Effect.fn("SilanExecutionPort.getRepositoryRoot")(function (cwd) {
       return withBackend(gitWorkflow, "getRepositoryRoot", (workflow) =>

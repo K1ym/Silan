@@ -68,6 +68,7 @@ import { SilanBotService, type PublishBotEvent } from "./SilanBotService.ts";
 import { detectWorkBoundaryViolations } from "./SilanWorkBoundary.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanRunStore } from "../foundation/SilanRunStore.ts";
+import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { isWorkProgressItem, nextWorkProgress } from "./SilanWorkProgress.ts";
 import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanWorkPolicy, scopeSnapshot, workParameters } from "./SilanWorkPolicy.ts";
@@ -185,6 +186,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const bots = Option.getOrUndefined(yield* Effect.serviceOption(SilanBotService));
+  const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
   const noopBotNotify: PublishBotEvent = () => Effect.void;
   const lock = yield* KeyedLock.make<SilanWorkId>();
   const scheduler = yield* SilanWorkerScheduler;
@@ -1421,11 +1423,34 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           let targetProjectId: ProjectId;
           if (work.resource.kind === "projectWorktree") {
-            const existingProject = yield* execution.getProject(work.resource.projectId);
-            if (Option.isNone(existingProject)) {
-              return yield* fail("invalidScope");
+            if (work.spaceId !== undefined && spaces) {
+              const resolvedMount = yield* spaces.resolveSpaceMount(owner, {
+                spaceId: work.spaceId,
+                mountId: work.mountId,
+                projectId: work.resource.projectId,
+              });
+              if (!resolvedMount.ok || resolvedMount.mount.workspaceRoot === null) {
+                return yield* fail("invalidScope");
+              }
+              const mount = resolvedMount.mount;
+              targetProjectId =
+                execution.available.projects &&
+                Object.hasOwn(execution, "ensureExecutionProject") &&
+                execution.ensureExecutionProject
+                  ? yield* execution.ensureExecutionProject({
+                      commandId: CommandId.make(`silan-work:mount-project:${delegation.threadId}`),
+                      projectId: mount.projectId,
+                      workspaceRoot: mount.workspaceRoot,
+                      title: mount.label ?? mount.repoTitle ?? path.basename(mount.workspaceRoot),
+                    })
+                  : mount.projectId;
+            } else {
+              const existingProject = yield* execution.getProject(work.resource.projectId);
+              if (Option.isNone(existingProject)) {
+                return yield* fail("invalidScope");
+              }
+              targetProjectId = existingProject.value.id;
             }
-            targetProjectId = existingProject.value.id;
           } else {
             const workspaceRoot = path.dirname(work.resource.directory);
             const { project, created } = yield* execution
