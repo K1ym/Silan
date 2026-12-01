@@ -2,12 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "../baseSchemas.ts";
 import { SecretProviderId, SecretReferencePath } from "../secretReference.ts";
-import {
-  SilanPrincipalId,
-  SilanScopeId,
-  SilanSpaceId,
-  isWellFormedUnicode,
-} from "./domain.ts";
+import { SilanPrincipalId, SilanScopeId, SilanSpaceId, isWellFormedUnicode } from "./domain.ts";
 import { SilanAccessDeniedError } from "./protocol.ts";
 
 const wellFormed = Schema.makeFilter<string>(

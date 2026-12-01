@@ -1738,7 +1738,14 @@ const make = Effect.gen(function* () {
       const conversation = yield* store.readConversation(owner, run.conversationId);
       const callSpaceId = conversation.spaceId ?? null;
       if (category === "read") {
-        return yield* mcp.invoke(authorize, call.toolName, call.arguments, "read", undefined, callSpaceId);
+        return yield* mcp.invoke(
+          authorize,
+          call.toolName,
+          call.arguments,
+          "read",
+          undefined,
+          callSpaceId,
+        );
       }
       const { workId, claimId } = yield* Effect.acquireRelease(
         work.claimMcp(authorize, run, call),
@@ -1952,13 +1959,12 @@ const make = Effect.gen(function* () {
       const owner = yield* actions.authorizeClient(caller);
       return yield* credentials.rotate(owner, input);
     }),
-    updateCredentialScope: Effect.fn("SilanService.updateCredentialScope")(function* (
-      caller,
-      input,
-    ) {
-      const owner = yield* actions.authorizeClient(caller);
-      return yield* credentials.updateScope(owner, input);
-    }),
+    updateCredentialScope: Effect.fn("SilanService.updateCredentialScope")(
+      function* (caller, input) {
+        const owner = yield* actions.authorizeClient(caller);
+        return yield* credentials.updateScope(owner, input);
+      },
+    ),
     revokeCredential: Effect.fn("SilanService.revokeCredential")(function* (caller, input) {
       const owner = yield* actions.authorizeClient(caller);
       return yield* credentials.revoke(owner, input);

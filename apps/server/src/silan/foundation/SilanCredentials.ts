@@ -6,12 +6,12 @@ import {
   type SecretReference,
 } from "@t3tools/contracts";
 import {
-  SilanCredentialActorKind,
-  SilanCredentialAuditAction,
   SilanCredentialAuditEntry,
   SilanCredentialError,
   SilanCredentialId,
   SilanCredentialSlug,
+  type SilanCredentialActorKind,
+  type SilanCredentialAuditAction,
   type SilanCredentialStorageKind,
   SilanCredentialSummary,
   SilanCredentialTarget,
@@ -75,14 +75,14 @@ const encodeAllowedTargets = Schema.encodeSync(allowedTargetsCodec);
 const decodeAllowedTargets = Schema.decodeSync(allowedTargetsCodec);
 const decodeSummary = Schema.decodeUnknownSync(SilanCredentialSummary);
 const decodeAuditEntry = Schema.decodeUnknownSync(SilanCredentialAuditEntry);
+const decodeSecretReferencePath = Schema.decodeSync(SecretReferencePath);
+const decodeCredentialSlug = Schema.decodeEffect(SilanCredentialSlug);
 
 export const credentialSecretKey = (credentialId: SilanCredentialId) =>
   `silan-cred-${credentialId}`;
 
 export function buildCredentialPreviewHint(
-  source:
-    | { readonly kind: "local"; readonly value: string }
-    | { readonly kind: "external_ref" },
+  source: { readonly kind: "local"; readonly value: string } | { readonly kind: "external_ref" },
 ): string {
   if (source.kind === "external_ref") return "external";
   const value = source.value;
@@ -101,10 +101,7 @@ export interface RedactableSecret {
   readonly value: string;
 }
 
-export function redactCredentialValues<T>(
-  input: T,
-  secrets: ReadonlyArray<RedactableSecret>,
-): T {
+export function redactCredentialValues<T>(input: T, secrets: ReadonlyArray<RedactableSecret>): T {
   const replacements: Array<{ readonly needle: string; readonly label: string }> = [];
   const seen = new Set<string>();
   for (const secret of secrets) {
@@ -247,7 +244,7 @@ function externalRefForRow(row: CredentialRow): SecretReference | undefined {
   }
   return {
     provider: SecretProviderId.make(row.externalProviderId),
-    reference: Schema.decodeUnknownSync(SecretReferencePath)(row.externalReference),
+    reference: decodeSecretReferencePath(row.externalReference),
   };
 }
 
@@ -366,10 +363,7 @@ const make = Effect.gen(function* () {
     if (!row) return yield* fail("invalidScope");
   });
 
-  const readRow = Effect.fnUntraced(function* (
-    owner: SilanOwner,
-    credentialId: SilanCredentialId,
-  ) {
+  const readRow = Effect.fnUntraced(function* (owner: SilanOwner, credentialId: SilanCredentialId) {
     const [row] = yield* sql<CredentialRow>`
       SELECT ${credentialColumns}
       FROM silan_credentials
@@ -445,9 +439,13 @@ const make = Effect.gen(function* () {
         AND revoked_at IS NULL
       LIMIT 1
     `.pipe(Effect.orDie);
-    if (!existing) return Schema.decodeUnknownSync(SilanCredentialSlug)(base);
+    if (!existing) {
+      return yield* decodeCredentialSlug(base).pipe(Effect.mapError(() => fail("invalidInput")));
+    }
     const suffix = (yield* random.uuidV4()).replaceAll("-", "").slice(0, 6);
-    return Schema.decodeUnknownSync(SilanCredentialSlug)(`${base}-${suffix}`);
+    return yield* decodeCredentialSlug(`${base}-${suffix}`).pipe(
+      Effect.mapError(() => fail("invalidInput")),
+    );
   });
 
   const list = Effect.fn("SilanCredentials.list")(function* (
@@ -664,7 +662,8 @@ const make = Effect.gen(function* () {
         : input.spaceId;
     yield* ensureSpaceAssignable(owner, nextSpaceId);
 
-    const nextUsagePolicy = input.usagePolicy ?? (existing.usagePolicy as SilanCredentialUsagePolicy);
+    const nextUsagePolicy =
+      input.usagePolicy ?? (existing.usagePolicy as SilanCredentialUsagePolicy);
     const nextAllowedTargets =
       input.allowedTargets === undefined
         ? decodeAllowedTargets(existing.allowedTargetsJson)
@@ -672,8 +671,7 @@ const make = Effect.gen(function* () {
     if (nextAllowedTargets.length === 0) return yield* fail("invalidInput");
 
     const nextName = input.name ?? existing.name;
-    const nextEnvVarName =
-      input.envVarName === undefined ? existing.envVarName : input.envVarName;
+    const nextEnvVarName = input.envVarName === undefined ? existing.envVarName : input.envVarName;
     const now = yield* nowIso();
 
     yield* sql
@@ -732,8 +730,7 @@ const make = Effect.gen(function* () {
 
     const now = yield* nowIso();
     const purge = input.purge === true;
-    const revokedAt =
-      existing.revokedAt === null ? now : IsoDateTime.make(existing.revokedAt);
+    const revokedAt = existing.revokedAt === null ? now : IsoDateTime.make(existing.revokedAt);
 
     yield* sql
       .withTransaction(
@@ -867,9 +864,7 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<ReadonlyArray<SilanCredentialAuditEntry>, SilanCredentialError> {
     const limit = Math.max(1, Math.min(input.limit ?? 100, 500));
     const credClause =
-      input.credentialId === undefined
-        ? sql`1 = 1`
-        : sql`credential_id = ${input.credentialId}`;
+      input.credentialId === undefined ? sql`1 = 1` : sql`credential_id = ${input.credentialId}`;
     const rows = yield* sql<AuditRow>`
       SELECT audit_id AS id, credential_id AS credentialId, action,
              actor_kind AS actorKind, actor_ref AS actorRef, at
@@ -884,8 +879,8 @@ const make = Effect.gen(function* () {
       decodeAuditEntry({
         id: row.id,
         credentialId: SilanCredentialId.make(row.credentialId),
-        action: Schema.decodeUnknownSync(SilanCredentialAuditAction)(row.action),
-        actorKind: Schema.decodeUnknownSync(SilanCredentialActorKind)(row.actorKind),
+        action: row.action,
+        actorKind: row.actorKind,
         actorRef: row.actorRef,
         at: row.at,
       }),

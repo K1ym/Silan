@@ -90,7 +90,7 @@ export const layerConnector = Layer.succeed(SilanMcpConnector, {
   connect: (config, secret, resolvedBindings) => {
     if (config.kind === "stdio") {
       const env: Record<string, string> = {
-        ...(resolvedBindings?.env ?? {}),
+        ...resolvedBindings?.env,
         ...(config.secretEnv && secret ? { [config.secretEnv]: secret } : {}),
       };
       return new StdioClientTransport({
@@ -101,7 +101,7 @@ export const layerConnector = Layer.succeed(SilanMcpConnector, {
       });
     }
     const headers: Record<string, string> = {
-      ...(resolvedBindings?.headers ?? {}),
+      ...resolvedBindings?.headers,
       ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
     };
     return new StreamableHTTPClientTransport(new URL(config.url), {
@@ -441,11 +441,7 @@ const make = Effect.gen(function* () {
         if (bindings === undefined) return yield* fail("invalidConfig");
         const nextSpaceId = input.spaceId === undefined ? (entry.spaceId ?? null) : input.spaceId;
         yield* validateBindings(owner, nextSpaceId, bindings);
-        const {
-          credentialBindings: _prevBindings,
-          spaceId: _prevSpace,
-          ...rest
-        } = entry;
+        const { credentialBindings: _prevBindings, spaceId: _prevSpace, ...rest } = entry;
         const updated: Stored = {
           ...rest,
           ...(nextSpaceId !== null ? { spaceId: nextSpaceId } : {}),

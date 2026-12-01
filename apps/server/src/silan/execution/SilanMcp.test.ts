@@ -142,10 +142,13 @@ it.effect(
       _secret,
       resolvedBindings,
     ) => {
-      const env = { ...(resolvedBindings?.env ?? {}) };
-      const headers = { ...(resolvedBindings?.headers ?? {}) };
+      const env = { ...resolvedBindings?.env };
+      const headers = { ...resolvedBindings?.headers };
       observedConnections.push({ env, headers });
-      const server = new Server({ name: "cred-fixture", version: "1" }, { capabilities: { tools: {} } });
+      const server = new Server(
+        { name: "cred-fixture", version: "1" },
+        { capabilities: { tools: {} } },
+      );
       server.setRequestHandler(ListToolsRequestSchema, async () => ({
         tools: [
           {
@@ -170,7 +173,10 @@ it.effect(
     };
 
     const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "silan-mcp-cred-test-" });
-    const secretStoreLayer = ServerSecretStore.layer.pipe(Layer.provide(configLayer));
+    const secretStoreLayer = ServerSecretStore.layer.pipe(
+      Layer.provide(configLayer),
+      Layer.provide(NodeCrypto.layer),
+    );
     const baseDeps = Layer.mergeAll(
       SqlitePersistence.layerMemory,
       secretStoreLayer,
@@ -229,7 +235,7 @@ it.effect(
           credentialId: credential.id,
         })
         .pipe(Effect.flip);
-      assert.strictEqual(globalBindErr._tag, "SilanMcpError");
+      if (globalBindErr._tag !== "SilanMcpError") assert.fail("expected SilanMcpError");
       assert.strictEqual(globalBindErr.reason, "denied");
 
       // Adding an MCP server scoped to spaceA with credentialId binds reference only.
@@ -275,10 +281,7 @@ it.effect(
 
       // Call-time resolution in spaceA injects Bearer tokenV1, and output redactor scrubs echoed token.
       const callV1 = yield* mcp.invoke(authorize, tool.name, {}, "read", undefined, spaceA);
-      assert.strictEqual(
-        observedConnections.at(-1)?.headers["Authorization"],
-        `Bearer ${tokenV1}`,
-      );
+      assert.strictEqual(observedConnections.at(-1)?.headers["Authorization"], `Bearer ${tokenV1}`);
       assert.notInclude(JSON.stringify(callV1), tokenV1);
       assert.include(JSON.stringify(callV1), "[REDACTED:GitHub MCP Token]");
 
@@ -287,7 +290,7 @@ it.effect(
         const denied = yield* mcp
           .invoke(authorize, tool.name, {}, "read", undefined, foreign)
           .pipe(Effect.flip);
-        assert.strictEqual(denied._tag, "SilanMcpError");
+        if (denied._tag !== "SilanMcpError") assert.fail("expected SilanMcpError");
         assert.strictEqual(denied.reason, "denied");
       }
 
@@ -297,10 +300,7 @@ it.effect(
         source: { kind: "local", value: tokenV2 },
       });
       const callV2 = yield* mcp.invoke(authorize, tool.name, {}, "read", undefined, spaceA);
-      assert.strictEqual(
-        observedConnections.at(-1)?.headers["Authorization"],
-        `Bearer ${tokenV2}`,
-      );
+      assert.strictEqual(observedConnections.at(-1)?.headers["Authorization"], `Bearer ${tokenV2}`);
       assert.notInclude(JSON.stringify(callV2), tokenV2);
       assert.include(JSON.stringify(callV2), "[REDACTED:GitHub MCP Token]");
 
@@ -309,7 +309,7 @@ it.effect(
       const afterRevoke = yield* mcp
         .invoke(authorize, tool.name, {}, "read", undefined, spaceA)
         .pipe(Effect.flip);
-      assert.strictEqual(afterRevoke._tag, "SilanMcpError");
+      if (afterRevoke._tag !== "SilanMcpError") assert.fail("expected SilanMcpError");
       assert.strictEqual(afterRevoke.reason, "denied");
 
       // Audit rows recorded MCP discover + both invoke resolutions without any plaintext.

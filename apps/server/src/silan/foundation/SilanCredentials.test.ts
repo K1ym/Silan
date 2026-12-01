@@ -87,12 +87,17 @@ function makeResolverHarness(initial: Record<string, string> = {}): ResolverHarn
   return { values, invalidated, layer };
 }
 
-function makeTestLayer(options: {
-  readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
-  readonly capturedLogs?: Array<string>;
-} = {}) {
+function makeTestLayer(
+  options: {
+    readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
+    readonly capturedLogs?: Array<string>;
+  } = {},
+) {
   const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "silan-cred-test-" });
-  const secretStoreLayer = ServerSecretStore.layer.pipe(Layer.provide(configLayer));
+  const secretStoreLayer = ServerSecretStore.layer.pipe(
+    Layer.provide(configLayer),
+    Layer.provide(NodeCrypto.layer),
+  );
   const resolverLayer = options.resolver ?? makeResolverHarness().layer;
   const baseDeps = Layer.mergeAll(
     SqlitePersistence.layerMemory,
@@ -166,7 +171,7 @@ describe("SilanCredentials", () => {
         const storedBytes = yield* store.get(
           SilanCredentials.credentialSecretKey(created.credential.id),
         );
-        assert.isTrue(Option.isSome(storedBytes));
+        if (Option.isNone(storedBytes)) assert.fail("expected stored secret bytes");
         assert.strictEqual(new TextDecoder().decode(storedBytes.value), secretV1);
 
         // List returns metadata only.
@@ -542,10 +547,7 @@ describe("SilanCredentials", () => {
         // 4. purgeConversationRequests cleans up conversation requests.
         const convDeleted = yield* creds.purgeConversationRequests(owner, convId);
         assert.strictEqual(convDeleted, 1);
-        assert.deepStrictEqual(
-          yield* sql`SELECT request_id FROM silan_credential_requests`,
-          [],
-        );
+        assert.deepStrictEqual(yield* sql`SELECT request_id FROM silan_credential_requests`, []);
       }).pipe(Effect.provide(makeTestLayer())),
   );
 

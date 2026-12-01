@@ -506,37 +506,39 @@ it.effect(
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
-it.effect("upgrades from migration 128 to 129 creating Silan credentials tables and constraints", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations({ silanToMigrationInclusive: 128 });
-    yield* sql`
+it.effect(
+  "upgrades from migration 128 to 129 creating Silan credentials tables and constraints",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 128 });
+      yield* sql`
       INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')
     `;
 
-    assert.deepEqual(yield* runMigrations(), [[129, "SilanCredentials"]]);
-    assert.deepEqual(yield* runMigrations(), []);
+      assert.deepEqual(yield* runMigrations(), [[129, "SilanCredentials"]]);
+      assert.deepEqual(yield* runMigrations(), []);
 
-    const tables = yield* sql<{ readonly name: string }>`
+      const tables = yield* sql<{ readonly name: string }>`
       SELECT name FROM sqlite_master
       WHERE type = 'table' AND name IN ('silan_credentials', 'silan_credential_requests', 'silan_credential_audit')
       ORDER BY name
     `;
-    assert.deepEqual(
-      tables.map((t) => t.name),
-      ["silan_credential_audit", "silan_credential_requests", "silan_credentials"],
-    );
+      assert.deepEqual(
+        tables.map((t) => t.name),
+        ["silan_credential_audit", "silan_credential_requests", "silan_credentials"],
+      );
 
-    const credCols = yield* sql<{ readonly name: string }>`
+      const credCols = yield* sql<{ readonly name: string }>`
       SELECT name FROM pragma_table_info('silan_credentials')
     `;
-    assert.isFalse(
-      credCols.some((c) => c.name === "value" || c.name === "secret" || c.name === "plaintext"),
-    );
+      assert.isFalse(
+        credCols.some((c) => c.name === "value" || c.name === "secret" || c.name === "plaintext"),
+      );
 
-    // Reject external_ref without provider/reference pointer.
-    const invalidExternal = yield* Effect.exit(
-      sql`
+      // Reject external_ref without provider/reference pointer.
+      const invalidExternal = yield* Effect.exit(
+        sql`
         INSERT INTO silan_credentials (
           credential_id, environment_id, owner_scope, principal_id, space_id,
           name, slug, service_kind, env_var_name, storage_kind,
@@ -549,11 +551,11 @@ it.effect("upgrades from migration 128 to 129 creating Silan credentials tables 
           '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'
         )
       `,
-    );
-    assert.isTrue(Exit.isFailure(invalidExternal));
+      );
+      assert.isTrue(Exit.isFailure(invalidExternal));
 
-    // Active slug uniqueness allows reusing a slug once the prior row is revoked.
-    yield* sql`
+      // Active slug uniqueness allows reusing a slug once the prior row is revoked.
+      yield* sql`
       INSERT INTO silan_credentials (
         credential_id, environment_id, owner_scope, principal_id, space_id,
         name, slug, service_kind, env_var_name, storage_kind,
@@ -566,7 +568,7 @@ it.effect("upgrades from migration 128 to 129 creating Silan credentials tables 
         '2026-12-01T00:01:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:01:00.000Z'
       )
     `;
-    yield* sql`
+      yield* sql`
       INSERT INTO silan_credentials (
         credential_id, environment_id, owner_scope, principal_id, space_id,
         name, slug, service_kind, env_var_name, storage_kind,
@@ -579,8 +581,8 @@ it.effect("upgrades from migration 128 to 129 creating Silan credentials tables 
         NULL, '2026-12-01T00:02:00.000Z', '2026-12-01T00:02:00.000Z'
       )
     `;
-    const dupActiveSlug = yield* Effect.exit(
-      sql`
+      const dupActiveSlug = yield* Effect.exit(
+        sql`
         INSERT INTO silan_credentials (
           credential_id, environment_id, owner_scope, principal_id, space_id,
           name, slug, service_kind, env_var_name, storage_kind,
@@ -593,7 +595,7 @@ it.effect("upgrades from migration 128 to 129 creating Silan credentials tables 
           NULL, '2026-12-01T00:03:00.000Z', '2026-12-01T00:03:00.000Z'
         )
       `,
-    );
-    assert.isTrue(Exit.isFailure(dupActiveSlug));
-  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+      );
+      assert.isTrue(Exit.isFailure(dupActiveSlug));
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
