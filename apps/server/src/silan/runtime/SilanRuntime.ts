@@ -102,7 +102,10 @@ import {
   resolveSilanModelWindow,
   type SilanModelBinding,
 } from "../model/SilanModelDriver.ts";
-import { SILAN_FIRST_OUTPUT_TIMEOUT_MS } from "../model/OpenAIStream.ts";
+import {
+  SILAN_FIRST_OUTPUT_TIMEOUT_MS,
+  SILAN_MAX_MODEL_TOOL_CALLS,
+} from "../model/OpenAIStream.ts";
 import { SilanHooks } from "./SilanHooks.ts";
 import { generateSilanThreadTitle, resolveAutoTitleReasoningEffort } from "./SilanAutoTitle.ts";
 import * as SilanRunControl from "./SilanRunControl.ts";
@@ -486,7 +489,7 @@ const make = Effect.gen(function* () {
                 call.toolCallId.length > 128 ||
                 call.toolName.length > 128 ||
                 bytes(encodeArguments(call.arguments)) > 2_048 ||
-                calls.length === MAX_ROUND_CALLS
+                calls.length >= SILAN_MAX_MODEL_TOOL_CALLS
               )
                 return yield* Effect.fail("invalidResponse" as const);
               yield* markFirstOutput();
@@ -780,7 +783,17 @@ const make = Effect.gen(function* () {
           toolCalls: result.calls,
           ...(result.reasoning === undefined ? {} : { reasoning: result.reasoning }),
         });
-        for (const childCall of result.calls) {
+        for (const [callOffset, childCall] of result.calls.entries()) {
+          if (callOffset >= MAX_ROUND_CALLS) {
+            messages.push(
+              toolResult(childCall, {
+                error: "roundCallLimit",
+                limit: MAX_ROUND_CALLS,
+                message: `At most ${MAX_ROUND_CALLS} tool calls run per round; re-issue this call in the next round.`,
+              }).response,
+            );
+            continue;
+          }
           const input =
             childCall.toolName === "inspectSubtaskMaterial"
               ? decodeSubtaskIndex(childCall.arguments)
@@ -2069,13 +2082,15 @@ const make = Effect.gen(function* () {
         };
         return { echoedCall, reference, nextEpoch, ...outcome };
       });
-      for (let offset = 0; offset < result.calls.length;) {
-        const first = result.calls[offset]!;
+      const executableCalls = result.calls.slice(0, MAX_ROUND_CALLS);
+      const surplusCalls = result.calls.slice(MAX_ROUND_CALLS);
+      for (let offset = 0; offset < executableCalls.length; ) {
+        const first = executableCalls[offset]!;
         let end = offset + 1;
         const isRead = (call: SilanModelToolCall) =>
           isReadOnlySilanTool(call) || externalByName.get(call.toolName)?.category === "read";
         if (isRead(first)) {
-          while (end < result.calls.length && isRead(result.calls[end]!)) end += 1;
+          while (end < executableCalls.length && isRead(executableCalls[end]!)) end += 1;
         }
         const remaining = toolDeadline - (yield* Clock.currentTimeMillis);
         if (remaining <= 0) {
@@ -2085,7 +2100,7 @@ const make = Effect.gen(function* () {
         const batch = yield* control.untilStopped(
           resumeForeground.pipe(
             Effect.andThen(
-              Effect.forEach(result.calls.slice(offset, end), execute, {
+              Effect.forEach(executableCalls.slice(offset, end), execute, {
                 concurrency: READ_TOOL_CONCURRENCY,
               }),
             ),
@@ -2167,6 +2182,47 @@ const make = Effect.gen(function* () {
         }
         if (epoch !== run.epoch) break;
         offset = end;
+      }
+      if (!budgetLimit && epoch === run.epoch && surplusCalls.length > 0) {
+        for (const call of surplusCalls) {
+          const redactCall = isPrivateToolCall(call);
+          const outcome = toolResult(
+            call,
+            {
+              error: "roundCallLimit",
+              limit: MAX_ROUND_CALLS,
+              message: `At most ${MAX_ROUND_CALLS} tool calls run per round; re-issue this call in the next round.`,
+            },
+            undefined,
+            redactCall,
+          );
+          if (redactCall) {
+            assistantContent = null;
+            replayToolMetadata = false;
+          }
+          const echoedCall = redactCall ? { ...call, arguments: {} } : call;
+          const argumentsDigest = yield* digest.digestHex(
+            Digest.sha256,
+            encoder.encode(stableStringify(echoedCall.arguments)),
+          );
+          const compactedSummary = redactCall ? undefined : summarizeCompactedToolCall(echoedCall);
+          const reference: CompactedResult = {
+            id: `r${iteration}.${call.index}`,
+            tool: call.toolName,
+            argumentsDigest: argumentsDigest.slice(0, 16),
+            resultTokens: outcome.resultTokens,
+            ...(compactedSummary === undefined ? {} : { summary: compactedSummary }),
+          };
+          echoedCalls.push(echoedCall);
+          responses.push(outcome.response);
+          saved.push({
+            reference,
+            content: outcome.response.content,
+            materialId: undefined,
+            recalled: undefined,
+            openedMemoryRound: undefined,
+          });
+        }
       }
       yield* finishTurn;
       if (!budgetLimit && usedCostUsd >= MAX_RUN_COST_USD) budgetLimit = "cost";

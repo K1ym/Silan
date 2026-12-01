@@ -20,6 +20,7 @@ import * as Stream from "effect/Stream";
 
 import {
   SILAN_FIRST_OUTPUT_TIMEOUT_MS,
+  SILAN_MAX_MODEL_TOOL_CALLS,
   type FirstOutputWindow,
   firstOutputBound,
   isVisionUnsupportedError,
@@ -32,7 +33,6 @@ import {
 // The terminal event can echo the entire response, including encrypted reasoning.
 const MAX_FRAME_BYTES = 512 * 1024;
 const MAX_ARGUMENT_BYTES = 2_048;
-const MAX_TOOL_CALLS = 4;
 const utf8 = new TextEncoder();
 
 const decodeEvent = Schema.decodeUnknownResult(
@@ -243,7 +243,7 @@ function readEvents(
     let call = calls.get(index);
     if (call === undefined) {
       if (
-        calls.size >= MAX_TOOL_CALLS ||
+        calls.size >= SILAN_MAX_MODEL_TOOL_CALLS ||
         [...calls.values()].some(
           (existing) => existing.id === id || existing.toolCallId === toolCallId,
         )

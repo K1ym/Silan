@@ -1109,3 +1109,27 @@ it.effect(
       expect(failure.reason).toBe("visionUnsupported");
     }),
 );
+
+it.effect("accepts more than four tool calls in one round for runtime-level capping", () =>
+  Effect.gen(function* () {
+    const upstream = reply(
+      chunk({
+        tool_calls: Array.from({ length: 5 }, (_, index) => ({
+          index,
+          id: `call-${index}`,
+          type: "function",
+          function: { name: "readNote", arguments: JSON.stringify({ objectId: `note-${index}` }) },
+        })),
+      }) +
+        chunk({}, "tool_calls") +
+        done,
+    );
+    const service = yield* driver();
+    const events = yield* service
+      .stream(request)
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+    const completedCalls = events.filter((event) => event.type === "toolCallCompleted");
+    expect(completedCalls).toHaveLength(5);
+    expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "tool_calls" });
+  }),
+);

@@ -14,6 +14,8 @@ import * as Stream from "effect/Stream";
 
 /** Default wall-clock budget for the first output event after a request is issued. */
 export const SILAN_FIRST_OUTPUT_TIMEOUT_MS = SILAN_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS * 1_000;
+/** Transport ceiling for tool calls in one model round; the runtime executes up to its own cap and rejects surplus calls as tool errors. */
+export const SILAN_MAX_MODEL_TOOL_CALLS = 32;
 const IDLE_TIMEOUT = "2 minutes";
 const MAX_ERROR_BODY_BYTES = 16_384;
 const MAX_ERROR_MESSAGE_LENGTH = 512;

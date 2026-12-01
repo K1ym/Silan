@@ -10696,3 +10696,137 @@ it.effect(
       }).pipe(Effect.provide(makeDiskLayer()));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "executes up to four calls per round, returns roundCallLimit for surplus calls, and still fails duplicate ids",
+  () =>
+    Effect.gen(function* () {
+      const noteIds = Array.from({ length: 5 }, (_, index) =>
+        SilanWorkObjectId.make(`fanout-note-${index}`),
+      );
+      let roundIndex = 0;
+      let duplicatePhase = false;
+      const observedToolResults: Array<Record<string, unknown>> = [];
+      const driver = makeSilanLayer((request) => {
+        if (duplicatePhase) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "dup-id",
+              toolName: "findNotes",
+              arguments: {},
+            },
+            {
+              type: "toolCallCompleted",
+              index: 1,
+              toolCallId: "dup-id",
+              toolName: "findNotes",
+              arguments: {},
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        roundIndex += 1;
+        if (roundIndex === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            ...noteIds.map((objectId, index) => ({
+              type: "toolCallCompleted" as const,
+              index,
+              toolCallId: `read-${index}`,
+              toolName: "readNote",
+              arguments: { objectId },
+            })),
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (roundIndex === 2) {
+          for (const msg of request.messages) {
+            if (msg.role === "tool") {
+              observedToolResults.push({
+                toolCallId: msg.toolCallId,
+                body: JSON.parse(msg.content),
+              });
+            }
+          }
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "read-4-retry",
+              toolName: "readNote",
+              arguments: { objectId: noteIds[4]! },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        return reply("Read all five notes.");
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+        yield* service.mutateNotes(owner, {
+          commandId: CommandId.make("fanout-seed"),
+          mutations: noteIds.map((objectId, index) => ({
+            action: "create" as const,
+            objectId,
+            title: `Note ${index}`,
+            blocks: [
+              {
+                action: "put" as const,
+                block: {
+                  id: `blk-${index}`,
+                  kind: "text" as const,
+                  parent_id: null,
+                  order: 1,
+                  content: [{ text: `Body ${index}` }],
+                },
+              },
+            ],
+          })),
+        });
+        yield* service.createConversation(owner, createInput);
+        const first = yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("fanout-msg"),
+          content: "Summarize all five notes.",
+        });
+        yield* runtime.drain("foreground");
+        const detail = yield* service.getConversation(owner, {
+          conversationId: first.conversation.id,
+          includeRuns: true,
+        });
+        assert.equal(detail.runs?.[0]?.status, "completed");
+        assert.equal(detail.runs?.[0]?.text, "Read all five notes.");
+        assert.equal(observedToolResults.length, 5);
+        for (let i = 0; i < 4; i += 1) {
+          assert.include(observedToolResults[i]?.body as Record<string, unknown>, {
+            markdown: `Body ${i}`,
+          });
+        }
+        assert.include(observedToolResults[4]?.body as Record<string, unknown>, {
+          error: "roundCallLimit",
+          limit: 4,
+        });
+
+        duplicatePhase = true;
+        const dup = yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("fanout-dup"),
+          expectedRevision: detail.conversation.revision,
+          content: "Trigger duplicate id.",
+        });
+        yield* runtime.drain("foreground");
+        const afterDup = yield* service.getConversation(owner, {
+          conversationId: dup.conversation.id,
+          includeRuns: true,
+        });
+        const dupRun = afterDup.runs?.find((r) => r.id === dup.runId);
+        assert.include(dupRun, { status: "failed", failure: "invalidResponse" });
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);

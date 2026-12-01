@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 
 import {
   SILAN_FIRST_OUTPUT_TIMEOUT_MS,
+  SILAN_MAX_MODEL_TOOL_CALLS,
   type FirstOutputWindow,
   firstOutputBound,
   isVisionUnsupportedError,
@@ -28,7 +29,6 @@ import {
 
 const MAX_FRAME_BYTES = 32_768;
 const MAX_ARGUMENT_BYTES = 2_048;
-const MAX_TOOL_CALLS = 4;
 const THOUGHT_TAG_PAIRS = [
   { open: "<thought>", close: "</thought>" },
   { open: "<think>", close: "</think>" },
@@ -365,7 +365,7 @@ const readEvents = (
           id.length > 128 ||
           name.length > 128 ||
           callIds.has(id) ||
-          calls.size >= MAX_TOOL_CALLS
+          calls.size >= SILAN_MAX_MODEL_TOOL_CALLS
         ) {
           return yield* new SilanModelError({ reason: "protocolError", toolIndex: index });
         }

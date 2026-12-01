@@ -782,3 +782,26 @@ it.effect(
       expect(failure.reason).toBe("visionUnsupported");
     }),
 );
+
+it.effect("accepts more than four function calls in one round for runtime-level capping", () =>
+  Effect.gen(function* () {
+    const binding = yield* bind();
+    const items = Array.from({ length: 5 }, (_, index) => ({
+      id: `item-${index}`,
+      call_id: `call-${index}`,
+      type: "function_call",
+      name: "readNote",
+      arguments: JSON.stringify({ objectId: `note-${index}` }),
+    }));
+    const fixture =
+      created +
+      items.map((item, index) => itemEvent("done", index, item)).join("") +
+      completed(items);
+    const events = yield* binding
+      .stream({ selection: binding.selection, messages, tools })
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, reply(fixture)));
+    const completedCalls = events.filter((event) => event.type === "toolCallCompleted");
+    expect(completedCalls).toHaveLength(5);
+    expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "tool_calls" });
+  }),
+);
