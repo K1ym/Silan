@@ -180,6 +180,8 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
         return yield* decodeWorkJson(row.json).pipe(Effect.mapError(sqlError));
       });
       const delegationLayer = Layer.mock(SilanDelegationService)({
+        // Consumption stamps only drive notification de-noising, which the fixture does not observe.
+        markConsumed: () => Effect.succeed(new Map()),
         check: Effect.fn("SilanContinuity.fixtureCheck")(function* (authorize, input) {
           return yield* lookup(authorize, input);
         }),
