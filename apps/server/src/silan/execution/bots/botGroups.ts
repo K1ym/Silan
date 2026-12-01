@@ -1,4 +1,14 @@
-import { CommandId, type ProjectId, type RunId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  providerSupportsRuntimeCredentialsEnv,
+  type ProjectId,
+  type RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import type {
+  SilanCredentialApprovalDisclosure,
+  SilanCredentialBinding,
+} from "@t3tools/contracts/silan/credentials";
 import {
   SILAN_BOT_MAX_DELEGATION_DEPTH,
   SilanBotGroupId,
@@ -31,6 +41,10 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import {
+  isAllowedRuntimeCredentialEnvVar,
+  type RuntimeCredentialLeaseEntry,
+} from "../../../secrets/RuntimeCredentialLease.ts";
 import type { SilanOwner } from "../../foundation/SilanStore.ts";
 import {
   evaluateBotLaunch,
@@ -39,6 +53,7 @@ import {
   type ApprovedBotLaunchPlan,
   type BotLaunchCaller,
 } from "../SilanBotGovernance.ts";
+import { evaluateBotCredentialApproval } from "../SilanDelegationScope.ts";
 import { isLiveWorkRun } from "../SilanRecovery.ts";
 import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
 import type { SilanBotGovernance } from "./botGovernance.ts";
@@ -79,7 +94,12 @@ export function makeBotGroups(
   governance: SilanBotGovernance,
   supervisor: SilanBotThreadSupervisor,
 ) {
-  const { store, sql, random, digest, lock, execution, spaces, encoder } = deps;
+  const { store, sql, random, digest, lock, execution, spaces, credentials, encoder } = deps;
+
+  const releaseThreadLease = (threadId: ThreadId) =>
+    execution?.releaseRuntimeCredentials
+      ? execution.releaseRuntimeCredentials(threadId).pipe(Effect.ignore)
+      : Effect.void;
 
   const readActiveGroup = Effect.fn("SilanBotService.readActiveGroup")(function* (
     owner: SilanOwner,
@@ -351,6 +371,10 @@ export function makeBotGroups(
         readonly rulesNoteId: SilanWorkObjectId | null;
         readonly supportsMcpTools: boolean;
         readonly threadTitle: string;
+        readonly credentialBindings: ReadonlyArray<SilanCredentialBinding> | undefined;
+        readonly credentialDisclosures:
+          | ReadonlyArray<SilanCredentialApprovalDisclosure>
+          | undefined;
       };
 
       const prepare = Effect.gen(function* (): Effect.fn.Return<
@@ -678,6 +702,63 @@ export function makeBotGroups(
         });
         if (!verdict.ok) return yield* verdict.error;
 
+        const credentialBindings =
+          input.credentialBindings !== undefined && input.credentialBindings.length > 0
+            ? input.credentialBindings
+            : undefined;
+        let credentialDisclosures: Array<SilanCredentialApprovalDisclosure> | undefined;
+        if (credentialBindings !== undefined) {
+          const approvalCheck = yield* evaluateBotCredentialApproval(digest, {
+            botId: bot.id,
+            spaceId: targetSpaceId,
+            projectId: resolvedProjectId ?? null,
+            credentialBindings,
+            callerKind: caller.kind,
+            ...(input.credentialApproval === undefined
+              ? {}
+              : { approval: input.credentialApproval }),
+          });
+          if (!approvalCheck.ok) {
+            return yield* fail("credentialNotApproved");
+          }
+          const capabilities = yield* execution
+            .getProviderCapabilities(effectiveRunner.instanceId)
+            .pipe(Effect.mapError(() => fail("providerUnavailable")));
+          if (!providerSupportsRuntimeCredentialsEnv(capabilities)) {
+            return yield* fail("credentialUnsupported");
+          }
+          if (credentials === undefined) {
+            return yield* fail("credentialDenied");
+          }
+          credentialDisclosures = [];
+          for (const binding of credentialBindings) {
+            if (!isAllowedRuntimeCredentialEnvVar(binding.envVar)) {
+              return yield* fail("credentialDenied");
+            }
+            const summary = yield* credentials
+              .validateBinding(owner, {
+                credentialId: binding.credentialId,
+                spaceId: targetSpaceId,
+                target: "bot",
+              })
+              .pipe(
+                Effect.mapError((err) =>
+                  err.reason === "revoked"
+                    ? fail("credentialRevoked")
+                    : fail("credentialDenied"),
+                ),
+              );
+            credentialDisclosures.push({
+              credentialId: binding.credentialId,
+              credentialName: summary.name,
+              envVar: binding.envVar,
+              targetKind: "bot",
+              targetId: bot.id,
+              targetLabel: bot.name,
+            });
+          }
+        }
+
         let workspaceStrategy: SilanExecutionPort.SilanThreadWorkspaceStrategy = { type: "root" };
         if (discussionOnly) {
           const workspace = yield* governance.ensureGroupDiscussionWorkspace(owner, input.groupId!);
@@ -736,6 +817,8 @@ export function makeBotGroups(
           rulesNoteId: govRow?.rulesNoteId ?? null,
           supportsMcpTools,
           threadTitle,
+          credentialBindings,
+          credentialDisclosures,
         };
       });
 
@@ -761,6 +844,8 @@ export function makeBotGroups(
           input.autoJoinRole ?? null,
           input.baseRef ?? null,
           input.branch ?? null,
+          input.credentialBindings ?? null,
+          input.credentialApproval ?? null,
         ],
         codec: launchThreadReceiptCodec,
         revisionOf: () => SilanRevision.make(1),
@@ -836,6 +921,12 @@ export function makeBotGroups(
               groupId: input.groupId ?? null,
               conversationId: input.conversationId ?? null,
               headline: headline.length > 0 ? headline : null,
+              ...(prepared.credentialBindings === undefined
+                ? {}
+                : { credentialBindings: prepared.credentialBindings }),
+              ...(prepared.credentialDisclosures === undefined
+                ? {}
+                : { credentialDisclosures: prepared.credentialDisclosures }),
               createdAt: now,
               updatedAt: now,
             };
@@ -920,28 +1011,69 @@ export function makeBotGroups(
                     title: launch.resolvedProjectTitle,
                   })
                 : launch.resolvedProjectId;
-            return yield* execution.launchThread({
-              commandId: CommandId.make(`silan-bot:launch:${threadId}`),
-              threadId,
-              projectId: targetProjectId,
-              title: launch.threadTitle,
-              modelSelection: {
-                instanceId: launch.effectiveRunner.instanceId,
-                model: launch.effectiveRunner.model,
-              },
-              runtimeMode: launch.plan.runtimeMode,
-              interactionMode: launch.plan.interactionMode,
-              workspaceStrategy: launch.workspaceStrategy,
-              ...(guidanceText === undefined
-                ? {}
-                : { initialMessage: { text: guidanceText, attachments: [] } }),
-              createdBy: "user",
-              creationSource: "server",
-            });
+            let runtimeCredentials: Array<RuntimeCredentialLeaseEntry> | undefined;
+            if (launch.credentialBindings !== undefined && launch.credentialBindings.length > 0) {
+              if (credentials === undefined) {
+                return yield* fail("credentialDenied");
+              }
+              runtimeCredentials = [];
+              for (const binding of launch.credentialBindings) {
+                const resolved = yield* credentials
+                  .resolveForExecution(owner, {
+                    credentialId: binding.credentialId,
+                    spaceId: launch.resolvedSpaceId,
+                    target: "bot",
+                    actorKind: "bot",
+                    actorRef: `bot:${launch.bot.id}:thread:${threadId}`,
+                  })
+                  .pipe(
+                    Effect.mapError((err) =>
+                      err.reason === "revoked"
+                        ? fail("credentialRevoked")
+                        : fail("credentialDenied"),
+                    ),
+                  );
+                runtimeCredentials.push({
+                  credentialId: binding.credentialId,
+                  credentialName: resolved.credential.name,
+                  envVar: binding.envVar,
+                  value: resolved.value,
+                });
+              }
+            }
+            return yield* execution
+              .launchThread({
+                commandId: CommandId.make(`silan-bot:launch:${threadId}`),
+                threadId,
+                projectId: targetProjectId,
+                title: launch.threadTitle,
+                modelSelection: {
+                  instanceId: launch.effectiveRunner.instanceId,
+                  model: launch.effectiveRunner.model,
+                },
+                runtimeMode: launch.plan.runtimeMode,
+                interactionMode: launch.plan.interactionMode,
+                workspaceStrategy: launch.workspaceStrategy,
+                ...(guidanceText === undefined
+                  ? {}
+                  : { initialMessage: { text: guidanceText, attachments: [] } }),
+                createdBy: "user",
+                creationSource: "server",
+                ...(runtimeCredentials === undefined ? {} : { runtimeCredentials }),
+              })
+              .pipe(
+                Effect.mapError((err) =>
+                  err._tag === "SilanExecutionError" &&
+                  err.reason === "runtimeCredentialsUnsupported"
+                    ? fail("credentialUnsupported")
+                    : err,
+                ),
+              );
           }),
         );
 
         if (Result.isFailure(launched)) {
+          yield* releaseThreadLease(allocatedThreadId);
           const at = DateTime.formatIso(yield* DateTime.now);
           yield* sql`
             UPDATE silan_bot_threads SET status = 'failed', updated_at = ${at}
@@ -956,6 +1088,9 @@ export function makeBotGroups(
             { threadId: allocatedThreadId },
             notify,
           );
+          if (launched.failure._tag === "SilanBotError") {
+            return yield* launched.failure;
+          }
           return yield* fail("launchFailed");
         }
 
@@ -1037,6 +1172,9 @@ export function makeBotGroups(
       });
 
       if (!committed.replayed) {
+        for (const threadId of committed.result.interruptedThreadIds) {
+          yield* releaseThreadLease(threadId);
+        }
         if (execution?.available.orchestration) {
           for (const target of runsToInterrupt) {
             yield* execution

@@ -33,15 +33,21 @@ import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 
+import type { RedactableSecret } from "../../../secrets/credentialRedaction.ts";
+import type { RuntimeCredentialLeaseEntry } from "../../../secrets/RuntimeCredentialLease.ts";
+
 export class SilanExecutionError extends Schema.TaggedError<SilanExecutionError>()(
   "SilanExecutionError",
   {
     operation: Schema.String,
-    reason: Schema.Literals(["unavailable", "failed"]),
+    reason: Schema.Literals(["unavailable", "failed", "runtimeCredentialsUnsupported"]),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    if (this.reason === "runtimeCredentialsUnsupported") {
+      return `Silan execution operation '${this.operation}' refused because the provider adapter does not support runtime credential injection.`;
+    }
     return `Silan execution operation '${this.operation}' is ${this.reason === "unavailable" ? "unavailable" : "unsuccessful"}.`;
   }
 }
@@ -88,6 +94,8 @@ export interface SilanExecutionLaunchInput extends ProjectCommand {
   };
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
+  /** Short-lived runtime credentials resolved at launch time; never persisted. */
+  readonly runtimeCredentials?: ReadonlyArray<RuntimeCredentialLeaseEntry>;
 }
 
 export interface SilanExecutionDispatchResult {
@@ -200,6 +208,10 @@ export class SilanExecutionPort extends Context.Service<
       },
       SilanExecutionError
     >;
+    readonly releaseRuntimeCredentials?: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly getRuntimeCredentialSecrets?: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<RedactableSecret>>;
     readonly dispatch: (
       command: OrchestrationV2ServerCommand,
     ) => Effect.Effect<SilanExecutionDispatchResult, SilanExecutionError>;

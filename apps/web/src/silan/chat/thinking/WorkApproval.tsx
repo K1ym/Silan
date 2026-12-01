@@ -1531,6 +1531,8 @@ function formatSinglePendingReason(
       return gt("No runners enabled. Enable one in Settings.");
     case "mcpWrite":
       return gt("Uses a tool to write");
+    case "credentialUse":
+      return gt("Uses saved credentials");
   }
 }
 

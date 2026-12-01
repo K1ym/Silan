@@ -58,6 +58,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { ServerConfig } from "../../../config.ts";
 import type { ServerSettingsService } from "../../../serverSettings.ts";
+import type { SilanCredentials } from "../../foundation/SilanCredentials.ts";
 import type { SilanSpaces } from "../../foundation/SilanSpaces.ts";
 import type { SilanOwner, SilanStore } from "../../foundation/SilanStore.ts";
 import type { SilanMemoryStore } from "../../memory/SilanMemoryStore.ts";
@@ -75,7 +76,13 @@ import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
 export type Authorize = Effect.Effect<SilanOwner, SilanAccessDeniedError>;
 export type SilanBotPublishEvent = Extract<
   SilanStreamEvent,
-  { readonly type: "botsChanged" | "botActivityChanged" | "conversationUpdated" }
+  {
+    readonly type:
+      | "botsChanged"
+      | "botActivityChanged"
+      | "conversationUpdated"
+      | "credentialRequestUpdated";
+  }
 >;
 export type PublishBotEvent = (event: SilanBotPublishEvent) => Effect.Effect<void>;
 
@@ -133,6 +140,7 @@ export interface SilanBotDeps {
   readonly lock: KeyedLock.KeyedLock<string>;
   readonly execution: SilanExecutionPort.SilanExecutionPort["Service"] | undefined;
   readonly spaces: SilanSpaces["Service"] | undefined;
+  readonly credentials: SilanCredentials["Service"] | undefined;
   readonly unifiedMemory: SilanMemoryStore["Service"] | undefined;
   readonly settingsService: ServerSettingsService["Service"] | undefined;
   readonly config: ServerConfig["Service"] | undefined;

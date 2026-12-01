@@ -1,11 +1,18 @@
 import {
   CommandId,
+  IsoDateTime,
   latestProviderTurnForAttempt,
   ProjectId,
+  providerSupportsRuntimeCredentialsEnv,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2TurnItem,
   type RunId,
+  type ThreadId,
 } from "@t3tools/contracts";
+import {
+  SilanCredentialRequestId,
+  type SilanCredentialRequestStatus,
+} from "@t3tools/contracts/silan/credentials";
 import {
   SILAN_MATERIAL_MAX_BYTES,
   type SilanAccessDeniedError,
@@ -62,10 +69,16 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ServerSettingsService } from "../../serverSettings.ts";
+import type { RuntimeCredentialLeaseEntry } from "../../secrets/RuntimeCredentialLease.ts";
 import * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
 import { askRuleMatches, executorAllowed } from "./SilanDelegationScope.ts";
 import { SilanBotService, type PublishBotEvent } from "./SilanBotService.ts";
 import { detectWorkBoundaryViolations } from "./SilanWorkBoundary.ts";
+import {
+  SilanCredentials,
+  redactCredentialValues,
+  type RedactableSecret,
+} from "../foundation/SilanCredentials.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
 import { SilanRunStore } from "../foundation/SilanRunStore.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
@@ -187,10 +200,43 @@ const make = Effect.gen(function* () {
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const bots = Option.getOrUndefined(yield* Effect.serviceOption(SilanBotService));
   const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
+  const credentials = Option.getOrUndefined(yield* Effect.serviceOption(SilanCredentials));
   const noopBotNotify: PublishBotEvent = () => Effect.void;
   const lock = yield* KeyedLock.make<SilanWorkId>();
   const scheduler = yield* SilanWorkerScheduler;
   const following = new Set<string>();
+  const textEncoder = new TextEncoder();
+
+  const releaseThreadLease = (threadId: ThreadId) =>
+    execution.releaseRuntimeCredentials
+      ? execution.releaseRuntimeCredentials(threadId).pipe(Effect.ignore)
+      : Effect.void;
+
+  const loadRedactionSecrets = Effect.fnUntraced(function* (
+    owner: SilanOwner,
+    work: SilanWork,
+    threadId: ThreadId,
+  ): Effect.fn.Return<ReadonlyArray<RedactableSecret>> {
+    const activeSecrets = execution.getRuntimeCredentialSecrets
+      ? yield* execution.getRuntimeCredentialSecrets(threadId).pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const boundIds = work.credentialBindings?.map((binding) => binding.credentialId) ?? [];
+    const storedSecrets =
+      boundIds.length > 0 && credentials !== undefined
+        ? yield* credentials
+            .readSecretsForRedaction(owner, boundIds)
+            .pipe(Effect.orElseSucceed(() => []))
+        : [];
+    if (activeSecrets.length === 0) return storedSecrets;
+    if (storedSecrets.length === 0) return activeSecrets;
+    const seen = new Set(activeSecrets.map((s) => s.value));
+    return [...activeSecrets, ...storedSecrets.filter((s) => !seen.has(s.value))];
+  });
+
+  const bridgedSecretStatus = (
+    secretStatus: "pending" | "saved" | "declined" | "cancelled",
+  ): SilanCredentialRequestStatus =>
+    secretStatus === "pending" ? "pending" : secretStatus === "saved" ? "saved" : "cancelled";
 
   const delegationSettings = (): Effect.Effect<SilanDelegationSettings, SilanWorkError> =>
     settingsService
@@ -317,6 +363,12 @@ const make = Effect.gen(function* () {
     item: OrchestrationV2TurnItem,
     providerSequence: number,
   ) {
+    const redactionSecrets =
+      (work.credentialBindings?.length ?? 0) > 0
+        ? yield* loadRedactionSecrets(owner, work, attempt.delegation.threadId)
+        : [];
+    const safeItem =
+      redactionSecrets.length > 0 ? redactCredentialValues(item, redactionSecrets) : item;
     const journaled = yield* policy.withClaim(
       Effect.succeed(owner),
       work.id,
@@ -330,11 +382,19 @@ const make = Effect.gen(function* () {
           (providerSequence > 0 && row.providerSequence >= providerSequence)
         )
           return;
-        const next = nextWorkProgress(row.delegation.progress, item, row.directory, path);
+        const next = nextWorkProgress(row.delegation.progress, safeItem, row.directory, path);
         if (next === undefined) return;
+        const redactedProgress =
+          redactionSecrets.length > 0
+            ? redactCredentialValues(next.progress, redactionSecrets)
+            : next.progress;
+        const redactedDelta =
+          redactionSecrets.length > 0
+            ? redactCredentialValues(next.delta, redactionSecrets)
+            : next.delta;
         yield* save(
           work.id,
-          { ...row.delegation, progress: next.progress },
+          { ...row.delegation, progress: redactedProgress },
           Math.max(providerSequence, row.providerSequence),
         );
         yield* runStore.recordWorkProgress(
@@ -347,7 +407,7 @@ const make = Effect.gen(function* () {
             type: "workProgress",
             workId: work.id,
             attempt: row.delegation.attempt,
-            ...next.delta,
+            ...redactedDelta,
           },
         );
         return true;
@@ -356,140 +416,155 @@ const make = Effect.gen(function* () {
     if (journaled === true) yield* runStore.publish(work.conversationId);
   });
 
-  const complete = Effect.fn("SilanDelegationService.complete")(function* (
-    owner: SilanOwner,
-    work: SilanWork,
-    attempt: NonNullable<Effect.Success<ReturnType<typeof latest>>>,
-    runId: RunId,
-    at: string,
-    providerSequence: number,
-    notify: Notify,
-    notifyBot: PublishBotEvent = noopBotNotify,
-  ) {
-    yield* policy.withClaim(Effect.succeed(owner), work.id, attempt.claimId, () => Effect.void);
-    const { threadId } = attempt.delegation;
-    const records = yield* execution.getThreadRecords(
-      threadId,
-      ["runs", "turnItems", "checkpoints", "providerTurns"],
-      {
-        runIds: [runId],
-        turnItemRunIds: [runId],
-        turnItemTypes: ["assistant_message", "file_change", "command_execution"],
-      },
-    );
-    const run = records.runs.find(({ id }) => id === runId);
-    const final = records.turnItems.findLast(
-      (item) => item.type === "assistant_message" && !item.streaming,
-    );
-    const turn = records.providerTurns.findLast((turn) => turn.nodeId === run?.rootNodeId);
-    const checkpoint = records.checkpoints.find(({ id }) => id === run?.checkpointId);
-    const checkpointReady =
-      checkpoint?.status === "ready" &&
-      (yield* execution
-        .hasCheckpointRef({ cwd: attempt.directory, checkpointRef: checkpoint.ref })
-        .pipe(Effect.orElseSucceed(() => false)));
-    // Pinned input copies are data the attempt reads, not files it produced.
-    const projectBaseCommit =
-      work.resource.kind === "projectWorktree" ? work.resource.baseCommit : undefined;
-    const listing =
-      projectBaseCommit !== undefined
-        ? yield* execution
-            .listChangedPaths(attempt.directory, projectBaseCommit)
-            .pipe(
-              Effect.flatMap((candidatePaths) =>
-                collectChangedWorkFiles(attempt.directory, candidatePaths, [".t3-silan-inputs"]),
-              ),
-            )
-        : yield* collectWorkFiles(attempt.directory, new Set(work.inputs.map(({ file }) => file)));
-    // Provider-reported events only; a clean scan cannot prove no indirect
-    // write happened, so detection is best-effort by contract.
-    const violations = detectWorkBoundaryViolations({
-      cwd: attempt.directory,
-      turnItems: records.turnItems.filter(
-        (item) => item.type === "file_change" || item.type === "command_execution",
-      ),
-    });
-    const boundary =
-      violations.length === 0
-        ? undefined
-        : {
+  const complete = Effect.fn("SilanDelegationService.complete")(
+    function* (
+      owner: SilanOwner,
+      work: SilanWork,
+      attempt: NonNullable<Effect.Success<ReturnType<typeof latest>>>,
+      runId: RunId,
+      at: string,
+      providerSequence: number,
+      notify: Notify,
+      notifyBot: PublishBotEvent = noopBotNotify,
+    ) {
+      yield* policy.withClaim(Effect.succeed(owner), work.id, attempt.claimId, () => Effect.void);
+      const { threadId } = attempt.delegation;
+      const redactionSecrets = yield* loadRedactionSecrets(owner, work, threadId);
+      const records = yield* execution.getThreadRecords(
+        threadId,
+        ["runs", "turnItems", "checkpoints", "providerTurns"],
+        {
+          runIds: [runId],
+          turnItemRunIds: [runId],
+          turnItemTypes: ["assistant_message", "file_change", "command_execution"],
+        },
+      );
+      const run = records.runs.find(({ id }) => id === runId);
+      const final = records.turnItems.findLast(
+        (item) => item.type === "assistant_message" && !item.streaming,
+      );
+      const turn = records.providerTurns.findLast((turn) => turn.nodeId === run?.rootNodeId);
+      const checkpoint = records.checkpoints.find(({ id }) => id === run?.checkpointId);
+      const checkpointReady =
+        checkpoint?.status === "ready" &&
+        (yield* execution
+          .hasCheckpointRef({ cwd: attempt.directory, checkpointRef: checkpoint.ref })
+          .pipe(Effect.orElseSucceed(() => false)));
+      // Pinned input copies are data the attempt reads, not files it produced.
+      const projectBaseCommit =
+        work.resource.kind === "projectWorktree" ? work.resource.baseCommit : undefined;
+      const listing =
+        projectBaseCommit !== undefined
+          ? yield* execution
+              .listChangedPaths(attempt.directory, projectBaseCommit)
+              .pipe(
+                Effect.flatMap((candidatePaths) =>
+                  collectChangedWorkFiles(attempt.directory, candidatePaths, [".t3-silan-inputs"]),
+                ),
+              )
+          : yield* collectWorkFiles(attempt.directory, new Set(work.inputs.map(({ file }) => file)));
+      // Provider-reported events only; a clean scan cannot prove no indirect
+      // write happened, so detection is best-effort by contract.
+      const violations = detectWorkBoundaryViolations({
+        cwd: attempt.directory,
+        turnItems: records.turnItems.filter(
+          (item) => item.type === "file_change" || item.type === "command_execution",
+        ),
+      });
+      const rawBoundary =
+        violations.length === 0
+          ? undefined
+          : {
+              at,
+              summary: violations
+                .slice(0, SILAN_WORK_MAX_BOUNDARY_ITEMS)
+                .map(({ detail }) => detail)
+                .join("; ")
+                .slice(0, SILAN_WORK_MAX_BOUNDARY_SUMMARY_LENGTH),
+              writes: violations
+                .filter(({ kind }) => kind === "write")
+                .slice(0, SILAN_WORK_MAX_BOUNDARY_ITEMS)
+                .map(({ detail }) => detail.slice(0, 256)),
+            };
+      const boundary =
+        rawBoundary !== undefined && redactionSecrets.length > 0
+          ? redactCredentialValues(rawBoundary, redactionSecrets)
+          : rawBoundary;
+      const rawFinalMessage =
+        final?.type === "assistant_message" ? final.text.slice(0, 16_384) : "";
+      const finalMessage =
+        redactionSecrets.length > 0
+          ? redactCredentialValues(rawFinalMessage, redactionSecrets)
+          : rawFinalMessage;
+      const result: SilanWorkResult = {
+        status: boundary === undefined ? "executed" : "boundaryViolation",
+        ...listing,
+        finalMessage,
+        checkpoint: checkpointReady
+          ? { id: checkpoint.id, ref: checkpoint.ref, parentId: checkpoint.parentCheckpointId }
+          : null,
+      };
+      const committed = yield* policy.commitResult(
+        Effect.succeed(owner),
+        work.id,
+        attempt.claimId,
+        Effect.gen(function* () {
+          const row = yield* latest(work.id);
+          if (!row || row.claimId !== attempt.claimId || !active(row.delegation.status)) {
+            return yield* fail("notRunning");
+          }
+          const experience = yield* experiences.captureWorkResult(
+            work,
+            row.delegation.attempt,
             at,
-            summary: violations
-              .slice(0, SILAN_WORK_MAX_BOUNDARY_ITEMS)
-              .map(({ detail }) => detail)
-              .join("; ")
-              .slice(0, SILAN_WORK_MAX_BOUNDARY_SUMMARY_LENGTH),
-            writes: violations
-              .filter(({ kind }) => kind === "write")
-              .slice(0, SILAN_WORK_MAX_BOUNDARY_ITEMS)
-              .map(({ detail }) => detail.slice(0, 256)),
+            result,
+          );
+          const delegation = {
+            ...transition(row.delegation, { type: "executed", at }),
+            ...(turn?.model ? { actualModel: turn.model } : {}),
+            ...(turn?.turnTokenUsage || turn?.tokenUsage
+              ? {
+                  usage: {
+                    ...(turn.turnTokenUsage ? { tokens: turn.turnTokenUsage } : {}),
+                    ...(turn.tokenUsage ? { snapshot: turn.tokenUsage } : {}),
+                  },
+                }
+              : {}),
+            result: { ...result, experience },
           };
-    const result: SilanWorkResult = {
-      status: boundary === undefined ? "executed" : "boundaryViolation",
-      ...listing,
-      finalMessage: final?.type === "assistant_message" ? final.text.slice(0, 16_384) : "",
-      checkpoint: checkpointReady
-        ? { id: checkpoint.id, ref: checkpoint.ref, parentId: checkpoint.parentCheckpointId }
-        : null,
-    };
-    const committed = yield* policy.commitResult(
-      Effect.succeed(owner),
-      work.id,
-      attempt.claimId,
-      Effect.gen(function* () {
-        const row = yield* latest(work.id);
-        if (!row || row.claimId !== attempt.claimId || !active(row.delegation.status)) {
-          return yield* fail("notRunning");
-        }
-        const experience = yield* experiences.captureWorkResult(
-          work,
-          row.delegation.attempt,
-          at,
-          result,
-        );
-        const delegation = {
-          ...transition(row.delegation, { type: "executed", at }),
-          ...(turn?.model ? { actualModel: turn.model } : {}),
-          ...(turn?.turnTokenUsage || turn?.tokenUsage
-            ? {
-                usage: {
-                  ...(turn.turnTokenUsage ? { tokens: turn.turnTokenUsage } : {}),
-                  ...(turn.tokenUsage ? { snapshot: turn.tokenUsage } : {}),
-                },
-              }
-            : {}),
-          result: { ...result, experience },
-        };
-        yield* save(work.id, delegation, providerSequence);
-        return delegation;
-      }),
-      boundary === undefined
-        ? undefined
-        : {
-            status: "approved" as const,
-            adjustWork: (current: SilanWork): SilanWork =>
-              current.approval === undefined
-                ? current
-                : { ...current, approval: { ...current.approval, boundary } },
-          },
-    );
-    yield* notify({ ...committed.work, delegation: committed.result }, committed.sequence);
-    if (work.botId !== undefined && bots) {
-      yield* bots
-        .updateWorkThreadStatus(owner, threadId, "completed", runId, providerSequence, at)
-        .pipe(Effect.ignore);
-      yield* bots
-        .recordBotOutcome(
-          owner,
-          work.botId,
-          boundary === undefined ? "completed" : "boundaryViolation",
-          { workId: work.id, threadId },
-          notifyBot,
-        )
-        .pipe(Effect.ignore);
-      yield* bots.publishActivityForBot(owner, work.botId, notifyBot).pipe(Effect.ignore);
-    }
-  });
+          yield* save(work.id, delegation, providerSequence);
+          return delegation;
+        }),
+        boundary === undefined
+          ? undefined
+          : {
+              status: "approved" as const,
+              adjustWork: (current: SilanWork): SilanWork =>
+                current.approval === undefined
+                  ? current
+                  : { ...current, approval: { ...current.approval, boundary } },
+            },
+      );
+      yield* notify({ ...committed.work, delegation: committed.result }, committed.sequence);
+      if (work.botId !== undefined && bots) {
+        yield* bots
+          .updateWorkThreadStatus(owner, threadId, "completed", runId, providerSequence, at)
+          .pipe(Effect.ignore);
+        yield* bots
+          .recordBotOutcome(
+            owner,
+            work.botId,
+            boundary === undefined ? "completed" : "boundaryViolation",
+            { workId: work.id, threadId },
+            notifyBot,
+          )
+          .pipe(Effect.ignore);
+        yield* bots.publishActivityForBot(owner, work.botId, notifyBot).pipe(Effect.ignore);
+      }
+    },
+    (effect, _owner, _work, attempt) =>
+      effect.pipe(Effect.ensuring(releaseThreadLease(attempt.delegation.threadId))),
+  );
 
   const observe = Effect.fn("SilanDelegationService.observe")(function* (
     owner: SilanOwner,
@@ -525,7 +600,7 @@ const make = Effect.gen(function* () {
         event.payload.status === "rolled_back"
       ) {
         const type = event.payload.status === "failed" ? "failed" : "cancelled";
-        const text =
+        const rawText =
           type === "failed"
             ? (yield* execution.getThreadRecords(attempt.delegation.threadId, ["turnItems"], {
                 turnItemRunIds: [runId],
@@ -534,6 +609,14 @@ const make = Effect.gen(function* () {
                 .findLast((item) => item.type === "error")
                 ?.failure.message.slice(0, 2_000)
             : undefined;
+        const redactionSecrets =
+          rawText !== undefined
+            ? yield* loadRedactionSecrets(owner, work, attempt.delegation.threadId)
+            : [];
+        const text =
+          rawText !== undefined && redactionSecrets.length > 0
+            ? redactCredentialValues(rawText, redactionSecrets)
+            : rawText;
         yield* update(
           owner,
           work.id,
@@ -542,6 +625,7 @@ const make = Effect.gen(function* () {
           sequence,
           notify,
         );
+        yield* releaseThreadLease(attempt.delegation.threadId);
         if (work.botId !== undefined && bots) {
           yield* bots
             .updateWorkThreadStatus(owner, attempt.delegation.threadId, type, runId, sequence, at)
@@ -680,6 +764,87 @@ const make = Effect.gen(function* () {
         }
       }
     }
+    if (event.type === "turn-item.updated" && event.payload.type === "secret_request") {
+      const secretItem = event.payload;
+      if (credentials !== undefined) {
+        const digestHex = yield* sha.digestHex(
+          Digest.sha256,
+          textEncoder.encode(`bot-secret:${attempt.delegation.threadId}:${secretItem.id}`),
+        );
+        const requestId = SilanCredentialRequestId.make(`req_${digestHex.slice(0, 20)}`);
+        const status = bridgedSecretStatus(secretItem.secretStatus);
+        const record = yield* credentials
+          .upsertBridgedSecretRequest(owner, {
+            requestId,
+            conversationId: work.conversationId,
+            runId: attempt.delegation.sourceRunId,
+            spaceId: work.spaceId ?? null,
+            status,
+            label: secretItem.label,
+            reason: secretItem.reason,
+            url: secretItem.url ?? null,
+            origin: {
+              kind: "botThread",
+              threadId: attempt.delegation.threadId,
+              turnItemId: secretItem.id,
+              ...(work.botId === undefined ? {} : { botId: work.botId }),
+              workId: work.id,
+            },
+            at: IsoDateTime.make(at),
+          })
+          .pipe(Effect.option);
+        if (Option.isSome(record)) {
+          const eventSeq = yield* store.nextScopeEventSequence(owner, at);
+          yield* notifyBot({
+            type: "credentialRequestUpdated",
+            environmentId: owner.environmentId,
+            ownerScope: owner.ownerScope,
+            sequence: eventSeq,
+            request: record.value,
+          });
+        }
+        const row = yield* latest(work.id);
+        if (status === "pending" && row && active(row.delegation.status)) {
+          yield* update(
+            owner,
+            work.id,
+            attempt,
+            { type: "clarification", at, text: secretItem.label.slice(0, 2_000) },
+            sequence,
+            notify,
+          );
+          if (work.botId !== undefined && bots) {
+            yield* bots
+              .updateWorkThreadStatus(
+                owner,
+                attempt.delegation.threadId,
+                "needsYou",
+                runId,
+                sequence,
+                at,
+              )
+              .pipe(Effect.ignore);
+            yield* bots.publishActivityForBot(owner, work.botId, notifyBot).pipe(Effect.ignore);
+          }
+        } else if (status !== "pending" && row?.delegation.status === "clarification") {
+          yield* update(owner, work.id, attempt, { type: "running", at }, sequence, notify);
+          if (work.botId !== undefined && bots) {
+            yield* bots
+              .updateWorkThreadStatus(
+                owner,
+                attempt.delegation.threadId,
+                "running",
+                runId,
+                sequence,
+                at,
+              )
+              .pipe(Effect.ignore);
+            yield* bots.publishActivityForBot(owner, work.botId, notifyBot).pipe(Effect.ignore);
+          }
+        }
+      }
+      return false;
+    }
     // Progress must never delay or break terminal handling: failures only log,
     // and the cheap gate keeps streaming updates away from the claim.
     if (event.type === "turn-item.updated" && isWorkProgressItem(event.payload)) {
@@ -724,7 +889,8 @@ const make = Effect.gen(function* () {
   });
 
   const stop = Effect.fn("SilanDelegationService.stop")((delegation: SilanWorkDelegation) =>
-    stopRun(delegation).pipe(
+    releaseThreadLease(delegation.threadId).pipe(
+      Effect.andThen(stopRun(delegation)),
       Effect.catch((cause) =>
         Effect.logWarning("Unable to request Silan Work interruption", {
           threadId: delegation.threadId,
@@ -845,7 +1011,10 @@ const make = Effect.gen(function* () {
         return { delegation, sequence: yield* store.nextScopeEventSequence(owner, at) };
       }),
     );
-    if (changed) yield* notify({ ...work, delegation: changed.delegation }, changed.sequence);
+    if (changed) {
+      yield* releaseThreadLease(row.delegation.threadId);
+      yield* notify({ ...work, delegation: changed.delegation }, changed.sequence);
+    }
   });
 
   const follow = Effect.fn("SilanDelegationService.follow")(function* (
@@ -1032,6 +1201,16 @@ const make = Effect.gen(function* () {
       const file = yield* SilanResultVerifier.readWorkFile(directory, result.files, input.path);
       yield* loadResult(authorize, input);
       yield* policy.readApproval(owner, work.id);
+      if (work.credentialBindings !== undefined && work.credentialBindings.length > 0) {
+        const redactionSecrets = yield* loadRedactionSecrets(
+          owner,
+          work,
+          row.delegation.threadId,
+        );
+        if (redactionSecrets.length > 0) {
+          return { ...file, text: redactCredentialValues(file.text, redactionSecrets) };
+        }
+      }
       return file;
     },
     (effect, _authorize, input) =>
@@ -1097,9 +1276,17 @@ const make = Effect.gen(function* () {
         [input.conversationId, input.workId, input.expectedRevision, input.attempt, change],
         Effect.fn("SilanDelegationService.updateResult.apply")(function* (owner, now, prepared) {
           const { work, row, result } = yield* loadResult(authorize, input);
-          const criteria = yield* prepared;
-          if (!criteria) return yield* Effect.die("Missing Silan Work verification");
+          const rawCriteria = yield* prepared;
+          if (!rawCriteria) return yield* Effect.die("Missing Silan Work verification");
           if (!rejecting) yield* policy.readApproval(owner, work.id, accepting);
+          const redactionSecrets =
+            (work.credentialBindings?.length ?? 0) > 0
+              ? yield* loadRedactionSecrets(owner, work, row.delegation.threadId)
+              : [];
+          const criteria =
+            redactionSecrets.length > 0
+              ? redactCredentialValues(rawCriteria, redactionSecrets)
+              : rawCriteria;
           const checked = criteria.some(({ status }) => status === "fail")
             ? "verificationFailed"
             : criteria.every(({ status }) => status === "pass")
@@ -1233,6 +1420,35 @@ const make = Effect.gen(function* () {
             const driver = yield* execution
               .getProviderDriver(input.instanceId)
               .pipe(Effect.mapError(() => fail("providerUnavailable")));
+            if (work.credentialBindings !== undefined && work.credentialBindings.length > 0) {
+              if (work.approval?.by !== "user") {
+                return yield* fail("notApproved");
+              }
+              const capabilities = yield* execution
+                .getProviderCapabilities(input.instanceId)
+                .pipe(Effect.mapError(() => fail("providerUnavailable")));
+              if (!providerSupportsRuntimeCredentialsEnv(capabilities)) {
+                return yield* fail("credentialUnsupported");
+              }
+              if (credentials === undefined) {
+                return yield* fail("credentialDenied");
+              }
+              for (const binding of work.credentialBindings) {
+                yield* credentials
+                  .validateBinding(owner, {
+                    credentialId: binding.credentialId,
+                    spaceId: work.spaceId ?? null,
+                    target: "work",
+                  })
+                  .pipe(
+                    Effect.mapError((err) =>
+                      err.reason === "revoked"
+                        ? fail("credentialRevoked")
+                        : fail("credentialDenied"),
+                    ),
+                  );
+              }
+            }
             const settings = yield* delegationSettings();
             const enabled = yield* execution.listProviderAdapterIds();
             if (enabled === undefined) {
@@ -1494,26 +1710,66 @@ const make = Effect.gen(function* () {
             targetProjectId = project.id;
           }
           yield* policy.withClaim(authorize, work.id, row.claimId, () => Effect.void);
-          return yield* execution.launchThread({
-            commandId: CommandId.make(`silan-work:launch:${delegation.threadId}`),
-            threadId: delegation.threadId,
-            projectId: targetProjectId,
-            title: work.title,
-            modelSelection: { instanceId: delegation.instanceId, model: delegation.model },
-            runtimeMode: launchRuntimeMode,
-            interactionMode: launchInteractionMode,
-            workspaceStrategy: { type: "existing_worktree", worktreePath: directory },
-            initialMessage: {
-              text: workPrompt(work, repair, repairNote, {
-                isProjectWorktree: work.resource.kind === "projectWorktree",
-                guidanceHeader: botGuidanceHeader,
-                readOnly: launchInteractionMode === "plan",
-              }),
-              attachments: [],
-            },
-            createdBy: "agent",
-            creationSource: "server",
-          });
+          let runtimeCredentials: Array<RuntimeCredentialLeaseEntry> | undefined;
+          if (work.credentialBindings !== undefined && work.credentialBindings.length > 0) {
+            if (credentials === undefined) {
+              return yield* fail("credentialDenied");
+            }
+            runtimeCredentials = [];
+            for (const binding of work.credentialBindings) {
+              const resolved = yield* credentials
+                .resolveForExecution(owner, {
+                  credentialId: binding.credentialId,
+                  spaceId: work.spaceId ?? null,
+                  target: "work",
+                  actorKind: "work",
+                  actorRef: `work:${work.id}:attempt:${delegation.attempt}`,
+                })
+                .pipe(
+                  Effect.mapError((err) =>
+                    err.reason === "revoked"
+                      ? fail("credentialRevoked")
+                      : fail("credentialDenied"),
+                  ),
+                );
+              runtimeCredentials.push({
+                credentialId: binding.credentialId,
+                credentialName: resolved.credential.name,
+                envVar: binding.envVar,
+                value: resolved.value,
+              });
+            }
+          }
+          return yield* execution
+            .launchThread({
+              commandId: CommandId.make(`silan-work:launch:${delegation.threadId}`),
+              threadId: delegation.threadId,
+              projectId: targetProjectId,
+              title: work.title,
+              modelSelection: { instanceId: delegation.instanceId, model: delegation.model },
+              runtimeMode: launchRuntimeMode,
+              interactionMode: launchInteractionMode,
+              workspaceStrategy: { type: "existing_worktree", worktreePath: directory },
+              initialMessage: {
+                text: workPrompt(work, repair, repairNote, {
+                  isProjectWorktree: work.resource.kind === "projectWorktree",
+                  guidanceHeader: botGuidanceHeader,
+                  readOnly: launchInteractionMode === "plan",
+                }),
+                attachments: [],
+              },
+              createdBy: "agent",
+              creationSource: "server",
+              ...(runtimeCredentials === undefined ? {} : { runtimeCredentials }),
+            })
+            .pipe(
+              Effect.mapError((err) =>
+                err._tag === "SilanExecutionError" &&
+                err.reason === "runtimeCredentialsUnsupported"
+                  ? fail("credentialUnsupported")
+                  : err,
+              ),
+            );
         }),
       );
       const runId = Result.isSuccess(launched)
@@ -1525,6 +1781,7 @@ const make = Effect.gen(function* () {
             ),
           );
       if (runId === undefined) {
+        yield* releaseThreadLease(delegation.threadId);
         if (Result.isFailure(launched)) {
           yield* Effect.logWarning("Silan Work launch failed", {
             workId: work.id,
@@ -1552,6 +1809,15 @@ const make = Effect.gen(function* () {
             )
             .pipe(Effect.ignore);
           yield* bots.publishActivityForBot(owner, work.botId, notifyBot).pipe(Effect.ignore);
+        }
+        if (
+          Result.isFailure(launched) &&
+          isWorkError(launched.failure) &&
+          (launched.failure.reason === "credentialRevoked" ||
+            launched.failure.reason === "credentialDenied" ||
+            launched.failure.reason === "credentialUnsupported")
+        ) {
+          return yield* launched.failure;
         }
       } else {
         yield* sql.withTransaction(

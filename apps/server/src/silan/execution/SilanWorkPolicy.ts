@@ -1,3 +1,7 @@
+import type {
+  SilanCredentialApprovalDisclosure,
+  SilanCredentialBinding,
+} from "@t3tools/contracts/silan/credentials";
 import type { SilanMcpOperation } from "@t3tools/contracts/silan/mcp";
 import type { SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 import { stableStringify } from "@t3tools/shared/relaySigning";
@@ -43,10 +47,12 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
+import { isAllowedRuntimeCredentialEnvVar } from "../../secrets/RuntimeCredentialLease.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
 import { SilanBotService } from "./SilanBotService.ts";
 import { evaluateSelfApproval } from "./SilanDelegationScope.ts";
+import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
@@ -115,6 +121,7 @@ export function workParameters({
   projectId,
   acceptance,
   mcpOperation,
+  credentialBindings,
 }: SilanWork): SilanWorkParameters {
   return {
     title,
@@ -126,6 +133,9 @@ export function workParameters({
     ...(projectId === undefined ? {} : { projectId }),
     ...(acceptance === undefined ? {} : { acceptance }),
     ...(mcpOperation === undefined ? {} : { mcpOperation }),
+    ...(credentialBindings === undefined || credentialBindings.length === 0
+      ? {}
+      : { credentialBindings }),
   };
 }
 
@@ -161,7 +171,70 @@ const make = Effect.gen(function* () {
   );
   const bots = Option.getOrUndefined(yield* Effect.serviceOption(SilanBotService));
   const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
+  const credentials = Option.getOrUndefined(yield* Effect.serviceOption(SilanCredentials));
   const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(SilanMemoryStore));
+
+  const validateWorkCredentialBindings = Effect.fn("SilanWorkPolicy.validateCredentialBindings")(
+    function* (
+      owner: SilanOwner,
+      input: {
+        readonly spaceId: SilanSpaceId | null;
+        readonly workId: SilanWorkId;
+        readonly workTitle: string;
+        readonly botId: SilanWork["botId"];
+        readonly bindings: ReadonlyArray<SilanCredentialBinding> | undefined;
+      },
+    ): Effect.fn.Return<
+      ReadonlyArray<SilanCredentialApprovalDisclosure> | undefined,
+      SilanWorkError
+    > {
+      if (input.bindings === undefined || input.bindings.length === 0) return undefined;
+      if (!credentials) return yield* fail("credentialDenied");
+      let botName: string | undefined;
+      if (input.botId !== undefined) {
+        const [botRow] = yield* sql<{ readonly name: string }>`
+          SELECT name FROM silan_bots
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND bot_id = ${input.botId}
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => []));
+        botName = botRow?.name;
+      }
+      const targetKind = input.botId !== undefined ? ("bot" as const) : ("work" as const);
+      const targetId = input.botId !== undefined ? input.botId : input.workId;
+      const targetLabel =
+        input.botId !== undefined
+          ? (botName ? `${botName} · ${input.workTitle}` : input.workTitle).slice(0, 256)
+          : input.workTitle.slice(0, 256);
+      const disclosures: Array<SilanCredentialApprovalDisclosure> = [];
+      for (const binding of input.bindings) {
+        if (!isAllowedRuntimeCredentialEnvVar(binding.envVar)) {
+          return yield* fail("invalidScope");
+        }
+        const summary = yield* credentials
+          .validateBinding(owner, {
+            credentialId: binding.credentialId,
+            spaceId: input.spaceId,
+            target: "work",
+          })
+          .pipe(
+            Effect.mapError((err) =>
+              err.reason === "revoked" ? fail("credentialRevoked") : fail("credentialDenied"),
+            ),
+          );
+        disclosures.push({
+          credentialId: binding.credentialId,
+          credentialName: summary.name,
+          envVar: binding.envVar,
+          targetKind,
+          targetId,
+          targetLabel,
+        });
+      }
+      return disclosures;
+    },
+  );
   const issuedGrants = new WeakSet<SilanWorkGrant>();
   const issue = (grant: SilanWorkGrant) => {
     Object.freeze(grant.resource);
@@ -257,6 +330,13 @@ const make = Effect.gen(function* () {
           ),
         );
     }
+    const credentialDisclosures = yield* validateWorkCredentialBindings(owner, {
+      spaceId: work.spaceId ?? null,
+      workId: work.id,
+      workTitle: work.title,
+      botId: work.botId,
+      bindings: work.credentialBindings,
+    });
     const materials = !work.inputs.some(({ source }) => source.kind === "material")
       ? []
       : yield* runs.materials(sourceRunId, true).pipe(Effect.mapError(() => fail("invalidInputs")));
@@ -381,6 +461,7 @@ const make = Effect.gen(function* () {
           directory,
           rootIdentity,
           approvedHash,
+          credentialDisclosures,
           resource: {
             kind: "projectWorktree" as const,
             projectId: targetProjectId,
@@ -437,6 +518,7 @@ const make = Effect.gen(function* () {
         directory,
         rootIdentity,
         approvedHash,
+        credentialDisclosures,
         resource: { kind: "sandboxDirectory" as const, directory },
       };
     }).pipe(
@@ -542,7 +624,8 @@ const make = Effect.gen(function* () {
         decoded.materialIds?.length ||
         decoded.includePinnedNote ||
         decoded.matterId ||
-        decoded.grantedMemoryIds?.length)
+        decoded.grantedMemoryIds?.length ||
+        decoded.credentialBindings?.length)
     )
       return yield* scopeError();
     if (decoded.grantedMemoryIds && decoded.grantedMemoryIds.length > 0 && !decoded.botId) {
@@ -757,6 +840,17 @@ const make = Effect.gen(function* () {
             : {}),
         };
         const id = SilanWorkId.make((yield* random.uuidV4()).replaceAll("-", ""));
+        const credentialBindings =
+          proposal.credentialBindings !== undefined && proposal.credentialBindings.length > 0
+            ? proposal.credentialBindings
+            : undefined;
+        const credentialDisclosures = yield* validateWorkCredentialBindings(owner, {
+          spaceId: resolvedSpaceId ?? null,
+          workId: id,
+          workTitle: proposal.title,
+          botId: proposal.botId,
+          bindings: credentialBindings,
+        });
         const expiresAt = Date.parse(now) + expiresInMinutes * 60_000;
         const expiresAtIso = DateTime.formatIso(DateTime.makeUnsafe(expiresAt));
         if (
@@ -795,6 +889,7 @@ const make = Effect.gen(function* () {
           categories: proposal.categories,
           budget,
           ...(proposal.actions === undefined ? {} : { actions: proposal.actions }),
+          ...(credentialBindings === undefined ? {} : { credentialBindings }),
           ...(effectiveGrantedIds === undefined ? {} : { grantedMemoryIds: effectiveGrantedIds }),
           ...(effectiveGrantedIds !== undefined && proposal.memoryGrantReason !== undefined
             ? { memoryGrantReason: proposal.memoryGrantReason }
@@ -835,6 +930,7 @@ const make = Effect.gen(function* () {
           activeDelegations: active,
           ...(approvalCheckDirectory === undefined ? {} : { directory: approvalCheckDirectory }),
           ...(mcpTarget === undefined ? {} : { mcp: mcpTarget }),
+          ...(credentialBindings === undefined ? {} : { credentialBindings }),
         });
         const parameterHash = yield* hashParameters(workParameters(work));
         const approvalBase = {
@@ -842,6 +938,7 @@ const make = Effect.gen(function* () {
           ...(proposal.approvalReason === undefined ? {} : { reason: proposal.approvalReason }),
           parameterHash,
           scope: scopeSnapshot(settings),
+          ...(credentialDisclosures === undefined ? {} : { credentialDisclosures }),
           ...(Object.keys(clamped).length > 0 ? { clamped } : {}),
         } satisfies Partial<SilanWorkApproval>;
         if (pendingReasons.length > 0) {
@@ -956,6 +1053,9 @@ const make = Effect.gen(function* () {
                 parameterHash: provision.approvedHash,
                 scope,
                 directory: provision.directory,
+                ...(provision.credentialDisclosures === undefined
+                  ? {}
+                  : { credentialDisclosures: provision.credentialDisclosures }),
                 // An askBefore-bounced start pins the executor Silan picked.
                 ...(work.approval?.selectedInstanceId === undefined
                   ? {}
@@ -1113,6 +1213,12 @@ const make = Effect.gen(function* () {
         (yield* hashParameters(action.parameters)) !== approvedHash
       )
         return yield* fail("parametersChanged");
+      if (
+        work.credentialBindings !== undefined &&
+        work.credentialBindings.length > 0 &&
+        work.approval?.by !== "user"
+      )
+        return yield* fail("notApproved");
 
       const bounded = yield* checkNarrowing(
         {
@@ -1151,6 +1257,9 @@ const make = Effect.gen(function* () {
           enabledExecutors: enabled,
           activeDelegations: active,
           directory,
+          ...(work.credentialBindings === undefined
+            ? {}
+            : { credentialBindings: work.credentialBindings }),
         });
         if (pendingReasons.length > 0) return yield* fail("outOfScope");
       }

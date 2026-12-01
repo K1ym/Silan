@@ -1,10 +1,20 @@
-import type { OrchestrationV2StoredEvent, ProviderRequestKind, ThreadId } from "@t3tools/contracts";
+import {
+  IsoDateTime,
+  type OrchestrationV2StoredEvent,
+  type ProviderRequestKind,
+  type ThreadId,
+} from "@t3tools/contracts";
+import {
+  SilanCredentialRequestId,
+  type SilanCredentialRequestStatus,
+} from "@t3tools/contracts/silan/credentials";
 import type {
   SilanBotDecision,
   SilanBotId,
   SilanBotThreadAssignment,
 } from "@t3tools/contracts/silan/bots";
 import type { SilanScopeId } from "@t3tools/contracts/silan/domain";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -29,7 +39,18 @@ export function makeBotThreadSupervisor(
   shared: SilanBotShared,
   governance: SilanBotGovernance,
 ) {
-  const { sql, scope, scheduler, execution, followingThreads } = deps;
+  const { sql, scope, scheduler, execution, followingThreads, credentials, store, digest, encoder } =
+    deps;
+
+  const releaseThreadLease = (threadId: ThreadId) =>
+    execution?.releaseRuntimeCredentials
+      ? execution.releaseRuntimeCredentials(threadId).pipe(Effect.ignore)
+      : Effect.void;
+
+  const mapSecretStatus = (
+    secretStatus: "pending" | "saved" | "declined" | "cancelled",
+  ): SilanCredentialRequestStatus =>
+    secretStatus === "pending" ? "pending" : secretStatus === "saved" ? "saved" : "cancelled";
 
   const observePathBThreadEvent = Effect.fn("SilanBotService.observePathBThreadEvent")(function* (
     owner: SilanOwner,
@@ -94,6 +115,9 @@ export function makeBotThreadSupervisor(
           AND thread_id = ${threadId}
       `;
 
+      if (terminal) {
+        yield* releaseThreadLease(threadId);
+      }
       if (terminal && deps.unifiedMemory) {
         yield* deps.unifiedMemory.expireThreadGrants(owner, { threadId, now: at });
       }
@@ -104,6 +128,58 @@ export function makeBotThreadSupervisor(
       }
       yield* shared.publishActivityForBot(owner, row.botId, notify);
       return terminal;
+    }
+
+    if (event.type === "turn-item.updated" && event.payload.type === "secret_request") {
+      const secretItem = event.payload;
+      if (credentials !== undefined) {
+        const hashHex = yield* digest.digestHex(
+          Digest.sha256,
+          encoder.encode(`bot-secret:${threadId}:${secretItem.id}`),
+        );
+        const requestId = SilanCredentialRequestId.make(`req_${hashHex.slice(0, 20)}`);
+        const status = mapSecretStatus(secretItem.secretStatus);
+        const record = yield* credentials
+          .upsertBridgedSecretRequest(owner, {
+            requestId,
+            conversationId: assignment.conversationId,
+            runId: null,
+            spaceId: assignment.spaceId ?? null,
+            status,
+            label: secretItem.label,
+            reason: secretItem.reason,
+            url: secretItem.url ?? null,
+            origin: {
+              kind: "botThread",
+              threadId,
+              turnItemId: secretItem.id,
+              botId: row.botId,
+            },
+            at: IsoDateTime.make(at),
+          })
+          .pipe(Effect.option);
+        if (Option.isSome(record)) {
+          const eventSeq = yield* store.nextScopeEventSequence(owner, at);
+          yield* notify({
+            type: "credentialRequestUpdated",
+            environmentId: owner.environmentId,
+            ownerScope: owner.ownerScope,
+            sequence: eventSeq,
+            request: record.value,
+          });
+        }
+        const nextStatus: ThreadStatus =
+          status === "pending" ? "needsYou" : row.status === "needsYou" ? "running" : row.status;
+        yield* sql`
+          UPDATE silan_bot_threads
+          SET status = ${nextStatus}, provider_sequence = ${sequence}, updated_at = ${at}
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND thread_id = ${threadId}
+        `;
+        yield* shared.publishActivityForBot(owner, row.botId, notify);
+      }
+      return false;
     }
 
     if (event.type === "runtime-request.updated" && event.payload.kind !== "dynamic_tool_call") {
@@ -269,6 +345,7 @@ export function makeBotThreadSupervisor(
             : latestRun?.status === "failed"
               ? "failed"
               : "cancelled";
+        yield* releaseThreadLease(row.threadId);
         yield* sql`
           UPDATE silan_bot_threads
           SET status = ${settledStatus}, updated_at = ${at}

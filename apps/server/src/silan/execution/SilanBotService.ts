@@ -13,6 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanStore } from "../foundation/SilanStore.ts";
 import { SilanMemoryStore } from "../memory/SilanMemoryStore.ts";
@@ -48,6 +49,7 @@ const make = Effect.gen(function* () {
     yield* Effect.serviceOption(SilanExecutionPort.SilanExecutionPort),
   );
   const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
+  const credentials = Option.getOrUndefined(yield* Effect.serviceOption(SilanCredentials));
   const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(SilanMemoryStore));
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
@@ -65,6 +67,7 @@ const make = Effect.gen(function* () {
     lock,
     execution,
     spaces,
+    credentials,
     unifiedMemory,
     settingsService,
     config,

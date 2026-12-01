@@ -1,9 +1,14 @@
-import { ProjectId, type ThreadId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  providerSupportsRuntimeCredentialsEnv,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as CheckpointDiffQuery from "../../../checkpointing/CheckpointDiffQuery.ts";
@@ -17,6 +22,7 @@ import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchServ
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as RuntimeCredentialLease from "../../../secrets/RuntimeCredentialLease.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { splitNullSeparatedGitStdoutPaths } from "../../../vcs/GitVcsDriverCore.ts";
 import * as Execution from "./SilanExecutionPort.ts";
@@ -73,8 +79,14 @@ const make = Effect.gen(function* () {
   const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
   const documents = Option.getOrUndefined(yield* Effect.serviceOption(DocumentText.DocumentText));
   const random = Option.getOrUndefined(yield* Effect.serviceOption(SecureRandom.SecureRandom));
+  const runtimeLeases = Option.getOrUndefined(
+    yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease),
+  );
   const attachments =
     config && fileSystem && documents ? { config, fileSystem, documents } : undefined;
+  const isUnsupportedCredentialsError = Schema.is(
+    ThreadLaunchService.ThreadLaunchRuntimeCredentialsUnsupportedError,
+  );
 
   const openStoredEventStream = Effect.fn("SilanExecutionPort.streamStoredEventsFrom")(function* (
     input: Parameters<Execution.SilanExecutionPort["Service"]["streamStoredEventsFrom"]>[0],
@@ -374,9 +386,68 @@ const make = Effect.gen(function* () {
       );
     }),
 
-    launchThread: Effect.fn("SilanExecutionPort.launchThread")(function (input) {
-      return withBackend(launcher, "launchThread", (service) => service.launch(input));
+    launchThread: Effect.fn("SilanExecutionPort.launchThread")(function* (input) {
+      const hasRuntimeCredentials =
+        input.runtimeCredentials !== undefined && input.runtimeCredentials.length > 0;
+      if (hasRuntimeCredentials) {
+        if (adapters === undefined) {
+          return yield* new Execution.SilanExecutionError({
+            operation: "launchThread",
+            reason: "runtimeCredentialsUnsupported",
+          });
+        }
+        const capabilities = yield* (
+          adapters.getMetadata
+            ? adapters.getMetadata(input.modelSelection.instanceId).pipe(Effect.map((m) => m.capabilities))
+            : adapters
+                .get(input.modelSelection.instanceId)
+                .pipe(Effect.flatMap((adapter) => adapter.getCapabilities()))
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new Execution.SilanExecutionError({
+                operation: "launchThread",
+                reason: "failed",
+                cause,
+              }),
+          ),
+        );
+        if (!providerSupportsRuntimeCredentialsEnv(capabilities)) {
+          return yield* new Execution.SilanExecutionError({
+            operation: "launchThread",
+            reason: "runtimeCredentialsUnsupported",
+          });
+        }
+      }
+      const service = yield* requireBackend(launcher, "launchThread");
+      return yield* service.launch(input).pipe(
+        Effect.mapError((cause) => {
+          const isUnsupported =
+            cause._tag === "ThreadLaunchError" &&
+            cause.operation === "runtime-credentials" &&
+            isUnsupportedCredentialsError(cause.cause);
+          return new Execution.SilanExecutionError({
+            operation: "launchThread",
+            reason: isUnsupported ? "runtimeCredentialsUnsupported" : "failed",
+            cause,
+          });
+        }),
+      );
     }),
+    releaseRuntimeCredentials: Effect.fn("SilanExecutionPort.releaseRuntimeCredentials")(function* (
+      threadId,
+    ) {
+      if (runtimeLeases !== undefined) {
+        yield* runtimeLeases.releaseThread(threadId);
+      }
+    }),
+    getRuntimeCredentialSecrets: Effect.fn("SilanExecutionPort.getRuntimeCredentialSecrets")(
+      function* (threadId) {
+        return runtimeLeases === undefined
+          ? []
+          : yield* runtimeLeases.getSecretsForThread(threadId);
+      },
+    ),
     dispatch: Effect.fn("SilanExecutionPort.dispatch")(function (command) {
       return withBackend(orchestrator, "dispatch", (service) => service.dispatch(command));
     }),

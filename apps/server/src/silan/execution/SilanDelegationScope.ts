@@ -1,6 +1,15 @@
+import type { ProjectId } from "@t3tools/contracts";
 import { type SilanDelegationSettings } from "@t3tools/contracts/settings";
+import type {
+  SilanCredentialBinding,
+  SilanCredentialLaunchApproval,
+} from "@t3tools/contracts/silan/credentials";
 import type { SilanDelegationAskRule, SilanWorkAction } from "@t3tools/contracts/silan/delegation";
+import type { SilanBotId, SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkPendingReason } from "@t3tools/contracts/silan/work";
+import { stableStringify } from "@t3tools/shared/relaySigning";
+import * as Digest from "effect/crypto/Digest";
+import * as Effect from "effect/Effect";
 
 const escapeRegExp = (value: string) => value.replace(/[.+^${}()|[\]\\]/g, "\\$&");
 
@@ -94,6 +103,8 @@ export interface SelfApprovalInput {
   readonly directory?: string;
   /** Configured server name and original tool name of an MCP write. */
   readonly mcp?: { readonly server: string; readonly tool: string };
+  /** Bound credential references; binding any credential always requires explicit user approval. */
+  readonly credentialBindings?: ReadonlyArray<SilanCredentialBinding>;
 }
 
 export interface SelfApprovalVerdict {
@@ -110,6 +121,7 @@ export function evaluateSelfApproval(input: SelfApprovalInput): SelfApprovalVerd
   const pendingReasons: SilanWorkPendingReason[] = [];
   if (settings.approval === "user") pendingReasons.push("approvalMode");
   if (input.askUser) pendingReasons.push("userRequested");
+  if ((input.credentialBindings?.length ?? 0) > 0) pendingReasons.push("credentialUse");
   const matchedAskRule = settings.askBefore.find((rule) =>
     askRuleMatches(rule, {
       actions: input.actions,
@@ -150,4 +162,65 @@ export function executorAllowed(
       ? settings.executors
       : enabledExecutors
   ).includes(instanceId);
+}
+
+const credentialHashEncoder = new TextEncoder();
+
+export interface BotCredentialApprovalScope {
+  readonly botId: SilanBotId;
+  readonly spaceId: SilanSpaceId | null;
+  readonly projectId: ProjectId | null;
+  readonly credentialBindings: ReadonlyArray<SilanCredentialBinding>;
+}
+
+/** Deterministic SHA-256 hash over a Bot launch's credential bindings and target identity. */
+export function computeBotLaunchCredentialApprovalHash(
+  digest: Digest.Digest["Service"],
+  scope: BotCredentialApprovalScope,
+): Effect.Effect<string> {
+  return digest.digestHex(
+    Digest.sha256,
+    credentialHashEncoder.encode(
+      stableStringify({
+        botId: scope.botId,
+        spaceId: scope.spaceId,
+        projectId: scope.projectId,
+        credentialBindings: scope.credentialBindings.map(({ credentialId, envVar }) => ({
+          credentialId,
+          envVar,
+        })),
+      }),
+    ),
+  );
+}
+
+export type BotCredentialApprovalVerdict =
+  | { readonly ok: true; readonly approvedHash?: string }
+  | { readonly ok: false; readonly reason: "credentialNotApproved" };
+
+/**
+ * Binding a credential to a Bot launch always requires explicit user approval
+ * whose hash matches the exact bindings and target Bot/scope. No silent auto-approve.
+ */
+export function evaluateBotCredentialApproval(
+  digest: Digest.Digest["Service"],
+  input: BotCredentialApprovalScope & {
+    readonly callerKind: "owner" | "parentBot";
+    readonly approval?: SilanCredentialLaunchApproval;
+  },
+): Effect.Effect<BotCredentialApprovalVerdict> {
+  if (input.credentialBindings.length === 0) {
+    return Effect.succeed({ ok: true });
+  }
+  if (input.callerKind !== "owner" || input.approval?.approvedBy !== "user") {
+    return Effect.succeed({ ok: false, reason: "credentialNotApproved" });
+  }
+  const approvedHash = input.approval.approvedHash;
+  return computeBotLaunchCredentialApprovalHash(digest, input).pipe(
+    Effect.map((expectedHash) =>
+      approvedHash === expectedHash
+        ? ({ ok: true, approvedHash: expectedHash } as const)
+        : ({ ok: false, reason: "credentialNotApproved" } as const),
+    ),
+  );
 }

@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { ProjectId } from "@t3tools/contracts";
+import { SILAN_MAX_CREDENTIAL_BINDINGS } from "@t3tools/contracts/silan/credentials";
 import {
   SilanBotProjectRole,
   SilanBotTemplateId,
@@ -536,6 +537,21 @@ const toolInventory = [
           minLength: 1,
           maxLength: SILAN_MEMORY_GRANT_REASON_MAX_LENGTH,
           description: "One-line audit reason when granting memories via grantedMemoryIds.",
+        },
+        credentialBindings: {
+          type: "array",
+          maxItems: SILAN_MAX_CREDENTIAL_BINDINGS,
+          items: {
+            type: "object",
+            properties: {
+              credentialId: idProperty,
+              envVar: { type: "string", pattern: "^[A-Za-z_][A-Za-z0-9_]{0,127}$" },
+            },
+            required: ["credentialId", "envVar"],
+            additionalProperties: false,
+          },
+          description:
+            "Saved credential references (credentialId -> envVar) to inject at launch. Always requires user approval.",
         },
       },
       required: [
@@ -2048,6 +2064,29 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           proposalTarget,
         );
       }
+      if (error._tag === "SilanWorkError" && error.reason === "credentialRevoked") {
+        return respond(
+          {
+            error: error.reason,
+            message: "A bound credential has been revoked and cannot be used for this Work.",
+          },
+          undefined,
+          false,
+          proposalTarget,
+        );
+      }
+      if (error._tag === "SilanWorkError" && error.reason === "credentialDenied") {
+        return respond(
+          {
+            error: error.reason,
+            message:
+              "One or more bound credentials are missing or not allowed in this Space for Work.",
+          },
+          undefined,
+          false,
+          proposalTarget,
+        );
+      }
       if (error._tag === "SilanWorkError" && error.reason === "invalidScope") {
         return respond(
           {
@@ -2281,6 +2320,19 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           error: error.reason,
           message:
             "This Work's approval is bound to the executor recorded on it. Call checkWork to read selectedInstanceId and start with that one.",
+        });
+      }
+      if (error._tag === "SilanWorkError" && error.reason === "credentialUnsupported") {
+        return respond({
+          error: error.reason,
+          message:
+            "The selected executor does not support runtime credential injection. Use a Claude or Codex executor instead.",
+        });
+      }
+      if (error._tag === "SilanWorkError" && error.reason === "credentialRevoked") {
+        return respond({
+          error: error.reason,
+          message: "A bound credential has been revoked, so this Work cannot start.",
         });
       }
       return respond({ error: error._tag === "SilanWorkError" ? error.reason : error._tag });
