@@ -61,6 +61,7 @@ import {
   resolveSpaceActiveTab,
   resolveSpaceDelegationMountState,
   resolveSpaceDialogFromSearch,
+  resolveSpacePageLoadState,
   shortenSilanDisplayPath,
   SILAN_SPACE_WORKFLOWS_ENABLED,
   type SilanMountShareTarget,
@@ -251,6 +252,7 @@ export function SilanSpacePage({
 
   const {
     spaces,
+    isPending: spacesPending,
     mountableProjects,
     mountSharingMap,
     assignConversationToSpace,
@@ -352,7 +354,35 @@ export function SilanSpacePage({
 
   const [selectedMountId, setSelectedMountId] = useState<ProjectId | null>(null);
 
-  if (!space || environmentId === null) {
+  const loadState = resolveSpacePageLoadState({
+    selectionStatus: selection.status,
+    environmentId,
+    hasSpace: space !== null,
+    spacesPending,
+  });
+
+  if (loadState === "loading") {
+    return (
+      <SidebarInset aria-busy="true" className="flex h-dvh min-h-0 flex-col overflow-hidden">
+        <WorkspacePageHeader electron={isElectron}>
+          <h1 className="text-sm font-medium text-foreground">
+            <T>Space</T>
+          </h1>
+        </WorkspacePageHeader>
+        <div
+          role="status"
+          data-silan-space-loading=""
+          className="flex flex-1 items-center justify-center px-6 text-center"
+        >
+          <p className="text-sm text-muted-foreground">
+            <T>Loading space…</T>
+          </p>
+        </div>
+      </SidebarInset>
+    );
+  }
+
+  if (loadState === "not-found" || !space || environmentId === null) {
     return (
       <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden">
         <WorkspacePageHeader electron={isElectron}>

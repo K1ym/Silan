@@ -27,6 +27,7 @@ import {
   resolveSpaceActiveTab,
   resolveSpaceDelegationMountState,
   resolveSpaceDialogFromSearch,
+  resolveSpacePageLoadState,
   shortenSilanDisplayPath,
   SILAN_SPACE_SEAL_TONES,
   SILAN_SPACE_WORKFLOWS_ENABLED,
@@ -454,5 +455,57 @@ describe("silanSpaces.logic", () => {
         fallback: "New topic",
       }),
     ).toBe("New topic");
+  });
+
+  it("distinguishes pending load from space-not-found on refresh and deep link", () => {
+    // Environment catalog or connection still loading
+    expect(
+      resolveSpacePageLoadState({
+        selectionStatus: "loading",
+        environmentId: null,
+        hasSpace: false,
+        spacesPending: false,
+      }),
+    ).toBe("loading");
+
+    // Environment ready, spaces list still fetching
+    expect(
+      resolveSpacePageLoadState({
+        selectionStatus: "ready",
+        environmentId: envId,
+        hasSpace: false,
+        spacesPending: true,
+      }),
+    ).toBe("loading");
+
+    // Space already loaded stays ready even during a background refresh
+    expect(
+      resolveSpacePageLoadState({
+        selectionStatus: "ready",
+        environmentId: envId,
+        hasSpace: true,
+        spacesPending: true,
+      }),
+    ).toBe("ready");
+
+    // List resolved and space missing -> not-found
+    expect(
+      resolveSpacePageLoadState({
+        selectionStatus: "ready",
+        environmentId: envId,
+        hasSpace: false,
+        spacesPending: false,
+      }),
+    ).toBe("not-found");
+
+    // Offline / no environment available -> not-found
+    expect(
+      resolveSpacePageLoadState({
+        selectionStatus: "offline",
+        environmentId: null,
+        hasSpace: false,
+        spacesPending: false,
+      }),
+    ).toBe("not-found");
   });
 });

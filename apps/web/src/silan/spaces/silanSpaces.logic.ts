@@ -253,6 +253,23 @@ export function patchSpaceRouteSearch(
   };
 }
 
+export type SilanSpaceLoadViewState = "ready" | "loading" | "not-found";
+
+export function resolveSpacePageLoadState(input: {
+  readonly selectionStatus: string;
+  readonly environmentId: EnvironmentId | null;
+  readonly hasSpace: boolean;
+  readonly spacesPending: boolean;
+}): SilanSpaceLoadViewState {
+  if (input.hasSpace && input.environmentId !== null) {
+    return "ready";
+  }
+  if (input.selectionStatus === "loading" || input.spacesPending) {
+    return "loading";
+  }
+  return "not-found";
+}
+
 export function validateSpaceRouteSearch(search: Record<string, unknown>): SpaceRouteSearch {
   const environmentId =
     typeof search.environmentId === "string" && search.environmentId.trim().length > 0

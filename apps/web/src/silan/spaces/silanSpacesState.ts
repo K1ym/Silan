@@ -128,6 +128,11 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
   const entries: ReadonlyArray<SilanSpaceEntry> = spacesQuery.data?.entries ?? [];
   const mountableProjects: ReadonlyArray<SilanMountableProject> =
     mountableProjectsQuery.data?.projects ?? [];
+  const isPending =
+    environmentId !== null &&
+    spacesSupported &&
+    !spacesQuery.isSuccess &&
+    (spacesQuery.isPending || spacesQuery.error === null);
   const spaces = buildSilanSpacesView({ entries, prefs });
   const mountSharingMap = computeMountSharingMap(spaces);
 
@@ -705,6 +710,7 @@ export function useSilanSpacesState(environmentId: EnvironmentId | null) {
     prefs,
     entries,
     mountableProjects,
+    isPending,
     spaces,
     mountSharingMap,
     createSpace,
