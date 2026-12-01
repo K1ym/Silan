@@ -84,6 +84,7 @@ export interface SilanModelCardProps {
   readonly subtitle?: ReactNode;
   readonly showProtocol?: boolean;
   readonly showAdvanced?: boolean;
+  readonly autoFocusApiKey?: boolean;
   readonly onPingChange?: (ping: SilanModelPingState) => void;
   readonly saving?: boolean;
   readonly autoSaveStatus?: "idle" | "saving" | "saved" | "error";
@@ -105,6 +106,7 @@ export function SilanModelCard({
   subtitle,
   showProtocol,
   showAdvanced,
+  autoFocusApiKey = false,
   onPingChange,
   saving = false,
   autoSaveStatus = "idle",
@@ -770,6 +772,7 @@ export function SilanModelCard({
                 id={`${id}-api-key`}
                 data-silan-mono=""
                 type="password"
+                autoFocus={autoFocusApiKey}
                 spellCheck={false}
                 autoComplete="off"
                 disabled={!canEdit || saving}

@@ -169,7 +169,7 @@ export function createInitialSilanModelDraft(saved: ServerSettings["silanModel"]
     preset: saved === null ? "openai" : detectSilanModelPreset(baseUrl),
     protocol: saved?.protocol ?? "chatCompletions",
     baseUrl,
-    model: saved?.model ?? "",
+    model: saved?.model ?? defaultPreset.suggestedModel,
     models: savedModels,
     keyDraft: "",
     clearKey: false,

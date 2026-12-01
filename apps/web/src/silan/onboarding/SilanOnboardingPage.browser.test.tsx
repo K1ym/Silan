@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   completeOnboarding: vi.fn(),
   persistClientSettingsUpdate: vi.fn(),
   onDone: vi.fn(),
+  onExit: vi.fn(),
 }));
 
 vi.mock(import("../../onboarding/firstRun"), async (original) => ({
@@ -162,15 +163,21 @@ function setup() {
   state.completeOnboarding.mockReset().mockResolvedValue(undefined);
   state.persistClientSettingsUpdate.mockReset().mockResolvedValue(undefined);
   state.onDone.mockReset();
+  state.onExit.mockReset();
 }
 
-async function mountOnboarding(initialStep: "cover" | "setup" = "cover") {
+async function mountOnboarding(
+  initialStep: "cover" | "setup" = "cover",
+  options?: { readonly returnTo?: string },
+) {
   return render(
     <RegistryContext.Provider value={appAtomRegistry}>
       <SilanOnboardingPage
         environmentId={primaryId}
         initialStep={initialStep}
+        returnTo={options?.returnTo}
         onDone={state.onDone}
+        onExit={state.onExit}
       />
     </RegistryContext.Provider>,
     { router: "/welcome" },
@@ -183,6 +190,9 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
 
   await expect.element(screen.getByText("For now, that's your name")).toBeInTheDocument();
   await expect
+    .element(screen.getByRole("button", { name: "Back to Settings" }))
+    .not.toBeInTheDocument();
+  await expect
     .element(screen.getByRole("button", { name: "Connect your other computers" }))
     .toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Get started" }));
@@ -191,14 +201,16 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
     .element(screen.getByRole("heading", { name: "Set up her model" }))
     .toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Browse first" })).toBeInTheDocument();
-  await expect.element(screen.getByRole("button", { name: "Set up model" })).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeDisabled();
+  await expect.element(screen.getByText("Enter a key to continue")).toBeInTheDocument();
+  await expect.element(screen.getByLabelText("API key")).toHaveFocus();
 
-  // Coding tools are expanded by default on first-run setup.
-  await expect.element(screen.getByText("Claude Code")).toBeInTheDocument();
+  // Coding tools are collapsed by default on first-run setup.
+  await expect.element(screen.getByText("Claude Code")).not.toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
   await userEvent.type(screen.getByLabelText("API key"), "sk-ant-secret-9999");
-  await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeEnabled();
 
   await userEvent.click(screen.getByRole("button", { name: "Connect & fetch models" }));
   await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledOnce());
@@ -270,12 +282,12 @@ it("redacts echoed secrets on failed model fetch, offers manual fallback, and pr
   await expect.element(screen.getByRole("button", { name: "Verify & use" })).toBeInTheDocument();
   expect(screen.container.textContent).not.toContain("sk-leak-token-42");
 
-  // Expand Base URL, enter an invalid URL to trigger validation, then verify "Browse first" exits cleanly.
+  // Expand Base URL, enter an invalid URL, verify primary CTA stays disabled, and verify "Browse first" exits cleanly.
   await userEvent.click(screen.getByRole("button", { name: "Change URL ▸" }));
   const urlInput = screen.getByLabelText("Base URL");
   await userEvent.clear(urlInput);
   await userEvent.type(urlInput, "not-a-valid-url");
-  await userEvent.click(screen.getByRole("button", { name: "Set up model" }));
+  await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeDisabled();
   await expect.element(screen.getByText("Enter an HTTP or HTTPS base URL.")).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Browse first" }));
@@ -337,4 +349,22 @@ it("keeps fetched models and Layer 2 open when auto-save updates serverConfig.se
 
   await userEvent.click(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }));
   await expect.element(screen.getByText("(2 imported)")).toBeInTheDocument();
+});
+
+it("shows Back to Settings on a configured cover reopened from Settings and returns there via click or Escape", async () => {
+  setup();
+  state.onboardingCompletedAt = "2026-11-24T00:00:00.000Z";
+  await using screen = await mountOnboarding("cover", {
+    returnTo: "/settings/about?machine=remote-1",
+  });
+
+  const backButton = screen.getByRole("button", { name: "Back to Settings" });
+  await expect.element(backButton).toBeVisible();
+  await userEvent.click(backButton);
+  expect(state.onExit).toHaveBeenCalledWith("/settings/about?machine=remote-1");
+  expect(state.onDone).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Escape}");
+  expect(state.onExit).toHaveBeenCalledTimes(2);
+  expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
 });

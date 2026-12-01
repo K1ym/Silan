@@ -87,8 +87,20 @@ interface SilanOnboardingComputerCandidate {
   readonly connected: boolean;
 }
 
+type SilanOnboardingPrimaryAction =
+  | { readonly enabled: true; readonly disabledReason: null }
+  | {
+      readonly enabled: false;
+      readonly disabledReason:
+        | "missingApiKey"
+        | "invalidBaseUrl"
+        | "missingModel"
+        | "invalidConfig";
+    };
+
 interface SilanOnboardingSetupState {
   readonly isModelReady: boolean;
+  readonly primaryAction: SilanOnboardingPrimaryAction;
   readonly spineModel:
     | {
         readonly ready: true;
@@ -102,6 +114,29 @@ interface SilanOnboardingSetupState {
   readonly customComputerName: string | null;
 }
 
+export function resolveSilanOnboardingPrimaryAction(input: {
+  readonly draft: SilanModelDraft;
+  readonly savedModel: ServerSettings["silanModel"];
+}): SilanOnboardingPrimaryAction {
+  const resolution = resolveSilanModelDraft(input.draft, {
+    savedModel: input.savedModel,
+    allowEmptyExit: false,
+  });
+  if (resolution.kind === "valid") {
+    return { enabled: true, disabledReason: null };
+  }
+  if (resolution.kind === "empty" || resolution.error === "missingApiKey") {
+    return { enabled: false, disabledReason: "missingApiKey" };
+  }
+  if (resolution.error === "invalidBaseUrl") {
+    return { enabled: false, disabledReason: "invalidBaseUrl" };
+  }
+  if (resolution.error === "missingModel") {
+    return { enabled: false, disabledReason: "missingModel" };
+  }
+  return { enabled: false, disabledReason: "invalidConfig" };
+}
+
 export function resolveSilanOnboardingSetupState(input: {
   readonly environmentId: EnvironmentId;
   readonly draft: SilanModelDraft;
@@ -111,6 +146,10 @@ export function resolveSilanOnboardingSetupState(input: {
   const resolution = resolveSilanModelDraft(input.draft, {
     savedModel: input.savedModel,
     allowEmptyExit: true,
+  });
+  const primaryAction = resolveSilanOnboardingPrimaryAction({
+    draft: input.draft,
+    savedModel: input.savedModel,
   });
 
   const savedModelsList = input.savedModel?.models ?? [];
@@ -146,6 +185,7 @@ export function resolveSilanOnboardingSetupState(input: {
 
   return {
     isModelReady: resolution.kind === "valid",
+    primaryAction,
     spineModel,
     connectedOtherComputers,
     customComputerName,
@@ -173,4 +213,53 @@ export function syncSilanOnboardingDraftFromServer(input: {
     };
   }
   return input.draft;
+}
+
+/** Accepts only in-app Settings hrefs (`/settings` or `/settings/...`) as a `/welcome` return target. */
+export function sanitizeWelcomeReturnTo(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  try {
+    const parsed = new URL(trimmed, "http://silan.local");
+    if (parsed.origin !== "http://silan.local") return null;
+    if (parsed.pathname !== "/settings" && !parsed.pathname.startsWith("/settings/")) {
+      return null;
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+interface WelcomeReturnTarget {
+  readonly showReturnToSettings: boolean;
+  readonly canEscapeExit: boolean;
+  readonly exitHref: string;
+}
+
+export function resolveWelcomeReturnTarget(input: {
+  readonly alreadyConfigured: boolean;
+  readonly returnTo: string | null | undefined;
+}): WelcomeReturnTarget {
+  if (!input.alreadyConfigured) {
+    return {
+      showReturnToSettings: false,
+      canEscapeExit: false,
+      exitHref: "/",
+    };
+  }
+  const settingsHref = sanitizeWelcomeReturnTo(input.returnTo);
+  if (settingsHref !== null) {
+    return {
+      showReturnToSettings: true,
+      canEscapeExit: true,
+      exitHref: settingsHref,
+    };
+  }
+  return {
+    showReturnToSettings: false,
+    canEscapeExit: true,
+    exitHref: "/",
+  };
 }

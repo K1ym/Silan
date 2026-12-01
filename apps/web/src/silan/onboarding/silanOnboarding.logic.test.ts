@@ -10,7 +10,10 @@ import { applySilanModelPreset, createInitialSilanModelDraft } from "./silanMode
 import {
   formatShortProviderVersion,
   listSilanReadyProviders,
+  resolveSilanOnboardingPrimaryAction,
   resolveSilanOnboardingSetupState,
+  resolveWelcomeReturnTarget,
+  sanitizeWelcomeReturnTo,
   syncSilanOnboardingDraftFromServer,
 } from "./silanOnboarding.logic";
 
@@ -76,6 +79,7 @@ describe("silanOnboarding.logic", () => {
     });
     expect(unconfigured).toEqual({
       isModelReady: false,
+      primaryAction: { enabled: false, disabledReason: "missingApiKey" },
       spineModel: { ready: false },
       connectedOtherComputers: 0,
       customComputerName: null,
@@ -98,6 +102,7 @@ describe("silanOnboarding.logic", () => {
     });
     expect(configured).toEqual({
       isModelReady: true,
+      primaryAction: { enabled: true, disabledReason: null },
       spineModel: {
         ready: true,
         model: "google/gemini-2.5-pro",
@@ -106,6 +111,114 @@ describe("silanOnboarding.logic", () => {
       connectedOtherComputers: 1,
       customComputerName: "MacBook Pro",
     });
+  });
+
+  it("gates the onboarding primary CTA until a required key or keyless local model is ready", () => {
+    const initialDraft = createInitialSilanModelDraft(null);
+    expect(resolveSilanOnboardingPrimaryAction({ draft: initialDraft, savedModel: null })).toEqual({
+      enabled: false,
+      disabledReason: "missingApiKey",
+    });
+
+    // Pasting an API key on the default OpenAI preset enables entry immediately.
+    expect(
+      resolveSilanOnboardingPrimaryAction({
+        draft: { ...initialDraft, keyDraft: "sk-proj-live" },
+        savedModel: null,
+      }),
+    ).toEqual({ enabled: true, disabledReason: null });
+
+    // Local keyless presets (Ollama) enable entry without a key.
+    const ollamaDraft = applySilanModelPreset(initialDraft, "ollama");
+    expect(resolveSilanOnboardingPrimaryAction({ draft: ollamaDraft, savedModel: null })).toEqual({
+      enabled: true,
+      disabledReason: null,
+    });
+
+    // Clearing a saved cloud key disables entry with missingApiKey until re-entered.
+    const saved = {
+      protocol: "chatCompletions" as const,
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-6.2-sol",
+      apiKey: "••••",
+    };
+    const savedDraft = createInitialSilanModelDraft(saved);
+    expect(resolveSilanOnboardingPrimaryAction({ draft: savedDraft, savedModel: saved })).toEqual({
+      enabled: true,
+      disabledReason: null,
+    });
+    expect(
+      resolveSilanOnboardingPrimaryAction({
+        draft: { ...savedDraft, clearKey: true },
+        savedModel: saved,
+      }),
+    ).toEqual({ enabled: false, disabledReason: "missingApiKey" });
+
+    // Invalid URL or missing model on custom endpoints surface their own disabled reasons.
+    expect(
+      resolveSilanOnboardingPrimaryAction({
+        draft: { ...initialDraft, baseUrl: "not-a-url", keyDraft: "sk-proj-live" },
+        savedModel: null,
+      }),
+    ).toEqual({ enabled: false, disabledReason: "invalidBaseUrl" });
+    expect(
+      resolveSilanOnboardingPrimaryAction({
+        draft: {
+          ...applySilanModelPreset(initialDraft, "custom"),
+          baseUrl: "https://llm.local/v1",
+        },
+        savedModel: null,
+      }),
+    ).toEqual({ enabled: false, disabledReason: "missingModel" });
+  });
+
+  it("resolves /welcome return target only for configured Settings reopenings", () => {
+    expect(resolveWelcomeReturnTarget({ alreadyConfigured: false, returnTo: undefined })).toEqual({
+      showReturnToSettings: false,
+      canEscapeExit: false,
+      exitHref: "/",
+    });
+
+    expect(
+      resolveWelcomeReturnTarget({ alreadyConfigured: false, returnTo: "/settings/about" }),
+    ).toEqual({
+      showReturnToSettings: false,
+      canEscapeExit: false,
+      exitHref: "/",
+    });
+
+    expect(
+      resolveWelcomeReturnTarget({
+        alreadyConfigured: true,
+        returnTo: "/settings/about?machine=remote-1#welcome-page",
+      }),
+    ).toEqual({
+      showReturnToSettings: true,
+      canEscapeExit: true,
+      exitHref: "/settings/about?machine=remote-1#welcome-page",
+    });
+
+    expect(resolveWelcomeReturnTarget({ alreadyConfigured: true, returnTo: undefined })).toEqual({
+      showReturnToSettings: false,
+      canEscapeExit: true,
+      exitHref: "/",
+    });
+
+    for (const unsafe of [
+      "https://evil.example/settings/about",
+      "//evil.example/settings/about",
+      "/welcome",
+      "/notes",
+      "/settings-fake",
+      "javascript:alert(1)",
+    ]) {
+      expect(sanitizeWelcomeReturnTo(unsafe)).toBeNull();
+      expect(resolveWelcomeReturnTarget({ alreadyConfigured: true, returnTo: unsafe })).toEqual({
+        showReturnToSettings: false,
+        canEscapeExit: true,
+        exitHref: "/",
+      });
+    }
   });
 
   it("syncs server model defaults only when untouched and preserves local edits after auto-save", () => {

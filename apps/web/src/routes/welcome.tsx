@@ -6,11 +6,20 @@ import * as Option from "effect/Option";
 
 import { NoProjectsHero } from "../components/NoProjectsHero";
 import { SilanOnboardingPage } from "../silan/onboarding/SilanOnboardingPage";
+import { sanitizeWelcomeReturnTo } from "../silan/onboarding/silanOnboarding.logic";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 
 const decodeEnvironmentId = Schema.decodeOption(EnvironmentId);
 
+function validateWelcomeSearch(search: Record<string, unknown>): {
+  readonly returnTo?: string;
+} {
+  const returnTo = sanitizeWelcomeReturnTo(search.returnTo);
+  return returnTo === null ? {} : { returnTo };
+}
+
 export const Route = createFileRoute("/welcome")({
+  validateSearch: validateWelcomeSearch,
   beforeLoad: ({ context }) => {
     const { authGateState } = context;
     if (authGateState.status !== "authenticated" && authGateState.status !== "hosted-static") {
@@ -22,6 +31,7 @@ export const Route = createFileRoute("/welcome")({
 
 function WelcomeRouteView() {
   const navigate = useNavigate();
+  const { returnTo } = Route.useSearch();
   const hash = useLocation({ select: (location) => location.hash });
   // A ChatGPT sign-in returns here with the computer it set up.
   const resumeEnvironmentId = hash.startsWith("agents:")
@@ -46,6 +56,11 @@ function WelcomeRouteView() {
       key={environmentId}
       environmentId={environmentId}
       initialStep={resumeKnown ? "setup" : "cover"}
+      returnTo={returnTo}
+      onExit={async (href) => {
+        setDismissed(true);
+        await navigate({ href, replace: true });
+      }}
       onDone={async () => {
         setDismissed(true);
         await navigate({ to: "/", replace: true });

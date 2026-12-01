@@ -13,7 +13,7 @@ import {
   LaptopIcon,
   ShieldIcon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { AddEnvironmentDialog } from "../../components/settings/AddEnvironmentDialog";
 import { CodingProviderSetupCard } from "../../components/silan/CodingProviderSetupCard";
@@ -35,7 +35,9 @@ import {
   type SilanModelValidationError,
 } from "./silanModelCard.logic";
 import {
+  resolveSilanOnboardingPrimaryAction,
   resolveSilanOnboardingSetupState,
+  resolveWelcomeReturnTarget,
   syncSilanOnboardingDraftFromServer,
 } from "./silanOnboarding.logic";
 import "./silanOnboarding.css";
@@ -129,11 +131,15 @@ function SilanLanguageSwitch({
 export function SilanOnboardingPage({
   environmentId,
   initialStep = "cover",
+  returnTo,
   onDone,
+  onExit,
 }: {
   readonly environmentId: EnvironmentId;
   readonly initialStep?: "cover" | "setup";
+  readonly returnTo?: string | undefined;
   readonly onDone: () => void | Promise<void>;
+  readonly onExit?: (href: string) => void | Promise<void>;
 }) {
   const locale = useLocale();
   const onboardingCompletedAt = useClientSettings((settings) => settings.onboardingCompletedAt);
@@ -143,15 +149,23 @@ export function SilanOnboardingPage({
     onboardingCompletedAt !== null ||
     (serverConfig !== null &&
       (silanModelConfigured(serverConfig) || serverConfig.settings.silanModel !== null));
+  const returnTarget = resolveWelcomeReturnTarget({ alreadyConfigured, returnTo });
 
   const [step, setStep] = useState<"cover" | "setup">(initialStep);
   const [connectMachineOpen, setConnectMachineOpen] = useState(false);
   const [connectMachineError, setConnectMachineError] = useState<string | null>(null);
 
-  // Allow Escape to return to chat when onboarding was re-opened from Settings.
+  const handleExit = () => {
+    if (onExit) {
+      return onExit(returnTarget.exitHref);
+    }
+    return onDone();
+  };
+
+  // Allow Escape to return to the originating Settings page (or chat) when already configured.
   const handleEscape = useEffectEvent(() => {
-    if (!alreadyConfigured || connectMachineOpen) return;
-    void Promise.resolve(onDone());
+    if (!returnTarget.canEscapeExit || connectMachineOpen) return;
+    void Promise.resolve(handleExit());
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Escape shortcut exits re-opened onboarding
   useEffect(() => {
@@ -197,8 +211,26 @@ export function SilanOnboardingPage({
             <div aria-hidden="true" className="drag-region absolute inset-x-0 top-0 h-10" />
           ) : null}
 
-          <div className="relative z-10 flex items-center justify-between">
+          <div
+            className={cn(
+              "relative z-10 flex items-center justify-between gap-3",
+              isElectron && "wco:pr-(--workspace-native-controls-inset)",
+            )}
+          >
             <SilanLanguageSwitch isChinese={isChinese} variant="cover" onSwitch={switchLanguage} />
+            {returnTarget.showReturnToSettings ? (
+              <button
+                type="button"
+                data-silan-onboarding-back-to-settings=""
+                onClick={() => void handleExit()}
+                className="inline-flex h-7 cursor-pointer items-center gap-1.25 rounded-lg bg-(--silan-cover-back-bg) px-2.5 text-xs font-medium text-(--silan-cover-muted) transition-[background-color,color,transform] duration-(--silan-dur-press,120ms) ease-out hover:bg-(--silan-cover-back-hover-bg) hover:text-(--silan-cover-fg) focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg) active:scale-[0.97]"
+              >
+                <ChevronLeftIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  <T>Back to Settings</T>
+                </span>
+              </button>
+            ) : null}
           </div>
 
           <div className="relative z-10 max-w-140">
@@ -281,6 +313,7 @@ function SilanOnboardingSetupStep({
   readonly onDone: () => void | Promise<void>;
 }) {
   const gt = useGT();
+  const primaryHintId = useId();
   const { environments } = useEnvironments();
 
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
@@ -310,7 +343,7 @@ function SilanOnboardingSetupStep({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [autoSavedModel, setAutoSavedModel] = useState<boolean>(false);
-  const [toolsExpanded, setToolsExpanded] = useState(true);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
   const finishingRef = useRef(false);
   const modelCardRef = useRef<HTMLDivElement | null>(null);
 
@@ -337,6 +370,7 @@ function SilanOnboardingSetupStep({
       connected: candidate.connection?.phase === "connected",
     })),
   });
+  const primaryAction = resolveSilanOnboardingPrimaryAction({ draft, savedModel });
 
   const { rows: providerRows, availableCount } = buildCodingProviderSetupRows({
     providers,
@@ -388,16 +422,19 @@ function SilanOnboardingSetupStep({
     root.querySelector<HTMLInputElement>(selector)?.focus();
   };
 
-  const handleFocusModelSetup = () => {
-    setSaveError(null);
-    const strict = resolveSilanModelDraft(draft, {
-      savedModel,
-      allowEmptyExit: false,
-    });
-    const error = strict.kind === "invalid" ? strict.error : "missingApiKey";
-    setValidationError(error);
-    focusModelField(error);
-  };
+  const primaryHintText = (() => {
+    if (primaryAction.enabled) return null;
+    switch (primaryAction.disabledReason) {
+      case "missingApiKey":
+        return gt("Enter a key to continue");
+      case "invalidBaseUrl":
+        return gt("Enter an HTTP or HTTPS base URL.");
+      case "missingModel":
+        return gt("Enter a model ID.");
+      case "invalidConfig":
+        return gt("Fix invalid settings to continue");
+    }
+  })();
 
   const handleFinish = async () => {
     if (finishingRef.current || saving) return;
@@ -658,6 +695,7 @@ function SilanOnboardingSetupStep({
                   <SilanModelCard
                     mode="picker"
                     showProtocol={false}
+                    autoFocusApiKey
                     environmentId={environmentId}
                     savedModel={savedModel}
                     draft={draft}
@@ -760,7 +798,14 @@ function SilanOnboardingSetupStep({
           </ScrollArea>
 
           {/* Sticky Unblocked Dual-Path Footer */}
-          <footer className="flex shrink-0 items-center justify-end gap-3 border-t border-border bg-(--silan-paper) px-4 py-3 sm:px-8 lg:h-16 lg:px-14.5">
+          <footer className="flex shrink-0 flex-col gap-2 border-t border-border bg-(--silan-paper) px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:h-16 lg:px-14.5">
+            <div className="min-w-0">
+              {primaryHintText ? (
+                <p id={primaryHintId} className="text-xs text-muted-foreground">
+                  {primaryHintText}
+                </p>
+              ) : null}
+            </div>
             <div className="grid w-full grid-cols-2 items-center gap-2.5 sm:flex sm:w-auto">
               <button
                 type="button"
@@ -771,24 +816,14 @@ function SilanOnboardingSetupStep({
               >
                 <T>Browse first</T>
               </button>
-              {setupState.isModelReady ? (
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-lg bg-silan-action px-4 text-sm font-medium whitespace-nowrap text-silan-action-foreground transition-colors hover:bg-silan-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
-                >
-                  {saving ? <T>Saving…</T> : <T>Enter chat</T>}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleFocusModelSetup}
-                  className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-lg bg-silan-action px-4 text-sm font-medium whitespace-nowrap text-silan-action-foreground transition-colors hover:bg-silan-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
-                >
-                  <T>Set up model</T>
-                </button>
-              )}
+              <button
+                type="submit"
+                disabled={saving || !primaryAction.enabled}
+                aria-describedby={primaryHintText ? primaryHintId : undefined}
+                className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-lg bg-silan-action px-4 text-sm font-medium whitespace-nowrap text-silan-action-foreground transition-colors hover:bg-silan-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
+              >
+                {saving ? <T>Saving…</T> : <T>Enter chat</T>}
+              </button>
             </div>
           </footer>
         </form>

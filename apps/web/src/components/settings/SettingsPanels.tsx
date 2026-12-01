@@ -5,7 +5,7 @@ import { NotificationSettings } from "./NotificationSettings";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import {
   AuthSettingsWriteScope,
@@ -2522,6 +2522,7 @@ export function AboutSettingsPanel() {
   const setting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
+  const currentHref = useLocation({ select: (location) => location.href });
   const primaryPolicy = usePrimaryManagedPolicy();
   // The Welcome page sets up this computer, so it needs one.
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -2596,7 +2597,11 @@ export function AboutSettingsPanel() {
             title={gt("Reopen welcome guide")}
             description={gt("Review Silan's chat model and coding provider setup.")}
             control={
-              <Button size="sm" variant="outline" render={<Link to="/welcome" />}>
+              <Button
+                size="sm"
+                variant="outline"
+                render={<Link to="/welcome" search={{ returnTo: currentHref }} />}
+              >
                 <T context="verb, opens a page">Open</T>
               </Button>
             }
