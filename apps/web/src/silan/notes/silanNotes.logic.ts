@@ -351,6 +351,7 @@ export function buildNoteBreadcrumbSegments(input: {
   readonly space: SilanNotesSpaceDescriptor | null;
   readonly prefix: ReadonlyArray<{
     readonly id: string | null;
+    readonly spaceId?: SilanSpaceId;
     readonly label: string;
     readonly monogram?: string;
   }>;
@@ -376,11 +377,12 @@ export function buildNoteBreadcrumbSegments(input: {
 
   const prefix: Array<{
     readonly id: string | null;
+    readonly spaceId?: SilanSpaceId;
     readonly label: string;
     readonly monogram?: string;
   }> = [
     space
-      ? { id: null, label: space.title, monogram: space.monogram }
+      ? { id: null, spaceId: space.id, label: space.title, monogram: space.monogram }
       : { id: null, label: input.otherLabel },
   ];
   for (const ancestor of trail.slice(0, -1)) {
@@ -445,6 +447,71 @@ export function searchSilanNotePages(input: {
         : right.updatedAt.localeCompare(left.updatedAt),
     )
     .map(({ rank: _rank, updatedAt: _updatedAt, ...hit }) => hit);
+}
+
+type SilanNotesSearchKeyAction =
+  | { readonly kind: "noop" }
+  | { readonly kind: "move"; readonly nextIndex: number }
+  | { readonly kind: "open"; readonly pageId: SilanWorkObjectId }
+  | { readonly kind: "create"; readonly title: string }
+  | { readonly kind: "clear" };
+
+export function resolveSilanNotesSearchKeyAction(input: {
+  readonly key: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly isComposing: boolean;
+  readonly query: string;
+  readonly hits: ReadonlyArray<Pick<SilanNotesSearchHit, "id">>;
+  readonly activeIndex: number;
+  readonly canWrite: boolean;
+}): SilanNotesSearchKeyAction {
+  if (input.isComposing) return { kind: "noop" };
+  if (input.key === "Escape") {
+    return input.query.length > 0 ? { kind: "clear" } : { kind: "noop" };
+  }
+  const trimmed = input.query.trim();
+  if (!trimmed) return { kind: "noop" };
+
+  if (input.key === "ArrowDown" || input.key === "ArrowUp") {
+    const count = input.hits.length;
+    if (count === 0) return { kind: "noop" };
+    const current = Math.max(0, Math.min(input.activeIndex, count - 1));
+    const delta = input.key === "ArrowDown" ? 1 : -1;
+    return { kind: "move", nextIndex: (current + delta + count) % count };
+  }
+
+  if (input.key === "Enter") {
+    if (input.metaKey || input.ctrlKey) {
+      return input.canWrite ? { kind: "create", title: trimmed } : { kind: "noop" };
+    }
+    if (input.hits.length === 0) return { kind: "noop" };
+    const current = Math.max(0, Math.min(input.activeIndex, input.hits.length - 1));
+    return { kind: "open", pageId: input.hits[current]!.id };
+  }
+
+  return { kind: "noop" };
+}
+
+export function resolveNewNoteTargetSpaceId(input: {
+  readonly spaceFilter: SilanNotesSpaceFilter;
+  readonly knownSpaceIds?: ReadonlySet<SilanSpaceId>;
+  readonly explicitSpaceId?: SilanSpaceId | null | undefined;
+}): SilanSpaceId | null {
+  if (input.explicitSpaceId !== undefined) {
+    if (input.explicitSpaceId === null) return null;
+    if (input.knownSpaceIds && !input.knownSpaceIds.has(input.explicitSpaceId)) {
+      return null;
+    }
+    return input.explicitSpaceId;
+  }
+  if (input.spaceFilter.kind === "space") {
+    if (input.knownSpaceIds && !input.knownSpaceIds.has(input.spaceFilter.spaceId)) {
+      return null;
+    }
+    return input.spaceFilter.spaceId;
+  }
+  return null;
 }
 
 export function computeSiblingDropOrder(

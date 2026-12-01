@@ -23,7 +23,7 @@ import { createReadingFolds } from "@t3tools/notes/editor/folds";
 import { LAND_EVENT, requestLanding } from "@t3tools/notes/editor/landing";
 import { exportMarkdown } from "@t3tools/notes/model/operations";
 import { newPageWrites, pagePatchWrites } from "@t3tools/notes/model/actions";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
@@ -45,6 +45,7 @@ import {
 } from "react";
 
 import { isElectron } from "../../env";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn, randomUUID } from "../../lib/utils";
 import {
@@ -66,8 +67,13 @@ import {
   type SilanNoteTocEntry,
   type SilanNotesSpaceDescriptor,
 } from "../../silan/notes/silanNotes.logic";
-import { useSilanNotesReviewed } from "../../silan/notes/silanNotesStorage";
-import { openSilanNote } from "../../silan/shell/silanNavigation";
+import {
+  requestSilanNoteTitleFocus,
+  subscribeSilanNoteTitleFocus,
+  takePendingSilanNoteTitleFocus,
+  useSilanNotesReviewed,
+} from "../../silan/notes/silanNotesStorage";
+import { openSilanNote, silanEnvironmentSearch } from "../../silan/shell/silanNavigation";
 import {
   focusSilanComposer,
   useSilanRememberedConversationId,
@@ -205,6 +211,9 @@ export default function SilanNotesPanel({
   }
 
   const { reviewed, markBlocksReviewed } = useSilanNotesReviewed(environmentId);
+  const { copyToClipboard: copyMarkdownToClipboard, isCopied: markdownCopied } = useCopyToClipboard(
+    { timeout: 2000 },
+  );
 
   const pages = Object.values(state.pages).filter((page) => !page.archived);
   const pageId = validId(panel?.pageId) ? panel.pageId : null;
@@ -499,6 +508,7 @@ export default function SilanNotesPanel({
       ) : (
         <NotesMainTopBar
           environmentId={environmentId}
+          explicitEnvironmentId={explicitEnvironmentId}
           pageId={pageId}
           page={page}
           pageSummary={pageSummary}
@@ -547,6 +557,7 @@ export default function SilanNotesPanel({
               author,
             );
             editor.commit(mutations);
+            requestSilanNoteTitleFocus(id);
             choosePage(id);
           }}
           onTogglePin={() => {
@@ -570,6 +581,7 @@ export default function SilanNotesPanel({
             if (!pageId || !pageSummary) return;
             void editor.setPageReadOnly(pageId, !pageSummary.readOnly);
           }}
+          markdownCopied={markdownCopied}
           onCopyMarkdown={() => {
             if (!page) return;
             const md = exportMarkdown(
@@ -582,7 +594,7 @@ export default function SilanNotesPanel({
               },
               { page_id: page.id },
             );
-            void navigator.clipboard?.writeText(md.markdown);
+            copyMarkdownToClipboard(md.markdown, undefined);
           }}
           onArchive={() => {
             if (pageId) void editor.archivePages([pageId]);
@@ -774,6 +786,7 @@ export default function SilanNotesPanel({
                         author,
                       );
                       editor.commit(mutations);
+                      requestSilanNoteTitleFocus(id);
                       choosePage(id);
                     }}
                   >
@@ -839,6 +852,18 @@ function NoteDocumentWithCoEditing({
   const navigate = useNavigate();
   const { applyBlockMutations } = useWorkspace();
   const updatedText = formatUpdatedMeta(pageSummary?.updatedAt ?? page.updated_at, gt);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus the title DOM node once when a newly created note opens.
+  useEffect(() => {
+    if (readOnly) return;
+    const focusIfPending = () => {
+      if (!takePendingSilanNoteTitleFocus(page.id)) return;
+      const titleEl = viewportRef.current?.querySelector<HTMLElement>(".doc__title");
+      titleEl?.focus();
+    };
+    focusIfPending();
+    return subscribeSilanNoteTitleFocus(focusIfPending);
+  }, [page.id, readOnly, viewportRef]);
 
   const handleRevertBlock = (blockId: string) => {
     if (readOnly) return;
@@ -975,6 +1000,7 @@ function NoteDocumentWithCoEditing({
 }
 
 function NotesMainTopBar({
+  explicitEnvironmentId,
   pageId,
   page,
   pageSummary,
@@ -1002,11 +1028,13 @@ function NotesMainTopBar({
   onCreateSubpage,
   onTogglePin,
   onToggleReadOnly,
+  markdownCopied,
   onCopyMarkdown,
   onArchive,
   onTrash,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly pageId: SilanWorkObjectId | null;
   readonly page: NotePage | undefined;
   readonly pageSummary: SilanNotePage | undefined;
@@ -1034,6 +1062,7 @@ function NotesMainTopBar({
   readonly onCreateSubpage: () => void;
   readonly onTogglePin: () => void;
   readonly onToggleReadOnly: () => void;
+  readonly markdownCopied: boolean;
   readonly onCopyMarkdown: () => void;
   readonly onArchive: () => void;
   readonly onTrash: () => void;
@@ -1069,24 +1098,36 @@ function NotesMainTopBar({
           <>
             {crumbs.prefix.map((segment) => (
               <span
-                key={segment.id ?? `section:${segment.label}`}
+                key={
+                  segment.id ??
+                  (segment.spaceId ? `space:${segment.spaceId}` : `section:${segment.label}`)
+                }
                 className="inline-flex min-w-0 items-center gap-2"
               >
-                {segment.monogram ? (
-                  <SilanSpaceSeal
-                    space={{
-                      id: crumbs.space?.id,
-                      title: segment.label,
-                      monogram: segment.monogram,
-                    }}
-                    size="sm"
-                  />
-                ) : null}
-                {segment.id ? (
+                {segment.spaceId ? (
+                  <Link
+                    to="/spaces/$spaceId"
+                    params={{ spaceId: segment.spaceId }}
+                    search={silanEnvironmentSearch(explicitEnvironmentId)}
+                    className="inline-flex min-w-0 items-center gap-2 rounded-sm text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  >
+                    {segment.monogram ? (
+                      <SilanSpaceSeal
+                        space={{
+                          id: segment.spaceId,
+                          title: segment.label,
+                          monogram: segment.monogram,
+                        }}
+                        size="sm"
+                      />
+                    ) : null}
+                    <span className="max-w-44 truncate">{segment.label}</span>
+                  </Link>
+                ) : segment.id ? (
                   <button
                     type="button"
                     onClick={() => onSelectAncestor(segment.id!)}
-                    className="max-w-40 cursor-pointer truncate text-muted-foreground hover:text-foreground"
+                    className="max-w-40 cursor-pointer truncate rounded-sm text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   >
                     {segment.label}
                   </button>
@@ -1249,6 +1290,17 @@ function NotesMainTopBar({
             <TooltipPopup side="bottom">{gt("Side chat")}</TooltipPopup>
           </Tooltip>
 
+          {markdownCopied ? (
+            <span
+              role="status"
+              data-testid="silan-notes-copied-status"
+              className="inline-flex items-center gap-1 text-xs font-medium text-silan-ok-foreground"
+            >
+              <CheckIcon aria-hidden="true" className="size-3.5" strokeWidth={1.5} />
+              <span>{gt("Copied")}</span>
+            </span>
+          ) : null}
+
           {/* Page Actions Menu */}
           <Menu>
             <Tooltip>
@@ -1312,7 +1364,20 @@ function NotesMainTopBar({
               <MenuItem disabled={!canWrite} onClick={onToggleReadOnly}>
                 {pageSummary?.readOnly ? gt("Unlock note") : gt("Lock as read-only")}
               </MenuItem>
-              <MenuItem onClick={onCopyMarkdown}>{gt("Copy as Markdown")}</MenuItem>
+              <MenuItem onClick={onCopyMarkdown}>
+                {markdownCopied ? (
+                  <>
+                    <CheckIcon
+                      aria-hidden="true"
+                      className="size-3.5 text-silan-ok-foreground"
+                      strokeWidth={1.5}
+                    />
+                    <span>{gt("Copied")}</span>
+                  </>
+                ) : (
+                  gt("Copy as Markdown")
+                )}
+              </MenuItem>
               <MenuSeparator />
               <MenuItem disabled={!canWrite} onClick={onArchive}>
                 {gt("Archive")}

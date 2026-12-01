@@ -18,8 +18,10 @@ import {
   computeSiblingDropOrder,
   extractNoteTocEntries,
   isSilanRunTargetingNote,
+  resolveNewNoteTargetSpaceId,
   resolveNoteEffectiveSpaceId,
   resolveSilanNoteAuthorship,
+  resolveSilanNotesSearchKeyAction,
   resolveSilanNotesUrlSync,
   searchSilanNotePages,
   SILAN_NOTE_PINNED_PROP,
@@ -200,11 +202,22 @@ describe("silanNotes.logic", () => {
     });
     expect(crumbs.space?.id).toBe(spaceSilan);
     expect(crumbs.prefix).toEqual([
-      { id: null, label: "Silan 1 公开发布", monogram: "S" },
+      { id: null, spaceId: spaceSilan, label: "Silan 1 公开发布", monogram: "S" },
       { id: "meetings", label: "会议记录" },
       { id: "m2", label: "11/21 周会" },
     ]);
     expect(crumbs.currentTitle).toBe("迁移专项纪要");
+
+    const unfiledCrumbs = buildNoteBreadcrumbSegments({
+      pages,
+      summaries,
+      spacesById,
+      pageId: "hangzhou",
+      otherLabel: "其他（随手笔记）",
+      untitledLabel: "无标题",
+    });
+    expect(unfiledCrumbs.space).toBeNull();
+    expect(unfiledCrumbs.prefix).toEqual([{ id: null, label: "其他（随手笔记）" }]);
   });
 
   it("computes sibling drop row_order midpoints and extracts TOC + three-party authorship", () => {
@@ -625,5 +638,161 @@ describe("silanNotes.logic", () => {
         inputMessageNoteObjectId: pageA,
       }),
     ).toBe(false);
+  });
+
+  it("resolves sidebar search keyboard actions across arrow highlight movement, Enter open, Cmd/Ctrl+Enter create, and IME composition", () => {
+    const hitA = { id: SilanWorkObjectId.make("note-a") };
+    const hitB = { id: SilanWorkObjectId.make("note-b") };
+    const hitC = { id: SilanWorkObjectId.make("note-c") };
+    const base = {
+      metaKey: false,
+      ctrlKey: false,
+      isComposing: false,
+      query: "周报",
+      hits: [hitA, hitB, hitC],
+      activeIndex: 0,
+      canWrite: true,
+    };
+
+    // Plain Enter opens the highlighted match even when the query is a partial title match.
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "Enter" })).toEqual({
+      kind: "open",
+      pageId: hitA.id,
+    });
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "Enter", activeIndex: 1 })).toEqual({
+      kind: "open",
+      pageId: hitB.id,
+    });
+    // Clamps stale activeIndex to the last hit when results shrink.
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "Enter", activeIndex: 9 })).toEqual({
+      kind: "open",
+      pageId: hitC.id,
+    });
+
+    // ArrowDown and ArrowUp move and wrap through matching notes.
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "ArrowDown", activeIndex: 0 })).toEqual(
+      { kind: "move", nextIndex: 1 },
+    );
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "ArrowDown", activeIndex: 2 })).toEqual(
+      { kind: "move", nextIndex: 0 },
+    );
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "ArrowUp", activeIndex: 0 })).toEqual({
+      kind: "move",
+      nextIndex: 2,
+    });
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "ArrowUp", activeIndex: 2 })).toEqual({
+      kind: "move",
+      nextIndex: 1,
+    });
+
+    // Cmd+Enter and Ctrl+Enter create a note with the trimmed query when writable.
+    expect(
+      resolveSilanNotesSearchKeyAction({
+        ...base,
+        key: "Enter",
+        metaKey: true,
+        query: "  周报  ",
+      }),
+    ).toEqual({ kind: "create", title: "周报" });
+    expect(
+      resolveSilanNotesSearchKeyAction({
+        ...base,
+        key: "Enter",
+        ctrlKey: true,
+        hits: [],
+      }),
+    ).toEqual({ kind: "create", title: "周报" });
+    expect(
+      resolveSilanNotesSearchKeyAction({
+        ...base,
+        key: "Enter",
+        metaKey: true,
+        canWrite: false,
+      }),
+    ).toEqual({ kind: "noop" });
+
+    // With zero matches, plain Enter and arrows do nothing rather than creating a blank note.
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "Enter", hits: [] })).toEqual({
+      kind: "noop",
+    });
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "ArrowDown", hits: [] })).toEqual({
+      kind: "noop",
+    });
+
+    // IME-composing Enter or arrow keys must never act.
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "Enter", isComposing: true })).toEqual({
+      kind: "noop",
+    });
+    expect(
+      resolveSilanNotesSearchKeyAction({
+        ...base,
+        key: "Enter",
+        metaKey: true,
+        isComposing: true,
+      }),
+    ).toEqual({ kind: "noop" });
+    expect(
+      resolveSilanNotesSearchKeyAction({ ...base, key: "ArrowDown", isComposing: true }),
+    ).toEqual({ kind: "noop" });
+
+    // Escape clears a non-empty query; empty query ignores navigation keys.
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "Escape" })).toEqual({ kind: "clear" });
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "Escape", query: "" })).toEqual({
+      kind: "noop",
+    });
+    expect(resolveSilanNotesSearchKeyAction({ ...base, key: "Enter", query: "   " })).toEqual({
+      kind: "noop",
+    });
+  });
+
+  it("resolves new-note target space from the active sidebar filter with explicit overrides and missing-space fallback", () => {
+    const spaceA = SilanSpaceId.make("space-a");
+    const spaceB = SilanSpaceId.make("space-b");
+    const deletedSpace = SilanSpaceId.make("space-deleted");
+    const knownSpaceIds = new Set([spaceA, spaceB]);
+
+    expect(
+      resolveNewNoteTargetSpaceId({
+        spaceFilter: { kind: "all" },
+        knownSpaceIds,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveNewNoteTargetSpaceId({
+        spaceFilter: { kind: "other" },
+        knownSpaceIds,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveNewNoteTargetSpaceId({
+        spaceFilter: { kind: "space", spaceId: spaceA },
+        knownSpaceIds,
+      }),
+    ).toBe(spaceA);
+
+    expect(
+      resolveNewNoteTargetSpaceId({
+        spaceFilter: { kind: "space", spaceId: deletedSpace },
+        knownSpaceIds,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveNewNoteTargetSpaceId({
+        spaceFilter: { kind: "space", spaceId: spaceA },
+        knownSpaceIds,
+        explicitSpaceId: spaceB,
+      }),
+    ).toBe(spaceB);
+
+    expect(
+      resolveNewNoteTargetSpaceId({
+        spaceFilter: { kind: "space", spaceId: spaceA },
+        knownSpaceIds,
+        explicitSpaceId: null,
+      }),
+    ).toBeNull();
   });
 });

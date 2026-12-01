@@ -8,7 +8,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import { ChevronLeftIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronLeftIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
 import {
   useContext,
   useEffect,
@@ -41,7 +41,7 @@ import {
 } from "../../components/ui/menu";
 import { useSidebar } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { silan } from "../../state/silan";
 import { GlideMenu } from "../settings/GlideMenu";
@@ -56,7 +56,9 @@ import {
   buildSilanNotesSidebarModel,
   computeSiblingDropOrder,
   isNotePinned,
+  resolveNewNoteTargetSpaceId,
   resolveNoteEffectiveSpaceId,
+  resolveSilanNotesSearchKeyAction,
   searchSilanNotePages,
   SILAN_NOTE_PINNED_PROP,
   withNotePropertyPatch,
@@ -64,7 +66,7 @@ import {
   type SilanNotesSpaceDescriptor,
   type SilanNotesTreeNode,
 } from "./silanNotes.logic";
-import { useSilanNotesSidebarPrefs } from "./silanNotesStorage";
+import { requestSilanNoteTitleFocus, useSilanNotesSidebarPrefs } from "./silanNotesStorage";
 
 const validId = Schema.is(SilanWorkObjectId);
 const noPermissionAtom = Atom.make(false);
@@ -153,6 +155,9 @@ export function SilanNotesSidebar() {
 
   const [subview, setSubview] = useState<"main" | "archive" | "trash">("main");
   const [query, setQuery] = useState("");
+  const [searchHighlightIndex, setSearchHighlightIndex] = useState(0);
+  const searchListRef = useRef<HTMLDivElement>(null);
+  const createdFromMenuRef = useRef(false);
   const [renamingPageId, setRenamingPageId] = useState<SilanWorkObjectId | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [selectedIds, setSelectedIds] = useState<SilanWorkObjectId[]>([]);
@@ -279,12 +284,15 @@ export function SilanNotesSidebar() {
     if (isMobile) setOpenMobile(false);
   };
 
-  const defaultCreateSpaceId: SilanSpaceId | null =
-    effectiveFilter.kind === "space" ? effectiveFilter.spaceId : null;
-  const defaultCreateSpaceLabel =
+  const knownSpaceIds = new Set(spaceDescriptorsById.keys());
+  const defaultCreateSpaceId: SilanSpaceId | null = resolveNewNoteTargetSpaceId({
+    spaceFilter: effectiveFilter,
+    knownSpaceIds,
+  });
+  const defaultCreateSpaceTitle =
     defaultCreateSpaceId !== null
-      ? (spaceDescriptorsById.get(defaultCreateSpaceId)?.title ?? otherPathLabel)
-      : otherPathLabel;
+      ? (spaceDescriptorsById.get(defaultCreateSpaceId)?.title ?? null)
+      : null;
 
   const handleCreateNote = (
     options: {
@@ -302,9 +310,11 @@ export function SilanNotesSidebar() {
           summaries: editor.getSnapshot().summaries,
           pendingSpaces: editor.getSnapshot().pendingSpaces,
         })
-      : options.spaceId !== undefined
-        ? options.spaceId
-        : defaultCreateSpaceId;
+      : resolveNewNoteTargetSpaceId({
+          spaceFilter: effectiveFilter,
+          knownSpaceIds,
+          explicitSpaceId: options.spaceId,
+        });
 
     const { id, mutations } = newPageWrites(
       state,
@@ -335,6 +345,8 @@ export function SilanNotesSidebar() {
     if (validId(id)) {
       setSubview("main");
       setQuery("");
+      setSearchHighlightIndex(0);
+      requestSilanNoteTitleFocus(id);
       selectSinglePage(id);
     }
   };
@@ -649,6 +661,15 @@ export function SilanNotesSidebar() {
   }
 
   const trimmedQuery = query.trim();
+  const activeSearchIndex =
+    searchHits.length === 0 ? -1 : Math.min(searchHighlightIndex, searchHits.length - 1);
+  const newNoteTooltip =
+    defaultCreateSpaceTitle !== null
+      ? gt("New note in {space}", {
+          space: defaultCreateSpaceTitle,
+          $context: "silan notes new in space",
+        })
+      : gt("New note");
   const filteredEmptySpace =
     effectiveFilter.kind === "space"
       ? (spaceDescriptorsById.get(effectiveFilter.spaceId) ?? null)
@@ -665,33 +686,58 @@ export function SilanNotesSidebar() {
         <span data-silan-notes-hd-title="" className="text-foreground">
           {gt("Notes")}
         </span>
-        <Menu>
+        <div className="flex items-center gap-0.5">
           <Tooltip>
             <TooltipTrigger
               render={
-                <MenuTrigger
-                  render={
-                    <Button
-                      size="icon-sm"
-                      variant="ghost-muted"
-                      aria-label={gt("New note")}
-                      disabled={!canWrite}
-                    />
-                  }
+                <Button
+                  size="icon-sm"
+                  variant="ghost-muted"
+                  aria-label={gt("New note")}
+                  disabled={!canWrite}
+                  onClick={() => handleCreateNote()}
                 />
               }
             >
               <PlusIcon strokeWidth={1.5} />
             </TooltipTrigger>
-            <TooltipPopup side="bottom">{gt("New note")}</TooltipPopup>
+            <TooltipPopup side="bottom">{newNoteTooltip}</TooltipPopup>
           </Tooltip>
-          <MenuPopup align="end">
-            <MenuItem onClick={() => handleCreateNote({ spaceId: null })}>
-              {gt("New quick note (Other)", { $context: "silan notes add menu quick" })}
-            </MenuItem>
-            {spaceDescriptors.length > 0 ? (
-              <>
-                <MenuSeparator />
+          {spaceDescriptors.length > 0 ? (
+            <Menu>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <MenuTrigger
+                      render={
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={gt("New note in space…", {
+                            $context: "silan notes add menu trigger",
+                          })}
+                          disabled={!canWrite}
+                        />
+                      }
+                    />
+                  }
+                >
+                  <ChevronDownIcon strokeWidth={1.5} />
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">
+                  {gt("New note in space…", { $context: "silan notes add menu trigger" })}
+                </TooltipPopup>
+              </Tooltip>
+              <MenuPopup
+                align="end"
+                finalFocus={() => {
+                  if (createdFromMenuRef.current) {
+                    createdFromMenuRef.current = false;
+                    return false;
+                  }
+                  return true;
+                }}
+              >
                 <MenuGroup>
                   <MenuGroupLabel>
                     {gt("New in space", { $context: "silan notes add menu space group" })}
@@ -699,17 +745,29 @@ export function SilanNotesSidebar() {
                   {spaceDescriptors.map((space) => (
                     <MenuItem
                       key={space.id}
-                      onClick={() => handleCreateNote({ spaceId: space.id })}
+                      onClick={() => {
+                        createdFromMenuRef.current = true;
+                        handleCreateNote({ spaceId: space.id });
+                      }}
                     >
                       <SilanSpaceSeal space={space} size="xs" />
                       <span className="truncate">{space.title}</span>
                     </MenuItem>
                   ))}
                 </MenuGroup>
-              </>
-            ) : null}
-          </MenuPopup>
-        </Menu>
+                <MenuSeparator />
+                <MenuItem
+                  onClick={() => {
+                    createdFromMenuRef.current = true;
+                    handleCreateNote({ spaceId: null });
+                  }}
+                >
+                  {gt("New quick note (Other)", { $context: "silan notes add menu quick" })}
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
+        </div>
       </div>
 
       {/* Combined search + quick-create box */}
@@ -727,20 +785,37 @@ export function SilanNotesSidebar() {
           placeholder={gt("Search or create…", {
             $context: "silan notes sidebar search",
           })}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setSearchHighlightIndex(0);
+          }}
           onKeyDown={(event) => {
-            if (isImeComposing(event)) return;
-            if (event.key === "Enter" && trimmedQuery) {
-              event.preventDefault();
-              if (searchHits.length === 1 && searchHits[0]?.title === trimmedQuery) {
-                selectSinglePage(searchHits[0].id);
-                setQuery("");
-              } else if (canWrite) {
-                handleCreateNote({ title: trimmedQuery });
-              }
-            } else if (event.key === "Escape" && query) {
-              event.preventDefault();
+            const action = resolveSilanNotesSearchKeyAction({
+              key: event.key,
+              metaKey: event.metaKey,
+              ctrlKey: event.ctrlKey,
+              isComposing: isImeComposing(event),
+              query,
+              hits: searchHits,
+              activeIndex: activeSearchIndex,
+              canWrite,
+            });
+            if (action.kind === "noop") return;
+            event.preventDefault();
+            if (action.kind === "move") {
+              setSearchHighlightIndex(action.nextIndex);
+              searchListRef.current
+                ?.querySelector<HTMLElement>(`[data-search-hit-index="${action.nextIndex}"]`)
+                ?.scrollIntoView({ block: "nearest" });
+            } else if (action.kind === "open") {
+              selectSinglePage(action.pageId);
               setQuery("");
+              setSearchHighlightIndex(0);
+            } else if (action.kind === "create") {
+              handleCreateNote({ title: action.title });
+            } else if (action.kind === "clear") {
+              setQuery("");
+              setSearchHighlightIndex(0);
             }
           }}
           className="min-w-0 flex-1 bg-transparent text-foreground outline-hidden placeholder:text-muted-foreground"
@@ -749,7 +824,10 @@ export function SilanNotesSidebar() {
           <button
             type="button"
             aria-label={gt("Clear search")}
-            onClick={() => setQuery("")}
+            onClick={() => {
+              setQuery("");
+              setSearchHighlightIndex(0);
+            }}
             className="grid size-5 cursor-pointer place-items-center rounded-sm text-muted-foreground hover:bg-silan-row hover:text-foreground"
           >
             <XIcon className="size-3.5" />
@@ -792,7 +870,7 @@ export function SilanNotesSidebar() {
         )}
       >
         {trimmedQuery ? (
-          <div className="flex flex-col gap-0.5 px-2">
+          <div ref={searchListRef} className="flex flex-col gap-0.5 px-2">
             {searchHits.length === 0 ? (
               <div className="flex flex-col items-center gap-2 px-3 py-5 text-center">
                 <SilanEmptyIllustration id="search-empty" maxWidthPx={108} />
@@ -801,20 +879,28 @@ export function SilanNotesSidebar() {
                 </p>
               </div>
             ) : (
-              searchHits.map((hit) => {
+              searchHits.map((hit, index) => {
                 const before = hit.title.slice(0, hit.matchStart);
                 const matched = hit.title.slice(hit.matchStart, hit.matchEnd);
                 const after = hit.title.slice(hit.matchEnd);
+                const isHighlighted = index === activeSearchIndex;
                 return (
                   <button
                     key={hit.id}
                     type="button"
                     data-glide-item=""
+                    data-active={isHighlighted ? "true" : undefined}
+                    data-search-hit-index={index}
+                    onMouseEnter={() => setSearchHighlightIndex(index)}
                     onClick={() => {
                       selectSinglePage(hit.id);
                       setQuery("");
+                      setSearchHighlightIndex(0);
                     }}
-                    className="flex w-full cursor-pointer flex-col items-start rounded-lg px-3 py-1.5 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    className={cn(
+                      "flex w-full cursor-pointer flex-col items-start rounded-lg px-3 py-1.5 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      isHighlighted && "bg-silan-row-on",
+                    )}
                   >
                     <span className="w-full truncate text-sm leading-5 text-foreground">
                       {before}
@@ -833,13 +919,21 @@ export function SilanNotesSidebar() {
                 type="button"
                 data-glide-item=""
                 onClick={() => handleCreateNote({ title: trimmedQuery })}
-                className="mt-1 flex h-8 w-full cursor-pointer items-center border-t border-border px-3 pt-1 text-start text-xs font-medium text-primary outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                className="mt-1 flex h-8 w-full cursor-pointer items-center gap-2 border-t border-border px-3 pt-1 text-start text-xs font-medium text-primary outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
               >
-                {gt('+ Create "{query}" (in "{space}")', {
-                  query: trimmedQuery,
-                  space: defaultCreateSpaceLabel,
-                  $context: "silan notes quick create in space",
-                })}
+                <span className="min-w-0 flex-1 truncate">
+                  {gt('+ New "{query}"', {
+                    query: trimmedQuery,
+                    $context: "silan notes quick create from search",
+                  })}
+                </span>
+                <kbd
+                  aria-hidden="true"
+                  data-silan-mono=""
+                  className="shrink-0 text-2xs font-normal text-muted-foreground"
+                >
+                  {isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵"}
+                </kbd>
               </button>
             ) : null}
           </div>

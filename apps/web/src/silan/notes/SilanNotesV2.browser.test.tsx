@@ -430,9 +430,7 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     });
     await userEvent.type(searchInput, "Sync");
     await expect.element(sidebar.getByText("Silan 1 Release / Migration check")).toBeVisible();
-    await expect
-      .element(sidebar.getByRole("button", { name: '+ Create "Sync" (in "Other")' }))
-      .toBeVisible();
+    await expect.element(sidebar.getByRole("button", { name: '+ New "Sync"' })).toBeVisible();
     await userEvent.click(sidebar.getByRole("button", { name: "Clear search" }));
 
     // Ctrl+Click multi-selects rows and batch-moves them into `ESP32 E-ink`.
@@ -491,9 +489,11 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
       { router: "/notes" },
     );
 
-    // Topbar shows Space breadcrumb, review pill ("Silan edited 1 sections"), space metadata chip, and right-side TOC.
+    // Topbar shows Space breadcrumb link, review pill ("Silan edited 1 sections"), space metadata chip, and right-side TOC.
     const topbar = screen.getByTestId("silan-notes-topbar");
-    await expect.element(topbar.getByText("Silan 1 Release")).toBeVisible();
+    const spaceCrumbLink = topbar.getByRole("link", { name: "Silan 1 Release" });
+    await expect.element(spaceCrumbLink).toBeVisible();
+    expect(spaceCrumbLink.element().getAttribute("href")).toBe("/spaces/space-silan");
     await expect.element(topbar.getByText("Migration check")).toBeVisible();
     await expect
       .element(screen.getByTestId("silan-note-space-chip").getByText("Space · Silan 1 Release"))

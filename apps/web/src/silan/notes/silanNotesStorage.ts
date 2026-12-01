@@ -8,6 +8,27 @@ import type { SilanNotesSpaceFilter } from "./silanNotes.logic";
 const StringArraySchema = Schema.Array(Schema.String);
 const ReviewedMapSchema = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Number));
 const isSpaceId = Schema.is(SilanSpaceId);
+const FOCUS_TITLE_EVENT = "silan-notes:focus-title";
+let pendingTitleFocusPageId: string | null = null;
+
+export function requestSilanNoteTitleFocus(pageId: string): void {
+  pendingTitleFocusPageId = pageId;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(FOCUS_TITLE_EVENT));
+  }
+}
+
+export function takePendingSilanNoteTitleFocus(pageId: string): boolean {
+  if (pendingTitleFocusPageId !== pageId) return false;
+  pendingTitleFocusPageId = null;
+  return true;
+}
+
+export function subscribeSilanNoteTitleFocus(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  window.addEventListener(FOCUS_TITLE_EVENT, listener);
+  return () => window.removeEventListener(FOCUS_TITLE_EVENT, listener);
+}
 
 export type SilanNotesReviewedMap = typeof ReviewedMapSchema.Type;
 
