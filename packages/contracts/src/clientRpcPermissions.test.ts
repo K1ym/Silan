@@ -96,6 +96,7 @@ it.each([
   WS_METHODS.silanForkConversation,
   WS_METHODS.silanConfigureMcp,
   WS_METHODS.silanAppendUserMessage,
+  WS_METHODS.silanEditAndResendLastMessage,
   WS_METHODS.silanListQueue,
   WS_METHODS.silanMutateQueue,
   WS_METHODS.silanStopRun,

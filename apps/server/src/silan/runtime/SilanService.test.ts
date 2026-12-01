@@ -113,10 +113,11 @@ import {
 import { runMigrations } from "../../persistence/Migrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { SilanDelegationService } from "../execution/SilanDelegationService.ts";
-import type {
-  SilanWork,
-  SilanWorkCategory,
-  SilanWorkProposal,
+import {
+  SilanWorkId,
+  type SilanWork,
+  type SilanWorkCategory,
+  type SilanWorkProposal,
 } from "@t3tools/contracts/silan/work";
 import {
   OrchestratorProjectionError,
@@ -154,6 +155,7 @@ import {
 } from "../context/SilanContext.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryStore } from "../memory/SilanMemory.ts";
+import { SilanMemoryStore as UnifiedMemoryStore } from "../memory/SilanMemoryStore.ts";
 import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
 import * as SilanModel from "../model/SilanModelDriver.ts";
 import { SilanModelDriver, type SilanModelBinding } from "../model/SilanModelDriver.ts";
@@ -11067,5 +11069,492 @@ it.effect(
           ],
         );
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "editAndResendLastMessage replaces the last user message, excludes the old turn from regenerated context, preserves audit logs, and replays idempotently",
+  () =>
+    Effect.gen(function* () {
+      const seenRequests: SilanModelRequest[] = [];
+      let callIndex = 0;
+      const driver = makeSilanLayer((request) => {
+        seenRequests.push(request);
+        callIndex += 1;
+        if (callIndex === 1) return reply("Reply one");
+        if (callIndex === 2) return reply("Old wrong reply two");
+        return reply("Regenerated reply two");
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const unified = yield* UnifiedMemoryStore;
+        yield* registerOwner();
+
+        const created = yield* service.createConversation(owner, {
+          commandId: CommandId.make("edit-happy-create"),
+          conversationId: createInput.conversationId,
+          title: "Edit resend topic",
+          initialMessage: { content: "Keep turn one", runRequest: { materials: [] } },
+        });
+        yield* runtime.drain("foreground");
+
+        const turn2 = yield* service.appendUserMessage(owner, {
+          commandId: CommandId.make("edit-happy-turn2"),
+          conversationId: created.conversation.id,
+          expectedRevision: created.conversation.revision,
+          content: "Typo in turn two",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+        assert.ok(turn2.runId);
+
+        const resolvedOwner = {
+          environmentId,
+          ownerScope: created.conversation.ownerScope,
+        };
+        const mem = yield* unified.record(resolvedOwner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId: created.conversation.createdByPrincipalId },
+          body: "Audit baseline memory",
+        });
+        yield* unified.recordAccesses(resolvedOwner, [
+          {
+            actorKind: "silan",
+            conversationId: created.conversation.id,
+            runId: turn2.runId,
+            memoryId: mem.id,
+            memoryRevision: mem.revision,
+            layer: "L2",
+            accessKind: "opened",
+          },
+        ]);
+
+        const ready = yield* Deferred.make<void>();
+        const subscription = yield* service.subscribe(owner, { includeMemory: true }).pipe(
+          Stream.tap((event) =>
+            event.type === "snapshot" ? Deferred.succeed(ready, undefined) : Effect.void,
+          ),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(ready);
+
+        const editInput = {
+          commandId: CommandId.make("edit-happy-resend"),
+          conversationId: created.conversation.id,
+          messageId: turn2.message.id,
+          expectedRevision: turn2.conversation.revision,
+          content: "Corrected turn two",
+        };
+        const edited = yield* service.editAndResendLastMessage(owner, editInput);
+        assert.equal(edited.replacedMessageId, turn2.message.id);
+        assert.equal(edited.supersededRunId, turn2.runId);
+        assert.notEqual(edited.runId, turn2.runId);
+        assert.equal(edited.message.content, "Corrected turn two");
+        assert.deepEqual(edited.message.provenance, {
+          sourceKind: "editedMessage",
+          sourceId: turn2.message.id,
+          sourceRevision: turn2.message.revision,
+        });
+        assert.equal(edited.conversation.revision, turn2.conversation.revision + 1);
+
+        // Idempotent replay returns the same committed result without starting another run.
+        const replayed = yield* service.editAndResendLastMessage(owner, editInput);
+        assert.deepEqual(replayed, edited);
+
+        const events = yield* Fiber.join(subscription);
+        const liveEvent = events[1];
+        assert.equal(liveEvent?.type, "messageReplaced");
+        if (liveEvent?.type === "messageReplaced") {
+          assert.equal(liveEvent.replacedMessageId, turn2.message.id);
+          assert.equal(liveEvent.message.id, edited.message.id);
+        }
+
+        yield* runtime.drain("foreground");
+
+        // Regenerated model context must include turn 1 and the corrected message, never the replaced turn.
+        const regenerated = seenRequests[2];
+        assert.ok(regenerated);
+        const serialized = JSON.stringify(regenerated.messages);
+        assert.include(serialized, "Keep turn one");
+        assert.include(serialized, "Reply one");
+        assert.include(serialized, "Corrected turn two");
+        assert.notInclude(serialized, "Typo in turn two");
+        assert.notInclude(serialized, "Old wrong reply two");
+
+        // Active conversation read shows only active messages and their runs.
+        const detail = yield* service.getConversation(owner, {
+          conversationId: created.conversation.id,
+          includeRuns: true,
+        });
+        assert.deepEqual(
+          detail.messages.map((m) => m.content),
+          ["Corrected turn two", "Keep turn one"],
+        );
+        assert.deepEqual(detail.runs?.map((r) => r.text).toSorted(), [
+          "Regenerated reply two",
+          "Reply one",
+        ]);
+
+        // Old message & superseded run stay durable in SQLite, and migration 127 audit log stays intact.
+        const [archivedMsg] = yield* sql<{ readonly lifecycle: string; readonly content: string }>`
+          SELECT lifecycle, content FROM silan_conversation_messages
+          WHERE conversation_id = ${created.conversation.id} AND message_id = ${turn2.message.id}
+        `;
+        assert.deepEqual(archivedMsg, { lifecycle: "archived", content: "Typo in turn two" });
+        const [oldRun] = yield* sql<{ readonly status: string; readonly text: string }>`
+          SELECT status, text FROM silan_runs WHERE run_id = ${turn2.runId}
+        `;
+        assert.deepEqual(oldRun, { status: "completed", text: "Old wrong reply two" });
+        const accessLogRows = yield* sql<{ readonly runId: string }>`
+          SELECT run_id AS runId FROM silan_memory_access_log WHERE run_id = ${turn2.runId}
+        `;
+        assert.lengthOf(accessLogRows, 1);
+      }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "editAndResendLastMessage rejects notLatest, runActive, and stale revision with typed errors",
+  () =>
+    Effect.gen(function* () {
+      const driver = makeSilanLayer(() => reply("Done"));
+
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+
+        const created = yield* service.createConversation(owner, {
+          commandId: CommandId.make("edit-err-create"),
+          conversationId: createInput.conversationId,
+          initialMessage: { content: "First message", runRequest: { materials: [] } },
+        });
+        assert.ok(created.message);
+
+        // Run is currently queued (active) -> runActive.
+        const activeError = yield* Effect.flip(
+          service.editAndResendLastMessage(owner, {
+            commandId: CommandId.make("edit-err-active"),
+            conversationId: created.conversation.id,
+            messageId: created.message.id,
+            expectedRevision: created.conversation.revision,
+            content: "Cannot edit while active",
+          }),
+        );
+        assert.equal(activeError._tag, "SilanEditMessageError");
+        if (activeError._tag === "SilanEditMessageError") {
+          assert.equal(activeError.reason, "runActive");
+        }
+
+        yield* runtime.drain("foreground");
+
+        const turn2 = yield* service.appendUserMessage(owner, {
+          commandId: CommandId.make("edit-err-turn2"),
+          conversationId: created.conversation.id,
+          expectedRevision: created.conversation.revision,
+          content: "Second message",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        // Stale revision -> SilanRevisionConflictError.
+        const staleError = yield* Effect.flip(
+          service.editAndResendLastMessage(owner, {
+            commandId: CommandId.make("edit-err-stale"),
+            conversationId: created.conversation.id,
+            messageId: turn2.message.id,
+            expectedRevision: created.conversation.revision,
+            content: "Stale edit",
+          }),
+        );
+        assert.equal(staleError._tag, "SilanRevisionConflictError");
+
+        // Editing an earlier message -> notLatest.
+        const notLatestError = yield* Effect.flip(
+          service.editAndResendLastMessage(owner, {
+            commandId: CommandId.make("edit-err-older"),
+            conversationId: created.conversation.id,
+            messageId: created.message.id,
+            expectedRevision: turn2.conversation.revision,
+            content: "Edit first message",
+          }),
+        );
+        assert.equal(notLatestError._tag, "SilanEditMessageError");
+        if (notLatestError._tag === "SilanEditMessageError") {
+          assert.equal(notLatestError.reason, "notLatest");
+        }
+
+        // Editing the latest succeeds, and then targeting the archived message returns notLatest.
+        const edited = yield* service.editAndResendLastMessage(owner, {
+          commandId: CommandId.make("edit-err-ok"),
+          conversationId: created.conversation.id,
+          messageId: turn2.message.id,
+          expectedRevision: turn2.conversation.revision,
+          content: "Second message v2",
+        });
+        yield* runtime.drain("foreground");
+
+        const archivedTargetError = yield* Effect.flip(
+          service.editAndResendLastMessage(owner, {
+            commandId: CommandId.make("edit-err-archived-msg"),
+            conversationId: created.conversation.id,
+            messageId: turn2.message.id,
+            expectedRevision: edited.conversation.revision,
+            content: "Edit archived message",
+          }),
+        );
+        assert.equal(archivedTargetError._tag, "SilanEditMessageError");
+        if (archivedTargetError._tag === "SilanEditMessageError") {
+          assert.equal(archivedTargetError.reason, "notLatest");
+        }
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "editAndResendLastMessage retracts unconfirmed candidate memories from the replaced message while preserving confirmed memories and earlier-turn candidates",
+  () =>
+    Effect.gen(function* () {
+      const driver = makeSilanLayer(() => reply("Noted."));
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const unified = yield* UnifiedMemoryStore;
+        yield* registerOwner();
+
+        const created = yield* service.createConversation(owner, {
+          commandId: CommandId.make("edit-mem-create"),
+          conversationId: createInput.conversationId,
+          initialMessage: { content: "Earlier preference", runRequest: { materials: [] } },
+        });
+        assert.ok(created.message);
+        yield* runtime.drain("foreground");
+
+        // Candidate memory tied to turn 1 must NOT be retracted when turn 2 is edited.
+        const turn1Candidate = yield* service.mutateMemory(owner, {
+          commandId: CommandId.make("edit-mem-t1-cand"),
+          conversationId: created.conversation.id,
+          change: {
+            action: "record",
+            text: "Turn 1 candidate fact",
+            kind: "practical",
+            origin: "silanInferred",
+            sourceMessageId: created.message.id,
+          },
+        });
+
+        const turn2 = yield* service.appendUserMessage(owner, {
+          commandId: CommandId.make("edit-mem-turn2"),
+          conversationId: created.conversation.id,
+          expectedRevision: created.conversation.revision,
+          content: "I moved to Kyoto and prefer oolong tea",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        // Unconfirmed candidate memory from turn 2 (legacy + unified).
+        const turn2Candidate = yield* service.mutateMemory(owner, {
+          commandId: CommandId.make("edit-mem-t2-cand"),
+          conversationId: created.conversation.id,
+          change: {
+            action: "record",
+            text: "Prefers oolong tea",
+            kind: "practical",
+            origin: "silanInferred",
+            sourceMessageId: turn2.message.id,
+          },
+        });
+
+        // Unconfirmed candidate understanding from turn 2 (legacy + unified u: entry).
+        const turn2Understanding = yield* service.mutateUnderstanding(owner, {
+          commandId: CommandId.make("edit-mem-t2-und"),
+          conversationId: created.conversation.id,
+          change: {
+            action: "record",
+            text: "Likes afternoon tea breaks",
+            scope: "conversation",
+            origin: "silanInferred",
+            sourceMessageId: turn2.message.id,
+          },
+        });
+
+        // Candidate memory from turn 2 that the user explicitly confirmed -> must survive.
+        const turn2ToConfirm = yield* service.mutateMemory(owner, {
+          commandId: CommandId.make("edit-mem-t2-confirm-rec"),
+          conversationId: created.conversation.id,
+          change: {
+            action: "record",
+            text: "Moved to Kyoto",
+            kind: "practical",
+            origin: "silanInferred",
+            sourceMessageId: turn2.message.id,
+          },
+        });
+        yield* service.mutateMemory(owner, {
+          commandId: CommandId.make("edit-mem-t2-confirm-act"),
+          conversationId: created.conversation.id,
+          change: {
+            action: "confirm",
+            memoryId: turn2ToConfirm.memoryId,
+            expectedRevision: turn2ToConfirm.revision,
+          },
+        });
+
+        const edited = yield* service.editAndResendLastMessage(owner, {
+          commandId: CommandId.make("edit-mem-resend"),
+          conversationId: created.conversation.id,
+          messageId: turn2.message.id,
+          expectedRevision: turn2.conversation.revision,
+          content: "Actually I moved to Osaka",
+        });
+
+        assert.include(edited.sideEffects.retractedCandidateMemoryIds, turn2Candidate.memoryId);
+        assert.include(
+          edited.sideEffects.retractedCandidateMemoryIds,
+          SilanMemoryId.make(`u:${turn2Understanding.understanding.id}`),
+        );
+        assert.notInclude(edited.sideEffects.retractedCandidateMemoryIds, turn1Candidate.memoryId);
+        assert.deepEqual(
+          edited.sideEffects.confirmedMemories.map((item) => item.memoryId),
+          [turn2ToConfirm.memoryId],
+        );
+
+        const resolvedOwner = {
+          environmentId,
+          ownerScope: created.conversation.ownerScope,
+        };
+        const t2CandUnified = yield* unified.get(resolvedOwner, turn2Candidate.memoryId);
+        const t2UndUnified = yield* unified.get(
+          resolvedOwner,
+          SilanMemoryId.make(`u:${turn2Understanding.understanding.id}`),
+        );
+        const t2ConfUnified = yield* unified.get(resolvedOwner, turn2ToConfirm.memoryId);
+        const t1CandUnified = yield* unified.get(resolvedOwner, turn1Candidate.memoryId);
+
+        assert.equal(t2CandUnified?.status, "retracted");
+        assert.equal(t2UndUnified?.status, "retracted");
+        assert.equal(t2ConfUnified?.status, "active");
+        assert.equal(t1CandUnified?.status, "candidate");
+
+        const [legacyUnd] = yield* sql<{ readonly status: string }>`
+          SELECT status FROM silan_understandings
+          WHERE understanding_id = ${turn2Understanding.understanding.id}
+        `;
+        assert.equal(legacyUnd?.status, "retracted");
+      }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "editAndResendLastMessage preserves and reports surviving notes, started work, and approvals",
+  () =>
+    Effect.gen(function* () {
+      let step = 0;
+      const driver = makeSilanLayer(() => {
+        step += 1;
+        if (step === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "create-note-1",
+              toolName: "createNote",
+              arguments: {
+                title: "Launch Checklist",
+              },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        return reply("Created the launch checklist.");
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+
+        const created = yield* service.createConversation(owner, {
+          commandId: CommandId.make("edit-fx-create"),
+          conversationId: createInput.conversationId,
+          initialMessage: { content: "Create Launch Checklist", runRequest: { materials: [] } },
+        });
+        assert.ok(created.message);
+        assert.ok(created.runId);
+        yield* runtime.drain("foreground");
+
+        // Record a surviving approved + started work and an approved bot decision linked to the replaced run.
+        const workId = SilanWorkId.make("a".repeat(32));
+        const botId = "bot-surviving-1";
+        const now = "2026-12-01T18:00:00.000Z";
+        yield* sql`
+          INSERT INTO silan_work (
+            id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
+            expires_at_ms, status, work_json, budget_used
+          ) VALUES (
+            ${workId}, ${environmentId}, ${created.conversation.ownerScope},
+            ${created.conversation.createdByPrincipalId}, ${created.conversation.id},
+            ${created.runId}, ${1_900_000_000_000}, 'approved',
+            ${JSON.stringify({ title: "Deploy staging build" })}, 1
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_bots (
+            environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, sort_order,
+            bot_json, created_at, updated_at
+          ) VALUES (
+            ${environmentId}, ${created.conversation.ownerScope}, ${botId}, 1, 'active', 'permanent', 1,
+            ${JSON.stringify({ id: botId, name: "Release Bot" })}, ${now}, ${now}
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_bot_decisions (
+            environment_id, owner_scope, decision_id, bot_id, thread_id, work_id,
+            verdict, decision_json, created_at, decided_at
+          ) VALUES (
+            ${environmentId}, ${created.conversation.ownerScope}, 'dec-surviving-1', ${botId},
+            'thread-surviving-1', ${workId}, 'userApproved',
+            ${JSON.stringify({ prompt: "Run staging migration" })}, ${now}, ${now}
+          )
+        `;
+
+        const edited = yield* service.editAndResendLastMessage(owner, {
+          commandId: CommandId.make("edit-fx-resend"),
+          conversationId: created.conversation.id,
+          messageId: created.message.id,
+          expectedRevision: created.conversation.revision,
+          content: "Actually just outline Launch Checklist without creating a note",
+        });
+
+        assert.equal(edited.sideEffects.notesWritten.length, 1);
+        assert.equal(edited.sideEffects.notesWritten[0]?.title, "Launch Checklist");
+        assert.deepEqual(edited.sideEffects.worksStarted, [
+          { workId, title: "Deploy staging build", status: "approved" },
+        ]);
+        assert.deepEqual(edited.sideEffects.approvalsGiven, [
+          { kind: "work", id: workId, summary: "Deploy staging build" },
+          { kind: "botDecision", id: "dec-surviving-1", summary: "Run staging migration" },
+        ]);
+
+        // Surviving note and work remain intact in storage.
+        const createdNoteId = edited.sideEffects.notesWritten[0]!.objectId;
+        const notePage = yield* service.exportNoteMarkdown(owner, { objectId: createdNoteId });
+        assert.equal(notePage.title, "Launch Checklist");
+        const [workRow] = yield* sql<{ readonly status: string }>`
+          SELECT status FROM silan_work WHERE id = ${workId}
+        `;
+        assert.equal(workRow?.status, "approved");
+      }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
     }),
 );

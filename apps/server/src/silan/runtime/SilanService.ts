@@ -142,6 +142,9 @@ import {
   type SilanSubscribeRunsInput,
   type SilanAppendUserMessageInput,
   type SilanAppendUserMessageResult,
+  type SilanEditAndResendLastMessageError,
+  type SilanEditAndResendLastMessageInput,
+  type SilanEditAndResendLastMessageResult,
   type SilanListQueueInput,
   type SilanListQueueResult,
   type SilanMutateQueueInput,
@@ -546,6 +549,10 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanAppendUserMessageInput,
     ) => Effect.Effect<SilanAppendUserMessageResult, SilanMutationError>;
+    readonly editAndResendLastMessage: (
+      caller: SilanStore.SilanCaller,
+      input: SilanEditAndResendLastMessageInput,
+    ) => Effect.Effect<SilanEditAndResendLastMessageResult, SilanEditAndResendLastMessageError>;
     readonly listQueue: (
       caller: SilanStore.SilanCaller,
       input: SilanListQueueInput,
@@ -799,6 +806,50 @@ const make = Effect.gen(function* () {
         });
       }
       if (!replayed && result.runId) {
+        yield* runs.publish(result.conversation.id);
+        yield* outbox.wake("foreground");
+      }
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const editAndResendLastMessage = Effect.fn("SilanService.editAndResendLastMessage")(
+    function* (caller: SilanStore.SilanCaller, input: SilanEditAndResendLastMessageInput) {
+      const { result, replayed, sequence, memorySequence, understandingSequence } =
+        yield* store.editAndResendLastMessage(
+          caller,
+          input,
+          prepareRun,
+          notes.pinReference,
+          (commit) => control.synchronizeAppend(input.conversationId, commit),
+        );
+      if (!replayed) {
+        yield* publishLiveEvent({
+          type: "messageReplaced",
+          environmentId: result.conversation.environmentId,
+          ownerScope: result.conversation.ownerScope,
+          sequence,
+          conversation: result.conversation,
+          replacedMessageId: result.replacedMessageId,
+          message: result.message,
+        });
+        if (memorySequence > 0) {
+          yield* publishLiveEvent({
+            type: "memoryChanged",
+            environmentId: result.conversation.environmentId,
+            ownerScope: result.conversation.ownerScope,
+            sequence: memorySequence,
+          });
+        }
+        if (understandingSequence > 0) {
+          yield* publishLiveEvent({
+            type: "understandingChanged",
+            environmentId: result.conversation.environmentId,
+            ownerScope: result.conversation.ownerScope,
+            sequence: understandingSequence,
+          });
+        }
         yield* runs.publish(result.conversation.id);
         yield* outbox.wake("foreground");
       }
@@ -2217,6 +2268,7 @@ const make = Effect.gen(function* () {
     createConversation,
     forkConversation,
     appendUserMessage,
+    editAndResendLastMessage,
     listQueue,
     mutateQueue,
     dispatchNextQueued,

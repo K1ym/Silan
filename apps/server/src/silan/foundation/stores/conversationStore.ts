@@ -16,6 +16,8 @@ import {
   type SilanConversationNotFoundError,
   type SilanCreateConversationInput,
   SilanCreateConversationResult,
+  type SilanEditAndResendLastMessageError,
+  type SilanEditAndResendLastMessageInput,
   type SilanForkConversationInput,
   type SilanMutationError,
   SilanRevisionConflictError,
@@ -36,6 +38,7 @@ import {
   releaseConversationAttachments,
 } from "../SilanAttachments.ts";
 import type { SilanMaterial, SilanRunScope } from "../SilanRunStore.ts";
+import { makeConversationEditStore } from "./conversationEditStore.ts";
 import {
   makeConversationQueueStore,
   type SilanConversationQueueStore,
@@ -50,8 +53,10 @@ import {
   decodeRunRequest,
   encodeAttachments,
   encodeClientMetadata,
+  encodeProvenance,
   messageFingerprint,
   type Committed,
+  type CommittedEditAndResend,
   type MessageRow,
   type PinNote,
   type PrepareRun,
@@ -98,6 +103,13 @@ export interface SilanConversationStore
     pinNote: PinNote,
     synchronizeCommit: SynchronizeCommit,
   ) => Effect.Effect<Committed<SilanAppendUserMessageResult>, SilanMutationError>;
+  readonly editAndResendLastMessage: (
+    caller: SilanCaller,
+    input: SilanEditAndResendLastMessageInput,
+    prepareRun: PrepareRun,
+    pinNote: PinNote,
+    synchronizeCommit: SynchronizeCommit,
+  ) => Effect.Effect<CommittedEditAndResend, SilanEditAndResendLastMessageError>;
   readonly stopRun: (
     caller: SilanCaller,
     input: SilanStopRunInput,
@@ -235,11 +247,13 @@ export function makeConversationStore(
     clientMetadata: typeof SilanMessageClientMetadata.Type | undefined,
     now: string,
     sequence: number,
+    provenance?: SilanConversationMessage["provenance"],
   ) {
     const message: SilanConversationMessage = {
       content,
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(clientMetadata ? { clientMetadata } : {}),
+      ...(provenance ? { provenance } : {}),
       id: SilanMessageId.make(yield* random.uuidV4()),
       conversationId: conversation.id,
       environmentId: owner.environmentId,
@@ -252,30 +266,32 @@ export function makeConversationStore(
       createdAt: now,
       updatedAt: now,
     };
+    const encodedProvenance = provenance ? encodeProvenance(provenance) : null;
     if (message.attachments && message.attachments.length > 0) {
       yield* sql`
         INSERT INTO silan_conversation_messages (
           environment_id, owner_scope, conversation_id, message_id, author_principal_id,
           kind, ordinal, sequence, content, attachments_json, client_metadata_json, lifecycle,
-          revision, created_at, updated_at
+          revision, created_at, updated_at, provenance_json
         ) VALUES (
           ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
           ${message.authorPrincipalId}, ${message.kind}, ${message.ordinal}, ${sequence}, ${message.content},
           ${encodeAttachments(message.attachments)},
           ${message.clientMetadata ? encodeClientMetadata(message.clientMetadata) : null},
-          ${message.lifecycle}, ${message.revision}, ${now}, ${now}
+          ${message.lifecycle}, ${message.revision}, ${now}, ${now}, ${encodedProvenance}
         )
       `;
     } else {
       yield* sql`
         INSERT INTO silan_conversation_messages (
           environment_id, owner_scope, conversation_id, message_id, author_principal_id,
-          kind, ordinal, sequence, content, client_metadata_json, lifecycle, revision, created_at, updated_at
+          kind, ordinal, sequence, content, client_metadata_json, lifecycle, revision, created_at, updated_at,
+          provenance_json
         ) VALUES (
           ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
           ${message.authorPrincipalId}, ${message.kind}, ${message.ordinal}, ${sequence}, ${message.content},
           ${message.clientMetadata ? encodeClientMetadata(message.clientMetadata) : null},
-          ${message.lifecycle}, ${message.revision}, ${now}, ${now}
+          ${message.lifecycle}, ${message.revision}, ${now}, ${now}, ${encodedProvenance}
         )
       `;
     }
@@ -316,6 +332,7 @@ export function makeConversationStore(
     pinNote: PinNote,
     now: string,
     sequence: number,
+    provenance?: SilanConversationMessage["provenance"],
   ) {
     const clientMetadata = yield* pinMessageClientMetadata(owner, input, pinNote);
     return yield* insertCommittedMessage(
@@ -326,7 +343,14 @@ export function makeConversationStore(
       clientMetadata,
       now,
       sequence,
+      provenance,
     );
+  });
+
+  const editStore = makeConversationEditStore(deps, shared, {
+    prepare,
+    insertMessage,
+    queueRun,
   });
 
   const queueStore = makeConversationQueueStore(deps, shared, {
@@ -765,12 +789,18 @@ export function makeConversationStore(
             AND custom_title = 0
         )
         AND (
-          SELECT count(*) FROM silan_runs
-          WHERE environment_id = ${scope.environmentId}
-            AND owner_scope = ${scope.ownerScope}
-            AND conversation_id = ${scope.conversationId}
-            AND status = 'completed'
-            AND steering_run_id IS NULL
+          SELECT count(*) FROM silan_runs r
+          JOIN silan_conversation_messages m
+            ON m.environment_id = r.environment_id
+            AND m.owner_scope = r.owner_scope
+            AND m.conversation_id = r.conversation_id
+            AND m.message_id = r.input_message_id
+            AND m.lifecycle = 'active'
+          WHERE r.environment_id = ${scope.environmentId}
+            AND r.owner_scope = ${scope.ownerScope}
+            AND r.conversation_id = ${scope.conversationId}
+            AND r.status = 'completed'
+            AND r.steering_run_id IS NULL
         ) = 1
       ) AS eligible
     `.pipe(Effect.orDie);
@@ -787,6 +817,7 @@ export function makeConversationStore(
     forkConversation,
     createConversation,
     appendUserMessage,
+    editAndResendLastMessage: editStore.editAndResendLastMessage,
     stopRun,
     setConversationTitle,
     shouldAutoTitle,

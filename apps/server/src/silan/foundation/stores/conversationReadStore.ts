@@ -275,6 +275,7 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
               WHERE m.environment_id = c.environment_id
                 AND m.owner_scope = c.owner_scope
                 AND m.conversation_id = c.conversation_id
+                AND m.lifecycle = 'active'
                 AND m.sequence <= ${snapshotSequence}
             ), c.created_at)`;
             const spaceFilter =
@@ -341,6 +342,7 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
         SELECT ${shared.messageColumns} FROM silan_conversation_messages
         WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
           AND conversation_id = ${conversation.id}
+          AND lifecycle = 'active'
           ${cursor ? sql`AND (ordinal, message_id) < (${cursor.ordinal}, ${cursor.messageId})` : sql``}
         ORDER BY ordinal DESC, message_id DESC LIMIT ${limit + 1}
       `;
@@ -413,6 +415,10 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
           )
           OR EXISTS (
             SELECT 1 FROM silan_runs sr
+            JOIN silan_conversation_messages sm2
+              ON sm2.environment_id = sr.environment_id AND sm2.owner_scope = sr.owner_scope
+              AND sm2.conversation_id = sr.conversation_id AND sm2.message_id = sr.input_message_id
+              AND sm2.lifecycle = 'active'
             WHERE sr.environment_id = c.environment_id AND sr.owner_scope = c.owner_scope
               AND sr.conversation_id = c.conversation_id
               AND instr(lower(sr.material_names_json), ${term}) > 0
@@ -465,6 +471,10 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
         `;
         const materialRows = yield* sql<{ readonly materialsJson: string }>`
           SELECT r.materials_json AS materialsJson FROM silan_runs r
+          JOIN silan_conversation_messages m
+            ON m.environment_id = r.environment_id AND m.owner_scope = r.owner_scope
+            AND m.conversation_id = r.conversation_id AND m.message_id = r.input_message_id
+            AND m.lifecycle = 'active'
           WHERE r.environment_id = ${owner.environmentId}
             AND r.owner_scope = ${owner.ownerScope}
             AND r.conversation_id = ${row.id}

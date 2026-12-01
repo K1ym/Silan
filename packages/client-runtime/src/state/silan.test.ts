@@ -128,6 +128,27 @@ describe("Silan state", () => {
     expect(state.afterSequence).toBe(3);
     expect(state.details.get(id)?.conversation?.revision).toBe(3);
     expect(state.details.get(id)?.messages.map((entry) => entry.ordinal)).toEqual([1, 2, 3]);
+    const replacement = { ...message(4), content: "Edited 3" };
+    state = applySilanEvent(
+      state,
+      {
+        type: "messageReplaced",
+        sequence: 4,
+        environmentId,
+        ownerScope,
+        conversation: conversation(4),
+        replacedMessageId: message(3).id,
+        message: replacement,
+      },
+      environmentId,
+    );
+    expect(state.afterSequence).toBe(4);
+    expect(state.details.get(id)?.conversation?.revision).toBe(4);
+    expect(state.details.get(id)?.messages.map((entry) => entry.id)).toEqual([
+      message(1).id,
+      message(2).id,
+      replacement.id,
+    ]);
   });
 
   it("adds the fork in history and loads its copied page independently", () => {

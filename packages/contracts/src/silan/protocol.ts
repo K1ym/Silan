@@ -86,6 +86,7 @@ export const SILAN_WS_METHODS = {
   silanForkConversation: "silan.forkConversation",
   silanConfigureMcp: "silan.configureMcp",
   silanAppendUserMessage: "silan.appendUserMessage",
+  silanEditAndResendLastMessage: "silan.editAndResendLastMessage",
   silanListQueue: "silan.listQueue",
   silanMutateQueue: "silan.mutateQueue",
   silanStopRun: "silan.stopRun",
@@ -638,6 +639,13 @@ export const SilanAppendUserMessageInput = Schema.Union([
 ]);
 export type SilanAppendUserMessageInput = typeof SilanAppendUserMessageInput.Type;
 
+export const SilanEditAndResendLastMessageInput = Schema.Struct({
+  ...appendTargetFields,
+  messageId: SilanMessageId,
+  ...userMessageFields,
+}).check(hasUserMessageBody);
+export type SilanEditAndResendLastMessageInput = typeof SilanEditAndResendLastMessageInput.Type;
+
 export const SilanStopRunInput = Schema.Struct({
   commandId: SilanCommandId,
   conversationId: SilanConversationId,
@@ -665,6 +673,7 @@ export const SilanOperation = Schema.Literals([
   "createConversation",
   "forkConversation",
   "appendUserMessage",
+  "editAndResendLastMessage",
   "mutateQueue",
   "stopRun",
   "setConversationTitle",
@@ -945,6 +954,48 @@ export const SilanAppendUserMessageResult = Schema.Struct({
 });
 export type SilanAppendUserMessageResult = typeof SilanAppendUserMessageResult.Type;
 
+const SilanReplacedTurnSideEffects = Schema.Struct({
+  retractedCandidateMemoryIds: Schema.Array(SilanMemoryId),
+  confirmedMemories: Schema.Array(
+    Schema.Struct({
+      memoryId: SilanMemoryId,
+      summary: Schema.String,
+    }),
+  ),
+  notesWritten: Schema.Array(
+    Schema.Struct({
+      objectId: SilanWorkObjectId,
+      title: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  worksStarted: Schema.Array(
+    Schema.Struct({
+      workId: SilanWorkId,
+      title: Schema.String,
+      status: Schema.String,
+    }),
+  ),
+  approvalsGiven: Schema.Array(
+    Schema.Struct({
+      kind: Schema.Literals(["work", "botDecision", "botProposal"]),
+      id: Schema.String,
+      summary: Schema.String,
+    }),
+  ),
+});
+export type SilanReplacedTurnSideEffects = typeof SilanReplacedTurnSideEffects.Type;
+
+export const SilanEditAndResendLastMessageResult = Schema.Struct({
+  conversation: SilanConversation,
+  message: SilanConversationMessage,
+  replacedMessageId: SilanMessageId,
+  supersededRunId: Schema.optionalKey(SilanRunId),
+  runId: SilanRunId,
+  sideEffects: SilanReplacedTurnSideEffects,
+  receipt: SilanReceipt,
+});
+export type SilanEditAndResendLastMessageResult = typeof SilanEditAndResendLastMessageResult.Type;
+
 export const SilanListQueueInput = Schema.Struct({
   conversationId: SilanConversationId,
 });
@@ -1192,6 +1243,13 @@ export const SilanStreamEvent = Schema.Union([
     message: SilanConversationMessage,
   }),
   Schema.Struct({
+    type: Schema.Literal("messageReplaced"),
+    ...streamPosition,
+    conversation: SilanConversation,
+    replacedMessageId: SilanMessageId,
+    message: SilanConversationMessage,
+  }),
+  Schema.Struct({
     type: Schema.Literal("queueUpdated"),
     ...streamPosition,
     conversationId: SilanConversationId,
@@ -1373,6 +1431,28 @@ export const SilanQueueMutationError = Schema.Union([
   SilanQueueError,
 ]);
 export type SilanQueueMutationError = typeof SilanQueueMutationError.Type;
+
+export class SilanEditMessageError extends Schema.TaggedError<SilanEditMessageError>()(
+  "SilanEditMessageError",
+  {
+    reason: Schema.Literals(["notLatest", "runActive"]),
+  },
+) {
+  override get message() {
+    switch (this.reason) {
+      case "notLatest":
+        return "Only the latest user message in this conversation can be edited.";
+      case "runActive":
+        return "Wait for or stop the active reply before editing the last message.";
+    }
+  }
+}
+
+export const SilanEditAndResendLastMessageError = Schema.Union([
+  ...SilanMutationError.members,
+  SilanEditMessageError,
+]);
+export type SilanEditAndResendLastMessageError = typeof SilanEditAndResendLastMessageError.Type;
 
 import { TrimmedNonEmptyString } from "../baseSchemas.ts";
 import { ProviderInstanceId } from "../providerInstance.ts";

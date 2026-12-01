@@ -53,6 +53,7 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.silanForkConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.silanCreateConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.silanAppendUserMessage, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanEditAndResendLastMessage, AuthOrchestrationOperateScope],
     [WS_METHODS.silanListQueue, AuthOrchestrationReadScope],
     [WS_METHODS.silanMutateQueue, AuthOrchestrationOperateScope],
     [WS_METHODS.silanStopRun, AuthOrchestrationOperateScope],

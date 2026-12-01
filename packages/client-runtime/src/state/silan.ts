@@ -344,6 +344,28 @@ export function applySilanEvent(
       afterSequence: event.sequence,
     };
   }
+  if (event.type === "messageReplaced") {
+    const conversations = mergeByRevision(
+      next.conversations,
+      [event.conversation],
+      conversationOrder,
+    );
+    const detail = next.details.get(event.conversation.id);
+    if (!detail) {
+      return { ...next, conversations, afterSequence: event.sequence };
+    }
+    const current = detail.conversation;
+    const filtered = detail.messages.filter((entry) => entry.id !== event.replacedMessageId);
+    return {
+      ...setDetail({ ...next, conversations }, event.conversation.id, {
+        ...detail,
+        conversation:
+          current && current.revision >= event.conversation.revision ? current : event.conversation,
+        messages: mergeByRevision(filtered, [event.message], messageOrder),
+      }),
+      afterSequence: event.sequence,
+    };
+  }
   const updated = applySilanMutation(next, {
     conversation: event.conversation,
     ...(event.type !== "conversationUpdated" && event.message ? { message: event.message } : {}),

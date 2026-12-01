@@ -84,6 +84,9 @@ import {
   SilanCreateConversationResult,
   SilanAppendUserMessageInput,
   SilanAppendUserMessageResult,
+  SilanEditAndResendLastMessageInput,
+  SilanEditAndResendLastMessageResult,
+  SilanEditAndResendLastMessageError,
   SilanListQueueInput,
   SilanListQueueResult,
   SilanMutateQueueInput,
@@ -2470,6 +2473,12 @@ const WsSilanAppendUserMessageRpc = Rpc.make(WS_METHODS.silanAppendUserMessage, 
   error: SilanMutationError,
 });
 
+const WsSilanEditAndResendLastMessageRpc = Rpc.make(WS_METHODS.silanEditAndResendLastMessage, {
+  payload: SilanEditAndResendLastMessageInput,
+  success: SilanEditAndResendLastMessageResult,
+  error: SilanEditAndResendLastMessageError,
+});
+
 const WsSilanListQueueRpc = Rpc.make(WS_METHODS.silanListQueue, {
   payload: SilanListQueueInput,
   success: SilanListQueueResult,
@@ -2781,6 +2790,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanForkConversationRpc,
   WsSilanConfigureMcpRpc,
   WsSilanAppendUserMessageRpc,
+  WsSilanEditAndResendLastMessageRpc,
   WsSilanListQueueRpc,
   WsSilanMutateQueueRpc,
   WsSilanStopRunRpc,

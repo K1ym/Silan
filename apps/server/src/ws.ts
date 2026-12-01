@@ -2056,6 +2056,8 @@ export const layerWsRpc = (
           silan.createConversation(currentSession, input),
         [WS_METHODS.silanAppendUserMessage]: (input) =>
           silan.appendUserMessage(currentSession, input),
+        [WS_METHODS.silanEditAndResendLastMessage]: (input) =>
+          silan.editAndResendLastMessage(currentSession, input),
         [WS_METHODS.silanListQueue]: (input) => silan.listQueue(currentSession, input),
         [WS_METHODS.silanMutateQueue]: (input) => silan.mutateQueue(currentSession, input),
         [WS_METHODS.silanStopRun]: (input) => silan.stopRun(currentSession, input),

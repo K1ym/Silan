@@ -27,6 +27,7 @@ import {
   SilanConversationNotFoundError,
   type SilanCreateConversationInput,
   type SilanCreateConversationResult,
+  type SilanEditAndResendLastMessageResult,
   type SilanMutateQueueResult,
   type SilanOperation,
   SilanRunRequest,
@@ -119,6 +120,11 @@ export type SynchronizeQueueCommit = <E>(
 export type CommittedQueueMutation = Committed<SilanMutateQueueResult> & {
   readonly messageSequence: number;
   readonly queueSequence: number;
+};
+
+export type CommittedEditAndResend = Committed<SilanEditAndResendLastMessageResult> & {
+  readonly memorySequence: number;
+  readonly understandingSequence: number;
 };
 
 export interface DispatchedQueuedMessage {
@@ -215,6 +221,9 @@ export const decodeClientMetadata = Schema.decodeSync(
 );
 export const encodeAttachments = Schema.encodeSync(Schema.fromJsonString(SilanMessageAttachments));
 export const decodeAttachments = Schema.decodeSync(Schema.fromJsonString(SilanMessageAttachments));
+export const encodeProvenance = Schema.encodeSync(
+  Schema.fromJsonString(SilanConversation.fields.provenance.schema),
+);
 export const decodeProvenance = Schema.decodeSync(
   Schema.fromJsonString(SilanConversation.fields.provenance.schema),
 );
