@@ -1,5 +1,6 @@
 import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
 
+import { HostedEmptyState } from "../components/HostedEmptyState";
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { isAppModalPage, isSettingsPath } from "../components/sidebar/mainAppLocation";
@@ -7,11 +8,48 @@ import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
-import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
+import {
+  useShownThreadRouteTarget,
+  type SilanKeepAliveRouteTarget,
+} from "../hooks/useShownThreadRouteTarget";
+import { SilanBotPage, SilanGroupPage } from "../silan/bots";
+import { SilanSpacePage } from "../silan/spaces";
+import { useEnvironments } from "../state/environments";
+
+function SilanKeepAliveRouteView({
+  target,
+  authGateStatus,
+}: {
+  readonly target: SilanKeepAliveRouteTarget;
+  readonly authGateStatus: string;
+}) {
+  const { environments, isReady } = useEnvironments();
+  if (
+    authGateStatus === "hosted-static" &&
+    target.search.environmentId === undefined &&
+    isReady &&
+    environments.length === 0
+  ) {
+    return <HostedEmptyState />;
+  }
+  switch (target.kind) {
+    case "bot":
+      return <SilanBotPage key={target.botId} botId={target.botId} search={target.search} />;
+    case "group":
+      return (
+        <SilanGroupPage key={target.groupId} groupId={target.groupId} search={target.search} />
+      );
+    case "space":
+      return (
+        <SilanSpacePage key={target.spaceId} spaceId={target.spaceId} search={target.search} />
+      );
+  }
+}
 
 function ChatRouteLayout() {
-  // Render both routes here so draft promotion keeps the same ChatView mounted.
-  const { shownTarget, modalOpen } = useShownThreadRouteTarget();
+  // Render thread and Silan detail routes here so draft promotion and Settings overlays keep them mounted.
+  const { authGateState } = Route.useRouteContext();
+  const { shownTarget, shownSilanTarget, modalOpen } = useShownThreadRouteTarget();
   const isSettingsRoute = useLocation({
     select: (location) => isSettingsPath(location.pathname),
   });
@@ -22,6 +60,17 @@ function ChatRouteLayout() {
       ) : null}
       {shownTarget ? (
         <ThreadRouteView target={shownTarget} background={modalOpen} hidden={isSettingsRoute} />
+      ) : shownSilanTarget ? (
+        <div
+          className={isSettingsRoute ? "hidden" : "contents"}
+          inert={modalOpen}
+          data-silan-keep-alive=""
+        >
+          <SilanKeepAliveRouteView
+            target={shownSilanTarget}
+            authGateStatus={authGateState.status}
+          />
+        </div>
       ) : modalOpen && !isSettingsRoute ? (
         <SidebarInset className="h-dvh" />
       ) : !modalOpen ? (

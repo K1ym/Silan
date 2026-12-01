@@ -7,23 +7,46 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { describe, expect, it } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import { startMainAppLocationTracking } from "../components/sidebar/mainAppLocation";
 import { useShownThreadRouteTarget } from "./useShownThreadRouteTarget";
 
+function StatefulSilanStub({ label }: { readonly label: string }) {
+  return <input aria-label={`draft-${label}`} defaultValue="" />;
+}
+
 function ShownThread() {
-  const { shownTarget } = useShownThreadRouteTarget();
+  const { shownTarget, shownSilanTarget, modalOpen } = useShownThreadRouteTarget();
   const label =
     shownTarget === null
       ? "none"
       : shownTarget.kind === "server"
         ? shownTarget.threadRef.threadId
         : shownTarget.draftId;
+  const silanKey =
+    shownSilanTarget === null
+      ? "none"
+      : shownSilanTarget.kind === "bot"
+        ? `bot:${shownSilanTarget.botId}`
+        : shownSilanTarget.kind === "group"
+          ? `group:${shownSilanTarget.groupId}`
+          : `space:${shownSilanTarget.spaceId}`;
   return (
     <>
       <output>{label}</output>
-      <Outlet />
+      <output aria-label="shown-silan">{silanKey}</output>
+      {shownSilanTarget ? (
+        <div
+          data-testid="silan-keep-alive"
+          className={modalOpen ? "hidden" : "contents"}
+          inert={modalOpen}
+        >
+          <StatefulSilanStub key={silanKey} label={silanKey} />
+        </div>
+      ) : null}
+      {modalOpen || !shownSilanTarget ? <Outlet /> : null}
     </>
   );
 }
@@ -33,6 +56,18 @@ function createAppRouter(initialPath: string) {
   const threadRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "$environmentId/$threadId",
+  });
+  const botRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "bots/$botId",
+  });
+  const groupRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "groups/$groupId",
+  });
+  const spaceRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "spaces/$spaceId",
   });
   const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "settings" });
   const settingsGeneralRoute = createRoute({
@@ -44,6 +79,9 @@ function createAppRouter(initialPath: string) {
   return createRouter({
     routeTree: rootRoute.addChildren([
       threadRoute,
+      botRoute,
+      groupRoute,
+      spaceRoute,
       settingsRoute.addChildren([settingsGeneralRoute]),
       usageRoute,
       newRoute,
@@ -58,7 +96,7 @@ describe("useShownThreadRouteTarget", () => {
     await router.load();
     // The hook reads thread params and modal paths from real routes, which the default router lacks.
     await using screen = await render(<RouterProvider router={router} />, { router: false });
-    const shown = screen.getByRole("status");
+    const shown = screen.getByRole("status").first();
     await expect.element(shown).toHaveTextContent("thread-a");
 
     await act(() => router.navigate({ to: "/settings/general" }));
@@ -86,6 +124,44 @@ describe("useShownThreadRouteTarget", () => {
     // The hook reads thread params and modal paths from real routes, which the default router lacks.
     await using screen = await render(<RouterProvider router={router} />, { router: false });
 
-    await expect.element(screen.getByRole("status")).toHaveTextContent("thread-a");
+    await expect.element(screen.getByRole("status").first()).toHaveTextContent("thread-a");
+  });
+
+  it("keeps Bot, Group, and Space pages mounted (hidden and inert) across Settings and clears them on navigation away", async () => {
+    const router = createAppRouter("/bots/bot-1");
+    await router.load();
+    // The hook reads route params and modal paths from real routes, which the default router lacks.
+    await using screen = await render(<RouterProvider router={router} />, { router: false });
+
+    const shownSilan = screen.getByRole("status", { name: "shown-silan" });
+    await expect.element(shownSilan).toHaveTextContent("bot:bot-1");
+    const botInput = screen.getByRole("textbox", { name: "draft-bot:bot-1" });
+    await userEvent.fill(botInput, "unsent bot message");
+
+    await act(() => router.navigate({ to: "/settings/general" }));
+    await expect.element(shownSilan).toHaveTextContent("bot:bot-1");
+    const wrapper = screen.container.querySelector<HTMLElement>('[data-testid="silan-keep-alive"]');
+    expect(wrapper).not.toBeNull();
+    expect(wrapper?.inert).toBe(true);
+    expect(wrapper?.className).toContain("hidden");
+
+    await act(() => router.navigate({ to: "/bots/$botId", params: { botId: "bot-1" } }));
+    expect(wrapper?.inert).toBe(false);
+    await expect
+      .element(screen.getByRole("textbox", { name: "draft-bot:bot-1" }))
+      .toHaveValue("unsent bot message");
+
+    await act(() => router.navigate({ to: "/spaces/$spaceId", params: { spaceId: "space-1" } }));
+    await expect.element(shownSilan).toHaveTextContent("space:space-1");
+    await userEvent.fill(screen.getByRole("textbox", { name: "draft-space:space-1" }), "new goal");
+    await act(() => router.navigate({ to: "/settings/general" }));
+    await act(() => router.navigate({ to: "/spaces/$spaceId", params: { spaceId: "space-1" } }));
+    await expect
+      .element(screen.getByRole("textbox", { name: "draft-space:space-1" }))
+      .toHaveValue("new goal");
+
+    await act(() => router.navigate({ to: "/settings/general" }));
+    await act(() => router.navigate({ to: "/new" }));
+    await expect.element(shownSilan).toHaveTextContent("none");
   });
 });
