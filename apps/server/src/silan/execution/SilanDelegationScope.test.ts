@@ -1,19 +1,26 @@
 import * as NodeAssert from "node:assert";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 
 import { it } from "@effect/vitest";
+import * as Digest from "effect/crypto/Digest";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { SilanDelegationAskRule } from "@t3tools/contracts/silan/delegation";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import { DEFAULT_SILAN_DELEGATION_SETTINGS } from "@t3tools/contracts/settings";
+import { SilanCredentialId } from "@t3tools/contracts/silan/credentials";
+import { SilanDelegationAskRule } from "@t3tools/contracts/silan/delegation";
+import { SilanBotId, SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import type { SilanWorkPendingReason } from "@t3tools/contracts/silan/work";
 import { detectWorkBoundaryViolations } from "./SilanWorkBoundary.ts";
 import {
+  computeBotLaunchCredentialApprovalHash,
+  evaluateBotCredentialApproval,
   evaluateSelfApproval,
   executorAllowed,
   pathGlobToRegExp,
   type SelfApprovalInput,
 } from "./SilanDelegationScope.ts";
-import type { SilanWorkPendingReason } from "@t3tools/contracts/silan/work";
 
 const decodeAskRule = Schema.decodeUnknownSync(SilanDelegationAskRule);
 
@@ -49,6 +56,14 @@ it("keeps proposal pending for each user-set gate", () => {
     [{ expiresInMinutes: 61 }, "minutesExceeded"],
     [{ enabledExecutors: [] }, "noEnabledExecutors"],
     [{ activeDelegations: 2 }, "concurrencyLimit"],
+    [
+      {
+        credentialBindings: [
+          { credentialId: SilanCredentialId.make("cred_1"), envVar: "GITHUB_TOKEN" },
+        ],
+      },
+      "credentialUse",
+    ],
   ];
   for (const [patch, reason] of cases) {
     const verdict = evaluateSelfApproval({
@@ -206,3 +221,89 @@ it("detects writes outside the work directory and outward commands", () => {
     ],
   );
 });
+
+it.effect("Bot launch credential approval hash changes when bindings or target change and denies unapproved or helper launches", () =>
+  Effect.gen(function* () {
+    const digest = yield* Digest.Digest;
+    const botId = SilanBotId.make("bot_deploy");
+    const spaceId = SilanSpaceId.make("space_prod");
+    const projectId = ProjectId.make("proj_1");
+    const bindingsA = [
+      { credentialId: SilanCredentialId.make("cred_gh"), envVar: "GITHUB_TOKEN" },
+    ] as const;
+    const bindingsRenamedEnv = [
+      { credentialId: SilanCredentialId.make("cred_gh"), envVar: "GH_TOKEN" },
+    ] as const;
+    const bindingsOtherCred = [
+      { credentialId: SilanCredentialId.make("cred_cf"), envVar: "GITHUB_TOKEN" },
+    ] as const;
+
+    const hashA = yield* computeBotLaunchCredentialApprovalHash(digest, {
+      botId,
+      spaceId,
+      projectId,
+      credentialBindings: bindingsA,
+    });
+    const hashRenamed = yield* computeBotLaunchCredentialApprovalHash(digest, {
+      botId,
+      spaceId,
+      projectId,
+      credentialBindings: bindingsRenamedEnv,
+    });
+    const hashOtherCred = yield* computeBotLaunchCredentialApprovalHash(digest, {
+      botId,
+      spaceId,
+      projectId,
+      credentialBindings: bindingsOtherCred,
+    });
+    const hashOtherBot = yield* computeBotLaunchCredentialApprovalHash(digest, {
+      botId: SilanBotId.make("bot_other"),
+      spaceId,
+      projectId,
+      credentialBindings: bindingsA,
+    });
+
+    NodeAssert.notEqual(hashA, hashRenamed);
+    NodeAssert.notEqual(hashA, hashOtherCred);
+    NodeAssert.notEqual(hashA, hashOtherBot);
+
+    const missingApproval = yield* evaluateBotCredentialApproval(digest, {
+      botId,
+      spaceId,
+      projectId,
+      credentialBindings: bindingsA,
+      callerKind: "owner",
+    });
+    NodeAssert.deepEqual(missingApproval, { ok: false, reason: "credentialNotApproved" });
+
+    const staleHash = yield* evaluateBotCredentialApproval(digest, {
+      botId,
+      spaceId,
+      projectId,
+      credentialBindings: bindingsRenamedEnv,
+      callerKind: "owner",
+      approval: { approvedBy: "user", approvedHash: hashA },
+    });
+    NodeAssert.deepEqual(staleHash, { ok: false, reason: "credentialNotApproved" });
+
+    const helperCaller = yield* evaluateBotCredentialApproval(digest, {
+      botId,
+      spaceId,
+      projectId,
+      credentialBindings: bindingsA,
+      callerKind: "parentBot",
+      approval: { approvedBy: "user", approvedHash: hashA },
+    });
+    NodeAssert.deepEqual(helperCaller, { ok: false, reason: "credentialNotApproved" });
+
+    const approved = yield* evaluateBotCredentialApproval(digest, {
+      botId,
+      spaceId,
+      projectId,
+      credentialBindings: bindingsA,
+      callerKind: "owner",
+      approval: { approvedBy: "user", approvedHash: hashA },
+    });
+    NodeAssert.deepEqual(approved, { ok: true, approvedHash: hashA });
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
