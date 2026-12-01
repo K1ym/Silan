@@ -41,6 +41,8 @@ import {
   resolveEffectiveBotRunner,
   resolveGroupBoundSpace,
   resolveGroupDispatchTarget,
+  shouldGoBackOnBotsFlowCancel,
+  shouldOpenCreateBotDialog,
   stripBotGuidancePrefix,
   summarizeGroupActiveWork,
   summarizeGroupMemberPresence,
@@ -268,6 +270,30 @@ describe("botState.logic", () => {
     expect(clearBotGroupSearchOverlay({ environmentId: ENV_ID, panel: "manage" }, "panel")).toEqual(
       { environmentId: ENV_ID },
     );
+    expect(shouldOpenCreateBotDialog({}, { id: BOT_A })).toBe(true);
+    expect(shouldOpenCreateBotDialog({}, null)).toBe(false);
+    expect(shouldOpenCreateBotDialog({ flow: "create" }, null)).toBe(true);
+    expect(
+      shouldGoBackOnBotsFlowCancel({
+        mountedWithFlow: true,
+        canGoBack: true,
+        dismissedByCompletion: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldGoBackOnBotsFlowCancel({
+        mountedWithFlow: false,
+        canGoBack: true,
+        dismissedByCompletion: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldGoBackOnBotsFlowCancel({
+        mountedWithFlow: true,
+        canGoBack: true,
+        dismissedByCompletion: true,
+      }),
+    ).toBe(false);
     expect(
       validateCreateBotDraft({
         name: "阿匠",

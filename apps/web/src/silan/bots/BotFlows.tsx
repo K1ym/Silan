@@ -22,7 +22,7 @@ import type {
 } from "@t3tools/contracts/silan/domain";
 import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
 import {
@@ -38,7 +38,7 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import {
@@ -70,6 +70,7 @@ import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { silanEnvironmentSearch } from "../shell/silanNavigation";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
@@ -83,6 +84,8 @@ import { extractBotCommandErrorMessage, silanBots, useSilanBotWorkspace } from "
 import {
   deriveBotAvatarRingState,
   resolveBotJoinedSpaces,
+  shouldGoBackOnBotsFlowCancel,
+  shouldOpenCreateBotDialog,
   validateCreateBotDraft,
   type BotsCreateTab,
   type BotsIndexSearch,
@@ -503,6 +506,7 @@ export function CreateBotDialog({
   autoJoinGroupId,
   activeConversation,
   onCreated,
+  onNavigateAway,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -516,6 +520,7 @@ export function CreateBotDialog({
   readonly autoJoinGroupId?: SilanBotGroupId | null;
   readonly activeConversation?: SilanConversation | null;
   readonly onCreated?: (botId: SilanBotId) => void;
+  readonly onNavigateAway?: () => void;
 }) {
   const gt = useGT();
   const locale = useLocale();
@@ -956,15 +961,18 @@ export function CreateBotDialog({
       }
 
       setSubmitting(false);
-      onOpenChange(false);
       if (onCreated) {
         onCreated(createdBot.id);
-      } else if (!autoJoinGroupId) {
-        void navigate({
-          to: "/bots/$botId",
-          params: { botId: createdBot.id },
-          search: { environmentId },
-        });
+        onOpenChange(false);
+      } else {
+        onOpenChange(false);
+        if (!autoJoinGroupId) {
+          void navigate({
+            to: "/bots/$botId",
+            params: { botId: createdBot.id },
+            search: { environmentId },
+          });
+        }
       }
       return;
     }
@@ -1557,7 +1565,10 @@ export function CreateBotDialog({
                             environmentId,
                             conversationId: pendingDraftConversationId,
                           }}
-                          onClick={() => onOpenChange(false)}
+                          onClick={() => {
+                            onNavigateAway?.();
+                            onOpenChange(false);
+                          }}
                           className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
                         >
                           <span>{gt("View in chat")}</span>
@@ -1888,6 +1899,7 @@ const emptyProviders = Atom.make<ReadonlyArray<never>>([]);
 export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSearch }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const router = useRouter();
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
   const workspace = useSilanBotWorkspace(environmentId);
@@ -1898,12 +1910,34 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
   );
   const providerEntries = deriveProviderInstanceEntries(rawProviders);
 
+  const [mountedWithFlow] = useState<boolean>(() =>
+    Boolean(search.flow || search.proposalBotId || search.keepBotId),
+  );
+  const dismissedByCompletionRef = useRef(false);
+
   const clearFlowSearch = () => {
     void navigate({
       to: "/bots",
-      search: environmentId ? { environmentId } : {},
+      search: silanEnvironmentSearch(search.environmentId),
       replace: true,
     });
+  };
+
+  const handleDismissFlowDialog = () => {
+    const completed = dismissedByCompletionRef.current;
+    dismissedByCompletionRef.current = false;
+    if (completed) return;
+    if (
+      shouldGoBackOnBotsFlowCancel({
+        mountedWithFlow,
+        canGoBack: router.history.canGoBack(),
+        dismissedByCompletion: false,
+      })
+    ) {
+      router.history.back();
+      return;
+    }
+    clearFlowSearch();
   };
 
   if (selection.status === "select-environment" || environmentId === null) {
@@ -2285,12 +2319,24 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
         </div>
       </ScrollArea>
 
-      {search.flow === "create" || search.flow === "draft" ? (
+      {shouldOpenCreateBotDialog(search, customizingProposal) ? (
         <CreateBotDialog
-          key={`${customizingProposal?.id ?? "new-bot"}:${search.flow}:${search.tab ?? ""}:${search.templateId ?? ""}:${search.spaceId ?? ""}:${search.groupId ?? ""}`}
+          key={`${customizingProposal?.id ?? "new-bot"}:${search.flow ?? "create"}:${search.tab ?? ""}:${search.templateId ?? ""}:${search.spaceId ?? ""}:${search.groupId ?? ""}`}
           open
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) clearFlowSearch();
+            if (!nextOpen) handleDismissFlowDialog();
+          }}
+          onCreated={(createdBotId) => {
+            dismissedByCompletionRef.current = true;
+            void navigate({
+              to: "/bots/$botId",
+              params: { botId: createdBotId },
+              search: silanEnvironmentSearch(search.environmentId),
+              replace: true,
+            });
+          }}
+          onNavigateAway={() => {
+            dismissedByCompletionRef.current = true;
           }}
           environmentId={environmentId}
           categories={categories}
@@ -2307,7 +2353,16 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
         <CreateGroupDialog
           open
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) clearFlowSearch();
+            if (!nextOpen) handleDismissFlowDialog();
+          }}
+          onCreated={(createdGroupId) => {
+            dismissedByCompletionRef.current = true;
+            void navigate({
+              to: "/groups/$groupId",
+              params: { groupId: createdGroupId },
+              search: { ...silanEnvironmentSearch(search.environmentId), panel: "manage" },
+              replace: true,
+            });
           }}
           environmentId={environmentId}
           bots={bots.filter((bot) => bot.lifecycle === "active")}
@@ -2320,7 +2375,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
           key={keepingBot.id}
           open
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) clearFlowSearch();
+            if (!nextOpen) handleDismissFlowDialog();
           }}
           environmentId={environmentId}
           bot={keepingBot}

@@ -29,7 +29,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { SidebarProvider } from "../../components/ui/sidebar";
 import { render } from "../../../test/render";
 import { silan } from "../../state/silan";
-import { CreateBotDialog } from "./BotFlows";
+import { CreateBotDialog, SilanBotsLandingPage } from "./BotFlows";
 import { InChatBotDraftCard } from "./InChatBotDraftCard";
 import { silanBots } from "./botOperations";
 import { buildRunnerOptions } from "./SilanBotAvatar";
@@ -1757,5 +1757,72 @@ describe("SilanBotFlows browser interactions", () => {
     await vi.waitFor(() => {
       expect(groupScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
     });
+  });
+
+  it("opens proposal customization without flow and goes back on cancel when navigated from another route", async () => {
+    await setup();
+    mockState.roster = {
+      bots: [
+        {
+          id: BOT_A,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(1),
+          name: "Migration Helper",
+          avatar: { seed: "eng" },
+          summary: "Reviews schema migrations.",
+          instructions: "Check every migration.",
+          source: "silanProposed",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "proposed",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: {
+            rationale: "Drafted from chat",
+            suggestedMemberships: [],
+          },
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanBotsLandingPage search={{ environmentId: ENV_ID, proposalBotId: BOT_A }} />
+      </SidebarProvider>,
+      { router: "/bots" },
+    );
+
+    await expect.element(page.getByRole("button", { name: "Enable this Bot" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Name" }))
+      .toHaveValue("Migration Helper");
+
+    // Simulate arriving at /bots?proposalBotId=... from another route so history.canGoBack() is true.
+    using canGoBackSpy = vi.spyOn(screen.router!.history, "canGoBack").mockReturnValue(true);
+    using backSpy = vi.spyOn(screen.router!.history, "back").mockImplementation(() => {});
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    expect(canGoBackSpy).toHaveBeenCalled();
+    expect(backSpy).toHaveBeenCalledTimes(1);
   });
 });

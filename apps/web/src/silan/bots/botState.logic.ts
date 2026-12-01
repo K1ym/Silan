@@ -175,6 +175,22 @@ export function clearBotGroupSearchOverlay(
   };
 }
 
+export function shouldOpenCreateBotDialog(
+  search: Pick<BotsIndexSearch, "flow">,
+  customizingProposal: Pick<SilanBotRosterEntry, "id"> | null,
+): boolean {
+  return search.flow === "create" || search.flow === "draft" || customizingProposal !== null;
+}
+
+export function shouldGoBackOnBotsFlowCancel(input: {
+  readonly mountedWithFlow: boolean;
+  readonly canGoBack: boolean;
+  readonly dismissedByCompletion: boolean;
+}): boolean {
+  if (input.dismissedByCompletion) return false;
+  return input.mountedWithFlow && input.canGoBack;
+}
+
 export type BotAvatarRingState = SilanBotActivityState | "paused";
 
 export function deriveBotAvatarRingState(

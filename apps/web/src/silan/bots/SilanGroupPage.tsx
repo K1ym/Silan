@@ -237,6 +237,7 @@ export function CreateGroupDialog({
   initialMemberBotId,
   initialSpaceId,
   initialProjectId,
+  onCreated,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -245,6 +246,7 @@ export function CreateGroupDialog({
   readonly initialMemberBotId?: string;
   readonly initialSpaceId?: SilanSpaceId | null;
   readonly initialProjectId?: ProjectId | null;
+  readonly onCreated?: (groupId: SilanBotGroupId) => void;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -438,12 +440,17 @@ export function CreateGroupDialog({
     }
 
     if (AsyncResult.isSuccess(result)) {
-      onOpenChange(false);
-      void navigate({
-        to: "/groups/$groupId",
-        params: { groupId: result.value.group.id },
-        search: { environmentId, panel: "manage" },
-      });
+      if (onCreated) {
+        onCreated(result.value.group.id);
+        onOpenChange(false);
+      } else {
+        onOpenChange(false);
+        void navigate({
+          to: "/groups/$groupId",
+          params: { groupId: result.value.group.id },
+          search: { environmentId, panel: "manage" },
+        });
+      }
     }
   };
 
