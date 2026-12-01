@@ -388,7 +388,7 @@ export function SilanNoteAuthorshipLayer({
               dismissCard();
             }}
           >
-            {gt("Revert section", { $context: "silan note authorship revert" })}
+            {gt("Delete this section", { $context: "silan note authorship delete" })}
           </InlineButton>
           {onOpenSourceTopic ? (
             <InlineButton
