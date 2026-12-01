@@ -195,139 +195,149 @@ vi.mock("../../state/use-atom-command", () => ({
 
 import { SilanHerPage } from "./SilanHerPage";
 
-describe("SilanHerPage", () => {
-  it("supports candidate confirmation, citation focus highlight, inline revision, space move, pause/resume, search-vs-record split, and deferred forget", async () => {
-    const memReleaseId = SilanMemoryId.make("1".repeat(32));
-    const memPausedId = SilanMemoryId.make("2".repeat(32));
-    const undCandidateId = SilanUnderstandingId.make("3".repeat(32));
-    const undBlockedId = SilanUnderstandingId.make("4".repeat(32));
-    const expId = SilanExperienceId.make("e".repeat(32));
+const MEM_RELEASE_ID = SilanMemoryId.make("1".repeat(32));
+const MEM_PAUSED_ID = SilanMemoryId.make("2".repeat(32));
+const UND_CANDIDATE_ID = SilanUnderstandingId.make("3".repeat(32));
+const UND_BLOCKED_ID = SilanUnderstandingId.make("4".repeat(32));
+const EXP_ID = SilanExperienceId.make("e".repeat(32));
 
-    setup({
-      memories: [
-        {
-          id: memReleaseId,
+function setupFullFixture() {
+  setup({
+    memories: [
+      {
+        id: MEM_RELEASE_ID,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        conversationId: CONV_ID,
+        authorPrincipalId: PRINCIPAL_ID,
+        revision: SilanRevision.make(1),
+        text: "Check rollback script before schema migration",
+        kind: "practical",
+        origin: "userStated",
+        status: "active",
+        source: { experienceId: EXP_ID, experienceRevision: SilanRevision.make(1) },
+        reference: { kind: "space", id: SPACE_RELEASE, revision: SilanRevision.make(1) },
+        supersededBy: null,
+        createdAt: "2026-11-18T10:00:00.000Z",
+        updatedAt: "2026-11-18T10:00:00.000Z",
+      },
+      {
+        id: MEM_PAUSED_ID,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        conversationId: null,
+        authorPrincipalId: PRINCIPAL_ID,
+        revision: SilanRevision.make(2),
+        text: "Skip hardware news in morning brief",
+        kind: "practical",
+        origin: "userStated",
+        status: "paused",
+        source: null,
+        reference: null,
+        supersededBy: null,
+        createdAt: "2026-11-17T10:00:00.000Z",
+        updatedAt: "2026-11-17T10:00:00.000Z",
+      },
+    ],
+    understandings: [
+      {
+        understanding: {
+          id: UND_CANDIDATE_ID,
           environmentId: ENV_ID,
           ownerScope: OWNER_SCOPE,
           conversationId: CONV_ID,
           authorPrincipalId: PRINCIPAL_ID,
           revision: SilanRevision.make(1),
-          text: "Check rollback script before schema migration",
-          kind: "practical",
-          origin: "userStated",
-          status: "active",
-          source: { experienceId: expId, experienceRevision: SilanRevision.make(1) },
-          reference: { kind: "space", id: SPACE_RELEASE, revision: SilanRevision.make(1) },
+          text: "Prefer low-power standby displays",
+          scope: "owner",
+          origin: "silanInferred",
+          status: "candidate",
+          confirmed: false,
+          spaceId: SPACE_ESP,
+          source: { experienceId: EXP_ID, experienceRevision: SilanRevision.make(1) },
           supersededBy: null,
-          createdAt: "2026-11-18T10:00:00.000Z",
-          updatedAt: "2026-11-18T10:00:00.000Z",
+          createdAt: "2026-11-20T10:00:00.000Z",
+          updatedAt: "2026-11-20T10:00:00.000Z",
         },
-        {
-          id: memPausedId,
+        experience: {
+          id: EXP_ID,
           environmentId: ENV_ID,
           ownerScope: OWNER_SCOPE,
-          conversationId: null,
+          revision: SilanRevision.make(1),
+          lifecycle: "active",
+          kind: "userMessage",
+          conversationId: CONV_ID,
+          messageId: SilanMessageId.make("m".repeat(32)),
+          messageRevision: SilanRevision.make(1),
           authorPrincipalId: PRINCIPAL_ID,
-          revision: SilanRevision.make(2),
-          text: "Skip hardware news in morning brief",
-          kind: "practical",
-          origin: "userStated",
-          status: "paused",
-          source: null,
-          reference: null,
+          occurredAt: "2026-11-20T09:59:00.000Z",
+          excerpt: "Prefer low-power standby displays",
+          createdAt: "2026-11-20T09:59:00.000Z",
+          updatedAt: "2026-11-20T09:59:00.000Z",
+        },
+        blocked: false,
+        expired: false,
+      },
+      {
+        understanding: {
+          id: UND_BLOCKED_ID,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          conversationId: CONV_ID,
+          authorPrincipalId: PRINCIPAL_ID,
+          revision: SilanRevision.make(3),
+          text: "Avoids late caffeine for sleep quality",
+          scope: "owner",
+          origin: "silanInferred",
+          status: "retracted",
+          confirmed: false,
+          inferenceCategory: "health",
+          source: { experienceId: EXP_ID, experienceRevision: SilanRevision.make(1) },
           supersededBy: null,
-          createdAt: "2026-11-17T10:00:00.000Z",
-          updatedAt: "2026-11-17T10:00:00.000Z",
+          createdAt: "2026-11-19T10:00:00.000Z",
+          updatedAt: "2026-11-19T10:00:00.000Z",
         },
-      ],
-      understandings: [
-        {
-          understanding: {
-            id: undCandidateId,
-            environmentId: ENV_ID,
-            ownerScope: OWNER_SCOPE,
-            conversationId: CONV_ID,
-            authorPrincipalId: PRINCIPAL_ID,
-            revision: SilanRevision.make(1),
-            text: "Prefer low-power standby displays",
-            scope: "owner",
-            origin: "silanInferred",
-            status: "candidate",
-            confirmed: false,
-            spaceId: SPACE_ESP,
-            source: { experienceId: expId, experienceRevision: SilanRevision.make(1) },
-            supersededBy: null,
-            createdAt: "2026-11-20T10:00:00.000Z",
-            updatedAt: "2026-11-20T10:00:00.000Z",
-          },
-          experience: {
-            id: expId,
-            environmentId: ENV_ID,
-            ownerScope: OWNER_SCOPE,
-            revision: SilanRevision.make(1),
-            lifecycle: "active",
-            kind: "userMessage",
-            conversationId: CONV_ID,
-            messageId: SilanMessageId.make("m".repeat(32)),
-            messageRevision: SilanRevision.make(1),
-            authorPrincipalId: PRINCIPAL_ID,
-            occurredAt: "2026-11-20T09:59:00.000Z",
-            excerpt: "Prefer low-power standby displays",
-            createdAt: "2026-11-20T09:59:00.000Z",
-            updatedAt: "2026-11-20T09:59:00.000Z",
-          },
-          blocked: false,
-          expired: false,
+        experience: {
+          id: EXP_ID,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(1),
+          lifecycle: "active",
+          kind: "userMessage",
+          conversationId: CONV_ID,
+          messageId: SilanMessageId.make("m".repeat(32)),
+          messageRevision: SilanRevision.make(1),
+          authorPrincipalId: PRINCIPAL_ID,
+          occurredAt: "2026-11-19T09:59:00.000Z",
+          excerpt: "Avoids late caffeine for sleep quality",
+          createdAt: "2026-11-19T09:59:00.000Z",
+          updatedAt: "2026-11-19T09:59:00.000Z",
         },
-        {
-          understanding: {
-            id: undBlockedId,
-            environmentId: ENV_ID,
-            ownerScope: OWNER_SCOPE,
-            conversationId: CONV_ID,
-            authorPrincipalId: PRINCIPAL_ID,
-            revision: SilanRevision.make(3),
-            text: "Avoids late caffeine for sleep quality",
-            scope: "owner",
-            origin: "silanInferred",
-            status: "retracted",
-            confirmed: false,
-            inferenceCategory: "health",
-            source: { experienceId: expId, experienceRevision: SilanRevision.make(1) },
-            supersededBy: null,
-            createdAt: "2026-11-19T10:00:00.000Z",
-            updatedAt: "2026-11-19T10:00:00.000Z",
-          },
-          experience: {
-            id: expId,
-            environmentId: ENV_ID,
-            ownerScope: OWNER_SCOPE,
-            revision: SilanRevision.make(1),
-            lifecycle: "active",
-            kind: "userMessage",
-            conversationId: CONV_ID,
-            messageId: SilanMessageId.make("m".repeat(32)),
-            messageRevision: SilanRevision.make(1),
-            authorPrincipalId: PRINCIPAL_ID,
-            occurredAt: "2026-11-19T09:59:00.000Z",
-            excerpt: "Avoids late caffeine for sleep quality",
-            createdAt: "2026-11-19T09:59:00.000Z",
-            updatedAt: "2026-11-19T09:59:00.000Z",
-          },
-          blocked: true,
-          expired: false,
-        },
-      ],
-    });
+        blocked: true,
+        expired: false,
+      },
+    ],
+  });
+}
 
-    await using screen = await render(
-      <ToastProvider>
-        <SidebarProvider>
-          <SilanHerPage search={{ focus: `memory:${memReleaseId}` }} />
-        </SidebarProvider>
-      </ToastProvider>,
-      { router: `/her?focus=memory:${memReleaseId}` },
-    );
+function renderHerPage() {
+  return render(
+    <ToastProvider>
+      <SidebarProvider>
+        <SilanHerPage search={{ focus: `memory:${MEM_RELEASE_ID}` }} />
+      </SidebarProvider>
+    </ToastProvider>,
+    { router: `/her?focus=memory:${MEM_RELEASE_ID}` },
+  );
+}
+
+describe("SilanHerPage", () => {
+  it("confirms candidates, resumes paused memories, and revises or moves a memory in place", async () => {
+    const memReleaseId = MEM_RELEASE_ID;
+    const memPausedId = MEM_PAUSED_ID;
+    const undCandidateId = UND_CANDIDATE_ID;
+    setupFullFixture();
+    await using screen = await renderHerPage();
 
     await expect.element(screen.getByText("From chat citation")).toBeVisible();
     await expect.element(screen.getByText("Paused · Not active")).toBeVisible();
@@ -399,6 +409,11 @@ describe("SilanHerPage", () => {
         },
       },
     });
+  });
+
+  it("filters on search Enter without recording and saves explicitly from the record bar", async () => {
+    setupFullFixture();
+    await using screen = await renderHerPage();
 
     // Search only filters: pressing Enter in search NEVER records a new memory
     const callsBeforeSearch = commandCalls.length;
@@ -438,6 +453,13 @@ describe("SilanHerPage", () => {
         },
       },
     });
+  });
+
+  it("defers forgetting until the undo window closes and restores blocked categories", async () => {
+    const memReleaseId = MEM_RELEASE_ID;
+    const undBlockedId = UND_BLOCKED_ID;
+    setupFullFixture();
+    await using screen = await renderHerPage();
 
     // Deferred forget: immediate collapse + Undo restores without server request; dismiss commits
     const callsBeforeForget = commandCalls.length;
