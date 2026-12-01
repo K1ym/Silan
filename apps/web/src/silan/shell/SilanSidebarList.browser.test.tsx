@@ -27,6 +27,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { SidebarProvider } from "../../components/ui/sidebar";
+import { ToastProvider } from "../../components/ui/toast";
 import { render } from "../../../test/render";
 
 const commandCalls: Array<{ readonly label: string; readonly payload: unknown }> = [];
@@ -34,6 +35,7 @@ const commandCalls: Array<{ readonly label: string; readonly payload: unknown }>
 const ENV_ID = EnvironmentId.make("env-local");
 const SCOPE_ID = SilanScopeId.make("owner:local");
 const REV_1 = SilanRevision.make(1);
+const REV_2 = SilanRevision.make(2);
 
 const mockState = {
   environmentId: ENV_ID as EnvironmentId | null,
@@ -168,6 +170,15 @@ vi.mock(import("../../state/silan"), () => {
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((command: { readonly label: string }) => async (payload: unknown) => {
     commandCalls.push({ label: command.label, payload });
+    if (command.label === "silan.mutateBot") {
+      return AsyncResult.success({ bot: { revision: REV_2 }, memberships: [], receipt: {} });
+    }
+    if (command.label === "silan.mutateBotGroup") {
+      return AsyncResult.success({ group: { revision: REV_2 }, receipt: {} });
+    }
+    if (command.label === "silan.mutateSpace") {
+      return AsyncResult.success({ space: { revision: REV_2 }, receipt: {} });
+    }
     return { _tag: "Success" as const, value: undefined };
   }) as unknown as typeof import("../../state/use-atom-command").useAtomCommand,
 }));
@@ -552,5 +563,263 @@ describe("SilanSidebarList", () => {
     await expect.element(railBotBtn).toBeVisible();
     await userEvent.click(railBotBtn);
     expect(railScreen.router?.state.location.pathname).toBe(`/bots/${engId}`);
+  });
+
+  it("shows the quiet set-aside spaces disclosure only when set-aside spaces exist and restores with undo", async () => {
+    const setAsideId = SilanSpaceId.make("space-set-aside");
+    const dismissedId = SilanSpaceId.make("space-dismissed");
+    setup({
+      spaceEntries: [
+        {
+          id: setAsideId,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          authorPrincipalId: SilanPrincipalId.make("u-1"),
+          revision: REV_1,
+          title: "Mobile Offline Audit",
+          goal: "Audit offline flows",
+          progressSummary: null,
+          blocker: null,
+          nextStep: null,
+          origin: "userStated",
+          status: "abandoned",
+          adopted: true,
+          originConversationId: null,
+          source: null,
+          mounts: [],
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-24T08:00:00.000Z",
+        },
+        {
+          id: dismissedId,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          authorPrincipalId: SilanPrincipalId.make("u-1"),
+          revision: REV_1,
+          title: "Dismissed Proposal",
+          goal: "Ignore me",
+          progressSummary: null,
+          blocker: null,
+          nextStep: null,
+          origin: "silanInferred",
+          status: "abandoned",
+          adopted: false,
+          originConversationId: null,
+          source: null,
+          mounts: [],
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-24T09:00:00.000Z",
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider defaultOpen>
+          <SilanSidebarList />
+        </SidebarProvider>
+      </ToastProvider>,
+      { router: "/silan" },
+    );
+
+    const toggle = screen.getByRole("button", { name: /Set aside · 1 space/ });
+    await expect.element(toggle).toBeVisible();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Mobile Offline Audit")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Dismissed Proposal");
+
+    await userEvent.click(screen.getByRole("button", { name: "Restore Mobile Offline Audit" }));
+    await vi.waitFor(() => {
+      expect(commandCalls).toContainEqual(
+        expect.objectContaining({
+          label: "silan.mutateSpace",
+          payload: expect.objectContaining({
+            input: expect.objectContaining({
+              change: expect.objectContaining({
+                action: "reopen",
+                spaceId: setAsideId,
+                expectedRevision: REV_1,
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    await expect.element(page.getByText('Restored space "Mobile Offline Audit"')).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await vi.waitFor(() => {
+      expect(commandCalls).toContainEqual(
+        expect.objectContaining({
+          label: "silan.mutateSpace",
+          payload: expect.objectContaining({
+            input: expect.objectContaining({
+              change: expect.objectContaining({
+                action: "abandon",
+                spaceId: setAsideId,
+                expectedRevision: REV_2,
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+  });
+
+  it("archives a Bot or Group from the sidebar menu with A28 redirect and 5s unarchive undo toast", async () => {
+    const botId = SilanBotId.make("bot-arch-sidebar");
+    const grpId = SilanBotGroupId.make("grp-arch-sidebar");
+    setup({
+      pathname: `/bots/${botId}`,
+      onSilanRoute: false,
+      botRoster: {
+        bots: [
+          {
+            id: botId,
+            environmentId: ENV_ID,
+            ownerScope: SCOPE_ID,
+            revision: REV_1,
+            name: "Release Auditor",
+            avatar: { seed: "eng" },
+            summary: "Audits releases",
+            instructions: "",
+            source: "ownerCreated",
+            tenancy: "permanent",
+            originText: null,
+            leaveAt: null,
+            lifecycle: "active",
+            holds: [],
+            reportsTo: { kind: "silan" },
+            defaultRunner: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+            },
+            budgetPolicy: { maxConsecutiveFailures: 3 },
+            skillNoteId: null,
+            categoryId: null,
+            pinnedAt: null,
+            sortOrder: 0,
+            proposal: null,
+            createdAt: "2026-11-24T08:00:00.000Z",
+            updatedAt: "2026-11-24T08:00:00.000Z",
+            activity: { state: "idle" },
+            memberships: [],
+          },
+        ],
+        categories: [],
+        groups: [
+          {
+            id: grpId,
+            environmentId: ENV_ID,
+            ownerScope: SCOPE_ID,
+            revision: REV_1,
+            title: "Pricing Sync",
+            goal: "Sync pricing changes",
+            projectId: null,
+            conversationId: null,
+            lead: { kind: "silan" },
+            members: [{ botId, role: "helper" }],
+            lifecycle: "active",
+            createdAt: "2026-11-24T09:00:00.000Z",
+            updatedAt: "2026-11-24T09:00:00.000Z",
+          },
+        ],
+        projectGovernance: [],
+        threadAssignments: [],
+        pendingDecisions: [],
+        sequence: 2,
+      },
+    });
+
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider defaultOpen>
+          <SilanSidebarList />
+        </SidebarProvider>
+      </ToastProvider>,
+      { router: `/bots/${botId}` },
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "More actions for Release Auditor" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Remove" }));
+
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/bots");
+    });
+    expect(commandCalls).toContainEqual(
+      expect.objectContaining({
+        label: "silan.mutateBot",
+        payload: expect.objectContaining({
+          input: expect.objectContaining({
+            change: expect.objectContaining({
+              action: "archive",
+              botId,
+              expectedRevision: REV_1,
+            }),
+          }),
+        }),
+      }),
+    );
+
+    await expect.element(page.getByText('Archived Bot "Release Auditor"')).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+
+    await vi.waitFor(() => {
+      expect(commandCalls).toContainEqual(
+        expect.objectContaining({
+          label: "silan.mutateBot",
+          payload: expect.objectContaining({
+            input: expect.objectContaining({
+              change: expect.objectContaining({
+                action: "unarchive",
+                botId,
+                expectedRevision: REV_2,
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+    expect(screen.router?.state.location.pathname).toBe(`/bots/${botId}`);
+
+    await userEvent.click(screen.getByRole("button", { name: "More actions for Pricing Sync" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Archive group" }));
+
+    await expect.element(page.getByText('Archived Group "Pricing Sync"')).toBeVisible();
+    expect(commandCalls).toContainEqual(
+      expect.objectContaining({
+        label: "silan.mutateBotGroup",
+        payload: expect.objectContaining({
+          input: expect.objectContaining({
+            change: expect.objectContaining({
+              action: "archive",
+              groupId: grpId,
+              expectedRevision: REV_1,
+            }),
+          }),
+        }),
+      }),
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await vi.waitFor(() => {
+      expect(commandCalls).toContainEqual(
+        expect.objectContaining({
+          label: "silan.mutateBotGroup",
+          payload: expect.objectContaining({
+            input: expect.objectContaining({
+              change: expect.objectContaining({
+                action: "unarchive",
+                groupId: grpId,
+                expectedRevision: REV_2,
+              }),
+            }),
+          }),
+        }),
+      );
+    });
   });
 });

@@ -9,6 +9,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
+import type { SilanBotGroup, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
+import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -21,6 +23,8 @@ import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { randomUUID } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { silanBots } from "../../silan/bots/botOperations";
+import { SilanBotAvatar, SilanGroupAvatar } from "../../silan/bots/SilanBotAvatar";
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 import { silan } from "../../state/silan";
 import { threadEnvironment } from "../../state/threads";
@@ -33,8 +37,10 @@ import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
+  type ArchivedCompanionRow,
   archivedSpaceKey,
   countVisibleArchivedItems,
+  selectArchivedCompanions,
   selectSetAsideSpaces,
 } from "./archivedItems.logic";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -87,6 +93,45 @@ const archivedSpacesSnapshotAtom = Atom.family((environmentKey: string) =>
   }).pipe(Atom.withLabel(`web:archived-spaces:${environmentKey}`)),
 );
 
+interface EnvironmentBotsSnapshot {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<SilanBotRosterEntry>;
+  readonly groups: ReadonlyArray<SilanBotGroup>;
+  readonly canMutateBot: boolean;
+  readonly canMutateGroup: boolean;
+  readonly isLoading: boolean;
+}
+
+const archivedBotsSnapshotAtom = Atom.family((environmentKey: string) =>
+  Atom.make((get): ReadonlyArray<EnvironmentBotsSnapshot> => {
+    const environmentIds = environmentKey
+      ? (JSON.parse(environmentKey) as ReadonlyArray<EnvironmentId>)
+      : [];
+    const results: EnvironmentBotsSnapshot[] = [];
+    for (const environmentId of environmentIds) {
+      if (!get(silan.botsCapability(environmentId))) continue;
+      const result = get(
+        silanBots.rosterQueryAtom({
+          environmentId,
+          input: { environmentId, params: { includeArchived: true } },
+        }),
+      );
+      const canMutateBot = get(silanBots.mutateBot.permissionAtom(environmentId));
+      const canMutateGroup = get(silanBots.mutateBotGroup.permissionAtom(environmentId));
+      results.push({
+        environmentId,
+        bots: AsyncResult.isSuccess(result) ? result.value.bots : [],
+        groups: AsyncResult.isSuccess(result) ? result.value.groups : [],
+        canMutateBot,
+        canMutateGroup,
+        isLoading:
+          AsyncResult.isInitial(result) || (result.waiting && !AsyncResult.isSuccess(result)),
+      });
+    }
+    return results;
+  }).pipe(Atom.withLabel(`web:archived-bots:${environmentKey}`)),
+);
+
 export function ArchivedThreadsPanel() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -94,6 +139,8 @@ export function ArchivedThreadsPanel() {
   const { scope, groups: projectGroups, environments } = useSettingsScope();
   const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();
   const mutateSpace = useAtomCommand(silan.mutateSpace, { reportFailure: false });
+  const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
+  const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
   const archiveThreadMutation = useOrchestrationCommand(threadEnvironment.archive, {
     reportFailure: false,
   });
@@ -109,9 +156,11 @@ export function ArchivedThreadsPanel() {
     refresh: refreshArchivedThreads,
   } = useArchivedThreadSnapshots(scope.environmentIds);
 
-  const spaceEnvironmentKey = JSON.stringify(scope.environmentIds);
-  const spaceSnapshots = useAtomValue(archivedSpacesSnapshotAtom(spaceEnvironmentKey));
+  const scopeEnvironmentKey = JSON.stringify(scope.environmentIds);
+  const spaceSnapshots = useAtomValue(archivedSpacesSnapshotAtom(scopeEnvironmentKey));
+  const botSnapshots = useAtomValue(archivedBotsSnapshotAtom(scopeEnvironmentKey));
   const isLoadingSpaces = spaceSnapshots.some((item) => item.isLoading);
+  const isLoadingBots = botSnapshots.some((item) => item.isLoading);
 
   const environmentLabels = new Map(
     environments.map((environment) => {
@@ -123,6 +172,12 @@ export function ArchivedThreadsPanel() {
   const canMutateSpaceByEnvironment = new Map(
     spaceSnapshots.map((item) => [item.environmentId, item.canMutate] as const),
   );
+  const canMutateBotByEnvironment = new Map(
+    botSnapshots.map((item) => [item.environmentId, item.canMutateBot] as const),
+  );
+  const canMutateGroupByEnvironment = new Map(
+    botSnapshots.map((item) => [item.environmentId, item.canMutateGroup] as const),
+  );
 
   const setAsideSpaces = selectSetAsideSpaces(
     spaceSnapshots.map((item) => ({
@@ -133,6 +188,17 @@ export function ArchivedThreadsPanel() {
   );
   const hasMultipleSpaceEnvironments =
     new Set(setAsideSpaces.map((item) => item.environmentId)).size > 1;
+
+  const archivedCompanions = selectArchivedCompanions(
+    botSnapshots.map((item) => ({
+      environmentId: item.environmentId,
+      environmentLabel: environmentLabels.get(item.environmentId) ?? item.environmentId,
+      bots: item.bots,
+      groups: item.groups,
+    })),
+  );
+  const hasMultipleCompanionEnvironments =
+    new Set(archivedCompanions.map((item) => item.environmentId)).size > 1;
 
   const { threads: archivedThreads, hasMultipleEnvironments } = (() => {
     const selectedProjectKeys =
@@ -186,6 +252,9 @@ export function ArchivedThreadsPanel() {
   const [retainedSpaces, setRetainedSpaces] = useState<
     ReadonlyMap<string, (typeof setAsideSpaces)[number]>
   >(() => new Map());
+  const [retainedCompanions, setRetainedCompanions] = useState<
+    ReadonlyMap<string, ArchivedCompanionRow>
+  >(() => new Map());
   const [retainedThreads, setRetainedThreads] = useState<ReadonlyMap<string, ArchivedThread>>(
     () => new Map(),
   );
@@ -198,6 +267,15 @@ export function ArchivedThreadsPanel() {
       (left, right) =>
         right.space.updatedAt.localeCompare(left.space.updatedAt) ||
         right.space.id.localeCompare(left.space.id),
+    );
+  })();
+
+  const displayedCompanions = (() => {
+    const liveKeys = new Set(archivedCompanions.map((row) => row.key));
+    const retained = [...retainedCompanions.values()].filter((row) => !liveKeys.has(row.key));
+    return [...archivedCompanions, ...retained].toSorted(
+      (left, right) =>
+        right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id),
     );
   })();
 
@@ -217,13 +295,15 @@ export function ArchivedThreadsPanel() {
     });
   })();
 
-  const { visibleSpaceCount, visibleThreadCount, totalVisibleCount } = countVisibleArchivedItems({
-    spaceKeys: displayedSpaces.map((row) => row.key),
-    threadKeys: displayedThreads.map((thread) =>
-      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-    ),
-    collapsedKeys,
-  });
+  const { visibleSpaceCount, visibleCompanionCount, visibleThreadCount, totalVisibleCount } =
+    countVisibleArchivedItems({
+      spaceKeys: displayedSpaces.map((row) => row.key),
+      companionKeys: displayedCompanions.map((row) => row.key),
+      threadKeys: displayedThreads.map((thread) =>
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+      ),
+      collapsedKeys,
+    });
 
   const reportFailure = (result: AtomCommandResult<unknown, unknown> | null, title: string) => {
     if (result?._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
@@ -317,6 +397,138 @@ export function ArchivedThreadsPanel() {
     });
   };
 
+  const handleRestoreCompanion = async (row: ArchivedCompanionRow) => {
+    const pending = pendingActionsRef.current;
+    if (pending.has(row.key)) return;
+    pending.add(row.key);
+    setPendingKeys(new Set(pending));
+
+    if (row.kind === "bot") {
+      const result = await mutateBot({
+        environmentId: row.environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          change: {
+            action: "unarchive",
+            botId: row.bot.id,
+            expectedRevision: row.bot.revision,
+          },
+        },
+      }).finally(() => {
+        pending.delete(row.key);
+        setPendingKeys(new Set(pending));
+      });
+
+      if (result._tag !== "Success") {
+        reportFailure(result, gt("Failed to restore Bot"));
+        return;
+      }
+
+      const nextRevision = result.value.bot.revision;
+      setRetainedCompanions((prev) => new Map(prev).set(row.key, row));
+      setCollapsed(row.key, true);
+      appAtomRegistry.refresh(silan.botRosterAtom(row.environmentId));
+
+      showSilanUndoToast({
+        message: gt('Restored Bot "{name}"', { name: row.bot.name }),
+        undoErrorTitle: gt("Failed to archive Bot again"),
+        onUndo: async () => {
+          const undoResult = await mutateBot({
+            environmentId: row.environmentId,
+            input: {
+              commandId: SilanCommandId.make(randomUUID()),
+              change: {
+                action: "archive",
+                botId: row.bot.id,
+                expectedRevision: nextRevision,
+              },
+            },
+          });
+          if (undoResult._tag === "Failure") {
+            throw squashAtomCommandFailure(undoResult) ?? new Error("Failed to archive Bot");
+          }
+          setCollapsed(row.key, false);
+          setRetainedCompanions((prev) => {
+            const next = new Map(prev);
+            next.delete(row.key);
+            return next;
+          });
+          appAtomRegistry.refresh(silan.botRosterAtom(row.environmentId));
+        },
+        onCommit: () => {
+          setRetainedCompanions((prev) => {
+            const next = new Map(prev);
+            next.delete(row.key);
+            return next;
+          });
+          setCollapsed(row.key, false);
+        },
+      });
+      return;
+    }
+
+    const result = await mutateBotGroup({
+      environmentId: row.environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        change: {
+          action: "unarchive",
+          groupId: row.group.id,
+          expectedRevision: row.group.revision,
+        },
+      },
+    }).finally(() => {
+      pending.delete(row.key);
+      setPendingKeys(new Set(pending));
+    });
+
+    if (result._tag !== "Success") {
+      reportFailure(result, gt("Failed to restore Group"));
+      return;
+    }
+
+    const nextRevision = result.value.group.revision;
+    setRetainedCompanions((prev) => new Map(prev).set(row.key, row));
+    setCollapsed(row.key, true);
+    appAtomRegistry.refresh(silan.botRosterAtom(row.environmentId));
+
+    showSilanUndoToast({
+      message: gt('Restored Group "{title}"', { title: row.group.title }),
+      undoErrorTitle: gt("Failed to archive Group again"),
+      onUndo: async () => {
+        const undoResult = await mutateBotGroup({
+          environmentId: row.environmentId,
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            change: {
+              action: "archive",
+              groupId: row.group.id,
+              expectedRevision: nextRevision,
+            },
+          },
+        });
+        if (undoResult._tag === "Failure") {
+          throw squashAtomCommandFailure(undoResult) ?? new Error("Failed to archive Group");
+        }
+        setCollapsed(row.key, false);
+        setRetainedCompanions((prev) => {
+          const next = new Map(prev);
+          next.delete(row.key);
+          return next;
+        });
+        appAtomRegistry.refresh(silan.botRosterAtom(row.environmentId));
+      },
+      onCommit: () => {
+        setRetainedCompanions((prev) => {
+          const next = new Map(prev);
+          next.delete(row.key);
+          return next;
+        });
+        setCollapsed(row.key, false);
+      },
+    });
+  };
+
   const handleThreadAction = async (action: ArchiveAction, thread: ArchivedThread) => {
     const target = scopeThreadRef(thread.environmentId, thread.id);
     const key = scopedThreadKey(target);
@@ -397,9 +609,12 @@ export function ArchivedThreadsPanel() {
     reportFailure(result, gt("Archived thread action failed"));
   };
 
-  const isLoadingAll = (isLoadingArchive || isLoadingSpaces) && totalVisibleCount === 0;
+  const isLoadingAll =
+    (isLoadingArchive || isLoadingSpaces || isLoadingBots) && totalVisibleCount === 0;
   const hasSpacesSection =
     displayedSpaces.length > 0 && (visibleSpaceCount > 0 || retainedSpaces.size > 0);
+  const hasCompanionsSection =
+    displayedCompanions.length > 0 && (visibleCompanionCount > 0 || retainedCompanions.size > 0);
   const hasThreadsSection =
     displayedThreads.length > 0 && (visibleThreadCount > 0 || retainedThreads.size > 0);
   const archiveSetting = searchableSetting("archive");
@@ -415,7 +630,7 @@ export function ArchivedThreadsPanel() {
 
   return (
     <SettingsPageContainer>
-      {!hasSpacesSection && !hasThreadsSection ? (
+      {!hasSpacesSection && !hasCompanionsSection && !hasThreadsSection ? (
         <SettingsSection
           id={isLoadingAll ? undefined : archiveSetting.id}
           title={gt("Archived & set aside")}
@@ -439,7 +654,9 @@ export function ArchivedThreadsPanel() {
               isLoadingAll
                 ? gt("Checking connected environments.")
                 : (archiveError ??
-                  gt("Set-aside spaces and archived legacy coding threads will appear here."))
+                  gt(
+                    "Set-aside spaces, archived Bots and Groups, and legacy coding threads will appear here.",
+                  ))
             }
           />
         </SettingsSection>
@@ -507,11 +724,105 @@ export function ArchivedThreadsPanel() {
             </SettingsSection>
           ) : null}
 
-          {hasThreadsSection ? (
+          {hasCompanionsSection ? (
             <SettingsSection
               id={!hasSpacesSection ? archiveSetting.id : undefined}
-              title={gt("Legacy coding threads")}
+              title={gt("Archived Bots & Groups")}
               headerAction={!hasSpacesSection ? restorableCountLabel : undefined}
+            >
+              {displayedCompanions.map((row) => {
+                const isCollapsed = collapsedKeys.has(row.key);
+                const canMutate =
+                  row.kind === "bot"
+                    ? (canMutateBotByEnvironment.get(row.environmentId) ?? false)
+                    : (canMutateGroupByEnvironment.get(row.environmentId) ?? false);
+                const label = row.kind === "bot" ? row.bot.name : row.group.title;
+                const memberCount =
+                  row.kind === "group"
+                    ? row.group.members.length + (row.group.lead.kind === "silan" ? 1 : 0)
+                    : 0;
+                return (
+                  <div
+                    key={row.key}
+                    className="silan-collapse-row"
+                    data-collapsed={isCollapsed ? "true" : undefined}
+                  >
+                    <div>
+                      <SettingsRow
+                        title={
+                          <span className="inline-flex min-w-0 items-center gap-2.5">
+                            {row.kind === "bot" ? (
+                              <SilanBotAvatar seed={row.bot.avatar.seed} size={24} alt={label} />
+                            ) : (
+                              <SilanGroupAvatar
+                                lead={row.group.lead}
+                                members={row.group.members}
+                                botsById={row.botsById}
+                                size={24}
+                              />
+                            )}
+                            <span className="truncate">{label}</span>
+                          </span>
+                        }
+                        description={
+                          <span
+                            className={
+                              hasMultipleCompanionEnvironments ? "block truncate" : undefined
+                            }
+                          >
+                            {hasMultipleCompanionEnvironments ? `${row.environmentLabel} · ` : null}
+                            {row.kind === "bot" ? (
+                              <>
+                                {row.bot.tenancy === "permanent"
+                                  ? gt("Permanent Bot")
+                                  : gt("Temporary Bot")}
+                                {" · "}
+                                <T>
+                                  Archived <RelativeTime timestamp={row.bot.updatedAt} />
+                                </T>
+                              </>
+                            ) : (
+                              <>
+                                {gt("Group")}
+                                {" · "}
+                                {gt("{count, plural, one {# member} other {# members}}", {
+                                  count: memberCount,
+                                })}
+                                {" · "}
+                                <T>
+                                  Archived <RelativeTime timestamp={row.group.updatedAt} />
+                                </T>
+                              </>
+                            )}
+                          </span>
+                        }
+                        control={
+                          <Button
+                            type="button"
+                            variant="primary-text"
+                            size="sm"
+                            disabled={!canMutate || pendingKeys.has(row.key) || isCollapsed}
+                            aria-label={gt("Restore {title}", { title: label })}
+                            onClick={() => void handleRestoreCompanion(row)}
+                          >
+                            {gt("Restore")}
+                          </Button>
+                        }
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </SettingsSection>
+          ) : null}
+
+          {hasThreadsSection ? (
+            <SettingsSection
+              id={!hasSpacesSection && !hasCompanionsSection ? archiveSetting.id : undefined}
+              title={gt("Legacy coding threads")}
+              headerAction={
+                !hasSpacesSection && !hasCompanionsSection ? restorableCountLabel : undefined
+              }
             >
               {displayedThreads.map((thread) => {
                 const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
@@ -582,7 +893,8 @@ export function ArchivedThreadsPanel() {
             </SettingsSection>
           ) : null}
 
-          {totalVisibleCount === 0 && (retainedSpaces.size > 0 || retainedThreads.size > 0) ? (
+          {totalVisibleCount === 0 &&
+          (retainedSpaces.size > 0 || retainedCompanions.size > 0 || retainedThreads.size > 0) ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
               {gt("No archived or set-aside items.")}
             </p>

@@ -43,7 +43,14 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import {
+  type ArchivedCompanionRow,
+  selectArchivedCompanions,
+  summarizeQuietArchivedCompanions,
+} from "../../components/settings/archivedItems.logic";
+import { showSilanUndoToast } from "../../components/silan/silanUndoToast";
 import { Button } from "../../components/ui/button";
+import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import {
   Dialog,
   DialogDescription,
@@ -69,6 +76,7 @@ import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { cn, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../../providerInstances";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
@@ -2167,6 +2175,7 @@ export function KeepTemporaryBotDialog({
 }
 
 const emptyProviders = Atom.make<ReadonlyArray<never>>([]);
+const noPermissionAtom = Atom.make(false);
 
 export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSearch }) {
   const gt = useGT();
@@ -2175,6 +2184,24 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
   const workspace = useSilanBotWorkspace(environmentId);
+  const archivedRosterQuery = useEnvironmentQuery(
+    environmentId === null
+      ? null
+      : silanBots.rosterQueryAtom({
+          environmentId,
+          input: { environmentId, params: { includeArchived: true } },
+        }),
+  );
+  const canMutateBot = useAtomValue(
+    environmentId === null ? noPermissionAtom : silanBots.mutateBot.permissionAtom(environmentId),
+  );
+  const canMutateGroup = useAtomValue(
+    environmentId === null
+      ? noPermissionAtom
+      : silanBots.mutateBotGroup.permissionAtom(environmentId),
+  );
+  const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
+  const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
   const spacesQuery = useSilanSpaces(environmentId);
   const spaces = spacesQuery.spaces;
   const rawProviders = useAtomValue(
@@ -2186,6 +2213,17 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
     Boolean(search.flow || search.proposalBotId || search.keepBotId),
   );
   const dismissedByCompletionRef = useRef(false);
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
+  const pendingRestoreKeysRef = useRef(new Set<string>());
+  const [pendingRestoreKeys, setPendingRestoreKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [collapsedRestoreKeys, setCollapsedRestoreKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [retainedArchivedCompanions, setRetainedArchivedCompanions] = useState<
+    ReadonlyMap<string, ArchivedCompanionRow>
+  >(() => new Map());
 
   const clearFlowSearch = () => {
     void navigate({
@@ -2263,6 +2301,219 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
     permanentBots.length === 0 &&
     temporaryBots.length === 0 &&
     groups.length === 0;
+
+  const archivedRoster = archivedRosterQuery.data ?? roster;
+  const liveArchivedCompanions = selectArchivedCompanions(
+    archivedRoster
+      ? [
+          {
+            environmentId,
+            environmentLabel: "",
+            bots: archivedRoster.bots,
+            groups: archivedRoster.groups,
+          },
+        ]
+      : [],
+  );
+  const displayedArchivedCompanions = (() => {
+    const liveKeys = new Set(liveArchivedCompanions.map((row) => row.key));
+    const retained = [...retainedArchivedCompanions.values()].filter(
+      (row) => !liveKeys.has(row.key),
+    );
+    return [...liveArchivedCompanions, ...retained].toSorted(
+      (left, right) =>
+        right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id),
+    );
+  })();
+  const archivedSummary = summarizeQuietArchivedCompanions({
+    rows: displayedArchivedCompanions,
+    collapsedKeys: collapsedRestoreKeys,
+    retainedCount: retainedArchivedCompanions.size,
+  });
+
+  const setRestoreCollapsed = (key: string, collapsed: boolean) => {
+    setCollapsedRestoreKeys((prev) => {
+      const next = new Set(prev);
+      if (collapsed) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
+  const handleRestoreArchivedCompanion = async (row: ArchivedCompanionRow) => {
+    const pending = pendingRestoreKeysRef.current;
+    if (pending.has(row.key)) return;
+    pending.add(row.key);
+    setPendingRestoreKeys(new Set(pending));
+
+    if (row.kind === "bot") {
+      const result = await mutateBot({
+        environmentId: row.environmentId,
+        input: {
+          commandId: SilanCommandId.make(randomUUID()),
+          change: {
+            action: "unarchive",
+            botId: row.bot.id,
+            expectedRevision: row.bot.revision,
+          },
+        },
+      }).finally(() => {
+        pending.delete(row.key);
+        setPendingRestoreKeys(new Set(pending));
+      });
+
+      const err = extractBotCommandErrorMessage(result, gt);
+      if (err !== null || result._tag !== "Success") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Failed to restore Bot"),
+            description: err ?? gt("Operation could not be completed. Please try again."),
+          }),
+        );
+        return;
+      }
+
+      const nextRevision = result.value.bot.revision;
+      setRetainedArchivedCompanions((prev) => new Map(prev).set(row.key, row));
+      setRestoreCollapsed(row.key, true);
+      archivedRosterQuery.refresh();
+      workspace.refresh();
+      appAtomRegistry.refresh(silan.botRosterAtom(row.environmentId));
+
+      showSilanUndoToast({
+        message: gt('Restored Bot "{name}"', { name: row.bot.name }),
+        undoErrorTitle: gt("Failed to archive Bot again"),
+        onUndo: async () => {
+          const undoResult = await mutateBot({
+            environmentId: row.environmentId,
+            input: {
+              commandId: SilanCommandId.make(randomUUID()),
+              change: {
+                action: "archive",
+                botId: row.bot.id,
+                expectedRevision: nextRevision,
+              },
+            },
+          });
+          const undoErr = extractBotCommandErrorMessage(undoResult, gt);
+          if (undoErr !== null) {
+            throw new Error(undoErr);
+          }
+          setRestoreCollapsed(row.key, false);
+          setRetainedArchivedCompanions((prev) => {
+            const next = new Map(prev);
+            next.delete(row.key);
+            return next;
+          });
+          archivedRosterQuery.refresh();
+          workspace.refresh();
+          appAtomRegistry.refresh(silan.botRosterAtom(row.environmentId));
+        },
+        onCommit: () => {
+          setRetainedArchivedCompanions((prev) => {
+            const next = new Map(prev);
+            next.delete(row.key);
+            return next;
+          });
+          setRestoreCollapsed(row.key, false);
+        },
+      });
+      return;
+    }
+
+    const result = await mutateBotGroup({
+      environmentId: row.environmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        change: {
+          action: "unarchive",
+          groupId: row.group.id,
+          expectedRevision: row.group.revision,
+        },
+      },
+    }).finally(() => {
+      pending.delete(row.key);
+      setPendingRestoreKeys(new Set(pending));
+    });
+
+    const err = extractBotCommandErrorMessage(result, gt);
+    if (err !== null || result._tag !== "Success") {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Failed to restore Group"),
+          description: err ?? gt("Operation could not be completed. Please try again."),
+        }),
+      );
+      return;
+    }
+
+    const nextRevision = result.value.group.revision;
+    setRetainedArchivedCompanions((prev) => new Map(prev).set(row.key, row));
+    setRestoreCollapsed(row.key, true);
+    archivedRosterQuery.refresh();
+    workspace.refresh();
+    appAtomRegistry.refresh(silan.botRosterAtom(row.environmentId));
+
+    showSilanUndoToast({
+      message: gt('Restored Group "{title}"', { title: row.group.title }),
+      undoErrorTitle: gt("Failed to archive Group again"),
+      onUndo: async () => {
+        const undoResult = await mutateBotGroup({
+          environmentId: row.environmentId,
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            change: {
+              action: "archive",
+              groupId: row.group.id,
+              expectedRevision: nextRevision,
+            },
+          },
+        });
+        const undoErr = extractBotCommandErrorMessage(undoResult, gt);
+        if (undoErr !== null) {
+          throw new Error(undoErr);
+        }
+        setRestoreCollapsed(row.key, false);
+        setRetainedArchivedCompanions((prev) => {
+          const next = new Map(prev);
+          next.delete(row.key);
+          return next;
+        });
+        archivedRosterQuery.refresh();
+        workspace.refresh();
+        appAtomRegistry.refresh(silan.botRosterAtom(row.environmentId));
+      },
+      onCommit: () => {
+        setRetainedArchivedCompanions((prev) => {
+          const next = new Map(prev);
+          next.delete(row.key);
+          return next;
+        });
+        setRestoreCollapsed(row.key, false);
+      },
+    });
+  };
+
+  const archivedTriggerLabel =
+    archivedSummary.visibleBotCount > 0 && archivedSummary.visibleGroupCount > 0
+      ? gt(
+          "Archived · {bots, plural, one {# Bot} other {# Bots}}, {groups, plural, one {# Group} other {# Groups}}",
+          {
+            bots: archivedSummary.visibleBotCount,
+            groups: archivedSummary.visibleGroupCount,
+          },
+        )
+      : archivedSummary.visibleBotCount > 0
+        ? gt("Archived · {count, plural, one {# Bot} other {# Bots}}", {
+            count: archivedSummary.visibleBotCount,
+          })
+        : archivedSummary.visibleGroupCount > 0
+          ? gt("Archived · {count, plural, one {# Group} other {# Groups}}", {
+              count: archivedSummary.visibleGroupCount,
+            })
+          : gt("Archived");
 
   const noBotsSvg = getSilanEmptyPlateSvg("no-bots");
 
@@ -2586,6 +2837,82 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
               ) : null}
             </>
           )}
+
+          {!workspace.isPending && archivedSummary.showRow ? (
+            <section
+              aria-label={gt("Archived Bots & Groups")}
+              data-silan-archived-companions=""
+              className="flex flex-col gap-1 pt-2"
+            >
+              <button
+                type="button"
+                aria-expanded={archivedExpanded}
+                onClick={() => setArchivedExpanded((prev) => !prev)}
+                className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              >
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <ChevronRightIcon
+                    aria-hidden="true"
+                    strokeWidth={1.5}
+                    className={cn(
+                      "size-3.5 shrink-0 transition-transform",
+                      archivedExpanded && "rotate-90",
+                    )}
+                  />
+                  <span className="truncate tabular-nums">{archivedTriggerLabel}</span>
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {archivedExpanded ? gt("Collapse") : gt("Expand")}
+                </span>
+              </button>
+
+              <div
+                className="silan-collapse-row"
+                data-collapsed={!archivedExpanded ? "true" : undefined}
+              >
+                <div inert={!archivedExpanded} className="flex flex-col ps-3 pt-0.5">
+                  {displayedArchivedCompanions.map((row) => {
+                    const isCollapsed = collapsedRestoreKeys.has(row.key);
+                    const canMutate = row.kind === "bot" ? canMutateBot : canMutateGroup;
+                    const label = row.kind === "bot" ? row.bot.name : row.group.title;
+                    return (
+                      <div
+                        key={row.key}
+                        className="silan-collapse-row"
+                        data-collapsed={isCollapsed ? "true" : undefined}
+                      >
+                        <div className="flex h-9 items-center justify-between gap-2 rounded-lg px-2 text-xs text-muted-foreground hover:bg-silan-row">
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            {row.kind === "bot" ? (
+                              <SilanBotAvatar seed={row.bot.avatar.seed} size={22} alt={label} />
+                            ) : (
+                              <SilanGroupAvatar
+                                lead={row.group.lead}
+                                members={row.group.members}
+                                botsById={row.botsById}
+                                size={22}
+                              />
+                            )}
+                            <span className="truncate text-sm text-muted-foreground">{label}</span>
+                          </span>
+                          <Button
+                            type="button"
+                            variant="primary-text"
+                            size="sm"
+                            disabled={!canMutate || pendingRestoreKeys.has(row.key) || isCollapsed}
+                            aria-label={gt("Restore {title}", { title: label })}
+                            onClick={() => void handleRestoreArchivedCompanion(row)}
+                          >
+                            {gt("Restore")}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          ) : null}
         </div>
       </ScrollArea>
 

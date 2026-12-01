@@ -32,6 +32,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { useSilanQueueStore } from "../../components/silan/silanQueueStore";
 import { SidebarProvider } from "../../components/ui/sidebar";
+import { ToastProvider } from "../../components/ui/toast";
 import { render } from "../../../test/render";
 import { silan } from "../../state/silan";
 import { CreateBotDialog, SilanBotsLandingPage } from "./BotFlows";
@@ -188,16 +189,23 @@ vi.mock("../../state/query", async (importOriginal) => {
   };
 });
 
-vi.mock("../shell/silanShellState", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../shell/silanShellState")>();
+vi.mock("../shell/silanShellState", async () => {
   const { Atom: EffectAtom } = await import("effect/reactivity");
   let stableSelectionAtom: import("effect/reactivity").Atom.Atom<unknown> | undefined;
+  const panelAtom = EffectAtom.make<null>(null);
   return {
-    ...actual,
     silanEnvironmentSelectionAtom: () => {
       stableSelectionAtom ??= EffectAtom.make({ status: "ready" as const, environmentId: ENV_ID });
       return stableSelectionAtom as never;
     },
+    silanActivePanelAtom: panelAtom,
+    setSilanActivePanel: () => {},
+    toggleSilanActivePanel: () => {},
+    rememberSilanRouteSelection: () => {},
+    useSilanRememberedConversationId: () => undefined,
+    dismissSilanNowDoneItem: () => {},
+    focusSilanComposer: () => {},
+    useSilanShellEnvironmentState: () => ({}),
   };
 });
 
@@ -381,8 +389,21 @@ vi.mock("../spaces/silanSpacesQuery", async (importOriginal) => {
 
 vi.mock("./botOperations", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./botOperations")>();
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  const trueAtom = EffectAtom.make(true);
   return {
     ...actual,
+    silanBots: {
+      ...actual.silanBots,
+      mutateBot: {
+        ...actual.silanBots.mutateBot,
+        permissionAtom: () => trueAtom,
+      },
+      mutateBotGroup: {
+        ...actual.silanBots.mutateBotGroup,
+        permissionAtom: () => trueAtom,
+      },
+    },
     useSilanBotWorkspace: () => ({
       roster: mockState.roster,
       isPending: false,
@@ -407,7 +428,7 @@ vi.mock("../../state/use-atom-command", () => ({
         command.label === silanBots.createBotFromTemplate.label
       ) {
         return AsyncResult.success({
-          bot: { id: "bot-created", revision: 1 },
+          bot: { id: "bot-created", revision: SilanRevision.make(2) },
           memberships: [],
           spaceMemberships: [],
           receipt: {},
@@ -422,7 +443,7 @@ vi.mock("../../state/use-atom-command", () => ({
       }
       if (command.label === silanBots.mutateBotGroup.label) {
         return AsyncResult.success({
-          group: { id: "grp-1" },
+          group: { id: "grp-1", revision: SilanRevision.make(2) },
           receipt: {},
         });
       }
@@ -803,7 +824,7 @@ describe("SilanBotFlows browser interactions", () => {
     const onDissolved = vi.fn();
     const group: SilanBotGroup & { readonly _entry?: SilanBotRosterEntry } = makeGroup();
 
-    await using _screen = await render(
+    await using screen = await render(
       <DissolveGroupDialog
         open
         onOpenChange={() => {}}
@@ -836,6 +857,45 @@ describe("SilanBotFlows browser interactions", () => {
       silanBots.stopBot.label,
       silanBots.mutateBotGroup.label,
     ]);
+
+    // Archive alternative archives directly without stopping tasks.
+    mockState.calls = [];
+    await screen.rerender(
+      <DissolveGroupDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        group={group}
+        activeBotIds={[BOT_A]}
+        primaryBotName="Schema Guard"
+        activeCount={1}
+        onDissolved={onDissolved}
+      />,
+    );
+    await userEvent.click(page.getByRole("button", { name: "Archive Group instead" }));
+    await vi.waitFor(() => {
+      expect(onDissolved).toHaveBeenCalledTimes(2);
+    });
+    expect(mockState.calls.map((call) => call.label)).toEqual([silanBots.mutateBotGroup.label]);
+
+    // Idle state omits the alternative action and uses "Dissolve Group".
+    await screen.rerender(
+      <DissolveGroupDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        group={group}
+        activeBotIds={[]}
+        primaryBotName={null}
+        activeCount={0}
+        onDissolved={onDissolved}
+      />,
+    );
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Dissolve Group" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Archive Group instead" }))
+      .not.toBeInTheDocument();
   });
 
   it("excludes unauthenticated, uninstalled, and devReplay providers and links to Settings when none are ready", async () => {
@@ -2408,5 +2468,228 @@ describe("SilanBotFlows browser interactions", () => {
         Boolean(membersEl.compareDocumentPosition(detailsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
       ).toBe(true);
     }
+  });
+
+  it("shows the quiet archived Bots & Groups disclosure on /bots only when archived items exist and restores with undo", async () => {
+    await setup();
+    mockState.roster = {
+      bots: [],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    {
+      await using emptyScreen = await render(
+        <ToastProvider>
+          <SidebarProvider defaultOpen>
+            <SilanBotsLandingPage search={{ environmentId: ENV_ID }} />
+          </SidebarProvider>
+        </ToastProvider>,
+        { router: "/bots" },
+      );
+      expect(emptyScreen.container.querySelector("[data-silan-archived-companions]")).toBeNull();
+    }
+
+    const archivedBot: SilanBotRosterEntry = {
+      id: BOT_A,
+      environmentId: ENV_ID,
+      ownerScope: SCOPE_ID,
+      revision: SilanRevision.make(1),
+      name: "Release Auditor",
+      avatar: { seed: "eng" },
+      summary: "Audits releases.",
+      instructions: "",
+      source: "ownerCreated",
+      tenancy: "permanent",
+      spaceId: null,
+      originText: null,
+      leaveAt: null,
+      lifecycle: "archived",
+      holds: [],
+      reportsTo: { kind: "silan" },
+      defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      budgetPolicy: { maxConsecutiveFailures: 3 },
+      skillNoteId: null,
+      categoryId: null,
+      pinnedAt: null,
+      sortOrder: 0,
+      proposal: null,
+      createdAt: NOW as never,
+      updatedAt: NOW as never,
+      activity: { state: "idle" },
+      memberships: [],
+      spaceMemberships: [],
+    };
+    const archivedGroup: SilanBotGroup = {
+      ...makeGroup(),
+      id: GROUP_ID,
+      title: "Pricing Sync",
+      lifecycle: "archived",
+      revision: SilanRevision.make(1),
+    };
+    mockState.roster = {
+      bots: [archivedBot],
+      categories: [],
+      groups: [archivedGroup],
+      projectGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 2,
+    };
+
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider defaultOpen>
+          <SilanBotsLandingPage search={{ environmentId: ENV_ID }} />
+        </SidebarProvider>
+      </ToastProvider>,
+      { router: "/bots" },
+    );
+
+    const toggle = screen.getByRole("button", { name: /Archived · 1 Bot, 1 Group/ });
+    await expect.element(toggle).toBeVisible();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Release Auditor")).toBeVisible();
+    await expect.element(screen.getByText("Pricing Sync")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Restore Release Auditor" }));
+    await vi.waitFor(() => {
+      expect(mockState.calls).toContainEqual(
+        expect.objectContaining({
+          label: silanBots.mutateBot.label,
+          value: expect.objectContaining({
+            input: expect.objectContaining({
+              change: expect.objectContaining({
+                action: "unarchive",
+                botId: BOT_A,
+                expectedRevision: SilanRevision.make(1),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    await expect.element(page.getByText('Restored Bot "Release Auditor"')).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await vi.waitFor(() => {
+      expect(mockState.calls).toContainEqual(
+        expect.objectContaining({
+          label: silanBots.mutateBot.label,
+          value: expect.objectContaining({
+            input: expect.objectContaining({
+              change: expect.objectContaining({
+                action: "archive",
+                botId: BOT_A,
+                expectedRevision: SilanRevision.make(2),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+  });
+
+  it("archives a Group immediately from the Group details card and unarchives on Undo", async () => {
+    await setup();
+    const bot: SilanBotRosterEntry = {
+      id: BOT_A,
+      environmentId: ENV_ID,
+      ownerScope: SCOPE_ID,
+      revision: SilanRevision.make(1),
+      name: "Schema Guard",
+      avatar: { seed: "eng" },
+      summary: "Guards schema changes.",
+      instructions: "",
+      source: "ownerCreated",
+      tenancy: "permanent",
+      spaceId: null,
+      originText: null,
+      leaveAt: null,
+      lifecycle: "active",
+      holds: [],
+      reportsTo: { kind: "silan" },
+      defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      budgetPolicy: { maxConsecutiveFailures: 3 },
+      skillNoteId: null,
+      categoryId: null,
+      pinnedAt: null,
+      sortOrder: 0,
+      proposal: null,
+      createdAt: NOW as never,
+      updatedAt: NOW as never,
+      activity: { state: "idle" },
+      memberships: [],
+      spaceMemberships: [],
+    };
+    const group = makeGroup();
+    mockState.roster = {
+      bots: [bot],
+      categories: [],
+      groups: [group],
+      projectGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider defaultOpen>
+          <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID, panel: "manage" }} />
+        </SidebarProvider>
+      </ToastProvider>,
+      { router: `/groups/${GROUP_ID}?panel=manage` },
+    );
+
+    const archiveBtn = page.getByRole("button", { name: "Archive Group" });
+    await expect.element(archiveBtn).toBeVisible();
+    await userEvent.click(archiveBtn);
+
+    await vi.waitFor(() => {
+      expect(mockState.calls).toContainEqual(
+        expect.objectContaining({
+          label: silanBots.mutateBotGroup.label,
+          value: expect.objectContaining({
+            input: expect.objectContaining({
+              change: expect.objectContaining({
+                action: "archive",
+                groupId: GROUP_ID,
+                expectedRevision: group.revision,
+              }),
+            }),
+          }),
+        }),
+      );
+      expect(screen.router?.state.location.pathname).toBe("/bots");
+    });
+
+    await expect.element(page.getByText(`Archived Group "${group.title}"`)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+
+    await vi.waitFor(() => {
+      expect(mockState.calls).toContainEqual(
+        expect.objectContaining({
+          label: silanBots.mutateBotGroup.label,
+          value: expect.objectContaining({
+            input: expect.objectContaining({
+              change: expect.objectContaining({
+                action: "unarchive",
+                groupId: GROUP_ID,
+                expectedRevision: SilanRevision.make(2),
+              }),
+            }),
+          }),
+        }),
+      );
+      expect(screen.router?.state.location.pathname).toBe(`/groups/${GROUP_ID}`);
+    });
   });
 });

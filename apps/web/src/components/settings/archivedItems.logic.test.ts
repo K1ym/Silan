@@ -1,4 +1,10 @@
-import { EnvironmentId, IsoDateTime } from "@t3tools/contracts";
+import { EnvironmentId, IsoDateTime, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  SilanBotGroupId,
+  SilanBotId,
+  type SilanBotGroup,
+  type SilanBotRosterEntry,
+} from "@t3tools/contracts/silan/bots";
 import {
   SilanConversationTitle,
   SilanPrincipalId,
@@ -10,9 +16,14 @@ import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/s
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  archivedBotKey,
+  archivedGroupKey,
   archivedSpaceKey,
   countVisibleArchivedItems,
+  selectArchivedCompanions,
   selectSetAsideSpaces,
+  summarizeQuietArchivedCompanions,
+  summarizeQuietSetAsideSpaces,
 } from "./archivedItems.logic";
 
 const ENV_A = EnvironmentId.make("env-a");
@@ -43,6 +54,69 @@ function makeSpaceEntry(
     mounts: [],
     createdAt: IsoDateTime.make("2026-11-20T00:00:00.000Z"),
     updatedAt: overrides.updatedAt ?? IsoDateTime.make("2026-11-21T00:00:00.000Z"),
+  };
+}
+
+function makeBotEntry(
+  overrides: Omit<Partial<SilanBotRosterEntry>, "id" | "name"> & {
+    readonly id: string;
+    readonly name: string;
+  },
+): SilanBotRosterEntry {
+  return {
+    id: SilanBotId.make(overrides.id),
+    environmentId: overrides.environmentId ?? ENV_A,
+    ownerScope: SilanScopeId.make("owner"),
+    revision: overrides.revision ?? SilanRevision.make(1),
+    name: overrides.name,
+    avatar: { seed: "eng" },
+    summary: "Helps ship releases",
+    instructions: "",
+    source: "ownerCreated",
+    tenancy: overrides.tenancy ?? "permanent",
+    originText: null,
+    leaveAt: null,
+    lifecycle: overrides.lifecycle ?? "archived",
+    holds: [],
+    reportsTo: { kind: "silan" },
+    defaultRunner: {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.4",
+    },
+    budgetPolicy: { maxConsecutiveFailures: 3 },
+    skillNoteId: null,
+    categoryId: null,
+    pinnedAt: null,
+    sortOrder: 0,
+    proposal: overrides.proposal ?? null,
+    createdAt: IsoDateTime.make("2026-11-20T00:00:00.000Z"),
+    updatedAt: overrides.updatedAt ?? IsoDateTime.make("2026-11-21T00:00:00.000Z"),
+    activity: { state: "idle" },
+    memberships: [],
+  };
+}
+
+function makeGroupEntry(
+  overrides: Omit<Partial<SilanBotGroup>, "id" | "title"> & {
+    readonly id: string;
+    readonly title: string;
+  },
+): SilanBotGroup {
+  return {
+    id: SilanBotGroupId.make(overrides.id),
+    environmentId: overrides.environmentId ?? ENV_A,
+    ownerScope: SilanScopeId.make("owner"),
+    revision: overrides.revision ?? SilanRevision.make(1),
+    title: overrides.title,
+    goal: "Align release notes",
+    spaceId: null,
+    projectId: null,
+    conversationId: null,
+    lead: { kind: "silan" },
+    members: [{ botId: SilanBotId.make("bot-member"), role: "helper" }],
+    lifecycle: overrides.lifecycle ?? "archived",
+    createdAt: IsoDateTime.make("2026-11-20T00:00:00.000Z"),
+    updatedAt: overrides.updatedAt ?? IsoDateTime.make("2026-11-22T00:00:00.000Z"),
   };
 }
 
@@ -108,17 +182,151 @@ describe("archivedItems.logic", () => {
     ]);
   });
 
-  it("counts only non-collapsed spaces and legacy threads", () => {
+  it("counts only non-collapsed spaces, companions, and legacy threads", () => {
     const counts = countVisibleArchivedItems({
       spaceKeys: ["env-a:sp-1", "env-a:sp-2"],
+      companionKeys: ["env-a:bot:b-1", "env-a:group:g-1"],
       threadKeys: ["env-a:thr-1"],
-      collapsedKeys: new Set(["env-a:sp-1"]),
+      collapsedKeys: new Set(["env-a:sp-1", "env-a:bot:b-1"]),
     });
 
     expect(counts).toEqual({
       visibleSpaceCount: 1,
+      visibleCompanionCount: 1,
       visibleThreadCount: 1,
-      totalVisibleCount: 2,
+      totalVisibleCount: 3,
+    });
+  });
+
+  it("selects archived Bots and Groups, skips rejected proposals, and sorts newest first", () => {
+    const activeBot = makeBotEntry({
+      id: "bot-active",
+      name: "Active Bot",
+      lifecycle: "active",
+    });
+    const archivedPermanent = makeBotEntry({
+      id: "bot-arch",
+      name: "Release Auditor",
+      lifecycle: "archived",
+      updatedAt: IsoDateTime.make("2026-11-22T09:00:00.000Z"),
+    });
+    const archivedAcceptedProposal = makeBotEntry({
+      id: "bot-accepted-arch",
+      name: "Accepted Then Archived",
+      lifecycle: "archived",
+      proposal: {
+        rationale: "Proposed for release",
+        decidedAt: IsoDateTime.make("2026-11-20T00:00:00.000Z"),
+        decision: "accepted",
+        suggestedMemberships: [],
+      },
+      updatedAt: IsoDateTime.make("2026-11-21T09:00:00.000Z"),
+    });
+    const rejectedProposal = makeBotEntry({
+      id: "bot-rejected",
+      name: "Rejected Proposal",
+      lifecycle: "archived",
+      proposal: {
+        rationale: "Not needed",
+        decidedAt: IsoDateTime.make("2026-11-20T00:00:00.000Z"),
+        decision: "rejected",
+        suggestedMemberships: [],
+      },
+      updatedAt: IsoDateTime.make("2026-11-25T09:00:00.000Z"),
+    });
+    const archivedGroup = makeGroupEntry({
+      id: "grp-arch",
+      title: "Pricing Sync",
+      environmentId: ENV_B,
+      lifecycle: "archived",
+      updatedAt: IsoDateTime.make("2026-11-24T12:00:00.000Z"),
+    });
+    const activeGroup = makeGroupEntry({
+      id: "grp-active",
+      title: "Active Crew",
+      environmentId: ENV_B,
+      lifecycle: "active",
+    });
+
+    const rows = selectArchivedCompanions([
+      {
+        environmentId: ENV_A,
+        environmentLabel: "Local",
+        bots: [activeBot, archivedPermanent, archivedAcceptedProposal, rejectedProposal],
+        groups: [],
+      },
+      {
+        environmentId: ENV_B,
+        environmentLabel: "Remote",
+        bots: [],
+        groups: [archivedGroup, activeGroup],
+      },
+    ]);
+
+    expect(
+      rows.map((row) => [
+        row.kind,
+        row.key,
+        row.environmentLabel,
+        row.kind === "bot" ? row.bot.name : row.group.title,
+      ]),
+    ).toEqual([
+      ["group", archivedGroupKey(ENV_B, "grp-arch"), "Remote", "Pricing Sync"],
+      ["bot", archivedBotKey(ENV_A, "bot-arch"), "Local", "Release Auditor"],
+      ["bot", archivedBotKey(ENV_A, "bot-accepted-arch"), "Local", "Accepted Then Archived"],
+    ]);
+  });
+
+  it("hides quiet archive rows at zero and tracks visible Bot/Group/Space counts separately", () => {
+    expect(
+      summarizeQuietSetAsideSpaces({
+        spaceKeys: [],
+        collapsedKeys: new Set(),
+        retainedCount: 0,
+      }),
+    ).toEqual({ visibleCount: 0, showRow: false });
+
+    expect(
+      summarizeQuietSetAsideSpaces({
+        spaceKeys: ["env-a:sp-1"],
+        collapsedKeys: new Set(["env-a:sp-1"]),
+        retainedCount: 1,
+      }),
+    ).toEqual({ visibleCount: 0, showRow: true });
+
+    const botRow = selectArchivedCompanions([
+      {
+        environmentId: ENV_A,
+        environmentLabel: "Local",
+        bots: [makeBotEntry({ id: "bot-1", name: "Bot One" })],
+        groups: [makeGroupEntry({ id: "grp-1", title: "Group One" })],
+      },
+    ]);
+
+    expect(
+      summarizeQuietArchivedCompanions({
+        rows: [],
+        collapsedKeys: new Set(),
+        retainedCount: 0,
+      }),
+    ).toEqual({
+      visibleBotCount: 0,
+      visibleGroupCount: 0,
+      totalVisibleCount: 0,
+      showRow: false,
+    });
+
+    expect(
+      summarizeQuietArchivedCompanions({
+        rows: botRow,
+        collapsedKeys: new Set([archivedBotKey(ENV_A, "bot-1")]),
+        retainedCount: 1,
+      }),
+    ).toEqual({
+      visibleBotCount: 0,
+      visibleGroupCount: 1,
+      totalVisibleCount: 1,
+      showRow: true,
     });
   });
 });

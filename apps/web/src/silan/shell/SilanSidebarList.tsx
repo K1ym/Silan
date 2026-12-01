@@ -1,5 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   formatSilanChineseCount,
   resolveSilanNowFeaturedBotId,
@@ -26,16 +32,25 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 
+import {
+  type ArchivedSpaceRow,
+  selectSetAsideSpaces,
+  summarizeQuietSetAsideSpaces,
+} from "../../components/settings/archivedItems.logic";
 import { SILAN_PINNED_TOPICS_STORAGE_KEY } from "../../components/silan/SilanRightPanel.logic";
+import { showSilanUndoToast } from "../../components/silan/silanUndoToast";
 import { Button, InlineButton } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { useSidebar } from "../../components/ui/sidebar";
+import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { m as resolveMessage } from "~/i18n/messages";
 import { cn, randomUUID } from "../../lib/utils";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -296,6 +311,9 @@ export function SilanSidebarList() {
     nowState,
   } = useSilanShellEnvironmentState();
 
+  const canMutateSpace = useAtomValue(
+    environmentId === null ? noPermissionAtom : silan.mutateSpace.permissionAtom(environmentId),
+  );
   const canMutateBot = useAtomValue(
     environmentId === null ? noPermissionAtom : silan.mutateBot.permissionAtom(environmentId),
   );
@@ -311,6 +329,7 @@ export function SilanSidebarList() {
     environmentId === null ? noPermissionAtom : silan.stopBot.permissionAtom(environmentId),
   );
 
+  const mutateSpace = useAtomCommand(silan.mutateSpace, { reportFailure: false });
   const mutateBot = useAtomCommand(silan.mutateBot, { reportFailure: false });
   const mutateCategory = useAtomCommand(silan.mutateBotCategory, { reportFailure: false });
   const mutateGroup = useAtomCommand(silan.mutateBotGroup, { reportFailure: false });
@@ -319,6 +338,17 @@ export function SilanSidebarList() {
   const [toggledSpaceIds, setToggledSpaceIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
+  const [setAsideExpanded, setSetAsideExpanded] = useState(false);
+  const pendingSpaceRestoreRef = useRef(new Set<string>());
+  const [pendingSpaceRestoreKeys, setPendingSpaceRestoreKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [collapsedSpaceRestoreKeys, setCollapsedSpaceRestoreKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [retainedSetAsideSpaces, setRetainedSetAsideSpaces] = useState<
+    ReadonlyMap<string, ArchivedSpaceRow>
+  >(() => new Map());
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   const [createSpaceSeedConvId, setCreateSpaceSeedConvId] = useState<SilanConversationId | null>(
     null,
@@ -332,6 +362,7 @@ export function SilanSidebarList() {
   );
 
   const {
+    entries: spaceEntries,
     spaces,
     mountableProjects,
     mountSharingMap,
@@ -752,8 +783,9 @@ export function SilanSidebarList() {
         },
       });
     } else {
+      const targetEnvironmentId = environmentId;
       const outcome = await mutateBot({
-        environmentId,
+        environmentId: targetEnvironmentId,
         input: {
           commandId,
           change: {
@@ -763,22 +795,146 @@ export function SilanSidebarList() {
           },
         },
       });
-      if (
-        AsyncResult.isSuccess(outcome) &&
-        shouldRedirectAfterCompanionArchive({
+      if (!AsyncResult.isSuccess(outcome)) {
+        reportSidebarFailure(outcome, gt("Failed to archive Bot"));
+      } else {
+        const wasViewingArchived = shouldRedirectAfterCompanionArchive({
           pathname: router.state.location.pathname,
           archived: { kind: "bot", botId: bot.id },
-        })
-      ) {
-        closeMobile();
-        void navigate({
-          to: "/bots",
-          search: silanEnvironmentSearch(explicitEnvironmentId),
-          replace: true,
+        });
+        if (wasViewingArchived) {
+          closeMobile();
+          void navigate({
+            to: "/bots",
+            search: silanEnvironmentSearch(explicitEnvironmentId),
+            replace: true,
+          });
+        }
+        const archivedRevision = outcome.value.bot.revision;
+        showSilanUndoToast({
+          message: gt('Archived Bot "{name}"', { name: bot.name }),
+          undoErrorTitle: gt("Failed to restore Bot"),
+          onUndo: async () => {
+            const undoResult = await mutateBot({
+              environmentId: targetEnvironmentId,
+              input: {
+                commandId: CommandId.make(randomUUID()),
+                change: {
+                  action: "unarchive",
+                  botId: bot.id,
+                  expectedRevision: archivedRevision,
+                },
+              },
+            });
+            if (!AsyncResult.isSuccess(undoResult)) {
+              throw squashAtomCommandFailure(undoResult) ?? new Error("Failed to restore Bot");
+            }
+            if (wasViewingArchived) {
+              void navigate({
+                to: "/bots/$botId",
+                params: { botId: bot.id },
+                search: silanEnvironmentSearch(explicitEnvironmentId),
+              });
+            }
+          },
         });
       }
     }
     setPendingActionKey(null);
+  };
+
+  const reportSidebarFailure = (
+    result: AtomCommandResult<unknown, unknown> | null,
+    title: string,
+  ) => {
+    if (result?._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title,
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+            : gt("An error occurred."),
+      }),
+    );
+  };
+
+  const setSpaceRestoreCollapsed = (key: string, collapsed: boolean) => {
+    setCollapsedSpaceRestoreKeys((prev) => {
+      const next = new Set(prev);
+      if (collapsed) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
+  const handleRestoreSetAsideSpace = async (row: ArchivedSpaceRow) => {
+    const pending = pendingSpaceRestoreRef.current;
+    if (!canMutateSpace || pending.has(row.key)) return;
+    pending.add(row.key);
+    setPendingSpaceRestoreKeys(new Set(pending));
+    const result = await mutateSpace({
+      environmentId: row.environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        change: {
+          action: "reopen",
+          spaceId: row.space.id,
+          expectedRevision: row.space.revision,
+        },
+      },
+    }).finally(() => {
+      pending.delete(row.key);
+      setPendingSpaceRestoreKeys(new Set(pending));
+    });
+
+    if (!AsyncResult.isSuccess(result)) {
+      reportSidebarFailure(result, gt("Failed to restore space"));
+      return;
+    }
+
+    const nextRevision = result.value.space.revision;
+    setRetainedSetAsideSpaces((prev) => new Map(prev).set(row.key, row));
+    setSpaceRestoreCollapsed(row.key, true);
+    appAtomRegistry.refresh(silan.spacesAtom(row.environmentId, null));
+
+    showSilanUndoToast({
+      message: gt('Restored space "{title}"', { title: row.space.title }),
+      undoErrorTitle: gt("Failed to set space aside again"),
+      onUndo: async () => {
+        const undoResult = await mutateSpace({
+          environmentId: row.environmentId,
+          input: {
+            commandId: CommandId.make(randomUUID()),
+            change: {
+              action: "abandon",
+              spaceId: row.space.id,
+              expectedRevision: nextRevision,
+            },
+          },
+        });
+        if (!AsyncResult.isSuccess(undoResult)) {
+          throw squashAtomCommandFailure(undoResult) ?? new Error("Failed to set space aside");
+        }
+        setSpaceRestoreCollapsed(row.key, false);
+        setRetainedSetAsideSpaces((prev) => {
+          const next = new Map(prev);
+          next.delete(row.key);
+          return next;
+        });
+        appAtomRegistry.refresh(silan.spacesAtom(row.environmentId, null));
+      },
+      onCommit: () => {
+        setRetainedSetAsideSpaces((prev) => {
+          const next = new Map(prev);
+          next.delete(row.key);
+          return next;
+        });
+        setSpaceRestoreCollapsed(row.key, false);
+      },
+    });
   };
 
   const handleStopGroupTasks = async (group: SilanSidebarGroupRow) => {
@@ -797,9 +953,10 @@ export function SilanSidebarList() {
 
   const handleArchiveGroup = async (group: SilanSidebarGroupRow) => {
     if (environmentId === null || !canMutateGroup || pendingActionKey !== null) return;
+    const targetEnvironmentId = environmentId;
     setPendingActionKey(`archive-group:${group.id}`);
     const outcome = await mutateGroup({
-      environmentId,
+      environmentId: targetEnvironmentId,
       input: {
         commandId: CommandId.make(randomUUID()),
         change: {
@@ -810,13 +967,15 @@ export function SilanSidebarList() {
       },
     });
     setPendingActionKey(null);
-    if (
-      AsyncResult.isSuccess(outcome) &&
-      shouldRedirectAfterCompanionArchive({
-        pathname: router.state.location.pathname,
-        archived: { kind: "group", groupId: group.id },
-      })
-    ) {
+    if (!AsyncResult.isSuccess(outcome)) {
+      reportSidebarFailure(outcome, gt("Failed to archive Group"));
+      return;
+    }
+    const wasViewingArchived = shouldRedirectAfterCompanionArchive({
+      pathname: router.state.location.pathname,
+      archived: { kind: "group", groupId: group.id },
+    });
+    if (wasViewingArchived) {
       closeMobile();
       void navigate({
         to: "/bots",
@@ -824,6 +983,34 @@ export function SilanSidebarList() {
         replace: true,
       });
     }
+    const archivedRevision = outcome.value.group.revision;
+    showSilanUndoToast({
+      message: gt('Archived Group "{title}"', { title: group.title }),
+      undoErrorTitle: gt("Failed to restore Group"),
+      onUndo: async () => {
+        const undoResult = await mutateGroup({
+          environmentId: targetEnvironmentId,
+          input: {
+            commandId: CommandId.make(randomUUID()),
+            change: {
+              action: "unarchive",
+              groupId: group.id,
+              expectedRevision: archivedRevision,
+            },
+          },
+        });
+        if (!AsyncResult.isSuccess(undoResult)) {
+          throw squashAtomCommandFailure(undoResult) ?? new Error("Failed to restore Group");
+        }
+        if (wasViewingArchived) {
+          void navigate({
+            to: "/groups/$groupId",
+            params: { groupId: group.id },
+            search: silanEnvironmentSearch(explicitEnvironmentId),
+          });
+        }
+      },
+    });
   };
 
   const namedCategories = (botRoster?.categories ?? []).map((cat) => ({
@@ -1277,6 +1464,30 @@ export function SilanSidebarList() {
   );
 
   const visibleSpaceRows = [...activeSpaces, ...settledSpaces];
+  const liveSetAsideSpaces =
+    environmentId === null
+      ? []
+      : selectSetAsideSpaces([
+          {
+            environmentId,
+            environmentLabel: "",
+            entries: spaceEntries,
+          },
+        ]);
+  const displayedSetAsideSpaces = (() => {
+    const liveKeys = new Set(liveSetAsideSpaces.map((row) => row.key));
+    const retained = [...retainedSetAsideSpaces.values()].filter((row) => !liveKeys.has(row.key));
+    return [...liveSetAsideSpaces, ...retained].toSorted(
+      (left, right) =>
+        right.space.updatedAt.localeCompare(left.space.updatedAt) ||
+        right.space.id.localeCompare(left.space.id),
+    );
+  })();
+  const setAsideSummary = summarizeQuietSetAsideSpaces({
+    spaceKeys: displayedSetAsideSpaces.map((row) => row.key),
+    collapsedKeys: collapsedSpaceRestoreKeys,
+    retainedCount: retainedSetAsideSpaces.size,
+  });
   const validVisibleSpaceIds = new Set<string>(visibleSpaceRows.map((s) => s.id));
   const groupSpaceIdById = new Map<string, string | null>(
     (botRoster?.groups ?? []).map((grp) => [grp.id, grp.spaceId ?? null]),
@@ -1606,6 +1817,75 @@ export function SilanSidebarList() {
             );
           })
         )}
+
+        {setAsideSummary.showRow ? (
+          <div data-silan-sidebar-set-aside="" className="mt-1 flex flex-col">
+            <button
+              type="button"
+              aria-expanded={setAsideExpanded}
+              onClick={() => setSetAsideExpanded((prev) => !prev)}
+              className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  strokeWidth={1.5}
+                  className={cn(
+                    "size-3.5 shrink-0 transition-transform",
+                    setAsideExpanded && "rotate-90",
+                  )}
+                />
+                <span className="truncate tabular-nums">
+                  {setAsideSummary.visibleCount > 0
+                    ? gt("Set aside · {count, plural, one {# space} other {# spaces}}", {
+                        count: setAsideSummary.visibleCount,
+                      })
+                    : gt("Set aside")}
+                </span>
+              </span>
+              <span className="shrink-0 text-muted-foreground">
+                {setAsideExpanded ? gt("Collapse") : gt("Expand")}
+              </span>
+            </button>
+
+            <div
+              className="silan-collapse-row"
+              data-collapsed={!setAsideExpanded ? "true" : undefined}
+            >
+              <div inert={!setAsideExpanded} className="flex flex-col ps-3 pt-0.5">
+                {displayedSetAsideSpaces.map((row) => {
+                  const isCollapsed = collapsedSpaceRestoreKeys.has(row.key);
+                  return (
+                    <div
+                      key={row.key}
+                      className="silan-collapse-row"
+                      data-collapsed={isCollapsed ? "true" : undefined}
+                    >
+                      <div className="flex h-8.5 items-center justify-between gap-2 rounded-lg px-2 text-xs text-muted-foreground hover:bg-silan-row">
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <SilanSpaceSeal space={row.space} size="sm" dimmed />
+                          <span className="truncate">{row.space.title}</span>
+                        </span>
+                        <Button
+                          type="button"
+                          variant="primary-text"
+                          size="xs"
+                          disabled={
+                            !canMutateSpace || pendingSpaceRestoreKeys.has(row.key) || isCollapsed
+                          }
+                          aria-label={gt("Restore {title}", { title: row.space.title })}
+                          onClick={() => void handleRestoreSetAsideSpace(row)}
+                        >
+                          {gt("Restore")}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {/* 2. Other Topics Section */}

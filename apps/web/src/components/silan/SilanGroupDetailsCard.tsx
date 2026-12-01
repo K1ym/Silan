@@ -1,4 +1,3 @@
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   SilanBotId,
@@ -51,6 +50,7 @@ import {
 import { SilanSpaceSeal } from "../../silan/spaces/SilanSpaceSeal";
 
 export type GroupSpaceTileState = "idle" | "working" | "needsYou";
+import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadDetailsCard } from "../chat/ThreadDetailsCard";
 import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
@@ -76,7 +76,6 @@ import {
 } from "../ui/menu";
 import { PopoverCreateHandle } from "../ui/popover";
 import { Textarea } from "../ui/textarea";
-import { deferredGroupArchiveRegistry } from "./silanGroupArchive.logic";
 import { showSilanUndoToast } from "./silanUndoToast";
 
 export interface GroupBoundSpaceSummary {
@@ -232,53 +231,62 @@ export function SilanGroupDetailsCard({
     });
   };
 
-  const handleArchiveGroup = () => {
-    if (busy || !deferredGroupArchiveRegistry.begin(environmentId, group.id)) return;
+  const handleArchiveGroup = async () => {
+    if (busy) return;
     const targetEnvironmentId = environmentId;
     const targetGroupId = group.id;
     const targetGroupTitle = group.title;
-    const targetRevision = group.revision;
+    setBusy(true);
+    setErrorMessage(null);
 
+    const result = await mutateBotGroup({
+      environmentId: targetEnvironmentId,
+      input: {
+        commandId: SilanCommandId.make(randomUUID()),
+        change: {
+          action: "archive",
+          groupId: targetGroupId,
+          expectedRevision: group.revision,
+        },
+      },
+    });
+    setBusy(false);
+    const err = extractBotCommandErrorMessage(result, gt);
+    if (err !== null || result._tag !== "Success") {
+      setErrorMessage(err ?? gt("Operation could not be completed. Please try again."));
+      return;
+    }
+
+    const archivedRevision = result.value.group.revision;
+    appAtomRegistry.refresh(silan.botRosterAtom(targetEnvironmentId));
+    await navigate({ to: "/bots", search: { environmentId: targetEnvironmentId } });
     handleCloseCard();
-    void navigate({ to: "/bots", search: { environmentId: targetEnvironmentId } });
 
-    // Server SilanBotGroupChange has no unarchive command yet, so defer commit until the 5s undo window closes.
     showSilanUndoToast({
       message: gt('Archived Group "{title}"', { title: targetGroupTitle }),
-      commitErrorTitle: gt("Failed to archive Group"),
-      onUndo: () => {
-        deferredGroupArchiveRegistry.finish(targetEnvironmentId, targetGroupId);
+      undoErrorTitle: gt("Failed to restore Group"),
+      onUndo: async () => {
+        const undoResult = await mutateBotGroup({
+          environmentId: targetEnvironmentId,
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            change: {
+              action: "unarchive",
+              groupId: targetGroupId,
+              expectedRevision: archivedRevision,
+            },
+          },
+        });
+        const undoErr = extractBotCommandErrorMessage(undoResult, gt);
+        if (undoErr !== null) {
+          throw new Error(undoErr);
+        }
+        appAtomRegistry.refresh(silan.botRosterAtom(targetEnvironmentId));
         void navigate({
           to: "/groups/$groupId",
           params: { groupId: targetGroupId },
           search: { environmentId: targetEnvironmentId },
         });
-      },
-      onCommit: async () => {
-        try {
-          const result = await runAtomCommand(
-            appAtomRegistry,
-            silanBots.mutateBotGroup,
-            {
-              environmentId: targetEnvironmentId,
-              input: {
-                commandId: SilanCommandId.make(randomUUID()),
-                change: {
-                  action: "archive",
-                  groupId: targetGroupId,
-                  expectedRevision: targetRevision,
-                },
-              },
-            },
-            { reportFailure: false },
-          );
-          const err = extractBotCommandErrorMessage(result, gt);
-          if (err !== null) {
-            throw new Error(err);
-          }
-        } finally {
-          deferredGroupArchiveRegistry.finish(targetEnvironmentId, targetGroupId);
-        }
       },
     });
   };
@@ -998,10 +1006,8 @@ export function SilanGroupDetailsCard({
                     type="button"
                     size="xs"
                     variant="secondary"
-                    disabled={
-                      busy || deferredGroupArchiveRegistry.isPending(environmentId, group.id)
-                    }
-                    onClick={handleArchiveGroup}
+                    disabled={busy}
+                    onClick={() => void handleArchiveGroup()}
                   >
                     {gt("Archive Group")}
                   </Button>

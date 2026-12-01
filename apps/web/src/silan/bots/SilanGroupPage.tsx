@@ -28,7 +28,7 @@ import {
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import {
@@ -69,6 +69,7 @@ import {
   toggleFavoriteSilanModel,
   type SilanComposerOverrideState,
 } from "../../components/silan/silanComposerPill.logic";
+import { SilanConfirmDialog } from "../../components/silan/SilanConfirmDialog";
 import { SilanGroupDetailsCard } from "../../components/silan/SilanGroupDetailsCard";
 import { SilanQueueCloud } from "../../components/silan/SilanQueueCloud";
 import {
@@ -829,11 +830,7 @@ export function DissolveGroupDialog({
   const stopBot = useAtomCommand(silanBots.stopBot, { reportFailure: false });
   const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
 
-  const [pendingMode, setPendingMode] = useState<"archive" | "dissolve" | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
   const finishExit = () => {
-    onOpenChange(false);
     if (onDissolved) {
       onDissolved();
     } else {
@@ -845,9 +842,6 @@ export function DissolveGroupDialog({
   };
 
   const handleArchiveOnly = async () => {
-    if (pendingMode !== null) return;
-    setPendingMode("archive");
-    setErrorMessage(null);
     const result = await mutateBotGroup({
       environmentId,
       input: {
@@ -859,20 +853,14 @@ export function DissolveGroupDialog({
         },
       },
     });
-    setPendingMode(null);
     const err = extractBotCommandErrorMessage(result, gt);
     if (err !== null) {
-      setErrorMessage(err);
-      return;
+      throw new Error(err);
     }
     finishExit();
   };
 
   const handleStopAndDissolve = async () => {
-    if (pendingMode !== null) return;
-    setPendingMode("dissolve");
-    setErrorMessage(null);
-
     for (const botId of activeBotIds) {
       const stopRes = await stopBot({
         environmentId,
@@ -885,9 +873,7 @@ export function DissolveGroupDialog({
       });
       const stopErr = extractBotCommandErrorMessage(stopRes, gt);
       if (stopErr !== null) {
-        setPendingMode(null);
-        setErrorMessage(stopErr);
-        return;
+        throw new Error(stopErr);
       }
     }
 
@@ -902,101 +888,55 @@ export function DissolveGroupDialog({
         },
       },
     });
-    setPendingMode(null);
     const err = extractBotCommandErrorMessage(archiveRes, gt);
     if (err !== null) {
-      setErrorMessage(err);
-      return;
+      throw new Error(err);
     }
     finishExit();
   };
 
   const hasActiveTasks = activeCount > 0;
+  const consequence = hasActiveTasks
+    ? activeBranch
+      ? gt(
+          "{bot} still has {count} active task(s) running in this Group ({branch}); dissolving will stop them first.",
+          {
+            bot: primaryBotName ?? gt("Bot"),
+            count: activeCount,
+            branch: activeBranch,
+          },
+        )
+      : gt(
+          "{bot} still has {count} active task(s) running in this Group; dissolving will stop them first.",
+          {
+            bot: primaryBotName ?? gt("Bot"),
+            count: activeCount,
+          },
+        )
+    : gt("Dissolving removes this Group from the active list.");
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup className="max-w-115" data-testid="dissolve-group-dialog">
-        <DialogHeader>
-          <DialogTitle>
-            <span data-silan-display="">{gt('Dissolve "{title}"?', { title: group.title })}</span>
-          </DialogTitle>
-          <DialogDescription>
-            {hasActiveTasks ? (
-              <span>
-                {gt(
-                  "{bot} still has {count} active task(s) running in this Group; dissolving will stop them first.",
-                  {
-                    bot: primaryBotName ?? gt("Bot"),
-                    count: activeCount,
-                  },
-                )}
-                {activeBranch ? (
-                  <>
-                    {" ("}
-                    <span data-silan-mono="">{activeBranch}</span>
-                    {")"}
-                  </>
-                ) : null}
-              </span>
-            ) : (
-              gt("Dissolving removes this Group from the active list.")
-            )}
-          </DialogDescription>
-        </DialogHeader>
-
-        <DialogPanel>
-          <div className="flex flex-col gap-2.5">
-            <div
-              data-silan-bot-mist=""
-              className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground"
-            >
-              {gt(
-                'Group chat history, notes already written to the space, and committed branch changes stay intact: no code is lost. If the work is already finished, use "Archive Group" instead.',
-              )}
-            </div>
-
-            {errorMessage ? (
-              <p role="alert" className="text-xs text-destructive">
-                {errorMessage}
-              </p>
-            ) : null}
-          </div>
-        </DialogPanel>
-
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={pendingMode !== null}
-            onClick={() => onOpenChange(false)}
-          >
-            {gt("Cancel")}
-          </Button>
-          {hasActiveTasks ? (
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={pendingMode !== null}
-              onClick={() => void handleArchiveOnly()}
-            >
-              {pendingMode === "archive" ? gt("Archiving…") : gt("Archive Group instead")}
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={pendingMode !== null}
-            onClick={() => void handleStopAndDissolve()}
-          >
-            {pendingMode === "dissolve"
-              ? gt("Dissolving…")
-              : hasActiveTasks
-                ? gt("Stop tasks & dissolve")
-                : gt("Dissolve Group")}
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
+    <SilanConfirmDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={gt('Dissolve "{title}"?', { title: group.title })}
+      consequence={consequence}
+      detail={gt(
+        "Group chat history, notes already written to the space, and committed branch changes stay intact: no code is lost.",
+      )}
+      confirmLabel={hasActiveTasks ? gt("Stop tasks & dissolve") : gt("Dissolve Group")}
+      pendingLabel={gt("Dissolving…")}
+      alternativeAction={
+        hasActiveTasks
+          ? {
+              label: gt("Archive Group instead"),
+              pendingLabel: gt("Archiving…"),
+              onAction: handleArchiveOnly,
+            }
+          : undefined
+      }
+      onConfirm={handleStopAndDissolve}
+    />
   );
 }
 
@@ -1691,6 +1631,7 @@ export function SilanGroupPage({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const router = useRouter();
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const selection = useAtomValue(silanEnvironmentSelectionAtom(search.environmentId));
   const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
@@ -1808,7 +1749,12 @@ export function SilanGroupPage({
       }
       return;
     }
-    if (openManagePanel && wasDetailsOpen && !groupDetailsOpen) {
+    if (
+      openManagePanel &&
+      wasDetailsOpen &&
+      !groupDetailsOpen &&
+      router.state.location.pathname === `/groups/${groupId}`
+    ) {
       void navigate({
         to: "/groups/$groupId",
         params: { groupId },
@@ -1816,7 +1762,16 @@ export function SilanGroupPage({
         replace: true,
       });
     }
-  }, [detailsCardMode, groupDetailsOpen, groupId, hostRef, navigate, openManagePanel, search]);
+  }, [
+    detailsCardMode,
+    groupDetailsOpen,
+    groupId,
+    hostRef,
+    navigate,
+    openManagePanel,
+    router,
+    search,
+  ]);
 
   const roster = workspace.roster;
   const group = roster?.groups.find((candidate) => candidate.id === groupId) ?? null;
