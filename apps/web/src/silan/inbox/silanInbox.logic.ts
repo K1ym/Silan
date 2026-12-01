@@ -1381,7 +1381,7 @@ export function resolveSilanInboxKeyboardAction(input: {
   readonly canReject: boolean;
   readonly cardCount: number;
 }): SilanInboxKeyboardAction {
-  if (input.defaultPrevented || input.onTextInput) {
+  if (input.defaultPrevented || input.onTextInput || input.onInteractiveChild) {
     return null;
   }
   // Reuse `workAskKeyboardAction` for IME and modifier guards instead of duplicating them.

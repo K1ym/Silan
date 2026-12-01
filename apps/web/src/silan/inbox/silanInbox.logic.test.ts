@@ -549,6 +549,23 @@ describe("silanInbox.logic", () => {
     expect(
       resolveSilanInboxKeyboardAction({ ...base, key: "Enter", onInteractiveChild: true }),
     ).toBeNull();
+    for (const key of [
+      "d",
+      "D",
+      "Backspace",
+      "j",
+      "J",
+      "k",
+      "K",
+      "ArrowDown",
+      "ArrowUp",
+      "Escape",
+    ]) {
+      expect(
+        resolveSilanInboxKeyboardAction({ ...base, key, onInteractiveChild: true }),
+        `interactive child should guard ${key}`,
+      ).toBeNull();
+    }
 
     // Selection stepping clamps at ends
     const keys = ["a", "b", "c"];

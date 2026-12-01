@@ -43,6 +43,7 @@ const { ENV_ID, VPS_ID, CONV_ID, SPACE_RELEASE, SPACE_ESP, commandCalls, mockDat
       memories: [] as SilanMemory[],
       understandings: [] as SilanListUnderstandingResult["entries"][number][],
       threads: [] as Array<Record<string, unknown>>,
+      showMockRightPaper: false,
     },
   }),
 );
@@ -103,12 +104,20 @@ function setup(overrides: Partial<typeof mockData> = {}) {
     memories: [],
     understandings: [],
     threads: [],
+    showMockRightPaper: false,
     ...overrides,
   });
 }
 
 vi.mock(import("../../components/silan/SilanRightPanelHost"), () => ({
-  SilanRightPanelHost: () => null,
+  SilanRightPanelHost: () =>
+    mockData.showMockRightPaper ? (
+      <aside data-silan-right-paper="">
+        <div tabIndex={0} data-testid="mock-right-paper-surface">
+          Right paper content
+        </div>
+      </aside>
+    ) : null,
 }));
 
 vi.mock(import("../shell/silanShellState"), () => ({
@@ -712,5 +721,143 @@ describe("SilanInboxPage", () => {
         },
       },
     });
+  });
+
+  it("ignores inbox shortcuts while focus is in the right paper, the sidebar, or an interactive child button", async () => {
+    const botEngId = SilanBotId.make("bot-eng");
+    const botDraftId = SilanBotId.make("bot-draft");
+    const decId = SilanBotDecisionId.make("dec-scope");
+
+    setup({
+      showMockRightPaper: true,
+      bots: [
+        {
+          id: botEngId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(1),
+          name: "Engineer",
+          avatar: { seed: "eng" },
+          summary: "Migration specialist",
+          instructions: "",
+          source: "ownerCreated",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "active",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 0,
+          proposal: null,
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-25T14:00:00.000Z",
+          activity: { state: "needsYou" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+        {
+          id: botDraftId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(2),
+          name: "Perf Inspector",
+          avatar: { seed: "qa" },
+          summary: "Monitors frame sizes",
+          instructions: "",
+          source: "silanRecruited",
+          tenancy: "permanent",
+          spaceId: null,
+          originText: null,
+          leaveAt: null,
+          lifecycle: "proposed",
+          holds: [],
+          reportsTo: { kind: "silan" },
+          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+          budgetPolicy: { maxConsecutiveFailures: 3 },
+          skillNoteId: null,
+          categoryId: null,
+          pinnedAt: null,
+          sortOrder: 1,
+          proposal: {
+            rationale: "Read-only bot to watch WebSocket payload regressions",
+            sourceConversationId: CONV_ID,
+            suggestedMemberships: [],
+            suggestedSpaceMemberships: [
+              { spaceId: SPACE_ESP, role: "reviewer", access: "readOnly", maxHelpers: 0 },
+            ],
+          },
+          createdAt: "2026-11-25T13:45:00.000Z",
+          updatedAt: "2026-11-25T13:45:00.000Z",
+          activity: { state: "idle" },
+          memberships: [],
+          spaceMemberships: [],
+        },
+      ],
+      pendingDecisions: [
+        {
+          id: decId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          botId: botEngId,
+          projectId: PROJ_ID,
+          threadId: ThreadId.make("th-scope"),
+          workId: null,
+          runtimeRequestId: null,
+          kind: "fileChange",
+          prompt: "Delete 2 unused draft migration files?",
+          verdict: "pendingUser",
+          reason: "Matched rule: deleting tracked files.",
+          canUndo: false,
+          createdAt: "2026-11-25T14:06:00.000Z",
+          decidedAt: null,
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <aside data-testid="mock-sidebar">
+          <div tabIndex={0} data-testid="mock-sidebar-surface">
+            Sidebar item
+          </div>
+        </aside>
+        <SilanInboxPage search={{}} />
+      </SidebarProvider>,
+      { router: "/inbox" },
+    );
+
+    await expect.element(screen.getByText("2 items waiting on you")).toBeVisible();
+    const cards = () => screen.container.querySelectorAll("[data-silan-inb-card]");
+
+    // Select the first card, then move focus into the right paper.
+    await userEvent.keyboard("j");
+    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
+
+    (screen.getByTestId("mock-right-paper-surface").element() as HTMLElement).focus();
+    await userEvent.keyboard("d{Backspace}jk{Enter}");
+    expect(commandCalls).toHaveLength(0);
+    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
+    expect(cards()[1]?.hasAttribute("data-selected")).toBe(false);
+
+    // Move focus into the sidebar.
+    (screen.getByTestId("mock-sidebar-surface").element() as HTMLElement).focus();
+    await userEvent.keyboard("d{Backspace}jk{Enter}");
+    expect(commandCalls).toHaveLength(0);
+    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
+    expect(cards()[1]?.hasAttribute("data-selected")).toBe(false);
+
+    // Move focus onto an interactive child button inside the selected card.
+    const denyButton = screen.getByRole("button", { name: /Deny/ }).element() as HTMLElement;
+    denyButton.focus();
+    await userEvent.keyboard("d{Backspace}jk");
+    expect(commandCalls).toHaveLength(0);
+    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
+    expect(cards()[1]?.hasAttribute("data-selected")).toBe(false);
   });
 });

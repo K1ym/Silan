@@ -13,7 +13,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { ArrowUpRightIcon, Code2Icon, FileTextIcon, PanelRightIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { SilanPaper, SilanPaperCallout } from "../../components/silan/SilanPaper";
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
@@ -224,6 +224,7 @@ function SilanInboxConnectedView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [activePanelProjectId, setActivePanelProjectId] = useState<ProjectId | null>(null);
   const [now] = useState(() => new Date());
+  const mainRef = useRef<HTMLElement | null>(null);
   const cardElementsRef = useRef<Map<string, HTMLElement>>(new Map());
 
   const hostRef = silanInboxPanelRef(environmentId);
@@ -436,85 +437,104 @@ function SilanInboxConnectedView({
     ? resolveSilanInboxCardShortcutButtons(selectedCard)
     : { primary: null, reject: null };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches a window keydown listener for J/K/arrow selection, Esc clear, and Enter/D/Backspace decisions while mounted.
-  useEffect(() => {
-    if (view.visibleCards.length === 0) return;
+  const hasVisibleCards = view.visibleCards.length > 0;
+  const handleInboxKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (rightPanelState.isOpen && event.key === "Escape") return;
+    const targetNode = event.target instanceof Node ? event.target : null;
+    const target =
+      targetNode instanceof HTMLElement
+        ? targetNode
+        : targetNode !== null
+          ? targetNode.parentElement
+          : null;
+    const mainElement = mainRef.current;
+    if (
+      target !== null &&
+      target !== document.body &&
+      target !== document.documentElement &&
+      (!mainElement || !mainElement.contains(target))
+    ) {
+      return;
+    }
+    const onTextInput = Boolean(
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable ||
+        target.closest(
+          "[contenteditable='true'], [contenteditable=''], [role='dialog'], [role='menu'], [role='listbox']",
+        )),
+    );
+    const onInteractiveChild = Boolean(
+      target?.closest(
+        "button, a[href], [role='button'], [role='link'], [role='tab'], [role='menuitem'], [role='checkbox'], [role='radio'], [role='switch'], summary",
+      ),
+    );
+    const action = resolveSilanInboxKeyboardAction({
+      key: event.key,
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      shiftKey: event.shiftKey,
+      isComposing: event.isComposing,
+      defaultPrevented: event.defaultPrevented,
+      onTextInput,
+      onInteractiveChild,
+      hasSelectedCard: selectedCard !== null,
+      canPrimary: busyCardKey === null && selectedShortcuts.primary !== null,
+      canReject: busyCardKey === null && selectedShortcuts.reject !== null,
+      cardCount: view.visibleCards.length,
+    });
+    if (action === null) return;
 
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (rightPanelState.isOpen && event.key === "Escape") return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      const onTextInput = Boolean(
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable ||
-          target.closest("[role='dialog'], [role='menu'], [role='listbox']")),
+    if (action === "selectNext" || action === "selectPrev") {
+      event.preventDefault();
+      const nextKey = stepSilanInboxSelection(
+        view.visibleCards.map((card) => card.key),
+        selectedCard?.key ?? null,
+        action === "selectNext" ? "next" : "prev",
       );
-      const onInteractiveChild = Boolean(
-        target && (target.tagName === "BUTTON" || target.tagName === "A"),
-      );
-      const action = resolveSilanInboxKeyboardAction({
-        key: event.key,
-        metaKey: event.metaKey,
-        ctrlKey: event.ctrlKey,
-        altKey: event.altKey,
-        shiftKey: event.shiftKey,
-        isComposing: event.isComposing,
-        defaultPrevented: event.defaultPrevented,
-        onTextInput,
-        onInteractiveChild,
-        hasSelectedCard: selectedCard !== null,
-        canPrimary: busyCardKey === null && selectedShortcuts.primary !== null,
-        canReject: busyCardKey === null && selectedShortcuts.reject !== null,
-        cardCount: view.visibleCards.length,
-      });
-      if (action === null) return;
+      setSelectedCardKey(nextKey);
+      if (nextKey !== null) {
+        const element = cardElementsRef.current.get(nextKey);
+        element?.focus({ preventScroll: true });
+        element?.scrollIntoView({ block: "nearest" });
+      }
+      return;
+    }
 
-      if (action === "selectNext" || action === "selectPrev") {
-        event.preventDefault();
-        const nextKey = stepSilanInboxSelection(
-          view.visibleCards.map((card) => card.key),
-          selectedCard?.key ?? null,
-          action === "selectNext" ? "next" : "prev",
-        );
-        setSelectedCardKey(nextKey);
-        if (nextKey !== null) {
-          const element = cardElementsRef.current.get(nextKey);
-          element?.focus({ preventScroll: true });
-          element?.scrollIntoView({ block: "nearest" });
+    if (action === "clearSelection") {
+      event.preventDefault();
+      const previousKey = selectedCard?.key ?? null;
+      setSelectedCardKey(null);
+      if (previousKey !== null) {
+        const element = cardElementsRef.current.get(previousKey);
+        if (element && document.activeElement === element) {
+          element.blur();
         }
-        return;
       }
+      return;
+    }
 
-      if (action === "clearSelection") {
-        event.preventDefault();
-        const previousKey = selectedCard?.key ?? null;
-        setSelectedCardKey(null);
-        if (previousKey !== null) {
-          const element = cardElementsRef.current.get(previousKey);
-          if (element && document.activeElement === element) {
-            element.blur();
-          }
-        }
-        return;
-      }
+    if (action === "primary" && selectedCard && selectedShortcuts.primary) {
+      event.preventDefault();
+      void executeMutation(selectedCard.key, selectedShortcuts.primary.mutation);
+      return;
+    }
 
-      if (action === "primary" && selectedCard && selectedShortcuts.primary) {
-        event.preventDefault();
-        void executeMutation(selectedCard.key, selectedShortcuts.primary.mutation);
-        return;
-      }
-
-      if (action === "reject" && selectedCard && selectedShortcuts.reject) {
-        event.preventDefault();
-        void executeMutation(selectedCard.key, selectedShortcuts.reject.mutation);
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    if (action === "reject" && selectedCard && selectedShortcuts.reject) {
+      event.preventDefault();
+      void executeMutation(selectedCard.key, selectedShortcuts.reject.mutation);
+    }
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches a window keydown listener for J/K/arrow selection, Esc clear, and Enter/D/Backspace decisions while cards are visible.
+  useEffect(() => {
+    if (!hasVisibleCards) return;
+    window.addEventListener("keydown", handleInboxKeyDown);
+    return () => window.removeEventListener("keydown", handleInboxKeyDown);
+  }, [hasVisibleCards]);
 
   const handleOpenSourceLink = (sourceLink: SilanInboxSourceLink) => {
     switch (sourceLink.kind) {
@@ -781,6 +801,7 @@ function SilanInboxConnectedView({
   return (
     <>
       <SidebarInset
+        ref={mainRef}
         role="main"
         aria-label={gt("Needs you", { $context: "silan inbox page main label" })}
         className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
