@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import {
   compileResolvedKeybindingsConfig,
   DEFAULT_RESOLVED_KEYBINDINGS,
@@ -12,7 +13,46 @@ import {
   useCommandPaletteMount,
   useCommandPaletteStore,
 } from "../commandPaletteStore";
+import { rememberSilanRouteSelection } from "../silan/shell/silanShellState";
 import { installCommandPaletteCommands } from "./commandPaletteCommands";
+
+const silanMockState = vi.hoisted(() => ({
+  readyEnvironmentId: null as EnvironmentId | null,
+}));
+
+vi.mock("../silan/shell/silanShellState", async (original) => {
+  const actual = await original<typeof import("../silan/shell/silanShellState")>();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    silanEnvironmentSelectionAtom: (explicitEnvironmentId: EnvironmentId | undefined) =>
+      silanMockState.readyEnvironmentId === null
+        ? actual.silanEnvironmentSelectionAtom(explicitEnvironmentId)
+        : Atom.make({
+            status: "ready" as const,
+            environmentId: explicitEnvironmentId ?? silanMockState.readyEnvironmentId,
+            modelConfigured: true,
+          }),
+  };
+});
+
+vi.mock("../state/silan", async (original) => {
+  const actual = await original<typeof import("../state/silan")>();
+  const { Atom } = await import("effect/reactivity");
+  const trueAtom = Atom.make(true);
+  return {
+    ...actual,
+    silan: {
+      ...actual.silan,
+      mattersCapability: (envId: EnvironmentId) =>
+        silanMockState.readyEnvironmentId === null
+          ? actual.silan.mattersCapability(envId)
+          : trueAtom,
+      workCapability: (envId: EnvironmentId) =>
+        silanMockState.readyEnvironmentId === null ? actual.silan.workCapability(envId) : trueAtom,
+    },
+  };
+});
 
 const keybindings = compileResolvedKeybindingsConfig([
   { key: "mod+k", command: "commandPalette.toggle" },
@@ -24,6 +64,7 @@ function MountedPalette() {
 }
 
 function setup() {
+  silanMockState.readyEnvironmentId = null;
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
 }
 
@@ -130,6 +171,46 @@ describe("command palette shortcuts", () => {
       expect(screen.router?.state.location.search).toEqual({ environmentId: "remote-1" });
     });
     await expect.element(page.getByRole("textbox", { name: "Silan composer" })).toHaveFocus();
+  });
+
+  it("toggles /inbox on Mod+Shift+I from Notes and Settings without SilanSidebarHeader mounted", async () => {
+    setup();
+    const remoteId = EnvironmentId.make("remote-1");
+    silanMockState.readyEnvironmentId = remoteId;
+    rememberSilanRouteSelection({
+      explicitEnvironmentId: remoteId,
+      resolvedEnvironmentId: remoteId,
+      conversationId: undefined,
+    });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<MountedPalette />, {
+      router: "/notes?environmentId=remote-1",
+    });
+    using commands = new DisposableStack();
+    commands.defer(
+      installCommandPaletteCommands(screen.router!, {
+        keybindings: () => DEFAULT_RESOLVED_KEYBINDINGS,
+      }),
+    );
+
+    await userEvent.keyboard("{Control>}{Shift>}i{/Shift}{/Control}");
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/inbox");
+      expect(screen.router?.state.location.search).toEqual({ environmentId: "remote-1" });
+    });
+
+    await userEvent.keyboard("{Control>}{Shift>}i{/Shift}{/Control}");
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/");
+      expect(screen.router?.state.location.search).toEqual({ environmentId: "remote-1" });
+    });
+
+    await screen.router!.navigate({ to: "/settings/appearance" });
+    await userEvent.keyboard("{Control>}{Shift>}i{/Shift}{/Control}");
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/inbox");
+      expect(screen.router?.state.location.search).toEqual({ environmentId: "remote-1" });
+    });
   });
 });
 

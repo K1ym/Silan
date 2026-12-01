@@ -11,9 +11,16 @@ import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/Comman
 import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { m } from "../i18n/messages";
+import { isTerminalFocused } from "../lib/terminalFocus";
+import { isMacPlatform } from "../lib/utils";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
-import { openSilanHome, startNewSilanTopic } from "./silanShortcutNavigation";
+import {
+  canToggleSilanInbox,
+  openSilanHome,
+  startNewSilanTopic,
+  toggleSilanInbox,
+} from "./silanShortcutNavigation";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 
@@ -118,6 +125,18 @@ export function installCommandPaletteCommands(
     {
       ...options,
       when: isCommandPaletteMounted,
+      onKeyDown: (event) => {
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+        if (isTerminalFocused()) return false;
+        const mac = isMacPlatform(navigator.platform);
+        const mod = mac ? event.metaKey : event.ctrlKey;
+        const otherMod = mac ? event.ctrlKey : event.metaKey;
+        if (!mod || otherMod || event.altKey || !event.shiftKey) return false;
+        if (event.key.toLowerCase() !== "i") return false;
+        if (!canToggleSilanInbox(router)) return false;
+        consume(event);
+        if (!event.repeat) toggleSilanInbox(router);
+      },
       context: () => {
         const threadRef = readRouteThreadRef();
         return {

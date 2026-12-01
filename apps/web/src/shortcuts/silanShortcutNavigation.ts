@@ -4,7 +4,7 @@ import { dispatchCommandPalette } from "../commandPaletteStore";
 import { isSilanEntryPath, validateSilanSearch } from "../components/silan/SilanConversation.logic";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isSilanCompanionPath } from "../silan/shell/silanCompanionNavigation";
-import { silanHomeSearch } from "../silan/shell/silanNavigation";
+import { silanEnvironmentSearch, silanHomeSearch } from "../silan/shell/silanNavigation";
 import {
   focusSilanComposer,
   readSilanRouteMemory,
@@ -12,6 +12,7 @@ import {
   setSilanActivePanel,
   silanEnvironmentSelectionAtom,
 } from "../silan/shell/silanShellState";
+import { silan } from "../state/silan";
 
 function resolveSilanShortcutContext(router: AnyRouter) {
   const { pathname, search } = router.state.location;
@@ -77,4 +78,40 @@ export function startNewSilanTopic(router: AnyRouter): void {
   if (typeof requestAnimationFrame === "function") {
     focusSilanComposer();
   }
+}
+
+export function canToggleSilanInbox(router: AnyRouter): boolean {
+  const { resolvedEnvironmentId, selection } = resolveSilanShortcutContext(router);
+  if (resolvedEnvironmentId === null || selection.status !== "ready") return false;
+  const canViewMatters = appAtomRegistry.get(silan.mattersCapability(resolvedEnvironmentId));
+  const canViewWork = appAtomRegistry.get(silan.workCapability(resolvedEnvironmentId));
+  return canViewWork || canViewMatters;
+}
+
+export function toggleSilanInbox(router: AnyRouter): void {
+  const { pathname, explicitEnvironmentId, resolvedEnvironmentId, activeConversationId } =
+    resolveSilanShortcutContext(router);
+  setSilanActivePanel(null);
+  dispatchCommandPalette({ _tag: "SetOpen", open: false });
+  if (pathname === "/inbox") {
+    void router.navigate({
+      to: "/",
+      search: silanHomeSearch({
+        explicitEnvironmentId,
+        conversationId: activeConversationId,
+      }),
+    });
+    return;
+  }
+  if (isSilanEntryPath(pathname) || pathname === "/notes") {
+    rememberSilanRouteSelection({
+      explicitEnvironmentId,
+      resolvedEnvironmentId,
+      conversationId: activeConversationId,
+    });
+  }
+  void router.navigate({
+    to: "/inbox",
+    search: silanEnvironmentSearch(explicitEnvironmentId),
+  });
 }
