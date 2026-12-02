@@ -201,7 +201,7 @@ function EnvironmentSilanCredentialsSettings({
               data-silan-settings-display=""
               className="text-xl leading-7 font-medium tracking-tight text-foreground"
             >
-              <T context="silan settings navigation">Credentials</T>
+              <T>Credentials</T>
             </h1>
             <p className="text-sm text-muted-foreground">
               <T>This computer does not expose the Silan credentials vault yet.</T>
@@ -221,7 +221,7 @@ function EnvironmentSilanCredentialsSettings({
               data-silan-settings-display=""
               className="text-xl leading-7 font-medium tracking-tight text-foreground"
             >
-              <T context="silan settings navigation">Credentials</T>
+              <T>Credentials</T>
             </h1>
             <p className="text-sm text-muted-foreground">
               <T>
@@ -678,7 +678,7 @@ function SilanCredentialsVaultBody({ environmentId }: { readonly environmentId: 
                 data-silan-settings-display=""
                 className="text-xl leading-7 font-medium tracking-tight text-foreground"
               >
-                <T context="silan settings navigation">Credentials</T>
+                <T>Credentials</T>
               </h1>
               <p className="mt-1.5 max-w-xl text-sm leading-5 text-muted-foreground">
                 <T>

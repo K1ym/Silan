@@ -73,7 +73,7 @@ vi.mock(import("../../components/settings/SettingsScopeContext"), async (origina
 });
 
 vi.mock(import("../spaces/silanSpacesQuery"), () => ({
-  useSilanSpaces: () => ({
+  useSilanSpaces: (() => ({
     spaces: [
       {
         id: SPACE_DEV,
@@ -84,7 +84,7 @@ vi.mock(import("../spaces/silanSpacesQuery"), () => ({
     isPending: false,
     error: null,
     refresh: vi.fn(),
-  }),
+  })) as never,
 }));
 
 vi.mock(import("../../state/server"), async (original) => {

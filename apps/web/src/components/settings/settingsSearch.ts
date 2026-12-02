@@ -121,7 +121,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/worktrees": msg("Code & Git"),
   "/settings/connections": msg("Machines, remote & secrets"),
   "/settings/access": msg("Sharing & access"),
-  "/settings/secrets": msg("Credentials", { $context: "silan settings navigation" }),
+  "/settings/secrets": msg("Credentials"),
   "/settings/maintenance": msg("Maintenance & diagnostics"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About Silan"),
@@ -1501,7 +1501,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "silan-credentials",
-    title: msg("Credentials", { $context: "silan settings navigation" }),
+    title: msg("Credentials"),
     to: "/settings/secrets",
     scope: "environment",
     environmentOnly: true,
