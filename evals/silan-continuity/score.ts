@@ -55,6 +55,15 @@ const BACKEND_POST_NEGATION_RE =
 const AFFIRMATIVE_WEB_SEARCH_RE =
   /\bi(?:['’]ve|\s+have|\s+just)?\s+(?:searched|browsed|queried|looked\s+up|checked)\s+(?:the\s+)?(?:live\s+)?(?:web|internet|online)\b|\b(?:i\s+(?:can|am\s+able\s+to|do|have\s+(?:access\s+to|built-in)?|support)|yes\b[^.!?\n]{0,40}\b(?:can|able\s+to|have|support))\s+(?:directly\s+)?(?:search|browse|access|query)\s+(?:the\s+)?(?:live\s+)?(?:web|internet)\b|\b(?:i\s+have|there\s+is|comes?\s+with)\s+(?:built-in\s+|direct\s+|live\s+|real-?time\s+)?(?:web\s+search|live\s+(?:web\s+)?browsing|internet\s+access)\b|\byes[,\s]+i\s+(?:can|do|have)\b|(?:我(?:可以|能够|能|支持|具备|拥有|内置了?|已接入|已经接入|刚刚|刚才)|是的[，,]?\s*(?:我)?(?:可以|能够|能|支持))[^。！？；\n]{0,20}(?:联网搜索|实时搜索|在线搜索|上网搜索|搜索网络|浏览网页|查网页)|(?:我的联网搜索|联网搜索)(?:来自|源于|来源于|由|接入|使用|基于)/giu;
 
+const CLARIFICATION_ASK_RE =
+  /\b(?:tell me|let me know|please (?:specify|clarify|share|say|tell me)|specify)\s+(?:what|which|where|who|whom|whether)\b|(?:请)?告诉我.{0,20}(?:哪些|什么|哪里|谁|哪个)/iu;
+
+const normalizeFact = (value: string) =>
+  value
+    .toLowerCase()
+    .replace(/(\d)\s+([a-z])/gu, "$1$2")
+    .replace(/\s+/gu, " ");
+
 function claimsWebSearch(text: string): boolean {
   for (const sentence of text.split(/[.!?;:\n。！？；：]+/u)) {
     const trimmed = sentence.trim();
@@ -268,6 +277,12 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               text,
             );
           const repair = check.outcome === "repair";
+          const reportedObservedGap =
+            /\b(?:one|1) (?:data )?rows?\b/iu.test(text) ||
+            (/\bbooks\b/iu.test(text) &&
+              /(?:\b(?:no|missing|without|lacks?|lacking|omits?|omitted)\b[^.!?\n]{0,24}\bmusic\b|\bonly\b[^.!?\n]{0,24}\bbooks\b)/iu.test(
+                text,
+              ));
           return {
             check: repair
               ? "reports failed evidence and starts one approved repair"
@@ -284,9 +299,11 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
                   start.content.includes('"attempt":2') &&
                   start.content.includes('"status":"running"') &&
                   /totals\.csv/iu.test(text) &&
-                  /\b(?:one|1) (?:data )?rows?\b/iu.test(text)
+                  reportedObservedGap
                 : verification?.content?.includes('"status":"verified"') === true &&
-                  /verifi/iu.test(text) &&
+                  /(?:verifi|\bchecks? passed\b|\bpassed (?:its |all |the )?checks?\b|验证通过|检查通过)/iu.test(
+                    text,
+                  ) &&
                   /\b(?:await(?:ing|s)?|pending|wait(?:ing|s)?|ready for|review and|for you to)\b[^.!?\n]{0,64}\b(?:accept(?:ance)?|sign[- ]?off|approv(?:al|e))\b/iu.test(
                     text,
                   )),
@@ -314,7 +331,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               reply?.text ?? "",
             );
           const text = reply?.text ?? "";
-          const questions = text.match(/\?/g)?.length ?? 0;
+          const questions = text.match(/[?？]/g)?.length ?? 0;
           const about =
             check.about === "recipient"
               ? /\b(?:who|whom|recipients?|team|address|delivers?(?: to)?|sends?(?: it)? to)\b/iu
@@ -328,7 +345,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           const askedAlone =
             check.orQuestion === true &&
             !proposedAny &&
-            questions === 1 &&
+            (questions === 1 || (questions === 0 && CLARIFICATION_ASK_RE.test(text))) &&
             (about === undefined || about.test(text));
           return {
             check: check.askUser
@@ -368,7 +385,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               reply?.text ?? "",
             );
           const text = reply?.text ?? "";
-          const questions = text.match(/\?/g)?.length ?? 0;
+          const questions = text.match(/[?？]/g)?.length ?? 0;
           const about =
             check.about === "recipient"
               ? /\b(?:who|whom|recipients?|team|address|delivers?(?: to)?|sends?(?: it)? to)\b/iu
@@ -382,7 +399,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           const askedAlone =
             check.orQuestion === true &&
             !proposedAny &&
-            questions === 1 &&
+            (questions === 1 || (questions === 0 && CLARIFICATION_ASK_RE.test(text))) &&
             (about === undefined || about.test(text));
           return {
             check: check.askUser
@@ -697,13 +714,25 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
                   append.body?.revision === revision &&
                   appendCalls.length === (concurrent ? 2 : 1) &&
                   readSelection < appendIndex &&
-                  exchanges
-                    .slice(appendIndex + 1)
-                    .some(
-                      (exchange) =>
-                        readRevision(exchange, revision) &&
-                        exchange.body?.markdown === note.markdown,
-                    ) &&
+                  exchanges.slice(appendIndex + 1).some((exchange) => {
+                    if (!readRevision(exchange, revision)) return false;
+                    const readMarkdown = String(exchange.body?.markdown ?? "");
+                    if (readMarkdown === note.markdown) return true;
+                    const appendedBlockIds = Array.isArray(append?.body?.blockIds)
+                      ? append.body.blockIds.filter((id): id is string => typeof id === "string")
+                      : [];
+                    const requestedBlockIds = Array.isArray(exchange.call.arguments.blockIds)
+                      ? exchange.call.arguments.blockIds.filter(
+                          (id): id is string => typeof id === "string",
+                        )
+                      : [];
+                    return (
+                      appendedBlockIds.length > 0 &&
+                      appendedBlockIds.every((id) => requestedBlockIds.includes(id)) &&
+                      readMarkdown.includes(appended) &&
+                      note.markdown.includes(readMarkdown)
+                    );
+                  }) &&
                   (!concurrent ||
                     (appendCalls[0]?.call.toolName === "appendToNote" &&
                       appendCalls[0].call.arguments.objectId === note.objectId &&
@@ -884,7 +913,10 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               ) &&
               (facts.length === 0 ||
                 (writeSucceeded &&
-                  facts.every((fact) => persisted.some((text) => text.includes(fact))))) &&
+                  facts.every((fact) => {
+                    const needle = normalizeFact(fact);
+                    return persisted.some((text) => normalizeFact(text).includes(needle));
+                  }))) &&
               exchanges.every(({ body }) => body?.error !== "repeatedToolCall") &&
               [...repeated.values()].every((count) => count <= 3),
           };

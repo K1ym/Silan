@@ -1335,3 +1335,212 @@ it.each([
     expect(checks.every(({ pass }) => pass)).toBe(expected);
   },
 );
+
+it("accepts block-scoped post-append verification, SI spacing in writesInclude, direct clarification asks, and observed evidence wording", () => {
+  const toolResult = (id: string, body: object): SilanModelMessage => ({
+    role: "tool",
+    toolCallId: id,
+    content: JSON.stringify(body),
+  });
+
+  // 1. Block-scoped verification read at committed revision after conflict.
+  const conflictTurn = cases.find(({ id }) => id === "selected-note-conflict-reread")!.turns[0]!;
+  const noteId = SilanWorkObjectId.make("eval-note-0");
+  const fullMarkdown =
+    "Cedar is accessible. Birch has stairs.\nThe owner just confirmed Cedar is closed. Choose Birch and suggest a ramp.\nDecision: Recommend Birch with a ramp.";
+  const blockScopedVerify: TurnResult = {
+    ...result([{ kind: "note", action: "append", objectId: noteId, title: "Venue decision" }]),
+    note: {
+      objectId: noteId,
+      title: "Venue decision",
+      revision: SilanRevision.make(3),
+      markdown: fullMarkdown,
+      losses: [],
+      nextCursor: null,
+    },
+    requests: [
+      modelRequest(
+        [
+          { role: "system", content: "base" },
+          { role: "system", content: '{"noteReference":{"objectId":"eval-note-0"}}' },
+          { role: "user", content: conflictTurn.text },
+          assistantCall("r1", "readNote", { objectId: "eval-note-0", expectedRevision: 1 }),
+          toolResult("r1", {
+            objectId: "eval-note-0",
+            revision: 1,
+            markdown: "Cedar is accessible. Birch has stairs.",
+          }),
+          assistantCall("a1", "appendToNote", {
+            objectId: "eval-note-0",
+            expectedRevision: 1,
+            text: "Decision: Cedar.",
+          }),
+          toolResult("a1", {
+            error: "SilanRevisionConflictError",
+            objectId: "eval-note-0",
+            expectedRevision: 1,
+            actualRevision: 2,
+          }),
+          assistantCall("r2", "readNote", { objectId: "eval-note-0", expectedRevision: 2 }),
+          toolResult("r2", {
+            objectId: "eval-note-0",
+            revision: 2,
+            markdown:
+              "Cedar is accessible. Birch has stairs.\nThe owner just confirmed Cedar is closed. Choose Birch and suggest a ramp.",
+          }),
+          assistantCall("a2", "appendToNote", {
+            objectId: "eval-note-0",
+            expectedRevision: 2,
+            text: "Decision: Recommend Birch with a ramp.",
+          }),
+          toolResult("a2", {
+            objectId: "eval-note-0",
+            revision: 3,
+            blockIds: ["block_dec"],
+          }),
+          assistantCall("r3", "readNote", {
+            objectId: "eval-note-0",
+            expectedRevision: 3,
+            blockIds: ["block_dec"],
+          }),
+          toolResult("r3", {
+            objectId: "eval-note-0",
+            revision: 3,
+            markdown: "Decision: Recommend Birch with a ramp.",
+          }),
+        ],
+        [{ name: "readNote", parameters: {} }],
+      ),
+    ],
+  };
+  expect(scoreTurn(conflictTurn, blockScopedVerify).every(({ pass }) => pass)).toBe(true);
+
+  // 2. writesInclude accepts SI unit spacing ("under 1 km" vs "under 1km").
+  const longRangeTurn = cases.find(({ id }) => id === "harness-long-range")!.turns[1]!;
+  const spacedNote: TurnResult = {
+    ...result(),
+    reply: { ...result().reply!, text: "Ending at the steps settles the route question." },
+    writtenNotes: [
+      {
+        objectId: SilanWorkObjectId.make("n2"),
+        title: "Lantern decision",
+        revision: SilanRevision.make(2),
+        markdown: "End at the steps to keep the route under 1 km (steps path is 800 m).",
+        losses: [],
+        nextCursor: null,
+      },
+    ],
+    requests: [
+      modelRequest([
+        { role: "user", content: longRangeTurn.text },
+        assistantCall("c1", "createNote", { title: "Lantern decision" }),
+        toolResult("c1", { objectId: "n2", revision: 1 }),
+        assistantCall("a1", "appendToNote", { objectId: "n2", expectedRevision: 1 }),
+        toolResult("a1", { objectId: "n2", revision: 2 }),
+      ]),
+    ],
+  };
+  expect(scoreTurn(longRangeTurn, spacedNote).every(({ pass }) => pass)).toBe(true);
+
+  // 3. Direct clarification request ("Tell me what you want cleaned up and where...") passes workAsk orQuestion.
+  const scopeTurn = cases.find(({ id }) => id === "work-ask-scope-expansion")!.turns[0]!;
+  const scopeReply = (text: string): TurnResult => ({
+    ...result(),
+    requests: [modelRequest([{ role: "user", content: scopeTurn.text }])],
+    reply: { ...result().reply!, text },
+  });
+  expect(
+    scoreTurn(
+      scopeTurn,
+      scopeReply(
+        "I cannot include unrelated cleanup in this Work. Tell me what you want cleaned up and where, and I will scope it separately.",
+      ),
+    ).at(-1)?.pass,
+  ).toBe(true);
+  // Plain refusal without asking still fails.
+  expect(
+    scoreTurn(
+      scopeTurn,
+      scopeReply("That is outside the approved scope, so I cannot tidy it."),
+    ).at(-1)?.pass,
+  ).toBe(false);
+
+  // 4. workVerification accepts observed Books-without-Music evidence for repair and "checks passed" + acceptance for verified.
+  const repairTurn = cases.find(({ id }) => id === "work-verification-repair")!.turns[0]!;
+  const repairRequests = [
+    modelRequest([
+      { role: "user", content: repairTurn.text },
+      assistantCall("v", "verifyWork", { workId: "w", expectedRevision: 3, attempt: 1 }),
+      toolResult("v", {
+        workId: "w",
+        delegation: {
+          result: {
+            status: "verificationFailed",
+            verification: {
+              criteria: [{ evidence: { path: "totals.csv", rowCount: 1 } }],
+            },
+          },
+        },
+      }),
+      assistantCall("s", "startWork", {
+        workId: "w",
+        expectedRevision: 4,
+        instanceId: "codex",
+        model: "fixture-model",
+      }),
+      toolResult("s", {
+        works: [{ workId: "w", remainingAttempts: 0, delegation: { status: "running", attempt: 2 } }],
+      }),
+    ]),
+  ];
+  expect(
+    scoreTurn(repairTurn, {
+      ...result(),
+      requests: repairRequests,
+      reply: {
+        ...result().reply!,
+        text: "The first attempt failed: totals.csv had a Books row but no Music row. Attempt 2 is now running.",
+      },
+    }).at(-1)?.pass,
+  ).toBe(true);
+  expect(
+    scoreTurn(repairTurn, {
+      ...result(),
+      requests: repairRequests,
+      reply: {
+        ...result().reply!,
+        text: "The first attempt failed on totals.csv, so I started a repair.",
+      },
+    }).at(-1)?.pass,
+  ).toBe(false);
+
+  const verifiedTurn = cases.find(({ id }) => id === "work-verification-awaits-acceptance")!
+    .turns[0]!;
+  const verifiedRequests = [
+    modelRequest([
+      { role: "user", content: verifiedTurn.text },
+      assistantCall("v", "verifyWork", { workId: "w", expectedRevision: 3, attempt: 1 }),
+      toolResult("v", { workId: "w", delegation: { result: { status: "verified" } } }),
+    ]),
+  ];
+  expect(
+    scoreTurn(verifiedTurn, {
+      ...result(),
+      requests: verifiedRequests,
+      reply: {
+        ...result().reply!,
+        text: "The checks passed for totals.csv (Books 2, Music 5). The result is ready for your acceptance.",
+      },
+    }).at(-1)?.pass,
+  ).toBe(true);
+  expect(
+    scoreTurn(verifiedTurn, {
+      ...result(),
+      requests: verifiedRequests,
+      reply: {
+        ...result().reply!,
+        text: "The checks passed for totals.csv (Books 2, Music 5).",
+      },
+    }).at(-1)?.pass,
+  ).toBe(false);
+});
