@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import {
   SilanMemoryAccessLogEntry,
+  SilanMemoryAccessLogItem,
   SilanMemoryGrantId,
   type SilanMemoryAccessActorKind,
   type SilanMemoryAccessKind,
@@ -25,6 +26,7 @@ import type { SilanMemoryStoreShared } from "./shared.ts";
 import type { SilanMemoryOwner, SilanMemoryStoreDeps } from "./types.ts";
 
 const decodeAccessLogEntry = Schema.decodeUnknownSync(SilanMemoryAccessLogEntry);
+const decodeAccessLogItem = Schema.decodeUnknownSync(SilanMemoryAccessLogItem);
 
 const DEFAULT_ACCESS_LOG_LIMIT = 100;
 const MAX_ACCESS_LOG_LIMIT = 500;
@@ -56,6 +58,8 @@ export interface SilanListMemoryAccessLogInput {
   readonly botId?: SilanBotId | undefined;
   readonly workId?: SilanWorkId | undefined;
   readonly threadId?: ThreadId | undefined;
+  readonly excludeL0?: boolean | undefined;
+  readonly before?: number | undefined;
   readonly limit?: number | undefined;
 }
 
@@ -219,14 +223,99 @@ export function makeMemoryStoreAudit(
         ${filter.botId === undefined ? sql`` : sql`AND bot_id = ${filter.botId}`}
         ${filter.workId === undefined ? sql`` : sql`AND work_id = ${filter.workId}`}
         ${filter.threadId === undefined ? sql`` : sql`AND thread_id = ${filter.threadId}`}
+        ${filter.excludeL0 === true ? sql`AND layer <> 'L0'` : sql``}
+        ${filter.before === undefined ? sql`` : sql`AND id < ${filter.before}`}
       ORDER BY id DESC
       LIMIT ${limit}
     `.pipe(Effect.orDie);
     return rows.map(entryFromAccessRow);
   });
 
+  const listAccessLogDetailed = Effect.fn("SilanMemoryStore.listAccessLogDetailed")(function* (
+    owner: SilanMemoryOwner,
+    filter: SilanListMemoryAccessLogInput = {},
+  ) {
+    const limit = Math.min(Math.max(1, filter.limit ?? 30), 100);
+    const rows = yield* sql<
+      AccessLogRow & {
+        readonly conversationTitle: string | null;
+        readonly sourceSpaceTitle: string | null;
+        readonly targetSpaceTitle: string | null;
+        readonly botName: string | null;
+      }
+    >`
+      SELECT
+        l.id,
+        l.environment_id AS environmentId,
+        l.owner_scope AS ownerScope,
+        l.actor_kind AS actorKind,
+        l.bot_id AS botId,
+        l.conversation_id AS conversationId,
+        l.run_id AS runId,
+        l.work_id AS workId,
+        l.thread_id AS threadId,
+        l.memory_id AS memoryId,
+        l.memory_revision AS memoryRevision,
+        l.note_object_id AS noteObjectId,
+        l.note_section_id AS noteSectionId,
+        l.layer,
+        l.access_kind AS accessKind,
+        l.grant_id AS grantId,
+        l.cross_space AS crossSpace,
+        l.source_space_id AS sourceSpaceId,
+        l.target_space_id AS targetSpaceId,
+        l.created_at AS createdAt,
+        c.title AS conversationTitle,
+        sp_src.title AS sourceSpaceTitle,
+        sp_tgt.title AS targetSpaceTitle,
+        json_extract(b.bot_json, '$.name') AS botName
+      FROM silan_memory_access_log l
+      LEFT JOIN silan_conversations c
+        ON c.environment_id = l.environment_id
+       AND c.owner_scope = l.owner_scope
+       AND c.conversation_id = l.conversation_id
+      LEFT JOIN silan_spaces sp_src
+        ON sp_src.environment_id = l.environment_id
+       AND sp_src.owner_scope = l.owner_scope
+       AND sp_src.space_id = l.source_space_id
+      LEFT JOIN silan_spaces sp_tgt
+        ON sp_tgt.environment_id = l.environment_id
+       AND sp_tgt.owner_scope = l.owner_scope
+       AND sp_tgt.space_id = l.target_space_id
+      LEFT JOIN silan_bots b
+        ON b.environment_id = l.environment_id
+       AND b.owner_scope = l.owner_scope
+       AND b.bot_id = l.bot_id
+      WHERE l.environment_id = ${owner.environmentId} AND l.owner_scope = ${owner.ownerScope}
+        ${filter.runId === undefined ? sql`` : sql`AND l.run_id = ${filter.runId}`}
+        ${filter.conversationId === undefined ? sql`` : sql`AND l.conversation_id = ${filter.conversationId}`}
+        ${filter.memoryId === undefined ? sql`` : sql`AND l.memory_id = ${filter.memoryId}`}
+        ${filter.botId === undefined ? sql`` : sql`AND l.bot_id = ${filter.botId}`}
+        ${filter.workId === undefined ? sql`` : sql`AND l.work_id = ${filter.workId}`}
+        ${filter.threadId === undefined ? sql`` : sql`AND l.thread_id = ${filter.threadId}`}
+        ${filter.excludeL0 === true ? sql`AND l.layer <> 'L0'` : sql``}
+        ${filter.before === undefined ? sql`` : sql`AND l.id < ${filter.before}`}
+      ORDER BY l.id DESC
+      LIMIT ${limit + 1}
+    `.pipe(Effect.orDie);
+    const page = rows.slice(0, limit);
+    return {
+      entries: page.map((row) =>
+        decodeAccessLogItem({
+          ...entryFromAccessRow(row),
+          conversationTitle: row.conversationTitle,
+          sourceSpaceTitle: row.sourceSpaceTitle,
+          targetSpaceTitle: row.targetSpaceTitle,
+          botName: row.botName,
+        }),
+      ),
+      nextCursor: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
+    };
+  });
+
   return {
     recordAccesses,
     listAccessLog,
+    listAccessLogDetailed,
   };
 }

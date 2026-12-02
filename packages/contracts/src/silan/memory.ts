@@ -1,9 +1,11 @@
 import * as Schema from "effect/Schema";
 
 import {
+  CommandId,
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
+  PositiveInt,
   ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
@@ -457,3 +459,212 @@ export function summarizeSilanMemoryBody(
   }
   return `${result.trimEnd()}…`;
 }
+
+export class SilanMemoryEntryError extends Schema.TaggedError<SilanMemoryEntryError>()(
+  "SilanMemoryEntryError",
+  {
+    reason: Schema.Literals([
+      "notFound",
+      "revisionConflict",
+      "invalidChange",
+      "conflict",
+      "pinnedLimitReached",
+    ]),
+  },
+) {
+  override get message() {
+    switch (this.reason) {
+      case "notFound":
+        return "Memory entry was not found.";
+      case "revisionConflict":
+        return "Memory entry revision does not match the current version.";
+      case "invalidChange":
+        return "Memory entry change is not valid for its current state.";
+      case "conflict":
+        return "Memory entry already exists with different content.";
+      case "pinnedLimitReached":
+        return "Pinned memory limit reached for this scope.";
+    }
+  }
+}
+
+export const SilanMemoryEntryStats = Schema.Struct({
+  activeCount: NonNegativeInt,
+  pinnedCount: NonNegativeInt,
+  waitingCount: NonNegativeInt,
+});
+export type SilanMemoryEntryStats = typeof SilanMemoryEntryStats.Type;
+
+export const SilanListMemoryEntriesInput = Schema.Struct({
+  scopeKind: Schema.optionalKey(SilanMemoryScopeKind),
+  scopeKinds: Schema.optionalKey(Schema.Array(SilanMemoryScopeKind).check(Schema.isMinLength(1))),
+  spaceId: Schema.optionalKey(SilanSpaceId),
+  conversationId: Schema.optionalKey(SilanConversationId),
+  botId: Schema.optionalKey(SilanBotId),
+  kinds: Schema.optionalKey(Schema.Array(SilanMemoryEntryKind).check(Schema.isMinLength(1))),
+  sensitivities: Schema.optionalKey(
+    Schema.Array(SilanMemorySensitivity).check(Schema.isMinLength(1)),
+  ),
+  statuses: Schema.optionalKey(Schema.Array(SilanMemoryStatus).check(Schema.isMinLength(1))),
+  pinned: Schema.optionalKey(Schema.Boolean),
+  includeSuppressed: Schema.optionalKey(Schema.Boolean),
+  before: Schema.optionalKey(PositiveInt),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+});
+export type SilanListMemoryEntriesInput = typeof SilanListMemoryEntriesInput.Type;
+
+export const SilanListMemoryEntriesResult = Schema.Struct({
+  entries: Schema.Array(SilanMemoryEntry),
+  nextCursor: Schema.NullOr(PositiveInt),
+  suppressions: Schema.optionalKey(Schema.Array(SilanMemorySuppression)),
+  stats: Schema.optionalKey(SilanMemoryEntryStats),
+});
+export type SilanListMemoryEntriesResult = typeof SilanListMemoryEntriesResult.Type;
+
+export const SilanSearchMemoryEntriesInput = Schema.Struct({
+  query: TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(200)),
+  scopeKind: Schema.optionalKey(SilanMemoryScopeKind),
+  scopeKinds: Schema.optionalKey(Schema.Array(SilanMemoryScopeKind).check(Schema.isMinLength(1))),
+  spaceId: Schema.optionalKey(SilanSpaceId),
+  botId: Schema.optionalKey(SilanBotId),
+  kinds: Schema.optionalKey(Schema.Array(SilanMemoryEntryKind).check(Schema.isMinLength(1))),
+  sensitivities: Schema.optionalKey(
+    Schema.Array(SilanMemorySensitivity).check(Schema.isMinLength(1)),
+  ),
+  statuses: Schema.optionalKey(Schema.Array(SilanMemoryStatus).check(Schema.isMinLength(1))),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+});
+export type SilanSearchMemoryEntriesInput = typeof SilanSearchMemoryEntriesInput.Type;
+
+export const SilanSearchMemoryEntriesResult = Schema.Struct({
+  entries: Schema.Array(SilanMemoryEntry),
+});
+export type SilanSearchMemoryEntriesResult = typeof SilanSearchMemoryEntriesResult.Type;
+
+const memoryEntryTarget = {
+  memoryId: SilanMemoryId,
+  expectedRevision: SilanRevision,
+};
+
+export const SilanMemoryEntryChange = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("record"),
+    scope: SilanMemoryScope,
+    kind: SilanMemoryEntryKind,
+    body: SilanMemoryBody,
+    sensitivity: Schema.optionalKey(SilanMemorySensitivity),
+    pinned: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("revise"),
+    ...memoryEntryTarget,
+    body: SilanMemoryBody,
+  }),
+  Schema.Struct({
+    action: Schema.Literals(["confirm", "pause", "resume", "retract", "forget"]),
+    ...memoryEntryTarget,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("setPinned"),
+    ...memoryEntryTarget,
+    pinned: Schema.Boolean,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("setScope"),
+    ...memoryEntryTarget,
+    scope: SilanMemoryScope,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("block"),
+    ...memoryEntryTarget,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("unblock"),
+    scopeKind: SilanMemorySuppressionScopeKind,
+    scopeId: Schema.String.check(wellFormedUnicode, Schema.isMaxLength(128)),
+    ruleKey: SilanMemoryRefId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("blockSuppression"),
+    scopeKind: SilanMemorySuppressionScopeKind,
+    scopeId: Schema.String.check(wellFormedUnicode, Schema.isMaxLength(128)),
+    ruleKey: SilanMemoryRefId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("resolveConflict"),
+    ...memoryEntryTarget,
+    resolution: Schema.Literals(["keepExisting", "replaceWithCandidate", "keepBoth"]),
+  }),
+]);
+export type SilanMemoryEntryChange = typeof SilanMemoryEntryChange.Type;
+
+export const SilanMutateMemoryEntryInput = Schema.Struct({
+  commandId: CommandId.check(Schema.isMaxLength(128)),
+  change: SilanMemoryEntryChange,
+});
+export type SilanMutateMemoryEntryInput = typeof SilanMutateMemoryEntryInput.Type;
+
+export const SilanMutateMemoryEntryResult = Schema.Struct({
+  entry: Schema.optionalKey(SilanMemoryEntry),
+  deleted: Schema.Boolean,
+});
+export type SilanMutateMemoryEntryResult = typeof SilanMutateMemoryEntryResult.Type;
+
+export const SilanListMemoryAccessLogInput = Schema.Struct({
+  memoryId: Schema.optionalKey(SilanMemoryId),
+  botId: Schema.optionalKey(SilanBotId),
+  conversationId: Schema.optionalKey(SilanConversationId),
+  runId: Schema.optionalKey(SilanRunId),
+  workId: Schema.optionalKey(SilanWorkId),
+  threadId: Schema.optionalKey(ThreadId),
+  excludeL0: Schema.optionalKey(Schema.Boolean),
+  before: Schema.optionalKey(PositiveInt),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+});
+export type SilanListMemoryAccessLogInput = typeof SilanListMemoryAccessLogInput.Type;
+
+export const SilanMemoryAccessLogItem = Schema.Struct({
+  ...SilanMemoryAccessLogEntry.fields,
+  conversationTitle: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  sourceSpaceTitle: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  targetSpaceTitle: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  botName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type SilanMemoryAccessLogItem = typeof SilanMemoryAccessLogItem.Type;
+
+export const SilanListMemoryAccessLogResult = Schema.Struct({
+  entries: Schema.Array(SilanMemoryAccessLogItem),
+  nextCursor: Schema.NullOr(PositiveInt),
+});
+export type SilanListMemoryAccessLogResult = typeof SilanListMemoryAccessLogResult.Type;
+
+export const SilanListMemoryGrantsInput = Schema.Struct({
+  memoryId: Schema.optionalKey(SilanMemoryId),
+  botId: Schema.optionalKey(SilanBotId),
+  workId: Schema.optionalKey(SilanWorkId),
+  threadId: Schema.optionalKey(ThreadId),
+  includeRevoked: Schema.optionalKey(Schema.Boolean),
+});
+export type SilanListMemoryGrantsInput = typeof SilanListMemoryGrantsInput.Type;
+
+export const SilanMemoryGrantItem = Schema.Struct({
+  ...SilanMemoryGrant.fields,
+  botName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  workTitle: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type SilanMemoryGrantItem = typeof SilanMemoryGrantItem.Type;
+
+export const SilanListMemoryGrantsResult = Schema.Struct({
+  grants: Schema.Array(SilanMemoryGrantItem),
+});
+export type SilanListMemoryGrantsResult = typeof SilanListMemoryGrantsResult.Type;
+
+export const SilanRevokeMemoryGrantInput = Schema.Struct({
+  grantId: SilanMemoryGrantId,
+});
+export type SilanRevokeMemoryGrantInput = typeof SilanRevokeMemoryGrantInput.Type;
+
+export const SilanRevokeMemoryGrantResult = Schema.Struct({
+  revoked: Schema.Boolean,
+});
+export type SilanRevokeMemoryGrantResult = typeof SilanRevokeMemoryGrantResult.Type;

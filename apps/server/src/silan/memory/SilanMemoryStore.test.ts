@@ -1614,6 +1614,156 @@ describe("Legacy SilanMemory & SilanUnderstanding dual-write compatibility", () 
         assert.deepStrictEqual(yield* unified.listSuppressions(owner, { mode: "block" }), []);
       }).pipe(Effect.provide(dualWriteLayer)),
   );
+
+  it.effect(
+    "supports console search (including paused and workingRule), stats, scopeKinds, detailed access log with excludeL0, and detailed grants",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedScope(sql);
+
+        const spaceA = SilanSpaceId.make("space-console-a");
+        const spaceB = SilanSpaceId.make("space-console-b");
+        const botA = SilanBotId.make("bot-console-a");
+        const convA = SilanConversationId.make("conv-console-a");
+
+        yield* sql`
+          INSERT INTO silan_spaces (
+            environment_id, owner_scope, space_id, author_principal_id, revision,
+            title, goal, origin, status, adopted, created_at, updated_at
+          ) VALUES
+            (${envId}, ${ownerScope}, ${spaceA}, ${principalId}, 1, 'Silan Dev', 'Build', 'userStated', 'active', 1, ${now}, ${now}),
+            (${envId}, ${ownerScope}, ${spaceB}, ${principalId}, 1, 'Billing', 'Ledger', 'userStated', 'active', 1, ${now}, ${now})
+        `;
+        yield* sql`
+          INSERT INTO silan_bots (
+            environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, category_id,
+            leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at, space_id
+          ) VALUES (
+            ${envId}, ${ownerScope}, ${botA}, 1, 'active', 'permanent', NULL, NULL, 1, 0,
+            '{"name":"Arch Reviewer"}', ${now}, ${now}, NULL
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, conversation_id, owner_scope, created_by_principal_id, title, lifecycle,
+            revision, message_count, created_sequence, created_at, updated_at, space_id
+          ) VALUES (
+            ${envId}, ${convA}, ${ownerScope}, ${principalId}, 'Ledger Migration Review', 'active',
+            1, 0, 1, ${now}, ${now}, ${spaceB}
+          )
+        `;
+
+        const pinnedFact = yield* store.record(owner, {
+          scope: { kind: "space", spaceId: spaceA },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          pinned: true,
+          body: "Never run locking ALTER on billing_ledger during peak traffic",
+          now,
+        });
+        const pausedFact = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          status: "paused",
+          body: "Freeze desktop auto-updater until notarization lands",
+          now,
+        });
+        const botSkill = yield* store.record(owner, {
+          scope: { kind: "botInSpace", botId: botA, spaceId: spaceA },
+          kind: "skill",
+          origin: "botObserved",
+          author: { kind: "bot", botId: botA },
+          status: "active",
+          body: "Browser tests must use await using render",
+          now,
+        });
+        yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "preference",
+          origin: "silanInferred",
+          author: { kind: "silan" },
+          status: "candidate",
+          inferenceCategory: "health",
+          body: "Avoid late-night releases on Wednesdays",
+          now,
+        });
+
+        const stats = yield* store.getStats(owner);
+        assert.deepStrictEqual(stats, { activeCount: 2, pinnedCount: 1, waitingCount: 1 });
+
+        const botList = yield* store.list(owner, { scopeKinds: ["bot", "botInSpace"] });
+        assert.deepStrictEqual(
+          botList.entries.map((entry) => entry.id),
+          [botSkill.id],
+        );
+
+        const pausedHits = yield* store.searchConsole(owner, {
+          query: "notarization",
+          statuses: ["paused"],
+        });
+        assert.deepStrictEqual(
+          pausedHits.map((entry) => entry.id),
+          [pausedFact.id],
+        );
+
+        yield* store.recordAccesses(owner, [
+          {
+            actorKind: "silan",
+            conversationId: convA,
+            memoryId: pinnedFact.id,
+            memoryRevision: pinnedFact.revision,
+            layer: "L0",
+            accessKind: "injected",
+            createdAt: now,
+          },
+          {
+            actorKind: "silan",
+            conversationId: convA,
+            memoryId: pinnedFact.id,
+            memoryRevision: pinnedFact.revision,
+            layer: "L2",
+            accessKind: "opened",
+            crossSpace: true,
+            sourceSpaceId: spaceA,
+            targetSpaceId: spaceB,
+            createdAt: now,
+          },
+        ]);
+
+        const log = yield* store.listAccessLogDetailed(owner, {
+          memoryId: pinnedFact.id,
+          excludeL0: true,
+        });
+        assert.equal(log.entries.length, 1);
+        assert.equal(log.entries[0]?.layer, "L2");
+        assert.equal(log.entries[0]?.crossSpace, true);
+        assert.equal(log.entries[0]?.conversationTitle, "Ledger Migration Review");
+        assert.equal(log.entries[0]?.sourceSpaceTitle, "Silan Dev");
+        assert.equal(log.entries[0]?.targetSpaceTitle, "Billing");
+
+        const grantRes = yield* store.grantMemoriesToBot(owner, {
+          botId: botA,
+          memoryIds: [pinnedFact.id],
+          grantScope: "standing",
+          grantedBy: "silan",
+          reason: "Enforce lock-free migration guardrails",
+          now,
+        });
+        assert.equal(grantRes.granted.length, 1);
+
+        const detailedGrants = yield* store.listMemoryGrantsDetailed(owner, {
+          memoryId: pinnedFact.id,
+        });
+        assert.equal(detailedGrants.length, 1);
+        assert.equal(detailedGrants[0]?.botName, "Arch Reviewer");
+        assert.equal(detailedGrants[0]?.reason, "Enforce lock-free migration guardrails");
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
 });
 
 describe("Memory contract helpers", () => {

@@ -13,6 +13,7 @@ import {
   SILAN_WORK_MAX_GRANTED_MEMORIES,
   SilanMemoryGrant,
   SilanMemoryGrantId,
+  SilanMemoryGrantItem,
   summarizeSilanMemoryBody,
   type SilanMemoryAccessDenialReason,
   type SilanMemoryEntry,
@@ -39,6 +40,7 @@ import {
 } from "./types.ts";
 
 const decodeGrant = Schema.decodeUnknownSync(SilanMemoryGrant);
+const decodeGrantItem = Schema.decodeUnknownSync(SilanMemoryGrantItem);
 
 const TERMINAL_THREAD_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const TERMINAL_WORK_STATUSES = new Set(["completed", "revoked", "expired"]);
@@ -605,6 +607,70 @@ export function makeMemoryStoreGrants(
     return rows.map(grantFromRow);
   });
 
+  const listMemoryGrantsDetailed = Effect.fn("SilanMemoryStore.listMemoryGrantsDetailed")(
+    function* (
+      owner: SilanMemoryOwner,
+      filter: {
+        readonly botId?: SilanBotId | undefined;
+        readonly memoryId?: SilanMemoryId | undefined;
+        readonly workId?: SilanWorkId | undefined;
+        readonly threadId?: ThreadId | undefined;
+        readonly includeRevoked?: boolean | undefined;
+      } = {},
+    ) {
+      const rows = yield* sql<
+        GrantRow & {
+          readonly botName: string | null;
+          readonly workTitle: string | null;
+        }
+      >`
+        SELECT
+          g.grant_id AS grantId,
+          g.environment_id AS environmentId,
+          g.owner_scope AS ownerScope,
+          g.memory_id AS memoryId,
+          g.lineage_id AS lineageId,
+          g.bot_id AS botId,
+          g.grant_scope AS grantScope,
+          g.work_id AS workId,
+          g.thread_id AS threadId,
+          g.granted_by AS grantedBy,
+          g.source_run_id AS sourceRunId,
+          g.reason,
+          g.expires_at AS expiresAt,
+          g.revoked_at AS revokedAt,
+          g.revoked_by AS revokedBy,
+          g.created_at AS createdAt,
+          json_extract(b.bot_json, '$.name') AS botName,
+          json_extract(w.work_json, '$.title') AS workTitle
+        FROM silan_memory_grants g
+        LEFT JOIN silan_bots b
+          ON b.environment_id = g.environment_id
+         AND b.owner_scope = g.owner_scope
+         AND b.bot_id = g.bot_id
+        LEFT JOIN silan_work w
+          ON w.environment_id = g.environment_id
+         AND w.owner_scope = g.owner_scope
+         AND w.id = g.work_id
+        WHERE g.environment_id = ${owner.environmentId} AND g.owner_scope = ${owner.ownerScope}
+          ${filter.botId === undefined ? sql`` : sql`AND g.bot_id = ${filter.botId}`}
+          ${filter.memoryId === undefined ? sql`` : sql`AND g.memory_id = ${filter.memoryId}`}
+          ${filter.workId === undefined ? sql`` : sql`AND g.work_id = ${filter.workId}`}
+          ${filter.threadId === undefined ? sql`` : sql`AND g.thread_id = ${filter.threadId}`}
+          ${filter.includeRevoked === true ? sql`` : sql`AND g.revoked_at IS NULL`}
+        ORDER BY g.created_at DESC
+        LIMIT 100
+      `.pipe(Effect.orDie);
+      return rows.map((row) =>
+        decodeGrantItem({
+          ...grantFromRow(row),
+          botName: row.botName,
+          workTitle: row.workTitle,
+        }),
+      );
+    },
+  );
+
   return {
     resolveBotMemoryAccess,
     grantMemoriesToBot,
@@ -612,5 +678,6 @@ export function makeMemoryStoreGrants(
     expireWorkGrants,
     expireThreadGrants,
     listMemoryGrants,
+    listMemoryGrantsDetailed,
   };
 }

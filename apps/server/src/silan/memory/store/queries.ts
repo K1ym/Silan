@@ -104,10 +104,12 @@ export function makeMemoryStoreQueries(
     const statuses = input.statuses;
     const kinds = input.kinds;
     const sensitivities = input.sensitivities;
+    const scopeKinds = input.scopeKinds;
     const rows = yield* sql<EntryRow>`
       SELECT ${columns} FROM silan_memory_entries e
       WHERE e.environment_id = ${owner.environmentId} AND e.owner_scope = ${owner.ownerScope}
         ${input.scopeKind === undefined ? sql`` : sql`AND e.scope_kind = ${input.scopeKind}`}
+        ${scopeKinds && scopeKinds.length > 0 ? sql`AND e.scope_kind IN ${sql.in(scopeKinds)}` : sql``}
         ${input.spaceId === undefined ? sql`` : sql`AND e.space_id = ${input.spaceId}`}
         ${input.conversationId === undefined ? sql`` : sql`AND e.conversation_id = ${input.conversationId}`}
         ${input.botId === undefined ? sql`` : sql`AND e.bot_id = ${input.botId}`}
@@ -199,10 +201,12 @@ export function makeMemoryStoreQueries(
         }
         ${scopeFilterSql(input.scopeFilter)}
         ${input.scopeKind === undefined ? sql`` : sql`AND e.scope_kind = ${input.scopeKind}`}
+        ${input.scopeKinds && input.scopeKinds.length > 0 ? sql`AND e.scope_kind IN ${sql.in(input.scopeKinds)}` : sql``}
         ${input.spaceId === undefined ? sql`` : sql`AND e.space_id = ${input.spaceId}`}
         ${input.spaceIds && input.spaceIds.length > 0 ? sql`AND e.space_id IN ${sql.in(input.spaceIds)}` : sql``}
         ${input.botId === undefined ? sql`` : sql`AND e.bot_id = ${input.botId}`}
         ${input.kinds && input.kinds.length > 0 ? sql`AND e.kind IN ${sql.in(input.kinds)}` : sql``}
+        ${input.sensitivities && input.sensitivities.length > 0 ? sql`AND e.sensitivity IN ${sql.in(input.sensitivities)}` : sql``}
       ORDER BY rawBm25 ASC, e.updated_at DESC, e.position DESC
       LIMIT ${candidateLimit}
     `.pipe(Effect.orDie);
@@ -276,6 +280,79 @@ export function makeMemoryStoreQueries(
     return hits.map((hit) => hit.entry);
   });
 
+  const searchConsole = Effect.fn("SilanMemoryStore.searchConsole")(function* (
+    owner: SilanMemoryOwner,
+    input: SilanSearchMemoryEntriesInput,
+  ) {
+    const trimmed = input.query.trim();
+    if (trimmed.length === 0) return [];
+    const limit = Math.min(Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE), MAX_SEARCH_LIMIT);
+    const statuses = input.statuses;
+    const includeActive = !statuses || statuses.length === 0 || statuses.includes("active");
+    const ftsEntries = includeActive
+      ? (yield* searchDetailed(owner, { ...input, limit })).map((hit) => hit.entry)
+      : [];
+
+    const seen = new Set(ftsEntries.map((entry) => entry.id));
+    const results = [...ftsEntries];
+    if (results.length >= limit) {
+      return results.slice(0, limit);
+    }
+
+    const lowered = trimmed.toLowerCase();
+    const fallbackRows = yield* sql<EntryRow>`
+      SELECT ${columns} FROM silan_memory_entries e
+      WHERE e.environment_id = ${owner.environmentId} AND e.owner_scope = ${owner.ownerScope}
+        ${input.scopeKind === undefined ? sql`` : sql`AND e.scope_kind = ${input.scopeKind}`}
+        ${input.scopeKinds && input.scopeKinds.length > 0 ? sql`AND e.scope_kind IN ${sql.in(input.scopeKinds)}` : sql``}
+        ${input.spaceId === undefined ? sql`` : sql`AND e.space_id = ${input.spaceId}`}
+        ${input.botId === undefined ? sql`` : sql`AND e.bot_id = ${input.botId}`}
+        ${
+          statuses && statuses.length > 0
+            ? sql`AND e.status IN ${sql.in(statuses)}`
+            : sql`AND e.status NOT IN ('superseded', 'retracted')`
+        }
+        ${input.kinds && input.kinds.length > 0 ? sql`AND e.kind IN ${sql.in(input.kinds)}` : sql``}
+        ${input.sensitivities && input.sensitivities.length > 0 ? sql`AND e.sensitivity IN ${sql.in(input.sensitivities)}` : sql``}
+        AND (
+          instr(lower(e.summary), ${lowered}) > 0
+          OR instr(lower(e.body), ${lowered}) > 0
+          OR instr(lower(coalesce(e.evidence_quote, '')), ${lowered}) > 0
+        )
+      ORDER BY e.updated_at DESC, e.position DESC
+      LIMIT ${limit}
+    `.pipe(Effect.orDie);
+
+    for (const row of fallbackRows) {
+      const entry = entryFromRow(row);
+      if (seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      results.push(entry);
+      if (results.length >= limit) break;
+    }
+    return results;
+  });
+
+  const getStats = Effect.fn("SilanMemoryStore.getStats")(function* (owner: SilanMemoryOwner) {
+    const [row] = yield* sql<{
+      readonly activeCount: number;
+      readonly pinnedCount: number;
+      readonly waitingCount: number;
+    }>`
+      SELECT
+        coalesce(sum(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) AS activeCount,
+        coalesce(sum(CASE WHEN status = 'active' AND pinned = 1 THEN 1 ELSE 0 END), 0) AS pinnedCount,
+        coalesce(sum(CASE WHEN status = 'candidate' THEN 1 ELSE 0 END), 0) AS waitingCount
+      FROM silan_memory_entries
+      WHERE ${scoped(owner)}
+    `.pipe(Effect.orDie);
+    return {
+      activeCount: row?.activeCount ?? 0,
+      pinnedCount: row?.pinnedCount ?? 0,
+      waitingCount: row?.waitingCount ?? 0,
+    };
+  });
+
   const listSuppressions = Effect.fn("SilanMemoryStore.listSuppressions")(function* (
     owner: SilanMemoryOwner,
     filter?: {
@@ -322,6 +399,8 @@ export function makeMemoryStoreQueries(
     listLineage,
     search,
     searchDetailed,
+    searchConsole,
+    getStats,
     touchUsed,
     listSuppressions,
     canAccess,

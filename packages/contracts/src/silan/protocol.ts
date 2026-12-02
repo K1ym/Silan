@@ -1,8 +1,8 @@
 import { SilanCredentialRequestRecord } from "./credentialSchemas.ts";
 import { SilanInferenceCategory, SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
-import { SilanRunMemoryUse } from "./memory.ts";
+import { SilanMemoryEntryError, SilanRunMemoryUse } from "./memory.ts";
 import { SilanWorkId, SilanWorkProgressStep, SilanWorkTestCount } from "./delegation.ts";
-export { SilanRunMemoryUse };
+export { SilanMemoryEntryError, SilanRunMemoryUse };
 import { SilanReasoningEffort } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -118,6 +118,12 @@ export const SILAN_WS_METHODS = {
   silanListMemories: "silan.listMemories",
   silanInspectMemory: "silan.inspectMemory",
   silanMutateMemory: "silan.mutateMemory",
+  silanListMemoryEntries: "silan.listMemoryEntries",
+  silanSearchMemoryEntries: "silan.searchMemoryEntries",
+  silanMutateMemoryEntry: "silan.mutateMemoryEntry",
+  silanListMemoryAccessLog: "silan.listMemoryAccessLog",
+  silanListMemoryGrants: "silan.listMemoryGrants",
+  silanRevokeMemoryGrant: "silan.revokeMemoryGrant",
   silanListWork: "silan.listWork",
   silanApproveWork: "silan.approveWork",
   silanRevokeWork: "silan.revokeWork",
@@ -1406,6 +1412,12 @@ export const SilanMemoryMutationError = Schema.Union([
   SilanCommandConflictError,
 ]);
 export type SilanMemoryMutationError = typeof SilanMemoryMutationError.Type;
+
+export const SilanMemoryEntryMutationError = Schema.Union([
+  SilanAccessDeniedError,
+  SilanMemoryEntryError,
+]);
+export type SilanMemoryEntryMutationError = typeof SilanMemoryEntryMutationError.Type;
 
 export const SilanMutationError = Schema.Union([
   ...SilanReadError.members,

@@ -68,8 +68,23 @@ import {
   SilanWorkRpcError,
 } from "./silan/work.ts";
 import {
+  SilanListMemoryAccessLogInput,
+  SilanListMemoryAccessLogResult,
+  SilanListMemoryEntriesInput,
+  SilanListMemoryEntriesResult,
+  SilanListMemoryGrantsInput,
+  SilanListMemoryGrantsResult,
+  SilanMutateMemoryEntryInput,
+  SilanMutateMemoryEntryResult,
+  SilanRevokeMemoryGrantInput,
+  SilanRevokeMemoryGrantResult,
+  SilanSearchMemoryEntriesInput,
+  SilanSearchMemoryEntriesResult,
+} from "./silan/memory.ts";
+import {
   SILAN_WS_METHODS,
   SilanAccessDeniedError,
+  SilanMemoryEntryMutationError,
   SilanMutationError,
   SilanReadError,
   SilanListMattersInput,
@@ -2704,6 +2719,42 @@ const WsSilanMutateMemoryRpc = Rpc.make(WS_METHODS.silanMutateMemory, {
   error: SilanMemoryMutationError,
 });
 
+const WsSilanListMemoryEntriesRpc = Rpc.make(WS_METHODS.silanListMemoryEntries, {
+  payload: SilanListMemoryEntriesInput,
+  success: SilanListMemoryEntriesResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanSearchMemoryEntriesRpc = Rpc.make(WS_METHODS.silanSearchMemoryEntries, {
+  payload: SilanSearchMemoryEntriesInput,
+  success: SilanSearchMemoryEntriesResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanMutateMemoryEntryRpc = Rpc.make(WS_METHODS.silanMutateMemoryEntry, {
+  payload: SilanMutateMemoryEntryInput,
+  success: SilanMutateMemoryEntryResult,
+  error: SilanMemoryEntryMutationError,
+});
+
+const WsSilanListMemoryAccessLogRpc = Rpc.make(WS_METHODS.silanListMemoryAccessLog, {
+  payload: SilanListMemoryAccessLogInput,
+  success: SilanListMemoryAccessLogResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanListMemoryGrantsRpc = Rpc.make(WS_METHODS.silanListMemoryGrants, {
+  payload: SilanListMemoryGrantsInput,
+  success: SilanListMemoryGrantsResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanRevokeMemoryGrantRpc = Rpc.make(WS_METHODS.silanRevokeMemoryGrant, {
+  payload: SilanRevokeMemoryGrantInput,
+  success: SilanRevokeMemoryGrantResult,
+  error: SilanAccessDeniedError,
+});
+
 const WsSilanListUnderstandingRpc = Rpc.make(WS_METHODS.silanListUnderstanding, {
   payload: SilanListUnderstandingInput,
   success: SilanListUnderstandingResult,
@@ -2870,6 +2921,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanListMemoriesRpc,
   WsSilanInspectMemoryRpc,
   WsSilanMutateMemoryRpc,
+  WsSilanListMemoryEntriesRpc,
+  WsSilanSearchMemoryEntriesRpc,
+  WsSilanMutateMemoryEntryRpc,
+  WsSilanListMemoryAccessLogRpc,
+  WsSilanListMemoryGrantsRpc,
+  WsSilanRevokeMemoryGrantRpc,
   WsSilanListUnderstandingRpc,
   WsSilanMutateUnderstandingRpc,
   WsSilanGetBotRosterRpc,

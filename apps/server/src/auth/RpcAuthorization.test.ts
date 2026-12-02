@@ -77,6 +77,12 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.silanListMessages, AuthOrchestrationReadScope],
     [WS_METHODS.silanListUnderstanding, AuthOrchestrationReadScope],
     [WS_METHODS.silanMutateUnderstanding, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanListMemoryEntries, AuthOrchestrationReadScope],
+    [WS_METHODS.silanSearchMemoryEntries, AuthOrchestrationReadScope],
+    [WS_METHODS.silanMutateMemoryEntry, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanListMemoryAccessLog, AuthOrchestrationReadScope],
+    [WS_METHODS.silanListMemoryGrants, AuthOrchestrationReadScope],
+    [WS_METHODS.silanRevokeMemoryGrant, AuthOrchestrationOperateScope],
     [WS_METHODS.silanSubscribe, AuthOrchestrationReadScope],
     [WS_METHODS.silanSubscribeRuns, AuthOrchestrationReadScope],
   ])("requires the expected scope for %s", (method, scope) => {
@@ -822,5 +828,52 @@ it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
     expect(yield* owner[WS_METHODS.silanListCredentials]({})).toEqual({ credentials: [] });
     expect(yield* owner[WS_METHODS.silanListCredentialAudit]({})).toEqual({ entries: [] });
     expect(handled).toBe(2);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("requires full Silan owner scopes for unified memory console RPCs", () =>
+  Effect.gen(function* () {
+    const memoryMethods = [
+      WS_METHODS.silanListMemoryEntries,
+      WS_METHODS.silanSearchMemoryEntries,
+      WS_METHODS.silanMutateMemoryEntry,
+      WS_METHODS.silanListMemoryAccessLog,
+      WS_METHODS.silanListMemoryGrants,
+      WS_METHODS.silanRevokeMemoryGrant,
+    ] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof memoryMethods)[number]> =>
+          !(memoryMethods as ReadonlyArray<string>).includes(tag),
+      ),
+    );
+    let handled = 0;
+    const handlers = group.toLayer({
+      [WS_METHODS.silanListMemoryEntries]: () =>
+        Effect.sync(() => {
+          handled += 1;
+          return { entries: [], nextCursor: null };
+        }),
+      [WS_METHODS.silanSearchMemoryEntries]: () => Effect.die("unused"),
+      [WS_METHODS.silanMutateMemoryEntry]: () => Effect.die("unused"),
+      [WS_METHODS.silanListMemoryAccessLog]: () => Effect.die("unused"),
+      [WS_METHODS.silanListMemoryGrants]: () => Effect.die("unused"),
+      [WS_METHODS.silanRevokeMemoryGrant]: () => Effect.die("unused"),
+    });
+    const narrow = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+    );
+    const rejected = yield* narrow[WS_METHODS.silanListMemoryEntries]({}).pipe(Effect.flip);
+    expect(rejected).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+    expect(handled).toBe(0);
+
+    const owner = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(SILAN_OWNER_CLIENT_SCOPES))),
+    );
+    expect(yield* owner[WS_METHODS.silanListMemoryEntries]({})).toEqual({
+      entries: [],
+      nextCursor: null,
+    });
+    expect(handled).toBe(1);
   }).pipe(Effect.scoped),
 );

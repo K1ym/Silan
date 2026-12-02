@@ -1,4 +1,19 @@
 import {
+  SilanMemoryEntryError,
+  type SilanListMemoryAccessLogInput,
+  type SilanListMemoryAccessLogResult,
+  type SilanListMemoryEntriesInput,
+  type SilanListMemoryEntriesResult,
+  type SilanListMemoryGrantsInput,
+  type SilanListMemoryGrantsResult,
+  type SilanMutateMemoryEntryInput,
+  type SilanMutateMemoryEntryResult,
+  type SilanRevokeMemoryGrantInput,
+  type SilanRevokeMemoryGrantResult,
+  type SilanSearchMemoryEntriesInput,
+  type SilanSearchMemoryEntriesResult,
+} from "@t3tools/contracts/silan/memory";
+import {
   SilanMcpError,
   type SilanConfigureMcpError,
   type SilanConfigureMcpInput,
@@ -136,6 +151,7 @@ import {
   type SilanMutateMatterInput,
   type SilanMutateMatterResult,
   type SilanMemoryMutationError,
+  type SilanMemoryEntryMutationError,
   type SilanMutateMemoryInput,
   type SilanMutateMemoryResult,
   type SilanListUnderstandingInput,
@@ -652,6 +668,30 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanListMemoriesInput,
     ) => Effect.Effect<SilanListMemoriesResult, SilanAccessDeniedError>;
+    readonly listMemoryEntries: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListMemoryEntriesInput,
+    ) => Effect.Effect<SilanListMemoryEntriesResult, SilanAccessDeniedError>;
+    readonly searchMemoryEntries: (
+      caller: SilanStore.SilanCaller,
+      input: SilanSearchMemoryEntriesInput,
+    ) => Effect.Effect<SilanSearchMemoryEntriesResult, SilanAccessDeniedError>;
+    readonly mutateMemoryEntry: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateMemoryEntryInput,
+    ) => Effect.Effect<SilanMutateMemoryEntryResult, SilanMemoryEntryMutationError>;
+    readonly listMemoryAccessLog: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListMemoryAccessLogInput,
+    ) => Effect.Effect<SilanListMemoryAccessLogResult, SilanAccessDeniedError>;
+    readonly listMemoryGrants: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListMemoryGrantsInput,
+    ) => Effect.Effect<SilanListMemoryGrantsResult, SilanAccessDeniedError>;
+    readonly revokeMemoryGrant: (
+      caller: SilanStore.SilanCaller,
+      input: SilanRevokeMemoryGrantInput,
+    ) => Effect.Effect<SilanRevokeMemoryGrantResult, SilanAccessDeniedError>;
     readonly listMatters: (
       caller: SilanStore.SilanCaller,
       input: SilanListMattersInput,
@@ -1134,6 +1174,283 @@ const make = Effect.gen(function* () {
   ) {
     return yield* memory.list(yield* actions.authorizeClient(caller), input);
   });
+
+  const listMemoryEntries = Effect.fn("SilanService.listMemoryEntries")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListMemoryEntriesInput,
+  ): Effect.fn.Return<SilanListMemoryEntriesResult, SilanAccessDeniedError> {
+    const owner = yield* actions.authorizeClient(caller);
+    if (!unifiedMemory) {
+      return {
+        entries: [],
+        nextCursor: null,
+        ...(input.includeSuppressed ? { suppressions: [] } : {}),
+        stats: { activeCount: 0, pinnedCount: 0, waitingCount: 0 },
+      };
+    }
+    const page = yield* unifiedMemory.list(owner, input);
+    const stats = yield* unifiedMemory.getStats(owner);
+    const suppressions = input.includeSuppressed
+      ? yield* unifiedMemory.listSuppressions(owner, { mode: "block" })
+      : undefined;
+    return {
+      entries: page.entries,
+      nextCursor: page.nextCursor,
+      ...(suppressions !== undefined ? { suppressions } : {}),
+      stats,
+    };
+  });
+
+  const searchMemoryEntries = Effect.fn("SilanService.searchMemoryEntries")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanSearchMemoryEntriesInput,
+  ): Effect.fn.Return<SilanSearchMemoryEntriesResult, SilanAccessDeniedError> {
+    const owner = yield* actions.authorizeClient(caller);
+    if (!unifiedMemory) return { entries: [] };
+    const entries = yield* unifiedMemory.searchConsole(owner, input);
+    return { entries };
+  });
+
+  const listMemoryAccessLog = Effect.fn("SilanService.listMemoryAccessLog")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListMemoryAccessLogInput,
+  ): Effect.fn.Return<SilanListMemoryAccessLogResult, SilanAccessDeniedError> {
+    const owner = yield* actions.authorizeClient(caller);
+    if (!unifiedMemory) return { entries: [], nextCursor: null };
+    return yield* unifiedMemory.listAccessLogDetailed(owner, input);
+  });
+
+  const listMemoryGrants = Effect.fn("SilanService.listMemoryGrants")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListMemoryGrantsInput,
+  ): Effect.fn.Return<SilanListMemoryGrantsResult, SilanAccessDeniedError> {
+    const owner = yield* actions.authorizeClient(caller);
+    if (!unifiedMemory) return { grants: [] };
+    const grants = yield* unifiedMemory.listMemoryGrantsDetailed(owner, input);
+    return { grants };
+  });
+
+  const publishUnifiedMemoryChange = Effect.fn("SilanService.publishUnifiedMemoryChange")(
+    function* (owner: SilanStore.SilanOwner, advanceContextEpoch: boolean) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      if (advanceContextEpoch) {
+        yield* store.advanceEpoch(owner, now);
+      }
+      const sequence = yield* store.nextScopeEventSequence(owner, now);
+      if (sequence > 0) {
+        yield* publishLiveEvent({
+          type: "memoryChanged",
+          environmentId: owner.environmentId,
+          ownerScope: owner.ownerScope,
+          sequence,
+        });
+      }
+    },
+  );
+
+  const revokeMemoryGrant = Effect.fn("SilanService.revokeMemoryGrant")(
+    function* (
+      caller: SilanStore.SilanCaller,
+      input: SilanRevokeMemoryGrantInput,
+    ): Effect.fn.Return<SilanRevokeMemoryGrantResult, SilanAccessDeniedError> {
+      const owner = yield* actions.authorizeClient(caller);
+      if (!unifiedMemory) return { revoked: false };
+      const revoked = yield* unifiedMemory.revokeMemoryGrant(owner, {
+        grantId: input.grantId,
+        revokedBy: "user",
+      });
+      if (revoked) {
+        yield* publishUnifiedMemoryChange(owner, false);
+      }
+      return { revoked };
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mapMemoryStoreError = (err: { readonly reason: SilanMemoryEntryError["reason"] }) =>
+    new SilanMemoryEntryError({ reason: err.reason });
+
+  const mutateMemoryEntry = Effect.fn("SilanService.mutateMemoryEntry")(
+    function* (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateMemoryEntryInput,
+    ): Effect.fn.Return<SilanMutateMemoryEntryResult, SilanMemoryEntryMutationError> {
+      const owner = yield* actions.authorizeClient(caller);
+      if (!unifiedMemory) {
+        return yield* new SilanMemoryEntryError({ reason: "invalidChange" });
+      }
+      const { change } = input;
+      const runMutation = Effect.gen(function* () {
+        switch (change.action) {
+          case "record": {
+            const entry = yield* unifiedMemory.record(owner, {
+              scope: change.scope,
+              kind: change.kind,
+              body: change.body,
+              ...(change.sensitivity !== undefined ? { sensitivity: change.sensitivity } : {}),
+              ...(change.pinned !== undefined ? { pinned: change.pinned } : {}),
+              origin: "userStated",
+              author: { kind: "user", principalId: owner.principalId },
+              status: "active",
+              confirmed: true,
+            });
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "revise": {
+            const entry = yield* unifiedMemory.revise(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+              body: change.body,
+              origin: "userStated",
+              author: { kind: "user", principalId: owner.principalId },
+              confirmed: true,
+            });
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "confirm": {
+            const entry = yield* unifiedMemory.confirm(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+            });
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "pause": {
+            const entry = yield* unifiedMemory.pause(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+            });
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "resume": {
+            const entry = yield* unifiedMemory.resume(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+            });
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "retract": {
+            const entry = yield* unifiedMemory.retract(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+            });
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "setPinned": {
+            const entry = yield* unifiedMemory.setPinned(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+              pinned: change.pinned,
+            });
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "setScope": {
+            const entry = yield* unifiedMemory.setScope(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+              scope: change.scope,
+            });
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "forget": {
+            yield* unifiedMemory.forget(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+            });
+            return { deleted: true } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "block": {
+            const existing = yield* unifiedMemory.get(owner, change.memoryId);
+            if (!existing) {
+              return yield* new SilanMemoryEntryError({ reason: "notFound" });
+            }
+            const entry = yield* unifiedMemory.retract(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+            });
+            const ruleKey =
+              existing.ruleKey ??
+              (existing.inferenceCategory ? `inference:${existing.inferenceCategory}` : null);
+            if (ruleKey !== null) {
+              const scopeKind =
+                existing.scope.kind === "conversation"
+                  ? "conversation"
+                  : existing.scope.kind === "space"
+                    ? "space"
+                    : "global";
+              const scopeId =
+                existing.scope.kind === "conversation"
+                  ? existing.scope.conversationId
+                  : existing.scope.kind === "space"
+                    ? existing.scope.spaceId
+                    : "";
+              yield* unifiedMemory.upsertSuppression(owner, {
+                scopeKind,
+                scopeId,
+                ruleKey,
+                mode: "block",
+                evidenceCutoffSequence: 0,
+              });
+            }
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "unblock": {
+            yield* unifiedMemory.unblockSuppression(owner, {
+              scopeKind: change.scopeKind,
+              scopeId: change.scopeId,
+              ruleKey: change.ruleKey,
+              evidenceCutoffSequence: 0,
+            });
+            return { deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "blockSuppression": {
+            yield* unifiedMemory.upsertSuppression(owner, {
+              scopeKind: change.scopeKind,
+              scopeId: change.scopeId,
+              ruleKey: change.ruleKey,
+              mode: "block",
+              evidenceCutoffSequence: 0,
+            });
+            return { deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+          case "resolveConflict": {
+            if (change.resolution === "keepExisting") {
+              const entry = yield* unifiedMemory.retract(owner, {
+                memoryId: change.memoryId,
+                expectedRevision: change.expectedRevision,
+              });
+              return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+            }
+            const candidate = yield* unifiedMemory.get(owner, change.memoryId);
+            const entry = yield* unifiedMemory.confirm(owner, {
+              memoryId: change.memoryId,
+              expectedRevision: change.expectedRevision,
+            });
+            if (change.resolution === "replaceWithCandidate" && candidate?.conflictWithId) {
+              const conflicting = yield* unifiedMemory.get(owner, candidate.conflictWithId);
+              if (conflicting && conflicting.status === "active") {
+                yield* unifiedMemory
+                  .pause(owner, {
+                    memoryId: conflicting.id,
+                    expectedRevision: conflicting.revision,
+                  })
+                  .pipe(Effect.ignore);
+              }
+            }
+            return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
+          }
+        }
+      }).pipe(
+        Effect.catchTags({
+          SilanMemoryStoreError: (err) => Effect.fail(mapMemoryStoreError(err)),
+        }),
+      );
+
+      const result = yield* runMutation;
+      yield* publishUnifiedMemoryChange(owner, true);
+      return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
 
   const inspectMemory = Effect.fn("SilanService.inspectMemory")(function* (
     caller: SilanStore.SilanCaller,
@@ -2363,6 +2680,12 @@ const make = Effect.gen(function* () {
     setRunConversationTitle,
     setAutoConversationTitle,
     listMemories,
+    listMemoryEntries,
+    searchMemoryEntries,
+    mutateMemoryEntry,
+    listMemoryAccessLog,
+    listMemoryGrants,
+    revokeMemoryGrant,
     listSpaces,
     getSpace,
     mutateSpace,

@@ -2116,6 +2116,18 @@ export const layerWsRpc = (
         [WS_METHODS.silanListMemories]: (input) => silan.listMemories(currentSession, input),
         [WS_METHODS.silanInspectMemory]: (input) => silan.inspectMemory(currentSession, input),
         [WS_METHODS.silanMutateMemory]: (input) => silan.mutateMemory(currentSession, input),
+        [WS_METHODS.silanListMemoryEntries]: (input) =>
+          silan.listMemoryEntries(currentSession, input),
+        [WS_METHODS.silanSearchMemoryEntries]: (input) =>
+          silan.searchMemoryEntries(currentSession, input),
+        [WS_METHODS.silanMutateMemoryEntry]: (input) =>
+          silan.mutateMemoryEntry(currentSession, input),
+        [WS_METHODS.silanListMemoryAccessLog]: (input) =>
+          silan.listMemoryAccessLog(currentSession, input),
+        [WS_METHODS.silanListMemoryGrants]: (input) =>
+          silan.listMemoryGrants(currentSession, input),
+        [WS_METHODS.silanRevokeMemoryGrant]: (input) =>
+          silan.revokeMemoryGrant(currentSession, input),
         [WS_METHODS.silanListUnderstanding]: (input) =>
           silan.listUnderstanding(currentSession, input),
         [WS_METHODS.silanMutateUnderstanding]: (input) =>

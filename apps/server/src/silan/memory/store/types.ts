@@ -150,6 +150,7 @@ export interface SilanReviseMemoryEntryInput {
 
 export interface SilanListMemoryEntriesInput {
   readonly scopeKind?: SilanMemoryScopeKind | undefined;
+  readonly scopeKinds?: ReadonlyArray<SilanMemoryScopeKind> | undefined;
   readonly spaceId?: SilanSpaceId | undefined;
   readonly conversationId?: SilanConversationId | undefined;
   readonly botId?: SilanBotId | undefined;
@@ -175,6 +176,7 @@ export interface SilanSearchMemoryEntriesInput {
   readonly query: string;
   readonly actor?: SilanMemoryAccessActor | undefined;
   readonly scopeKind?: SilanMemoryScopeKind | undefined;
+  readonly scopeKinds?: ReadonlyArray<SilanMemoryScopeKind> | undefined;
   readonly scopeFilter?: SilanMemorySearchScopeFilter | undefined;
   readonly crossSpace?: boolean | undefined;
   readonly spaceId?: SilanSpaceId | undefined;
@@ -182,6 +184,8 @@ export interface SilanSearchMemoryEntriesInput {
   readonly includeInactiveSpaces?: boolean | undefined;
   readonly botId?: SilanBotId | undefined;
   readonly kinds?: ReadonlyArray<SilanMemoryEntryKind> | undefined;
+  readonly sensitivities?: ReadonlyArray<SilanMemorySensitivity> | undefined;
+  readonly statuses?: ReadonlyArray<SilanMemoryStatus> | undefined;
   readonly limit?: number | undefined;
   readonly now?: string | undefined;
 }
