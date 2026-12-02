@@ -1079,7 +1079,13 @@ function SilanHerConnectedView({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const hasOpenPopup =
-        document.querySelector('[data-popup-open], [role="dialog"]:not([hidden])') !== null &&
+        Array.from(
+          document.querySelectorAll('[data-popup-open], [role="dialog"]:not([hidden])'),
+        ).some(
+          (el) =>
+            el.closest('[data-slot="toast-viewport"], [data-slot="toast-viewport-anchored"]') ===
+            null,
+        ) &&
         !helpOpen &&
         moveScopeTargets === null;
       const inField = isEditableEventTarget(event.target);

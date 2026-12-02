@@ -417,7 +417,7 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     await using screen = await renderHerPage();
 
     await expect
-      .element(screen.getByText("Always use shadow tables on billing_ledger"))
+      .element(screen.getByText(/Always use shadow tables on billing_ledger/))
       .toBeVisible();
 
     // J focuses the first row, J again moves to the second row, X selects ONLY the second row.
@@ -477,12 +477,16 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     await expect
       .element(detailPanel.getByText("Cross-space · From space “Silan Dev”"))
       .toBeVisible();
-    await expect.element(detailPanel.getByText("Enforce lock-free schema rule")).toBeVisible();
+    await expect.element(detailPanel.getByText(/Enforce lock-free schema rule/)).toBeVisible();
 
     await userEvent.click(detailPanel.getByRole("button", { name: "Revoke" }));
     await vi.waitFor(() => {
       expect(commandCalls.some((call) => call.label === "revokeMemoryGrant")).toBe(true);
     });
+
+    // Escape closes the provenance panel cleanly before clicking another row (also covers narrow viewports).
+    await userEvent.keyboard("{Escape}");
+    await expect.element(detailPanel).not.toBeInTheDocument();
 
     // Open the sensitive memory: shows restriction notice and NO grant-to-Bot button.
     await userEvent.click(screen.getByText("Wednesday evenings reserved for family clinic visits"));
@@ -500,10 +504,13 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     setupConsoleFixture();
     {
       await using screen = await renderHerPage();
+      await expect
+        .element(screen.getByText(/Always use shadow tables on billing_ledger/))
+        .toBeVisible();
       await userEvent.keyboard("j");
       await userEvent.keyboard("{Backspace}");
       await expect
-        .element(screen.getByText("Always use shadow tables on billing_ledger"))
+        .element(screen.getByText(/Always use shadow tables on billing_ledger/))
         .not.toBeInTheDocument();
       expect(commandCalls.filter((call) => call.label === "mutateMemoryEntry")).toHaveLength(0);
     }
@@ -515,7 +522,7 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
         .element(remounted.getByText("Keep weekly summaries under five bullets"))
         .toBeVisible();
       await expect
-        .element(remounted.getByText("Always use shadow tables on billing_ledger"))
+        .element(remounted.getByText(/Always use shadow tables on billing_ledger/))
         .not.toBeInTheDocument();
     }
 

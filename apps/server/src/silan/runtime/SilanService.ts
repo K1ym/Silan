@@ -1246,6 +1246,7 @@ const make = Effect.gen(function* () {
         });
       }
     },
+    Effect.orDie,
   );
 
   const revokeMemoryGrant = Effect.fn("SilanService.revokeMemoryGrant")(
