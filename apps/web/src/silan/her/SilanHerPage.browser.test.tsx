@@ -1,19 +1,22 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import {
-  SilanConversationId,
-  SilanExperienceId,
+  type SilanBotId,
+  type SilanConversationId,
   SilanMemoryId,
-  SilanMessageId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
-  SilanSpaceId,
-  SilanUnderstandingId,
-  type SilanMemory,
+  type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanListUnderstandingResult } from "@t3tools/contracts/silan/protocol";
+import {
+  SilanMemoryGrantId,
+  type SilanMemoryAccessLogItem,
+  type SilanMemoryEntry,
+  type SilanMemoryGrantItem,
+  type SilanMemorySuppression,
+} from "@t3tools/contracts/silan/memory";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -21,37 +24,86 @@ import { SidebarProvider } from "../../components/ui/sidebar";
 import { ToastProvider } from "../../components/ui/toast";
 import { render } from "../../../test/render";
 
-const { ENV_ID, CONV_ID, commandCalls, mockData } = vi.hoisted(() => ({
-  ENV_ID: "env-local" as EnvironmentId,
-  CONV_ID: "cccccccccccccccccccccccccccccccc" as SilanConversationId,
-  commandCalls: [] as Array<{ readonly label: string; readonly payload: unknown }>,
-  mockData: {
-    memories: [] as SilanMemory[],
-    understandings: [] as SilanListUnderstandingResult["entries"][number][],
-    spaces: [] as SilanSpaceEntry[],
-  },
-}));
+const { ENV_ID, CONV_ID, SPACE_SILAN, SPACE_BILLING, BOT_ARCH, commandCalls, mockData } =
+  vi.hoisted(() => ({
+    ENV_ID: "env-local" as EnvironmentId,
+    CONV_ID: "cccccccccccccccccccccccccccccccc" as SilanConversationId,
+    SPACE_SILAN: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as SilanSpaceId,
+    SPACE_BILLING: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" as SilanSpaceId,
+    BOT_ARCH: "bot-arch" as SilanBotId,
+    commandCalls: [] as Array<{ readonly label: string; readonly payload: unknown }>,
+    mockData: {
+      entries: [] as SilanMemoryEntry[],
+      suppressions: [] as SilanMemorySuppression[],
+      accessLog: [] as SilanMemoryAccessLogItem[],
+      grants: [] as SilanMemoryGrantItem[],
+      spaces: [] as SilanSpaceEntry[],
+      isPending: false,
+      error: null as Error | null,
+    },
+  }));
 
 const OWNER_SCOPE = SilanScopeId.make("s".repeat(32));
 const PRINCIPAL_ID = SilanPrincipalId.make("p".repeat(32));
-const SPACE_RELEASE = SilanSpaceId.make("a".repeat(32));
-const SPACE_ESP = SilanSpaceId.make("b".repeat(32));
+const MEM_ONE_ID = SilanMemoryId.make("1".repeat(32));
+const MEM_TWO_ID = SilanMemoryId.make("2".repeat(32));
+const MEM_SENS_ID = SilanMemoryId.make("3".repeat(32));
+const GRANT_ONE_ID = SilanMemoryGrantId.make("grant-1");
+
+function makeEntry(
+  overrides: Partial<SilanMemoryEntry> & { readonly id: SilanMemoryId; readonly body: string },
+): SilanMemoryEntry {
+  return {
+    lineageId: overrides.id,
+    environmentId: ENV_ID,
+    ownerScope: OWNER_SCOPE,
+    revision: SilanRevision.make(1),
+    scope: { kind: "global" },
+    conversationId: CONV_ID,
+    kind: "fact",
+    origin: "userStated",
+    author: { kind: "user", principalId: PRINCIPAL_ID },
+    status: "active",
+    sensitivity: "standard",
+    confirmed: true,
+    pinned: false,
+    summary: overrides.body,
+    source: null,
+    evidenceQuote: "Original quote from user",
+    reference: null,
+    validFrom: "2026-11-28T10:00:00.000Z",
+    validUntil: null,
+    expiresAt: null,
+    supersededBy: null,
+    conflictWithId: null,
+    consolidationBatchId: null,
+    hitCount: 3,
+    lastUsedAt: "2026-11-30T10:00:00.000Z",
+    createdAt: "2026-11-28T10:00:00.000Z",
+    updatedAt: "2026-11-28T10:00:00.000Z",
+    ...overrides,
+  };
+}
 
 function setup(overrides: Partial<typeof mockData> = {}) {
   silanHerForgetQueue.reset();
   commandCalls.length = 0;
   Object.assign(mockData, {
-    memories: [],
-    understandings: [],
+    entries: [],
+    suppressions: [],
+    accessLog: [],
+    grants: [],
+    isPending: false,
+    error: null,
     spaces: [
       {
-        id: SPACE_RELEASE,
+        id: SPACE_SILAN,
         environmentId: ENV_ID,
         ownerScope: OWNER_SCOPE,
         authorPrincipalId: PRINCIPAL_ID,
         revision: SilanRevision.make(1),
-        title: "Silan 1 Release",
-        goal: "Public launch",
+        title: "Silan Dev",
+        goal: "Build",
         progressSummary: null,
         blocker: null,
         nextStep: null,
@@ -65,13 +117,13 @@ function setup(overrides: Partial<typeof mockData> = {}) {
         mounts: [],
       },
       {
-        id: SPACE_ESP,
+        id: SPACE_BILLING,
         environmentId: ENV_ID,
         ownerScope: OWNER_SCOPE,
         authorPrincipalId: PRINCIPAL_ID,
         revision: SilanRevision.make(1),
-        title: "ESP32 Display",
-        goal: "Desk display",
+        title: "Billing",
+        goal: "Ledger",
         progressSummary: null,
         blocker: null,
         nextStep: null,
@@ -98,31 +150,38 @@ vi.mock(import("../shell/silanShellState"), () => ({
 vi.mock(import("../../state/silan"), () => {
   const trueAtom = Atom.make(true);
   const stateAtom = Atom.make({
-    conversations: [{ id: CONV_ID, title: "Release Retro" }],
+    conversations: [{ id: CONV_ID, title: "Migration Review" }],
+    memorySequence: 1,
     understandingSequence: 1,
     workSequence: 1,
   });
+  const botRosterAtom = Atom.make(
+    AsyncResult.success({
+      bots: [{ id: BOT_ARCH, name: "Arch Reviewer", lifecycle: "active" }],
+      categories: [],
+      groups: [],
+      projectGovernance: [],
+      spaceGovernance: [
+        {
+          spaceId: SPACE_SILAN,
+          memberships: [{ botId: BOT_ARCH }],
+        },
+      ],
+    }),
+  );
   const makeCmd = (label: string) => ({
     label,
     permissionAtom: () => trueAtom,
   });
-  const makeQueryAtom = (tag: string) => Object.assign(Atom.make(null), { tag });
-  const listAtom = makeQueryAtom("list");
-  const memoryAtom = makeQueryAtom("memories");
-  const mattersAtom = makeQueryAtom("matters");
+  const listAtom = Object.assign(Atom.make(null), { tag: "list" });
   return {
     silan: {
       memoryCapability: () => trueAtom,
-      understandingCapability: () => trueAtom,
-      mattersCapability: () => trueAtom,
       workCapability: () => trueAtom,
+      botsCapability: () => trueAtom,
       stateAtom: () => stateAtom,
+      botRosterAtom: () => botRosterAtom,
       listAtom: () => listAtom,
-      memoryAtom: () => memoryAtom,
-      mattersAtom: () => mattersAtom,
-      mutateMemory: makeCmd("mutateMemory"),
-      mutateUnderstanding: makeCmd("mutateUnderstanding"),
-      mutateMatter: makeCmd("mutateMatter"),
       revokeWork: makeCmd("revokeWork"),
     } as never,
     silanDrafts: {} as never,
@@ -130,11 +189,25 @@ vi.mock(import("../../state/silan"), () => {
 });
 
 vi.mock("./silanHerQueries", () => {
-  const understandingsAtom = Object.assign(Atom.make(null), { tag: "understandings" });
+  const trueAtom = Atom.make(true);
+  const makeCmd = (label: string) => ({
+    label,
+    permissionAtom: () => trueAtom,
+  });
+  const entriesAtom = Object.assign(Atom.make(null), { tag: "memory-entries" });
+  const accessLogAtom = Object.assign(Atom.make(null), { tag: "memory-access-log" });
+  const grantsAtom = Object.assign(Atom.make(null), { tag: "memory-grants" });
   const worksAtom = Object.assign(Atom.make(null), { tag: "works" });
   return {
-    silanOwnerUnderstandingQueryAtom: () => understandingsAtom,
+    listMemoryEntriesRpcCommand: makeCmd("listMemoryEntries"),
+    searchMemoryEntriesRpcCommand: makeCmd("searchMemoryEntries"),
+    mutateMemoryEntryRpcCommand: makeCmd("mutateMemoryEntry"),
+    revokeMemoryGrantRpcCommand: makeCmd("revokeMemoryGrant"),
+    silanMemoryEntriesQueryAtom: () => entriesAtom,
+    silanMemoryAccessLogQueryAtom: () => accessLogAtom,
+    silanMemoryGrantsQueryAtom: () => grantsAtom,
     silanOwnerWorkQueryAtom: () => worksAtom,
+    silanOwnerUnderstandingQueryAtom: () => Object.assign(Atom.make(null), { tag: "und" }),
   };
 });
 
@@ -143,25 +216,40 @@ vi.mock("../../state/query", () => ({
     const refresh = () => {};
     if (!atom) return { data: null, error: null, isPending: false, isSuccess: false, refresh };
     switch (atom.tag) {
-      case "memories":
+      case "memory-entries":
+        if (mockData.isPending) {
+          return { data: null, error: null, isPending: true, isSuccess: false, refresh };
+        }
+        if (mockData.error) {
+          return { data: null, error: mockData.error, isPending: false, isSuccess: false, refresh };
+        }
         return {
-          data: { entries: mockData.memories, nextCursor: null },
+          data: {
+            entries: mockData.entries,
+            nextCursor: null,
+            suppressions: mockData.suppressions,
+            stats: {
+              activeCount: mockData.entries.filter((e) => e.status === "active").length,
+              pinnedCount: mockData.entries.filter((e) => e.status === "active" && e.pinned).length,
+              waitingCount: mockData.entries.filter((e) => e.status === "candidate").length,
+            },
+          },
           error: null,
           isPending: false,
           isSuccess: true,
           refresh,
         };
-      case "understandings":
+      case "memory-access-log":
         return {
-          data: { entries: mockData.understandings, nextCursor: null },
+          data: { entries: mockData.accessLog, nextCursor: null },
           error: null,
           isPending: false,
           isSuccess: true,
           refresh,
         };
-      case "matters":
+      case "memory-grants":
         return {
-          data: { entries: [], nextCursor: null },
+          data: { grants: mockData.grants },
           error: null,
           isPending: false,
           isSuccess: true,
@@ -203,142 +291,110 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
     payload: unknown,
   ) => {
     commandCalls.push({ label: cmd.label, payload });
-    return { _tag: "Success" as const, value: {} };
+    return { _tag: "Success" as const, value: { deleted: true } };
   }) as never,
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly label: string }) => async (payload: unknown) => {
     commandCalls.push({ label: cmd.label, payload });
-    return { _tag: "Success" as const, value: {} };
+    if (cmd.label === "searchMemoryEntries") {
+      return { _tag: "Success" as const, value: { entries: mockData.entries.slice(0, 1) } };
+    }
+    if (cmd.label === "mutateMemoryEntry") {
+      const change = (payload as { input: { change: { memoryId?: SilanMemoryId } } }).input.change;
+      const existing =
+        mockData.entries.find((e) => e.id === change.memoryId) ?? mockData.entries[0];
+      return {
+        _tag: "Success" as const,
+        value: {
+          entry: existing
+            ? { ...existing, revision: (existing.revision + 1) as SilanRevision }
+            : undefined,
+          deleted: false,
+        },
+      };
+    }
+    return { _tag: "Success" as const, value: { revoked: true } };
   },
 }));
 
-import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { silan } from "../../state/silan";
 import { silanHerForgetQueue } from "./silanHerForgetQueue";
 import { SilanHerPage } from "./SilanHerPage";
 
-const MEM_RELEASE_ID = SilanMemoryId.make("1".repeat(32));
-const MEM_PAUSED_ID = SilanMemoryId.make("2".repeat(32));
-const UND_CANDIDATE_ID = SilanUnderstandingId.make("3".repeat(32));
-const UND_BLOCKED_ID = SilanUnderstandingId.make("4".repeat(32));
-const EXP_ID = SilanExperienceId.make("e".repeat(32));
-
-function setupFullFixture() {
+function setupConsoleFixture() {
   setup({
-    memories: [
+    entries: [
+      makeEntry({
+        id: MEM_ONE_ID,
+        body: "Always use shadow tables on billing_ledger",
+        scope: { kind: "space", spaceId: SPACE_SILAN },
+        pinned: true,
+        updatedAt: "2026-11-30T10:00:00.000Z",
+      }),
+      makeEntry({
+        id: MEM_TWO_ID,
+        body: "Keep weekly summaries under five bullets",
+        scope: { kind: "global" },
+        updatedAt: "2026-11-29T10:00:00.000Z",
+      }),
+      makeEntry({
+        id: MEM_SENS_ID,
+        body: "Wednesday evenings reserved for family clinic visits",
+        scope: { kind: "global" },
+        kind: "preference",
+        sensitivity: "sensitive",
+        updatedAt: "2026-11-28T10:00:00.000Z",
+      }),
+    ],
+    accessLog: [
       {
-        id: MEM_RELEASE_ID,
+        id: 11,
         environmentId: ENV_ID,
         ownerScope: OWNER_SCOPE,
+        actorKind: "silan",
+        botId: null,
         conversationId: CONV_ID,
-        authorPrincipalId: PRINCIPAL_ID,
-        revision: SilanRevision.make(1),
-        text: "Check rollback script before schema migration",
-        kind: "practical",
-        origin: "userStated",
-        status: "active",
-        source: { experienceId: EXP_ID, experienceRevision: SilanRevision.make(1) },
-        reference: { kind: "space", id: SPACE_RELEASE, revision: SilanRevision.make(1) },
-        supersededBy: null,
-        createdAt: "2026-11-18T10:00:00.000Z",
-        updatedAt: "2026-11-18T10:00:00.000Z",
-      },
-      {
-        id: MEM_PAUSED_ID,
-        environmentId: ENV_ID,
-        ownerScope: OWNER_SCOPE,
-        conversationId: null,
-        authorPrincipalId: PRINCIPAL_ID,
-        revision: SilanRevision.make(2),
-        text: "Skip hardware news in morning brief",
-        kind: "practical",
-        origin: "userStated",
-        status: "paused",
-        source: null,
-        reference: null,
-        supersededBy: null,
-        createdAt: "2026-11-17T10:00:00.000Z",
-        updatedAt: "2026-11-17T10:00:00.000Z",
+        runId: null,
+        workId: null,
+        threadId: null,
+        memoryId: MEM_ONE_ID,
+        memoryRevision: SilanRevision.make(1),
+        noteObjectId: null,
+        noteSectionId: null,
+        layer: "L2",
+        accessKind: "opened",
+        grantId: null,
+        crossSpace: true,
+        sourceSpaceId: SPACE_SILAN,
+        targetSpaceId: SPACE_BILLING,
+        createdAt: "2026-11-30T12:00:00.000Z",
+        conversationTitle: "Migration Review",
+        sourceSpaceTitle: "Silan Dev",
+        targetSpaceTitle: "Billing",
+        botName: null,
       },
     ],
-    understandings: [
+    grants: [
       {
-        understanding: {
-          id: UND_CANDIDATE_ID,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          conversationId: CONV_ID,
-          authorPrincipalId: PRINCIPAL_ID,
-          revision: SilanRevision.make(1),
-          text: "Prefer low-power standby displays",
-          scope: "owner",
-          origin: "silanInferred",
-          status: "candidate",
-          confirmed: false,
-          spaceId: SPACE_ESP,
-          source: { experienceId: EXP_ID, experienceRevision: SilanRevision.make(1) },
-          supersededBy: null,
-          createdAt: "2026-11-20T10:00:00.000Z",
-          updatedAt: "2026-11-20T10:00:00.000Z",
-        },
-        experience: {
-          id: EXP_ID,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          revision: SilanRevision.make(1),
-          lifecycle: "active",
-          kind: "userMessage",
-          conversationId: CONV_ID,
-          messageId: SilanMessageId.make("m".repeat(32)),
-          messageRevision: SilanRevision.make(1),
-          authorPrincipalId: PRINCIPAL_ID,
-          occurredAt: "2026-11-20T09:59:00.000Z",
-          excerpt: "Prefer low-power standby displays",
-          createdAt: "2026-11-20T09:59:00.000Z",
-          updatedAt: "2026-11-20T09:59:00.000Z",
-        },
-        blocked: false,
-        expired: false,
-      },
-      {
-        understanding: {
-          id: UND_BLOCKED_ID,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          conversationId: CONV_ID,
-          authorPrincipalId: PRINCIPAL_ID,
-          revision: SilanRevision.make(3),
-          text: "Avoids late caffeine for sleep quality",
-          scope: "owner",
-          origin: "silanInferred",
-          status: "retracted",
-          confirmed: false,
-          inferenceCategory: "health",
-          source: { experienceId: EXP_ID, experienceRevision: SilanRevision.make(1) },
-          supersededBy: null,
-          createdAt: "2026-11-19T10:00:00.000Z",
-          updatedAt: "2026-11-19T10:00:00.000Z",
-        },
-        experience: {
-          id: EXP_ID,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          revision: SilanRevision.make(1),
-          lifecycle: "active",
-          kind: "userMessage",
-          conversationId: CONV_ID,
-          messageId: SilanMessageId.make("m".repeat(32)),
-          messageRevision: SilanRevision.make(1),
-          authorPrincipalId: PRINCIPAL_ID,
-          occurredAt: "2026-11-19T09:59:00.000Z",
-          excerpt: "Avoids late caffeine for sleep quality",
-          createdAt: "2026-11-19T09:59:00.000Z",
-          updatedAt: "2026-11-19T09:59:00.000Z",
-        },
-        blocked: true,
-        expired: false,
+        grantId: GRANT_ONE_ID,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        memoryId: MEM_ONE_ID,
+        lineageId: MEM_ONE_ID,
+        botId: BOT_ARCH,
+        grantScope: "standing",
+        workId: null,
+        threadId: null,
+        grantedBy: "silan",
+        sourceRunId: null,
+        reason: "Enforce lock-free schema rule",
+        expiresAt: null,
+        revokedAt: null,
+        revokedBy: null,
+        createdAt: "2026-11-29T10:00:00.000Z",
+        botName: "Arch Reviewer",
+        workTitle: null,
       },
     ],
   });
@@ -348,290 +404,146 @@ function renderHerPage() {
   return render(
     <ToastProvider>
       <SidebarProvider>
-        <SilanHerPage search={{ focus: `memory:${MEM_RELEASE_ID}` }} />
+        <SilanHerPage search={{}} />
       </SidebarProvider>
     </ToastProvider>,
-    { router: `/her?focus=memory:${MEM_RELEASE_ID}` },
+    { router: "/her" },
   );
 }
 
-describe("SilanHerPage", () => {
-  it("confirms candidates, resumes paused memories, and revises or moves a memory in place", async () => {
-    const memReleaseId = MEM_RELEASE_ID;
-    const memPausedId = MEM_PAUSED_ID;
-    const undCandidateId = UND_CANDIDATE_ID;
-    setupFullFixture();
+describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
+  it("moves focus with J/K, selects current row with X for batch actions, and ignores keys inside inputs or IME", async () => {
+    setupConsoleFixture();
     await using screen = await renderHerPage();
 
-    await expect.element(screen.getByText("From chat citation")).toBeVisible();
-    await expect.element(screen.getByText("Paused · Not active")).toBeVisible();
+    await expect
+      .element(screen.getByText("Always use shadow tables on billing_ledger"))
+      .toBeVisible();
 
-    // Confirm candidate understanding
-    await userEvent.click(screen.getByRole("button", { name: "Yes, keep it" }));
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateUnderstanding",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "revise",
-            confirm: true,
-            understandingId: undCandidateId,
-          },
-        },
-      },
-    });
+    // J focuses the first row, J again moves to the second row, X selects ONLY the second row.
+    await userEvent.keyboard("j");
+    const firstRow = document.querySelector(`[data-silan-her-row-id="${MEM_ONE_ID}"]`);
+    expect(firstRow?.getAttribute("data-focused")).toBe("true");
 
-    // Resume paused memory
-    await userEvent.click(screen.getByRole("button", { name: "Resume" }));
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateMemory",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "resume",
-            memoryId: memPausedId,
-          },
-        },
-      },
-    });
+    await userEvent.keyboard("j");
+    const secondRow = document.querySelector(`[data-silan-her-row-id="${MEM_TWO_ID}"]`);
+    expect(secondRow?.getAttribute("data-focused")).toBe("true");
 
-    // Inline revise active memory
-    await userEvent.click(screen.getByRole("button", { name: "Revise" }));
-    const editor = screen.getByRole("textbox", { name: "Memory text" });
-    await userEvent.clear(editor);
-    await userEvent.type(editor, "Always add CONCURRENTLY to large index migrations");
-    await userEvent.click(screen.getByRole("button", { name: "Save revision" }));
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateMemory",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "revise",
-            memoryId: memReleaseId,
-            text: "Always add CONCURRENTLY to large index migrations",
-          },
-        },
-      },
-    });
+    await userEvent.keyboard("x");
+    await expect.element(screen.getByText("1 selected")).toBeVisible();
 
-    // Move memory to another Space
-    await userEvent.click(screen.getByRole("button", { name: "Move space…" }));
-    await userEvent.click(page.getByRole("menuitem", { name: /ESP32 Display/ }));
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateMemory",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "revise",
-            memoryId: memReleaseId,
-            spaceId: SPACE_ESP,
-          },
-        },
-      },
-    });
-  });
-
-  it("filters on search Enter without recording and saves explicitly from the record bar", async () => {
-    setupFullFixture();
-    await using screen = await renderHerPage();
-
-    // Search only filters: pressing Enter in search NEVER records a new memory
-    const callsBeforeSearch = commandCalls.length;
-    const searchInput = page.getByRole("searchbox", { name: "Filter memories" }).first();
-    await userEvent.type(searchInput, "Hold non-urgent items after 11 PM{Enter}");
-    expect(commandCalls).toHaveLength(callsBeforeSearch);
-
-    // No-match state offers explicit promote action that opens & focuses the record bar at end
-    const promoteButton = screen.getByRole("button", { name: "Save this as a new memory…" });
-    await expect.element(promoteButton).toBeVisible();
-    await userEvent.click(promoteButton);
-
-    const recordInput = screen.getByRole("textbox", { name: "New memory" });
-    await expect.element(recordInput).toBeVisible();
-    await expect.element(recordInput).toHaveFocus();
-    await expect.element(recordInput).toHaveValue("Hold non-urgent items after 11 PM");
-    const rawRecordEl = recordInput.element() as HTMLInputElement;
-    expect(rawRecordEl.selectionStart).toBe(rawRecordEl.value.length);
-    expect(rawRecordEl.selectionEnd).toBe(rawRecordEl.value.length);
-
-    // Selecting a space scope and pressing Enter inside the record bar saves explicitly
-    const scopeSelect = screen.getByRole("combobox", { name: "Scope" });
-    await userEvent.selectOptions(scopeSelect, SPACE_RELEASE);
-    await userEvent.click(recordInput);
-    await userEvent.keyboard("{Enter}");
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateMemory",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "record",
-            origin: "userStated",
-            text: "Hold non-urgent items after 11 PM",
-            spaceId: SPACE_RELEASE,
-          },
-        },
-      },
-    });
-  });
-
-  it("defers forgetting until the undo window closes and restores blocked categories", async () => {
-    const memReleaseId = MEM_RELEASE_ID;
-    const undBlockedId = UND_BLOCKED_ID;
-    setupFullFixture();
-    await using screen = await renderHerPage();
-    using refreshSpy = vi.spyOn(appAtomRegistry, "refresh");
-
-    // Deferred forget: immediate collapse + Undo restores without server request; dismiss commits
-    const callsBeforeForget = commandCalls.length;
-    const forgetButtons = screen.getByRole("button", { name: "Forget" });
-    await userEvent.click(forgetButtons.first());
-    expect(commandCalls).toHaveLength(callsBeforeForget);
-    await expect.element(page.getByText("Memory forgotten")).toBeVisible();
-    expect(document.querySelector('[data-collapsed="true"]')).not.toBeNull();
-
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
-    expect(commandCalls).toHaveLength(callsBeforeForget);
-
-    await userEvent.click(forgetButtons.first());
-    expect(commandCalls).toHaveLength(callsBeforeForget);
-    await expect.element(page.getByText("Memory forgotten")).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Dismiss notification" }).first());
+    // P pins the selected row only (MEM_TWO_ID).
+    await userEvent.keyboard("p");
     await vi.waitFor(() => {
-      expect(commandCalls).toHaveLength(callsBeforeForget + 1);
+      const pinCalls = commandCalls.filter(
+        (call) =>
+          call.label === "mutateMemoryEntry" &&
+          (call.payload as { input: { change: { action: string } } }).input.change.action ===
+            "setPinned",
+      );
+      expect(pinCalls).toHaveLength(1);
+      expect(
+        (pinCalls[0]!.payload as { input: { change: { memoryId: string } } }).input.change.memoryId,
+      ).toBe(MEM_TWO_ID);
     });
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateMemory",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "forget",
-            memoryId: memReleaseId,
-          },
-        },
-      },
-    });
-    expect(refreshSpy).toHaveBeenCalledWith(silan.memoryAtom(ENV_ID, null));
 
-    // Expand collapsed "Won't guess" section and restore a blocked inference category
-    const blockedToggle = screen.getByRole("button", { name: "Won't guess (1)" });
-    await expect.element(blockedToggle).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(blockedToggle);
-    await expect.element(blockedToggle).toHaveAttribute("aria-expanded", "true");
-    await expect.element(screen.getByText("Health & wellbeing")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateUnderstanding",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "unblock",
-            understandingId: undBlockedId,
-            expectedRevision: SilanRevision.make(3),
-          },
-        },
-      },
-    });
+    // Focus search input with `/` and type `p` + `Enter`: must NOT trigger pin or create a memory.
+    const callsBeforeSearch = commandCalls.length;
+    await userEvent.keyboard("/");
+    const searchInput = screen.getByRole("searchbox", { name: "Search memories" });
+    await expect.element(searchInput).toHaveFocus();
+    await userEvent.type(searchInput, "shadow{Enter}");
+    expect(
+      commandCalls.slice(callsBeforeSearch).filter((c) => c.label === "mutateMemoryEntry"),
+    ).toHaveLength(0);
+
+    // IME composition (keyCode 229) must never trigger batch actions.
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Backspace", keyCode: 229, bubbles: true }),
+    );
+    expect(silanHerForgetQueue.getHiddenKeys(ENV_ID).size).toBe(0);
   });
 
-  it("keeps a pending forget hidden across unmount/remount and hides the mist list when forgetting the last memory", async () => {
-    setup({
-      memories: [
-        {
-          id: MEM_RELEASE_ID,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          conversationId: CONV_ID,
-          authorPrincipalId: PRINCIPAL_ID,
-          revision: SilanRevision.make(1),
-          text: "Check rollback script before schema migration",
-          kind: "practical",
-          origin: "userStated",
-          status: "active",
-          source: { experienceId: EXP_ID, experienceRevision: SilanRevision.make(1) },
-          reference: { kind: "space", id: SPACE_RELEASE, revision: SilanRevision.make(1) },
-          supersededBy: null,
-          createdAt: "2026-11-18T10:00:00.000Z",
-          updatedAt: "2026-11-18T10:00:00.000Z",
-        },
-      ],
+  it("opens provenance panel with Enter, shows real cross-space citations, revokes Bot grants, and keeps sensitive entries read-only + revoke", async () => {
+    setupConsoleFixture();
+    await using screen = await renderHerPage();
+
+    await userEvent.keyboard("j");
+    await userEvent.keyboard("{Enter}");
+
+    const detailPanel = page.getByRole("complementary", { name: "Memory details & provenance" });
+    await expect.element(detailPanel).toBeVisible();
+    await expect.element(detailPanel.getByText("Migration Review")).toBeVisible();
+    await expect
+      .element(detailPanel.getByText("Cross-space · From space “Silan Dev”"))
+      .toBeVisible();
+    await expect.element(detailPanel.getByText("Enforce lock-free schema rule")).toBeVisible();
+
+    await userEvent.click(detailPanel.getByRole("button", { name: "Revoke" }));
+    await vi.waitFor(() => {
+      expect(commandCalls.some((call) => call.label === "revokeMemoryGrant")).toBe(true);
     });
 
-    await using screen = await render(
-      <ToastProvider>
-        <SidebarProvider>
-          <SilanHerPage search={{}} />
-        </SidebarProvider>
-      </ToastProvider>,
-      { router: "/her" },
-    );
-
+    // Open the sensitive memory: shows restriction notice and NO grant-to-Bot button.
+    await userEvent.click(screen.getByText("Wednesday evenings reserved for family clinic visits"));
     await expect
-      .element(screen.getByText("Check rollback script before schema migration"))
+      .element(
+        detailPanel.getByText(
+          "This entry is Sensitive. Silan does not automatically grant it to external Bots.",
+        ),
+      )
       .toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Forget" }));
-    await expect.element(page.getByText("Memory forgotten")).toBeVisible();
-    // Empty mist container must disappear immediately when the last row is pending-forgotten.
-    expect(screen.container.querySelector('[data-silan-her-list="collapsible"]')).toBeNull();
-
-    // Unmount and remount /her within the 5s undo window: the memory must not resurrect.
-    await screen.rerender(
-      <ToastProvider>
-        <SidebarProvider>{null}</SidebarProvider>
-      </ToastProvider>,
-    );
-    await screen.rerender(
-      <ToastProvider>
-        <SidebarProvider>
-          <SilanHerPage search={{}} />
-        </SidebarProvider>
-      </ToastProvider>,
-    );
-    expect(screen.container.querySelector('[data-silan-her-list="collapsible"]')).toBeNull();
-    expect(commandCalls).toHaveLength(0);
-
-    // Undo from the still-visible toast restores the memory without sending a delete.
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
-    await expect
-      .element(screen.getByText("Check rollback script before schema migration"))
-      .toBeVisible();
-    expect(commandCalls).toHaveLength(0);
+    expect(document.querySelector("[data-silan-her-grant-btn]")).toBeNull();
   });
 
-  it("prefills and focuses the end of the record bar when clicking an empty-state example card without saving", async () => {
-    setup();
+  it("defers forget via Backspace without resurrecting across unmount/remount, and renders loading/error/empty states", async () => {
+    setupConsoleFixture();
+    {
+      await using screen = await renderHerPage();
+      await userEvent.keyboard("j");
+      await userEvent.keyboard("{Backspace}");
+      await expect
+        .element(screen.getByText("Always use shadow tables on billing_ledger"))
+        .not.toBeInTheDocument();
+      expect(commandCalls.filter((call) => call.label === "mutateMemoryEntry")).toHaveLength(0);
+    }
 
-    await using screen = await render(
-      <ToastProvider>
-        <SidebarProvider>
-          <SilanHerPage search={{}} />
-        </SidebarProvider>
-      </ToastProvider>,
-      { router: "/her" },
-    );
+    // Remount within the 5s undo window: forgotten row must stay hidden.
+    {
+      await using remounted = await renderHerPage();
+      await expect
+        .element(remounted.getByText("Keep weekly summaries under five bullets"))
+        .toBeVisible();
+      await expect
+        .element(remounted.getByText("Always use shadow tables on billing_ledger"))
+        .not.toBeInTheDocument();
+    }
 
-    await expect.element(screen.getByText("Pick one to try, edit before saving")).toBeVisible();
+    // Loading state (static bars, no shimmer).
+    setup({ isPending: true });
+    {
+      await using screen = await renderHerPage();
+      await expect.element(screen.getByText("Loading memories…")).toBeVisible();
+    }
 
-    const exampleText = "Keep weekly reports to bullet points, at most 5 items";
-    await userEvent.click(screen.getByRole("button", { name: new RegExp(exampleText) }));
+    // Error state with Retry.
+    setup({ error: new Error("offline") });
+    {
+      await using screen = await renderHerPage();
+      await expect
+        .element(screen.getByText("Could not connect to local memory store"))
+        .toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    }
 
-    // Clicking a starter card must NOT record immediately and must NOT pollute search
-    expect(commandCalls).toHaveLength(0);
-    const searchInput = page.getByRole("searchbox", { name: "Filter memories" }).first();
-    await expect.element(searchInput).toHaveValue("");
-
-    const recordInput = screen.getByRole("textbox", { name: "New memory" });
-    await expect.element(recordInput).toBeVisible();
-    await expect.element(recordInput).toHaveFocus();
-    await expect.element(recordInput).toHaveValue(exampleText);
-    const rawRecordEl = recordInput.element() as HTMLInputElement;
-    expect(rawRecordEl.selectionStart).toBe(exampleText.length);
-    expect(rawRecordEl.selectionEnd).toBe(exampleText.length);
+    // First-time empty state.
+    setup({ entries: [], suppressions: [] });
+    {
+      await using screen = await renderHerPage();
+      await expect.element(screen.getByText("Nothing remembered yet")).toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Remember first entry" }))
+        .toBeVisible();
+    }
   });
 });

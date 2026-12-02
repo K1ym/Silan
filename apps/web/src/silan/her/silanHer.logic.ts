@@ -1,36 +1,32 @@
 import { EnvironmentId } from "@t3tools/contracts";
+import type { SilanGetBotRosterResult } from "@t3tools/contracts/silan/bots";
+import type { SilanMemoryId, SilanRevision, SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import type {
-  SilanConversationId,
-  SilanInferenceCategory,
-  SilanMatter,
-  SilanMemory,
-  SilanMemoryId,
-  SilanMemoryKind,
-  SilanMessageId,
-  SilanRevision,
-  SilanSpaceId,
-  SilanUnderstandingId,
-  SilanUnderstandingScope,
-  SilanWorkingRuleKey,
-  SilanWorkingRuleValue,
-} from "@t3tools/contracts/silan/domain";
-import type {
-  SilanListUnderstandingResult,
-  SilanMemoryChange,
-  SilanUnderstandingChange,
-} from "@t3tools/contracts/silan/protocol";
-import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+  SilanListMemoryEntriesInput,
+  SilanMemoryEntry,
+  SilanMemoryEntryChange,
+  SilanMemoryEntryKind,
+  SilanMemoryEntryStats,
+  SilanMemoryScope,
+  SilanMemorySensitivity,
+  SilanMemorySuppression,
+  SilanSearchMemoryEntriesInput,
+} from "@t3tools/contracts/silan/memory";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const environmentIdFromSearch = Schema.decodeUnknownOption(EnvironmentId);
 
-export type SilanHerTab = "about" | "matters" | "decided" | "done";
+export const SILAN_HER_MAX_BATCH_SELECTION = 50;
+export const SILAN_HER_VIRTUALIZE_THRESHOLD = 40;
+const SILAN_HER_ESTIMATED_ROW_HEIGHT = 64;
+
+export type SilanHerTab = "about" | "decided";
 
 export interface SilanHerSearch {
   readonly environmentId?: EnvironmentId;
-  readonly tab?: SilanHerTab;
+  readonly tab?: SilanHerTab | "done" | "matters";
   readonly space?: string;
   readonly focus?: string;
 }
@@ -39,9 +35,11 @@ export function validateSilanHerSearch(search: Record<string, unknown>): SilanHe
   const environmentId = Option.getOrUndefined(environmentIdFromSearch(search.environmentId));
   const rawTab = typeof search.tab === "string" ? search.tab : undefined;
   const tab: SilanHerTab | undefined =
-    rawTab === "about" || rawTab === "matters" || rawTab === "decided" || rawTab === "done"
-      ? rawTab
-      : undefined;
+    rawTab === "about"
+      ? "about"
+      : rawTab === "decided" || rawTab === "done"
+        ? "decided"
+        : undefined;
   const space =
     typeof search.space === "string" && search.space.trim().length > 0
       ? search.space.trim()
@@ -59,171 +57,344 @@ export function validateSilanHerSearch(search: Record<string, unknown>): SilanHe
   };
 }
 
-type SilanHerSpaceFilter =
+export type SilanHerScopeFilter =
   | { readonly kind: "all" }
   | { readonly kind: "global" }
-  | { readonly kind: "space"; readonly spaceId: SilanSpaceId };
+  | { readonly kind: "space"; readonly spaceId: SilanSpaceId }
+  | { readonly kind: "conversation" }
+  | { readonly kind: "bot" };
 
-export function parseSilanHerSpaceFilter(raw: string | undefined): SilanHerSpaceFilter {
+export type SilanHerKindFilter =
+  | "all"
+  | "fact"
+  | "preference"
+  | "workingRule"
+  | "commemorative"
+  | "skill";
+export type SilanHerSensitivityFilter = "all" | SilanMemorySensitivity;
+export type SilanHerStatusFilter = "active" | "paused" | "all";
+
+export interface SilanHerConsoleFilters {
+  readonly scope: SilanHerScopeFilter;
+  readonly kind: SilanHerKindFilter;
+  readonly sensitivity: SilanHerSensitivityFilter;
+  readonly status: SilanHerStatusFilter;
+}
+
+export function parseSilanHerScopeFilter(raw: string | undefined): SilanHerScopeFilter {
   if (!raw || raw === "all") return { kind: "all" };
   if (raw === "global") return { kind: "global" };
+  if (raw === "conversation") return { kind: "conversation" };
+  if (raw === "bot") return { kind: "bot" };
   return { kind: "space", spaceId: raw as SilanSpaceId };
 }
 
-export function handleSilanHerSearchKey(key: string): "filter" | "clear" | "ignore" {
-  if (key === "Enter") return "filter";
-  if (key === "Escape") return "clear";
-  return "ignore";
+export function serializeSilanHerScopeFilter(scope: SilanHerScopeFilter): string {
+  switch (scope.kind) {
+    case "all":
+      return "all";
+    case "global":
+      return "global";
+    case "conversation":
+      return "conversation";
+    case "bot":
+      return "bot";
+    case "space":
+      return scope.spaceId;
+  }
 }
 
-export function resolveSilanHerDefaultRecordScope(
-  spaceFilter: SilanHerSpaceFilter,
-): SilanSpaceId | null {
-  return spaceFilter.kind === "space" ? spaceFilter.spaceId : null;
+export function resolveSilanHerDefaultRecordScope(scope: SilanHerScopeFilter): SilanSpaceId | null {
+  return scope.kind === "space" ? scope.spaceId : null;
 }
 
-export function buildSilanHerRecordMemoryChange(input: {
-  readonly text: string;
-  readonly spaceId: SilanSpaceId | null;
-}): SilanMemoryChange | null {
-  const trimmed = input.text.trim();
+function hasActiveConsoleFilters(filters: SilanHerConsoleFilters, searchQuery: string): boolean {
+  return (
+    filters.scope.kind !== "all" ||
+    filters.kind !== "all" ||
+    filters.sensitivity !== "all" ||
+    filters.status !== "active" ||
+    searchQuery.trim().length > 0
+  );
+}
+
+function resolveKindFilterList(
+  kind: SilanHerKindFilter,
+): ReadonlyArray<SilanMemoryEntryKind> | undefined {
+  if (kind === "all") return undefined;
+  if (kind === "commemorative") return ["commemorative", "witness"];
+  return [kind];
+}
+
+function resolveStatusFilterList(
+  status: SilanHerStatusFilter,
+): ReadonlyArray<"active" | "candidate" | "paused"> {
+  if (status === "paused") return ["paused"];
+  if (status === "all") return ["active", "paused", "candidate"];
+  return ["active", "candidate"];
+}
+
+export function buildListMemoryEntriesParams(
+  filters: SilanHerConsoleFilters,
+  options?: { readonly before?: number | undefined; readonly limit?: number | undefined },
+): SilanListMemoryEntriesInput {
+  const kinds = resolveKindFilterList(filters.kind);
+  const statuses = resolveStatusFilterList(filters.status);
+  return {
+    ...(filters.scope.kind === "global" ? { scopeKind: "global" as const } : {}),
+    ...(filters.scope.kind === "conversation" ? { scopeKind: "conversation" as const } : {}),
+    ...(filters.scope.kind === "bot" ? { scopeKinds: ["bot", "botInSpace"] as const } : {}),
+    ...(filters.scope.kind === "space" ? { spaceId: filters.scope.spaceId } : {}),
+    ...(kinds ? { kinds } : {}),
+    ...(filters.sensitivity !== "all" ? { sensitivities: [filters.sensitivity] } : {}),
+    statuses,
+    includeSuppressed: true,
+    ...(options?.before !== undefined ? { before: options.before } : {}),
+    limit: options?.limit ?? 40,
+  };
+}
+
+export function buildSearchMemoryEntriesParams(
+  query: string,
+  filters: SilanHerConsoleFilters,
+): SilanSearchMemoryEntriesInput | null {
+  const trimmed = query.trim();
   if (!trimmed) return null;
+  const kinds = resolveKindFilterList(filters.kind);
+  const statuses = resolveStatusFilterList(filters.status);
+  return {
+    query: trimmed,
+    ...(filters.scope.kind === "global" ? { scopeKind: "global" as const } : {}),
+    ...(filters.scope.kind === "conversation" ? { scopeKind: "conversation" as const } : {}),
+    ...(filters.scope.kind === "bot" ? { scopeKinds: ["bot", "botInSpace"] as const } : {}),
+    ...(filters.scope.kind === "space" ? { spaceId: filters.scope.spaceId } : {}),
+    ...(kinds ? { kinds } : {}),
+    ...(filters.sensitivity !== "all" ? { sensitivities: [filters.sensitivity] } : {}),
+    statuses,
+    limit: 50,
+  };
+}
+
+export function resolveMemoryEntrySpaceId(
+  entry: Pick<SilanMemoryEntry, "scope">,
+): SilanSpaceId | null {
+  switch (entry.scope.kind) {
+    case "space":
+    case "botInSpace":
+      return entry.scope.spaceId;
+    case "conversation":
+      return entry.scope.spaceId ?? null;
+    case "global":
+    case "bot":
+      return null;
+  }
+}
+
+export function isEntryRestrictedForBotGrants(
+  entry: Pick<SilanMemoryEntry, "sensitivity">,
+): boolean {
+  return entry.sensitivity !== "standard";
+}
+
+export function memoryEntryKey(memoryId: SilanMemoryId): string {
+  return `memory:${memoryId}`;
+}
+
+export function matchesMemoryFocus(focus: string | undefined, memoryId: SilanMemoryId): boolean {
+  if (!focus) return false;
+  if (focus === memoryId || focus === `memory:${memoryId}`) return true;
+  if (
+    focus.startsWith("understanding:") &&
+    memoryId === `u:${focus.slice("understanding:".length)}`
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function buildRecordMemoryEntryChange(input: {
+  readonly body: string;
+  readonly spaceId: SilanSpaceId | null;
+  readonly kind: Exclude<SilanMemoryEntryKind, "workingRule" | "skill">;
+  readonly sensitivity: SilanMemorySensitivity;
+}): SilanMemoryEntryChange | null {
+  const trimmed = input.body.trim();
+  if (!trimmed) return null;
+  const scope: SilanMemoryScope =
+    input.spaceId === null ? { kind: "global" } : { kind: "space", spaceId: input.spaceId };
   return {
     action: "record",
-    text: trimmed,
-    kind: "practical",
-    origin: "userStated",
-    ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+    scope,
+    kind: input.kind,
+    body: trimmed,
+    sensitivity: input.sensitivity,
   };
 }
 
-export function resolveSilanHerStarterPrefill(input: {
-  readonly text: string;
-  readonly scope: "global" | "space";
-  readonly spaceFilter: SilanHerSpaceFilter;
-  readonly spaces: ReadonlyArray<Pick<SilanSpaceEntry, "id">>;
-}): {
-  readonly text: string;
-  readonly spaceId: SilanSpaceId | null;
-} {
-  if (input.scope === "global") {
-    return { text: input.text, spaceId: null };
+export function resolveSpaceMemberBotsForEntry(
+  entry: Pick<SilanMemoryEntry, "scope" | "sensitivity">,
+  botRoster: SilanGetBotRosterResult | null | undefined,
+): ReadonlyArray<{ readonly id: string; readonly name: string }> {
+  if (!botRoster || isEntryRestrictedForBotGrants(entry)) return [];
+  const spaceId = resolveMemoryEntrySpaceId(entry);
+  if (!spaceId) return [];
+  const governance = botRoster.spaceGovernance?.find((item) => item.spaceId === spaceId);
+  if (!governance) return [];
+  const botById = new Map(botRoster.bots.map((bot) => [bot.id, bot]));
+  const result: Array<{ readonly id: string; readonly name: string }> = [];
+  for (const membership of governance.memberships) {
+    const bot = botById.get(membership.botId);
+    if (!bot || bot.lifecycle === "archived") continue;
+    result.push({ id: bot.id, name: bot.name });
   }
-  const spaceId =
-    input.spaceFilter.kind === "space" ? input.spaceFilter.spaceId : (input.spaces[0]?.id ?? null);
-  return { text: input.text, spaceId };
+  return result;
 }
 
-function resolveMemorySpaceId(memory: Pick<SilanMemory, "reference">): SilanSpaceId | null {
-  return memory.reference?.kind === "space" ? memory.reference.id : null;
+export function resolveBatchActionTargets(
+  selectedIds: ReadonlySet<SilanMemoryId>,
+  focusedId: SilanMemoryId | null,
+): ReadonlyArray<SilanMemoryId> {
+  if (selectedIds.size > 0) {
+    return [...selectedIds].slice(0, SILAN_HER_MAX_BATCH_SELECTION);
+  }
+  return focusedId ? [focusedId] : [];
 }
 
-export type SilanHerAboutItem =
-  | {
-      readonly itemKind: "memory";
-      readonly key: string;
-      readonly memoryId: SilanMemoryId;
-      readonly revision: SilanRevision;
-      readonly memoryKind: SilanMemoryKind;
-      readonly text: string;
-      readonly quote: string | null;
-      readonly status: "active" | "candidate" | "paused";
-      readonly origin: "userStated" | "silanInferred";
-      readonly spaceId: SilanSpaceId | null;
-      readonly spaceTitle: string | null;
-      readonly conversationId: SilanConversationId | null;
-      readonly fromTopicTitle: string | null;
-      readonly createdAt: string;
-      readonly updatedAt: string;
-      readonly canInlineEdit: boolean;
-      readonly canBlockCategory: false;
-      readonly isFocused: boolean;
-      readonly isPendingForget: boolean;
+export function toggleBatchSelectionId(
+  selectedIds: ReadonlySet<SilanMemoryId>,
+  memoryId: SilanMemoryId,
+  maxSelection = SILAN_HER_MAX_BATCH_SELECTION,
+): ReadonlySet<SilanMemoryId> {
+  const next = new Set(selectedIds);
+  if (next.has(memoryId)) {
+    next.delete(memoryId);
+    return next;
+  }
+  if (next.size >= maxSelection) {
+    return selectedIds;
+  }
+  next.add(memoryId);
+  return next;
+}
+
+export interface SilanHerProjectedView {
+  readonly stats: SilanMemoryEntryStats;
+  readonly isFirstTimeEmpty: boolean;
+  readonly isSingleSpaceFilter: boolean;
+  readonly waitingEntries: ReadonlyArray<SilanMemoryEntry>;
+  readonly listEntries: ReadonlyArray<SilanMemoryEntry>;
+  readonly entryById: ReadonlyMap<SilanMemoryId, SilanMemoryEntry>;
+}
+
+export function projectSilanHerConsoleView(input: {
+  readonly entries: ReadonlyArray<SilanMemoryEntry>;
+  readonly suppressions: ReadonlyArray<SilanMemorySuppression>;
+  readonly serverStats?: SilanMemoryEntryStats | undefined;
+  readonly filters: SilanHerConsoleFilters;
+  readonly searchQuery: string;
+  readonly focus?: string | undefined;
+  readonly hiddenKeys?: ReadonlySet<string> | undefined;
+}): SilanHerProjectedView {
+  const hiddenKeys = input.hiddenKeys;
+  const entryById = new Map<SilanMemoryId, SilanMemoryEntry>();
+  const waitingEntries: SilanMemoryEntry[] = [];
+  const listEntries: SilanMemoryEntry[] = [];
+  let hiddenActive = 0;
+  let hiddenPinned = 0;
+  let hiddenWaiting = 0;
+  let computedActive = 0;
+  let computedPinned = 0;
+  let computedWaiting = 0;
+
+  for (const entry of input.entries) {
+    if (entry.status === "superseded" || entry.status === "retracted") continue;
+    entryById.set(entry.id, entry);
+    const key = memoryEntryKey(entry.id);
+    const isHidden = hiddenKeys?.has(key) ?? false;
+    if (isHidden) {
+      if (entry.status === "active") {
+        hiddenActive += 1;
+        if (entry.pinned) hiddenPinned += 1;
+      } else if (entry.status === "candidate") {
+        hiddenWaiting += 1;
+      }
+      continue;
     }
-  | {
-      readonly itemKind: "understanding";
-      readonly key: string;
-      readonly understandingId: SilanUnderstandingId;
-      readonly revision: SilanRevision;
-      readonly scope: SilanUnderstandingScope;
-      readonly text: string;
-      readonly quote: string | null;
-      readonly sourceMessageId: SilanMessageId;
-      readonly status: "active" | "candidate" | "paused";
-      readonly origin: "userStated" | "silanInferred" | "thirdPartyClaim";
-      readonly confirmed: boolean;
-      readonly ruleKey?: SilanWorkingRuleKey | undefined;
-      readonly ruleValue?: SilanWorkingRuleValue | undefined;
-      readonly spaceId: SilanSpaceId | null;
-      readonly spaceTitle: string | null;
-      readonly conversationId: SilanConversationId;
-      readonly fromTopicTitle: string | null;
-      readonly createdAt: string;
-      readonly updatedAt: string;
-      readonly canInlineEdit: boolean;
-      readonly canBlockCategory: boolean;
-      readonly isFocused: boolean;
-      readonly isPendingForget: boolean;
-    };
+    if (entry.status === "candidate") {
+      computedWaiting += 1;
+      if (input.filters.status !== "paused" && !input.searchQuery.trim()) {
+        waitingEntries.push(entry);
+      }
+      continue;
+    }
+    if (entry.status === "active") {
+      computedActive += 1;
+      if (entry.pinned) computedPinned += 1;
+    }
+    if (input.filters.status === "active" && entry.status !== "active") continue;
+    if (input.filters.status === "paused" && entry.status !== "paused") continue;
+    listEntries.push(entry);
+  }
 
-export interface SilanHerBlockedItem {
-  readonly key: string;
-  readonly understandingId: SilanUnderstandingId;
+  waitingEntries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  listEntries.sort((a, b) => {
+    const aFocus = matchesMemoryFocus(input.focus, a.id);
+    const bFocus = matchesMemoryFocus(input.focus, b.id);
+    if (aFocus !== bFocus) return aFocus ? -1 : 1;
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if ((a.status === "paused") !== (b.status === "paused")) {
+      return a.status === "paused" ? 1 : -1;
+    }
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+
+  const stats: SilanMemoryEntryStats = input.serverStats
+    ? {
+        activeCount: Math.max(0, input.serverStats.activeCount - hiddenActive),
+        pinnedCount: Math.max(0, input.serverStats.pinnedCount - hiddenPinned),
+        waitingCount: Math.max(0, input.serverStats.waitingCount - hiddenWaiting),
+      }
+    : {
+        activeCount: computedActive,
+        pinnedCount: computedPinned,
+        waitingCount: computedWaiting,
+      };
+
+  const isFiltered = hasActiveConsoleFilters(input.filters, input.searchQuery);
+  const isFirstTimeEmpty =
+    !isFiltered &&
+    stats.activeCount === 0 &&
+    stats.waitingCount === 0 &&
+    listEntries.length === 0 &&
+    waitingEntries.length === 0 &&
+    input.suppressions.length === 0;
+
+  return {
+    stats,
+    isFirstTimeEmpty,
+    isSingleSpaceFilter: input.filters.scope.kind === "space",
+    waitingEntries,
+    listEntries,
+    entryById,
+  };
+}
+
+export interface SilanHerForgetTarget {
+  readonly memoryId: SilanMemoryId;
   readonly revision: SilanRevision;
-  readonly scope: SilanUnderstandingScope;
-  readonly text: string;
-  readonly ruleKey?: SilanWorkingRuleKey | undefined;
-  readonly ruleValue?: SilanWorkingRuleValue | undefined;
-  readonly inferenceCategory?: SilanInferenceCategory | undefined;
-  readonly spaceId: SilanSpaceId | null;
-  readonly spaceTitle: string | null;
-  readonly conversationId: SilanConversationId;
-  readonly fromTopicTitle: string | null;
-  readonly updatedAt: string;
 }
 
-export function buildSilanHerUnblockChange(
-  item: Pick<SilanHerBlockedItem, "understandingId" | "revision">,
-): SilanUnderstandingChange {
-  return {
-    action: "unblock",
-    understandingId: item.understandingId,
-    expectedRevision: item.revision,
-  };
+export interface SilanHerForgetPayload {
+  readonly key: string;
+  readonly memoryId: SilanMemoryId;
+  readonly expectedRevision: SilanRevision;
 }
 
-export type SilanHerForgetPayload =
-  | {
-      readonly kind: "memory";
-      readonly key: string;
-      readonly change: SilanMemoryChange;
-    }
-  | {
-      readonly kind: "understanding";
-      readonly key: string;
-      readonly change: SilanUnderstandingChange;
-    };
-
-export function buildSilanHerForgetPayload(item: SilanHerAboutItem): SilanHerForgetPayload {
-  if (item.itemKind === "memory") {
-    return {
-      kind: "memory",
-      key: item.key,
-      change: {
-        action: "forget",
-        memoryId: item.memoryId,
-        expectedRevision: item.revision,
-      },
-    };
-  }
+function buildSilanHerForgetPayload(target: SilanHerForgetTarget): SilanHerForgetPayload {
   return {
-    kind: "understanding",
-    key: item.key,
-    change: {
-      action: "retract",
-      understandingId: item.understandingId,
-      expectedRevision: item.revision,
-    },
+    key: memoryEntryKey(target.memoryId),
+    memoryId: target.memoryId,
+    expectedRevision: target.revision,
   };
 }
 
@@ -238,21 +409,23 @@ interface SilanHerForgetQueueDeps {
     payload: SilanHerForgetPayload,
   ) => Promise<void>;
   readonly openUndoToast: (args: {
-    readonly key: string;
-    readonly itemKind: SilanHerAboutItem["itemKind"];
+    readonly keys: ReadonlyArray<string>;
+    readonly count: number;
     readonly onUndo: () => void;
     readonly onCommit: () => Promise<void>;
   }) => { readonly dismiss: () => void };
   readonly unloadTarget?: SilanHerForgetUnloadTarget | null | undefined;
 }
 
-interface PendingForgetEntry {
-  readonly payload: SilanHerForgetPayload;
+interface PendingForgetBatch {
+  readonly id: number;
+  readonly payloads: ReadonlyArray<SilanHerForgetPayload>;
   toast: { readonly dismiss: () => void };
 }
 
 interface EnvironmentForgetState {
-  readonly pending: Map<string, PendingForgetEntry>;
+  readonly pendingBatches: Map<number, PendingForgetBatch>;
+  readonly pendingKeys: Set<string>;
   readonly inFlight: Set<string>;
   readonly committed: Set<string>;
   readonly listeners: Set<() => void>;
@@ -272,12 +445,14 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
   const environments = new Map<EnvironmentId, EnvironmentForgetState>();
   let unloadListenersAttached = false;
+  let nextBatchId = 1;
 
   const getOrCreateState = (environmentId: EnvironmentId): EnvironmentForgetState => {
     let state = environments.get(environmentId);
     if (!state) {
       state = {
-        pending: new Map(),
+        pendingBatches: new Map(),
+        pendingKeys: new Set(),
         inFlight: new Set(),
         committed: new Set(),
         listeners: new Set(),
@@ -290,14 +465,15 @@ export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
 
   const hasAnyPending = (): boolean => {
     for (const state of environments.values()) {
-      if (state.pending.size > 0) return true;
+      if (state.pendingBatches.size > 0) return true;
     }
     return false;
   };
 
   const maybeCleanup = (environmentId: EnvironmentId, state: EnvironmentForgetState): void => {
     if (
-      state.pending.size === 0 &&
+      state.pendingBatches.size === 0 &&
+      state.pendingKeys.size === 0 &&
       state.inFlight.size === 0 &&
       state.committed.size === 0 &&
       state.listeners.size === 0
@@ -307,11 +483,11 @@ export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
   };
 
   const rebuildAndNotify = (state: EnvironmentForgetState): void => {
-    const nextSize = state.pending.size + state.inFlight.size + state.committed.size;
+    const nextSize = state.pendingKeys.size + state.inFlight.size + state.committed.size;
     const next: ReadonlySet<string> =
       nextSize === 0
         ? EMPTY_HIDDEN_KEYS
-        : new Set([...state.pending.keys(), ...state.inFlight, ...state.committed]);
+        : new Set([...state.pendingKeys, ...state.inFlight, ...state.committed]);
     if (setsEqual(state.hiddenKeys, next)) return;
     state.hiddenKeys = next;
     for (const listener of state.listeners) {
@@ -334,56 +510,64 @@ export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
     }
   };
 
-  const commitPending = async (
+  const commitBatch = async (
     environmentId: EnvironmentId,
-    key: string,
-    entry: PendingForgetEntry,
+    batch: PendingForgetBatch,
     options: { readonly dismissToast: boolean },
   ): Promise<void> => {
     const state = environments.get(environmentId);
-    if (!state || state.pending.get(key) !== entry) return;
+    if (!state || state.pendingBatches.get(batch.id) !== batch) return;
 
-    state.pending.delete(key);
-    state.inFlight.add(key);
+    state.pendingBatches.delete(batch.id);
+    for (const payload of batch.payloads) {
+      state.pendingKeys.delete(payload.key);
+      state.inFlight.add(payload.key);
+    }
     syncUnloadListeners();
     rebuildAndNotify(state);
 
     if (options.dismissToast) {
-      entry.toast.dismiss();
+      batch.toast.dismiss();
     }
 
-    try {
-      await deps.commitForget(environmentId, entry.payload);
-    } catch (error) {
-      if (environments.get(environmentId) === state) {
-        state.inFlight.delete(key);
-        rebuildAndNotify(state);
-        maybeCleanup(environmentId, state);
+    let firstError: unknown = null;
+    for (const payload of batch.payloads) {
+      try {
+        await deps.commitForget(environmentId, payload);
+        if (environments.get(environmentId) === state) {
+          state.inFlight.delete(payload.key);
+          state.committed.add(payload.key);
+        }
+      } catch (error) {
+        if (firstError === null) firstError = error;
+        if (environments.get(environmentId) === state) {
+          state.inFlight.delete(payload.key);
+        }
       }
-      throw error;
     }
 
-    if (environments.get(environmentId) !== state) return;
-    state.inFlight.delete(key);
-    state.committed.add(key);
-    rebuildAndNotify(state);
-    maybeCleanup(environmentId, state);
+    if (environments.get(environmentId) === state) {
+      rebuildAndNotify(state);
+      maybeCleanup(environmentId, state);
+    }
+    if (firstError !== null) {
+      throw firstError;
+    }
   };
 
   const flushPending = (): void => {
     const queued: Array<{
       readonly environmentId: EnvironmentId;
-      readonly key: string;
-      readonly entry: PendingForgetEntry;
+      readonly batch: PendingForgetBatch;
     }> = [];
     for (const [environmentId, state] of environments) {
-      for (const [key, entry] of state.pending) {
-        queued.push({ environmentId, key, entry });
+      for (const batch of state.pendingBatches.values()) {
+        queued.push({ environmentId, batch });
       }
     }
-    for (const { environmentId, key, entry } of queued) {
-      void commitPending(environmentId, key, entry, { dismissToast: true }).catch(() => {
-        // Best-effort unload flush; row state is already restored on failure.
+    for (const { environmentId, batch } of queued) {
+      void commitBatch(environmentId, batch, { dismissToast: true }).catch(() => {
+        // Best-effort unload flush; failed keys are restored above.
       });
     }
   };
@@ -392,6 +576,59 @@ export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
     flushPending();
   }
 
+  const scheduleBatch = (
+    environmentId: EnvironmentId,
+    targets: ReadonlyArray<SilanHerForgetTarget>,
+  ): boolean => {
+    const state = getOrCreateState(environmentId);
+    const payloads: SilanHerForgetPayload[] = [];
+    const seen = new Set<string>();
+    for (const target of targets) {
+      const payload = buildSilanHerForgetPayload(target);
+      if (
+        seen.has(payload.key) ||
+        state.pendingKeys.has(payload.key) ||
+        state.inFlight.has(payload.key) ||
+        state.committed.has(payload.key)
+      ) {
+        continue;
+      }
+      seen.add(payload.key);
+      payloads.push(payload);
+    }
+    if (payloads.length === 0) return false;
+
+    const batch: PendingForgetBatch = {
+      id: nextBatchId++,
+      payloads,
+      toast: { dismiss: () => {} },
+    };
+    state.pendingBatches.set(batch.id, batch);
+    for (const payload of payloads) {
+      state.pendingKeys.add(payload.key);
+    }
+    syncUnloadListeners();
+    rebuildAndNotify(state);
+
+    batch.toast = deps.openUndoToast({
+      keys: payloads.map((payload) => payload.key),
+      count: payloads.length,
+      onUndo: () => {
+        const current = environments.get(environmentId);
+        if (!current || current.pendingBatches.get(batch.id) !== batch) return;
+        current.pendingBatches.delete(batch.id);
+        for (const payload of payloads) {
+          current.pendingKeys.delete(payload.key);
+        }
+        syncUnloadListeners();
+        rebuildAndNotify(current);
+        maybeCleanup(environmentId, current);
+      },
+      onCommit: () => commitBatch(environmentId, batch, { dismissToast: false }),
+    });
+    return true;
+  };
+
   return {
     getHiddenKeys: (environmentId: EnvironmentId): ReadonlySet<string> =>
       environments.get(environmentId)?.hiddenKeys ?? EMPTY_HIDDEN_KEYS,
@@ -399,7 +636,7 @@ export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
     isHidden: (environmentId: EnvironmentId, key: string): boolean => {
       const state = environments.get(environmentId);
       if (!state) return false;
-      return state.pending.has(key) || state.inFlight.has(key) || state.committed.has(key);
+      return state.pendingKeys.has(key) || state.inFlight.has(key) || state.committed.has(key);
     },
 
     subscribe: (environmentId: EnvironmentId, listener: () => void): (() => void) => {
@@ -411,52 +648,16 @@ export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
       };
     },
 
-    schedule: (environmentId: EnvironmentId, item: SilanHerAboutItem): boolean => {
-      const state = getOrCreateState(environmentId);
-      if (
-        state.pending.has(item.key) ||
-        state.inFlight.has(item.key) ||
-        state.committed.has(item.key)
-      ) {
-        return false;
-      }
+    schedule: (environmentId: EnvironmentId, target: SilanHerForgetTarget): boolean =>
+      scheduleBatch(environmentId, [target]),
 
-      const payload = buildSilanHerForgetPayload(item);
-      const entry: PendingForgetEntry = {
-        payload,
-        toast: { dismiss: () => {} },
-      };
-      state.pending.set(item.key, entry);
-      syncUnloadListeners();
-      rebuildAndNotify(state);
+    scheduleBatch,
 
-      entry.toast = deps.openUndoToast({
-        key: item.key,
-        itemKind: item.itemKind,
-        onUndo: () => {
-          const current = environments.get(environmentId);
-          if (!current || current.pending.get(item.key) !== entry) return;
-          current.pending.delete(item.key);
-          syncUnloadListeners();
-          rebuildAndNotify(current);
-          maybeCleanup(environmentId, current);
-        },
-        onCommit: () => commitPending(environmentId, item.key, entry, { dismissToast: false }),
-      });
-      return true;
-    },
-
-    pruneRemoved: (
-      environmentId: EnvironmentId,
-      presentKeys: ReadonlySet<string>,
-      kind?: SilanHerAboutItem["itemKind"],
-    ): void => {
+    pruneRemoved: (environmentId: EnvironmentId, presentKeys: ReadonlySet<string>): void => {
       const state = environments.get(environmentId);
       if (!state || state.committed.size === 0) return;
-      const prefix = kind === undefined ? null : `${kind}:`;
       let changed = false;
       for (const key of state.committed) {
-        if (prefix !== null && !key.startsWith(prefix)) continue;
         if (!presentKeys.has(key)) {
           state.committed.delete(key);
           changed = true;
@@ -472,10 +673,11 @@ export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
     reset: (): void => {
       const openToasts: Array<{ readonly dismiss: () => void }> = [];
       for (const state of environments.values()) {
-        for (const entry of state.pending.values()) {
-          openToasts.push(entry.toast);
+        for (const batch of state.pendingBatches.values()) {
+          openToasts.push(batch.toast);
         }
-        state.pending.clear();
+        state.pendingBatches.clear();
+        state.pendingKeys.clear();
         state.inFlight.clear();
         state.committed.clear();
         rebuildAndNotify(state);
@@ -489,37 +691,176 @@ export function createSilanHerForgetQueue(deps: SilanHerForgetQueueDeps) {
   };
 }
 
-interface SilanHerSpaceFilterChip {
-  readonly id: string;
-  readonly filterValue: string;
-  readonly spaceId: SilanSpaceId | null;
-  readonly title: string | null;
-  readonly count: number;
+export type SilanHerKeyAction =
+  | "ignore"
+  | "escape-help"
+  | "escape-move"
+  | "escape-edit"
+  | "escape-record"
+  | "escape-detail"
+  | "escape-selection"
+  | "escape-blur"
+  | "escape-focus"
+  | "next"
+  | "prev"
+  | "toggle-detail"
+  | "toggle-select"
+  | "pin"
+  | "edit"
+  | "move"
+  | "pause"
+  | "forget"
+  | "unblock"
+  | "focus-search"
+  | "open-record"
+  | "toggle-help";
+
+export function resolveSilanHerKeyAction(input: {
+  readonly key: string;
+  readonly keyCode?: number | undefined;
+  readonly isComposing?: boolean | undefined;
+  readonly metaKey?: boolean | undefined;
+  readonly ctrlKey?: boolean | undefined;
+  readonly altKey?: boolean | undefined;
+  readonly inField: boolean;
+  readonly backgroundOverlayOpen: boolean;
+  readonly helpOpen: boolean;
+  readonly moveScopeOpen: boolean;
+  readonly hasEditing: boolean;
+  readonly hasRecordOpen: boolean;
+  readonly hasDetailOpen: boolean;
+  readonly activeTab: SilanHerTab;
+  readonly hasListItems: boolean;
+  readonly hasFocusedItem: boolean;
+  readonly selectionCount: number;
+  readonly hasBlockedItems: boolean;
+}): SilanHerKeyAction {
+  if (input.isComposing || input.keyCode === 229 || input.backgroundOverlayOpen) {
+    return "ignore";
+  }
+
+  if (input.key === "Escape") {
+    if (input.helpOpen) return "escape-help";
+    if (input.moveScopeOpen) return "escape-move";
+    if (input.hasEditing) return "escape-edit";
+    if (input.hasRecordOpen) return "escape-record";
+    if (input.hasDetailOpen) return "escape-detail";
+    if (input.selectionCount > 0) return "escape-selection";
+    if (input.inField) return "escape-blur";
+    if (input.hasFocusedItem) return "escape-focus";
+    return "ignore";
+  }
+
+  if (
+    input.inField ||
+    input.helpOpen ||
+    input.moveScopeOpen ||
+    input.hasEditing ||
+    input.activeTab !== "about" ||
+    input.metaKey ||
+    input.ctrlKey ||
+    input.altKey
+  ) {
+    return "ignore";
+  }
+
+  const hasTargets = input.selectionCount > 0 || input.hasFocusedItem;
+  switch (input.key) {
+    case "j":
+    case "J":
+    case "ArrowDown":
+      return input.hasListItems ? "next" : "ignore";
+    case "k":
+    case "K":
+    case "ArrowUp":
+      return input.hasListItems ? "prev" : "ignore";
+    case "Enter":
+    case " ":
+      return input.hasFocusedItem ? "toggle-detail" : "ignore";
+    case "x":
+    case "X":
+      return input.hasFocusedItem ? "toggle-select" : "ignore";
+    case "p":
+    case "P":
+      return hasTargets ? "pin" : "ignore";
+    case "e":
+    case "E":
+      return input.hasFocusedItem ? "edit" : "ignore";
+    case "m":
+    case "M":
+      return hasTargets ? "move" : "ignore";
+    case "s":
+    case "S":
+      return hasTargets ? "pause" : "ignore";
+    case "Backspace":
+    case "Delete":
+      return hasTargets ? "forget" : "ignore";
+    case "u":
+    case "U":
+      return input.hasBlockedItems ? "unblock" : "ignore";
+    case "/":
+      return "focus-search";
+    case "n":
+    case "N":
+      return "open-record";
+    case "?":
+      return "toggle-help";
+    default:
+      return "ignore";
+  }
 }
 
-interface SilanHerHeroStats {
-  readonly rememberedCount: number;
-  readonly noticedCount: number;
-  readonly waitingCount: number;
+export function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable || target.closest("[contenteditable='true']") !== null;
 }
 
-function matchesFocusTarget(
-  focus: string | undefined,
-  kind: "memory" | "understanding",
-  id: string,
-): boolean {
-  if (!focus) return false;
-  return focus === `${kind}:${id}` || focus === id;
-}
-
-function matchesSpaceFilter(spaceId: SilanSpaceId | null, filter: SilanHerSpaceFilter): boolean {
-  if (filter.kind === "all") return true;
-  if (filter.kind === "global") return spaceId === null;
-  return spaceId === filter.spaceId;
-}
-
-function normalizeQuery(query: string): string {
-  return query.trim().toLowerCase();
+export function computeVirtualWindow(input: {
+  readonly itemCount: number;
+  readonly scrollTop: number;
+  readonly viewportHeight: number;
+  readonly estimatedRowHeight?: number | undefined;
+  readonly overscan?: number | undefined;
+  readonly pinnedIndex?: number | undefined;
+}): {
+  readonly virtualized: boolean;
+  readonly start: number;
+  readonly end: number;
+  readonly topSpacerPx: number;
+  readonly bottomSpacerPx: number;
+} {
+  if (input.itemCount <= SILAN_HER_VIRTUALIZE_THRESHOLD) {
+    return {
+      virtualized: false,
+      start: 0,
+      end: input.itemCount,
+      topSpacerPx: 0,
+      bottomSpacerPx: 0,
+    };
+  }
+  const rowHeight = Math.max(32, input.estimatedRowHeight ?? SILAN_HER_ESTIMATED_ROW_HEIGHT);
+  const overscan = input.overscan ?? 6;
+  const safeTop = Math.max(0, input.scrollTop);
+  const safeViewport = Math.max(rowHeight * 4, input.viewportHeight);
+  let start = Math.max(0, Math.floor(safeTop / rowHeight) - overscan);
+  let end = Math.min(input.itemCount, Math.ceil((safeTop + safeViewport) / rowHeight) + overscan);
+  if (
+    input.pinnedIndex !== undefined &&
+    input.pinnedIndex >= 0 &&
+    input.pinnedIndex < input.itemCount
+  ) {
+    if (input.pinnedIndex < start) start = input.pinnedIndex;
+    if (input.pinnedIndex >= end) end = input.pinnedIndex + 1;
+  }
+  return {
+    virtualized: true,
+    start,
+    end,
+    topSpacerPx: start * rowHeight,
+    bottomSpacerPx: Math.max(0, (input.itemCount - end) * rowHeight),
+  };
 }
 
 export function resolveSilanWorkTimestamp(
@@ -534,287 +875,19 @@ export function resolveSilanWorkTimestamp(
   );
 }
 
-function isWorkSelfApproved(work: Pick<SilanWork, "approval">): boolean {
-  return work.approval?.by === "silan" && work.approval.decision === "selfApproved";
-}
-
-function isSilanWorkDone(work: Pick<SilanWork, "status" | "delegation">): boolean {
-  if (work.status === "completed") return true;
-  const res = work.delegation?.result?.status;
-  return res === "executed" || res === "verified" || res === "userAccepted";
-}
-
-export function projectSilanHerAboutView(input: {
-  readonly memories: ReadonlyArray<SilanMemory>;
-  readonly understandings: ReadonlyArray<SilanListUnderstandingResult["entries"][number]>;
-  readonly matters: ReadonlyArray<SilanMatter>;
+export function filterSilanHerDecidedWorks(input: {
   readonly works: ReadonlyArray<SilanWork>;
-  readonly spaces: ReadonlyArray<Pick<SilanSpaceEntry, "id" | "title">>;
-  readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
-  readonly spaceFilter: SilanHerSpaceFilter;
-  readonly searchQuery: string;
-  readonly focus?: string | undefined;
-  readonly hiddenKeys?: ReadonlySet<string> | undefined;
-}): {
-  readonly stats: SilanHerHeroStats;
-  readonly isEmptyAll: boolean;
-  readonly heroLeadTexts: ReadonlyArray<string>;
-  readonly spaceChips: ReadonlyArray<SilanHerSpaceFilterChip>;
-  readonly waitingItems: ReadonlyArray<SilanHerAboutItem>;
-  readonly listItems: ReadonlyArray<SilanHerAboutItem>;
-  readonly blockedItems: ReadonlyArray<SilanHerBlockedItem>;
-} {
-  const spaceTitleById = new Map<SilanSpaceId, string>();
-  for (const space of input.spaces) {
-    spaceTitleById.set(space.id, space.title);
-  }
-
-  const allItems: SilanHerAboutItem[] = [];
-  const blockedItems: SilanHerBlockedItem[] = [];
-
-  for (const memory of input.memories) {
-    if (memory.status === "superseded") continue;
-    const key = `memory:${memory.id}`;
-    const spaceId = resolveMemorySpaceId(memory);
-    const spaceTitle = spaceId ? (spaceTitleById.get(spaceId) ?? null) : null;
-    const fromTopicTitle = memory.conversationId
-      ? (input.conversationTitles.get(memory.conversationId) ?? null)
-      : null;
-    allItems.push({
-      itemKind: "memory",
-      key,
-      memoryId: memory.id,
-      revision: memory.revision,
-      memoryKind: memory.kind,
-      text: memory.text,
-      quote: memory.source ? memory.text : null,
-      status: memory.status,
-      origin: memory.origin,
-      spaceId,
-      spaceTitle,
-      conversationId: memory.conversationId,
-      fromTopicTitle,
-      createdAt: memory.createdAt,
-      updatedAt: memory.updatedAt,
-      canInlineEdit: memory.status !== "candidate",
-      canBlockCategory: false,
-      isFocused: matchesFocusTarget(input.focus, "memory", memory.id),
-      isPendingForget: input.hiddenKeys?.has(key) ?? false,
-    });
-  }
-
-  for (const entry of input.understandings) {
-    const { understanding, experience, blocked, expired } = entry;
-    const spaceId = understanding.spaceId ?? null;
-    const spaceTitle = spaceId ? (spaceTitleById.get(spaceId) ?? null) : null;
-    const fromTopicTitle = input.conversationTitles.get(understanding.conversationId) ?? null;
-    if (blocked) {
-      blockedItems.push({
-        key: `blocked:${understanding.id}`,
-        understandingId: understanding.id,
-        revision: understanding.revision,
-        scope: understanding.scope,
-        text: understanding.text,
-        ...(understanding.ruleKey ? { ruleKey: understanding.ruleKey } : {}),
-        ...(understanding.ruleValue ? { ruleValue: understanding.ruleValue } : {}),
-        ...(understanding.inferenceCategory
-          ? { inferenceCategory: understanding.inferenceCategory }
-          : {}),
-        spaceId,
-        spaceTitle,
-        conversationId: understanding.conversationId,
-        fromTopicTitle,
-        updatedAt: understanding.updatedAt,
-      });
-      continue;
-    }
-    if (understanding.status === "superseded" || understanding.status === "retracted") continue;
-    if (expired && understanding.status === "candidate") continue;
-    const key = `understanding:${understanding.id}`;
-    const isRule = Boolean(understanding.ruleKey && understanding.ruleValue);
-    allItems.push({
-      itemKind: "understanding",
-      key,
-      understandingId: understanding.id,
-      revision: understanding.revision,
-      scope: understanding.scope,
-      text: understanding.text,
-      quote: experience.excerpt?.trim() ? experience.excerpt.trim() : null,
-      sourceMessageId: experience.messageId,
-      status: understanding.status,
-      origin: understanding.origin,
-      confirmed: understanding.confirmed,
-      ...(understanding.ruleKey ? { ruleKey: understanding.ruleKey } : {}),
-      ...(understanding.ruleValue ? { ruleValue: understanding.ruleValue } : {}),
-      spaceId,
-      spaceTitle,
-      conversationId: understanding.conversationId,
-      fromTopicTitle,
-      createdAt: understanding.createdAt,
-      updatedAt: understanding.updatedAt,
-      canInlineEdit: !isRule && understanding.status !== "candidate",
-      canBlockCategory: Boolean(
-        isRule || understanding.inferenceCategory || understanding.status === "candidate",
-      ),
-      isFocused: matchesFocusTarget(input.focus, "understanding", understanding.id),
-      isPendingForget: input.hiddenKeys?.has(key) ?? false,
-    });
-  }
-
-  let rememberedCount = 0;
-  let noticedCount = 0;
-  let waitingCount = 0;
-  let globalActivePausedCount = 0;
-  const activePausedBySpace = new Map<SilanSpaceId, number>();
-  const candidateBySpace = new Map<SilanSpaceId, number>();
-
-  for (const item of allItems) {
-    if (item.isPendingForget) continue;
-    if (item.status === "candidate") {
-      waitingCount += 1;
-      if (item.spaceId) {
-        candidateBySpace.set(item.spaceId, (candidateBySpace.get(item.spaceId) ?? 0) + 1);
-      }
-      continue;
-    }
-    const isUserRemembered =
-      item.itemKind === "memory"
-        ? item.origin === "userStated"
-        : item.origin === "userStated" || item.confirmed;
-    if (isUserRemembered) {
-      rememberedCount += 1;
-    } else {
-      noticedCount += 1;
-    }
-    if (item.spaceId === null) {
-      globalActivePausedCount += 1;
-    } else {
-      activePausedBySpace.set(item.spaceId, (activePausedBySpace.get(item.spaceId) ?? 0) + 1);
-    }
-  }
-
-  const allActivePausedCount = rememberedCount + noticedCount;
-  const spaceChips: SilanHerSpaceFilterChip[] = [
-    {
-      id: "all",
-      filterValue: "all",
-      spaceId: null,
-      title: null,
-      count: allActivePausedCount,
-    },
-    {
-      id: "global",
-      filterValue: "global",
-      spaceId: null,
-      title: null,
-      count: globalActivePausedCount,
-    },
-  ];
-
-  const seenSpaces = new Set<SilanSpaceId>();
-  for (const space of input.spaces) {
-    seenSpaces.add(space.id);
-    const count = activePausedBySpace.get(space.id) ?? 0;
-    const hasCandidates = (candidateBySpace.get(space.id) ?? 0) > 0;
-    if (count > 0 || hasCandidates || input.spaces.length <= 6) {
-      spaceChips.push({
-        id: space.id,
-        filterValue: space.id,
-        spaceId: space.id,
-        title: space.title,
-        count,
-      });
-    }
-  }
-  for (const [spaceId, count] of activePausedBySpace) {
-    if (seenSpaces.has(spaceId)) continue;
-    spaceChips.push({
-      id: spaceId,
-      filterValue: spaceId,
-      spaceId,
-      title: spaceTitleById.get(spaceId) ?? spaceId.slice(0, 6),
-      count,
-    });
-  }
-
-  const q = normalizeQuery(input.searchQuery);
-  const matchesQuery = (item: SilanHerAboutItem): boolean => {
-    if (!q) return true;
-    if (item.text.toLowerCase().includes(q)) return true;
-    if (item.quote?.toLowerCase().includes(q)) return true;
-    if (item.fromTopicTitle?.toLowerCase().includes(q)) return true;
-    if (item.spaceTitle?.toLowerCase().includes(q)) return true;
-    return false;
-  };
-
-  const waitingItems: SilanHerAboutItem[] = [];
-  const listItems: SilanHerAboutItem[] = [];
-
-  for (const item of allItems) {
-    if (!matchesSpaceFilter(item.spaceId, input.spaceFilter)) continue;
-    if (!matchesQuery(item)) continue;
-    if (item.status === "candidate") {
-      waitingItems.push(item);
-    } else {
-      listItems.push(item);
-    }
-  }
-
-  blockedItems.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  waitingItems.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  listItems.sort((a, b) => {
-    if (a.isFocused !== b.isFocused) return a.isFocused ? -1 : 1;
-    if ((a.status === "paused") !== (b.status === "paused")) {
-      return a.status === "paused" ? 1 : -1;
-    }
-    return b.updatedAt.localeCompare(a.updatedAt);
-  });
-
-  const activeMattersCount = input.matters.filter((matter) => matter.status !== "abandoned").length;
-  const decidedOrDoneWorksCount = input.works.filter(
-    (work) => isWorkSelfApproved(work) || isSilanWorkDone(work),
-  ).length;
-  const isEmptyAll =
-    allItems.length === 0 && activeMattersCount === 0 && decidedOrDoneWorksCount === 0;
-
-  const heroLeadTexts = allItems
-    .filter(
-      (item) =>
-        !item.isPendingForget &&
-        item.status === "active" &&
-        !(item.itemKind === "understanding" && item.ruleKey),
-    )
-    .slice(0, 2)
-    .map((item) => item.text);
-
-  return {
-    stats: {
-      rememberedCount,
-      noticedCount,
-      waitingCount,
-    },
-    isEmptyAll,
-    heroLeadTexts,
-    spaceChips,
-    waitingItems,
-    listItems,
-    blockedItems,
-  };
-}
-
-export function filterSilanHerWorks(input: {
-  readonly works: ReadonlyArray<SilanWork>;
-  readonly tab: "decided" | "done";
-  readonly spaceFilter: SilanHerSpaceFilter;
+  readonly scope: SilanHerScopeFilter;
   readonly searchQuery: string;
 }): ReadonlyArray<SilanWork> {
-  const q = normalizeQuery(input.searchQuery);
+  const q = input.searchQuery.trim().toLowerCase();
   return input.works
     .filter((work) => {
-      const inTab = input.tab === "decided" ? isWorkSelfApproved(work) : isSilanWorkDone(work);
-      if (!inTab) return false;
-      const spaceId = work.spaceId ?? null;
-      if (!matchesSpaceFilter(spaceId, input.spaceFilter)) return false;
+      if (!(work.approval?.by === "silan" && work.approval.decision === "selfApproved")) {
+        return false;
+      }
+      if (input.scope.kind === "global" && work.spaceId !== null) return false;
+      if (input.scope.kind === "space" && work.spaceId !== input.scope.spaceId) return false;
       if (!q) return true;
       return (
         work.title.toLowerCase().includes(q) ||

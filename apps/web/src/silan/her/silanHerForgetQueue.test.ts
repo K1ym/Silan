@@ -1,117 +1,30 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import {
-  SilanConversationId,
-  SilanExperienceId,
-  SilanMemoryId,
-  SilanMessageId,
-  SilanPrincipalId,
-  SilanRevision,
-  SilanScopeId,
-  SilanSpaceId,
-  SilanUnderstandingId,
-  type SilanMemory,
-} from "@t3tools/contracts/silan/domain";
-import type { SilanListUnderstandingResult } from "@t3tools/contracts/silan/protocol";
+import { SilanMemoryId, SilanRevision } from "@t3tools/contracts/silan/domain";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createSilanHerForgetQueue,
-  parseSilanHerSpaceFilter,
-  projectSilanHerAboutView,
-  type SilanHerAboutItem,
+  memoryEntryKey,
   type SilanHerForgetPayload,
+  type SilanHerForgetTarget,
 } from "./silanHer.logic";
 
 const ENV_A = EnvironmentId.make("env-a");
 const ENV_B = EnvironmentId.make("env-b");
-const OWNER_SCOPE = SilanScopeId.make("s".repeat(32));
-const PRINCIPAL_ID = SilanPrincipalId.make("p".repeat(32));
-const CONV_A = SilanConversationId.make("c".repeat(32));
-const SPACE_RELEASE = SilanSpaceId.make("a".repeat(32));
 
-function makeAboutItems(): {
-  readonly memItem: SilanHerAboutItem;
-  readonly undItem: SilanHerAboutItem;
-  readonly memoryId: SilanMemoryId;
-  readonly understandingId: SilanUnderstandingId;
+function makeTargets(): {
+  readonly memA: SilanHerForgetTarget;
+  readonly memB: SilanHerForgetTarget;
 } {
-  const memoryId = SilanMemoryId.make("mem-forget".padEnd(32, "0").slice(0, 32));
-  const understandingId = SilanUnderstandingId.make("und-forget".padEnd(32, "1").slice(0, 32));
-  const expId = SilanExperienceId.make("e".repeat(32));
-
-  const memory: SilanMemory = {
-    id: memoryId,
-    environmentId: ENV_A,
-    ownerScope: OWNER_SCOPE,
-    conversationId: CONV_A,
-    authorPrincipalId: PRINCIPAL_ID,
-    revision: SilanRevision.make(4),
-    kind: "practical",
-    origin: "userStated",
-    status: "active",
-    text: "Weekly digest bullets only, max 5 items",
-    source: null,
-    reference: null,
-    supersededBy: null,
-    createdAt: "2026-11-18T10:00:00.000Z",
-    updatedAt: "2026-11-18T10:00:00.000Z",
-  };
-
-  const understandingEntry: SilanListUnderstandingResult["entries"][number] = {
-    understanding: {
-      id: understandingId,
-      environmentId: ENV_A,
-      ownerScope: OWNER_SCOPE,
-      conversationId: CONV_A,
-      authorPrincipalId: PRINCIPAL_ID,
-      revision: SilanRevision.make(7),
-      text: "Prefers dark mode screenshots side-by-side",
-      scope: "owner",
-      origin: "silanInferred",
-      status: "active",
-      confirmed: false,
-      spaceId: SPACE_RELEASE,
-      source: { experienceId: expId, experienceRevision: SilanRevision.make(1) },
-      supersededBy: null,
-      createdAt: "2026-11-20T12:00:00.000Z",
-      updatedAt: "2026-11-20T12:00:00.000Z",
-    },
-    experience: {
-      id: expId,
-      environmentId: ENV_A,
-      ownerScope: OWNER_SCOPE,
-      revision: SilanRevision.make(1),
-      lifecycle: "active",
-      kind: "userMessage",
-      conversationId: CONV_A,
-      messageId: SilanMessageId.make("m".repeat(32)),
-      messageRevision: SilanRevision.make(1),
-      authorPrincipalId: PRINCIPAL_ID,
-      occurredAt: "2026-11-20T11:59:00.000Z",
-      excerpt: "Prefers dark mode screenshots side-by-side",
-      createdAt: "2026-11-20T11:59:00.000Z",
-      updatedAt: "2026-11-20T11:59:00.000Z",
-    },
-    blocked: false,
-    expired: false,
-  };
-
-  const view = projectSilanHerAboutView({
-    memories: [memory],
-    understandings: [understandingEntry],
-    matters: [],
-    works: [],
-    spaces: [{ id: SPACE_RELEASE, title: "Silan 1 Release" }],
-    conversationTitles: new Map([[CONV_A, "Release Retro"]]),
-    spaceFilter: parseSilanHerSpaceFilter("all"),
-    searchQuery: "",
-  });
-
   return {
-    memItem: view.listItems.find((item) => item.itemKind === "memory")!,
-    undItem: view.listItems.find((item) => item.itemKind === "understanding")!,
-    memoryId,
-    understandingId,
+    memA: {
+      memoryId: SilanMemoryId.make("mem-forget-a".padEnd(32, "0").slice(0, 32)),
+      revision: SilanRevision.make(4),
+    },
+    memB: {
+      memoryId: SilanMemoryId.make("mem-forget-b".padEnd(32, "1").slice(0, 32)),
+      revision: SilanRevision.make(7),
+    },
   };
 }
 
@@ -138,7 +51,8 @@ function createFakeUnloadTarget() {
 
 describe("silanHerForgetQueue", () => {
   it("scopes pending forgets by environmentId and survives subscriber unmount/remount", async () => {
-    const { memItem, memoryId } = makeAboutItems();
+    const { memA } = makeTargets();
+    const keyA = memoryEntryKey(memA.memoryId);
     const unloadTarget = createFakeUnloadTarget();
     const committed: Array<{
       readonly environmentId: EnvironmentId;
@@ -163,19 +77,19 @@ describe("silanHerForgetQueue", () => {
     const firstListener = vi.fn();
     const unsubFirst = queue.subscribe(ENV_A, firstListener);
 
-    expect(queue.schedule(ENV_A, memItem)).toBe(true);
-    expect(queue.schedule(ENV_A, memItem)).toBe(false);
+    expect(queue.schedule(ENV_A, memA)).toBe(true);
+    expect(queue.schedule(ENV_A, memA)).toBe(false);
     expect(firstListener).toHaveBeenCalledTimes(1);
-    expect(queue.isHidden(ENV_A, memItem.key)).toBe(true);
-    expect(queue.isHidden(ENV_B, memItem.key)).toBe(false);
+    expect(queue.isHidden(ENV_A, keyA)).toBe(true);
+    expect(queue.isHidden(ENV_B, keyA)).toBe(false);
     expect(committed).toHaveLength(0);
 
     // Simulate leaving /her and returning within the 5s undo window.
     unsubFirst();
     const remountListener = vi.fn();
     const unsubRemount = queue.subscribe(ENV_A, remountListener);
-    expect(queue.getHiddenKeys(ENV_A).has(memItem.key)).toBe(true);
-    expect(queue.schedule(ENV_A, memItem)).toBe(false);
+    expect(queue.getHiddenKeys(ENV_A).has(keyA)).toBe(true);
+    expect(queue.schedule(ENV_A, memA)).toBe(false);
 
     // Leave again before the timer fires; commit still runs and stays hidden until pruned.
     unsubRemount();
@@ -184,32 +98,27 @@ describe("silanHerForgetQueue", () => {
       {
         environmentId: ENV_A,
         payload: {
-          kind: "memory",
-          key: memItem.key,
-          change: {
-            action: "forget",
-            memoryId,
-            expectedRevision: SilanRevision.make(4),
-          },
+          key: keyA,
+          memoryId: memA.memoryId,
+          expectedRevision: SilanRevision.make(4),
         },
       },
     ]);
-    expect(queue.isHidden(ENV_A, memItem.key)).toBe(true);
+    expect(queue.isHidden(ENV_A, keyA)).toBe(true);
     expect(unloadTarget.count("pagehide")).toBe(0);
 
-    // Pruning the other kind must not clear a committed memory key.
-    queue.pruneRemoved(ENV_A, new Set(), "understanding");
-    expect(queue.isHidden(ENV_A, memItem.key)).toBe(true);
-
-    queue.pruneRemoved(ENV_A, new Set(), "memory");
-    expect(queue.isHidden(ENV_A, memItem.key)).toBe(false);
+    queue.pruneRemoved(ENV_A, new Set());
+    expect(queue.isHidden(ENV_A, keyA)).toBe(false);
   });
 
-  it("cancels cleanly on undo across remount and prevents commit or unload flush", async () => {
-    const { memItem } = makeAboutItems();
+  it("supports batch undo across remount with zero server commits", async () => {
+    const { memA, memB } = makeTargets();
+    const keyA = memoryEntryKey(memA.memoryId);
+    const keyB = memoryEntryKey(memB.memoryId);
     const unloadTarget = createFakeUnloadTarget();
     const commitForget = vi.fn(async () => {});
     const toasts: Array<{
+      readonly count: number;
       readonly onUndo: () => void;
       readonly onCommit: () => Promise<void>;
     }> = [];
@@ -224,18 +133,21 @@ describe("silanHerForgetQueue", () => {
     });
 
     const unsubFirst = queue.subscribe(ENV_A, () => {});
-    expect(queue.schedule(ENV_A, memItem)).toBe(true);
+    expect(queue.scheduleBatch(ENV_A, [memA, memB])).toBe(true);
+    expect(toasts[0]?.count).toBe(2);
+    expect(queue.isHidden(ENV_A, keyA)).toBe(true);
+    expect(queue.isHidden(ENV_A, keyB)).toBe(true);
     expect(unloadTarget.count("pagehide")).toBe(1);
     expect(unloadTarget.count("beforeunload")).toBe(1);
 
-    // Unmount and remount before clicking Undo.
     unsubFirst();
     const remountListener = vi.fn();
     const unsubRemount = queue.subscribe(ENV_A, remountListener);
 
     toasts[0]!.onUndo();
     expect(remountListener).toHaveBeenCalledTimes(1);
-    expect(queue.isHidden(ENV_A, memItem.key)).toBe(false);
+    expect(queue.isHidden(ENV_A, keyA)).toBe(false);
+    expect(queue.isHidden(ENV_A, keyB)).toBe(false);
     expect(unloadTarget.count("pagehide")).toBe(0);
     expect(unloadTarget.count("beforeunload")).toBe(0);
 
@@ -247,8 +159,10 @@ describe("silanHerForgetQueue", () => {
     unsubRemount();
   });
 
-  it("flushes all pending forgets once on pagehide or beforeunload and dismisses open toasts", async () => {
-    const { memItem, undItem, memoryId, understandingId } = makeAboutItems();
+  it("flushes all pending batches once on pagehide or beforeunload and dismisses open toasts", async () => {
+    const { memA, memB } = makeTargets();
+    const keyA = memoryEntryKey(memA.memoryId);
+    const keyB = memoryEntryKey(memB.memoryId);
     const unloadTarget = createFakeUnloadTarget();
     const committed: Array<{
       readonly environmentId: EnvironmentId;
@@ -260,77 +174,63 @@ describe("silanHerForgetQueue", () => {
       commitForget: async (environmentId, payload) => {
         committed.push({ environmentId, payload });
       },
-      openUndoToast: ({ key, onCommit }) => ({
+      openUndoToast: ({ keys, onCommit }) => ({
         dismiss: () => {
-          dismissed.push(key);
-          // Mirror real showSilanUndoToast.dismiss(), which calls onCommit().
+          dismissed.push(...keys);
           void onCommit();
         },
       }),
       unloadTarget,
     });
 
-    expect(queue.schedule(ENV_A, memItem)).toBe(true);
-    expect(queue.schedule(ENV_B, undItem)).toBe(true);
+    expect(queue.scheduleBatch(ENV_A, [memA, memB])).toBe(true);
     expect(committed).toHaveLength(0);
 
-    // Standard unload fires beforeunload then pagehide; each forget must be sent exactly once.
     unloadTarget.dispatch("beforeunload");
     unloadTarget.dispatch("pagehide");
+    await Promise.resolve();
+    await Promise.resolve();
 
     expect(committed).toEqual([
       {
         environmentId: ENV_A,
         payload: {
-          kind: "memory",
-          key: memItem.key,
-          change: {
-            action: "forget",
-            memoryId,
-            expectedRevision: SilanRevision.make(4),
-          },
+          key: keyA,
+          memoryId: memA.memoryId,
+          expectedRevision: SilanRevision.make(4),
         },
       },
       {
-        environmentId: ENV_B,
+        environmentId: ENV_A,
         payload: {
-          kind: "understanding",
-          key: undItem.key,
-          change: {
-            action: "retract",
-            understandingId,
-            expectedRevision: SilanRevision.make(7),
-          },
+          key: keyB,
+          memoryId: memB.memoryId,
+          expectedRevision: SilanRevision.make(7),
         },
       },
     ]);
-    expect(dismissed).toEqual([memItem.key, undItem.key]);
+    expect(dismissed).toEqual([keyA, keyB]);
     expect(unloadTarget.count("pagehide")).toBe(0);
     expect(unloadTarget.count("beforeunload")).toBe(0);
-
-    // Direct pagehide without beforeunload also flushes once prior commits settle.
-    await Promise.resolve();
-    queue.pruneRemoved(ENV_A, new Set(), "memory");
-    expect(queue.schedule(ENV_A, memItem)).toBe(true);
-    unloadTarget.dispatch("pagehide");
-    expect(committed).toHaveLength(3);
   });
 
-  it("restores hidden state on commit failure and never prunes in-flight commits", async () => {
-    const { undItem } = makeAboutItems();
+  it("restores only failed keys on partial batch failure and never prunes in-flight commits", async () => {
+    const { memA, memB } = makeTargets();
+    const keyA = memoryEntryKey(memA.memoryId);
+    const keyB = memoryEntryKey(memB.memoryId);
     const unloadTarget = createFakeUnloadTarget();
-    let resolveInFlight!: () => void;
-    let shouldFail = false;
+    let resolveFirst!: () => void;
 
     const toasts: Array<{ readonly onCommit: () => Promise<void> }> = [];
     const queue = createSilanHerForgetQueue({
-      commitForget: async () => {
-        if (shouldFail) {
-          throw new Error("Server unreachable");
+      commitForget: async (_env, payload) => {
+        if (payload.memoryId === memA.memoryId) {
+          await new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          });
+          return;
         }
-        await new Promise<void>((resolve) => {
-          resolveInFlight = resolve;
-        });
+        throw new Error("Server unreachable");
       },
       openUndoToast: (args) => {
         toasts.push(args);
@@ -339,28 +239,22 @@ describe("silanHerForgetQueue", () => {
       unloadTarget,
     });
 
-    expect(queue.schedule(ENV_A, undItem)).toBe(true);
+    expect(queue.scheduleBatch(ENV_A, [memA, memB])).toBe(true);
     const commitPromise = toasts[0]!.onCommit();
-    // While the RPC is in flight, pruneRemoved must leave the key hidden.
-    queue.pruneRemoved(ENV_A, new Set(), "understanding");
-    expect(queue.isHidden(ENV_A, undItem.key)).toBe(true);
 
-    resolveInFlight();
-    await commitPromise;
-    queue.pruneRemoved(ENV_A, new Set(), "understanding");
-    expect(queue.isHidden(ENV_A, undItem.key)).toBe(false);
+    // While in flight, pruneRemoved must leave keys hidden.
+    queue.pruneRemoved(ENV_A, new Set());
+    expect(queue.isHidden(ENV_A, keyA)).toBe(true);
+    expect(queue.isHidden(ENV_A, keyB)).toBe(true);
 
-    // Failed normal commit restores the row and rethrows for the error toast.
-    shouldFail = true;
-    expect(queue.schedule(ENV_A, undItem)).toBe(true);
-    expect(queue.isHidden(ENV_A, undItem.key)).toBe(true);
-    await expect(toasts[1]!.onCommit()).rejects.toThrow("Server unreachable");
-    expect(queue.isHidden(ENV_A, undItem.key)).toBe(false);
+    resolveFirst();
+    await expect(commitPromise).rejects.toThrow("Server unreachable");
 
-    // Failed unload flush restores the row without an unhandled rejection.
-    expect(queue.schedule(ENV_A, undItem)).toBe(true);
-    unloadTarget.dispatch("pagehide");
-    await Promise.resolve();
-    expect(queue.isHidden(ENV_A, undItem.key)).toBe(false);
+    // memA committed and stays hidden until pruned; memB failed and is restored immediately.
+    expect(queue.isHidden(ENV_A, keyA)).toBe(true);
+    expect(queue.isHidden(ENV_A, keyB)).toBe(false);
+
+    queue.pruneRemoved(ENV_A, new Set());
+    expect(queue.isHidden(ENV_A, keyA)).toBe(false);
   });
 });
