@@ -337,9 +337,13 @@ export function mergeSilanCredentialRequests(
   requests: ReadonlyArray<SilanCredentialRequestRecord>,
   replace = false,
 ): SilanState {
+  if (requests.length === 0 && (!replace || state.credentialRequests.size === 0)) {
+    return state;
+  }
   const next = replace
     ? new Map<SilanCredentialRequestId, SilanCredentialRequestRecord>()
     : new Map(state.credentialRequests);
+  let changed = replace;
   for (const request of requests) {
     const previous = state.credentialRequests.get(request.id);
     if (
@@ -352,8 +356,9 @@ export function mergeSilanCredentialRequests(
       continue;
     }
     next.set(request.id, request);
+    if (previous !== request) changed = true;
   }
-  return { ...state, credentialRequests: next };
+  return changed ? { ...state, credentialRequests: next } : state;
 }
 
 export function selectPendingSilanCredentialRequests(

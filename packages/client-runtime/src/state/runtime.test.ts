@@ -570,15 +570,32 @@ it.effect(
         },
       } satisfies AuthSessionState;
 
+      const subscribeOpened = yield* Queue.unbounded<void>();
+      const snapshotGate = yield* Deferred.make<void>();
+      const liveEvents = yield* Queue.unbounded<SilanStreamEvent>();
+      let listCalls = 0;
       const rpcSession = {
         initialConfig: Effect.succeed(config),
         client: {
           [WS_METHODS.silanSubscribe]: () =>
-            Stream.fromIterable<SilanStreamEvent>([
-              { type: "snapshot", environmentId, ownerScope, sequence: 1, reset: true },
-            ]).pipe(Stream.concat(Stream.never)),
+            Stream.fromEffect(
+              Queue.offer(subscribeOpened, undefined).pipe(
+                Effect.andThen(Deferred.await(snapshotGate)),
+              ),
+            ).pipe(
+              Stream.drain,
+              Stream.concat(
+                Stream.fromIterable<SilanStreamEvent>([
+                  { type: "snapshot", environmentId, ownerScope, sequence: 1, reset: true },
+                ]),
+              ),
+              Stream.concat(Stream.fromQueue(liveEvents)),
+            ),
           [WS_METHODS.silanListCredentialRequests]: () =>
-            Effect.succeed({ requests: [pendingRequest] }),
+            Effect.sync(() => {
+              listCalls += 1;
+              return { requests: [pendingRequest] };
+            }),
           [WS_METHODS.silanCreateCredential]: (input: SilanCreateCredentialInput) =>
             Effect.sync(() => {
               createdInputs.push(input);
@@ -624,10 +641,29 @@ it.effect(
       const pendingAtom = operations.pendingCredentialRequestsAtom(environmentId);
       registry.mount(pendingAtom);
       const pendingStream = AtomRegistry.toStream(registry, pendingAtom);
+      const stateStream = AtomRegistry.toStream(registry, operations.stateAtom(environmentId));
+      yield* Queue.take(subscribeOpened);
+      expect(listCalls).toBe(0);
+      yield* Deferred.succeed(snapshotGate, undefined);
       yield* pendingStream.pipe(
         Stream.filter((items) => items.length === 1),
         Stream.runHead,
       );
+      expect(listCalls).toBe(1);
+      expect(registry.get(pendingAtom)[0]?.id).toBe(pendingRequest.id);
+
+      yield* Queue.offer(liveEvents, {
+        type: "snapshot",
+        environmentId,
+        ownerScope,
+        sequence: 2,
+        reset: true,
+      });
+      yield* stateStream.pipe(
+        Stream.filter((state) => state.generation === 2 && state.credentialRequests.size === 1),
+        Stream.runHead,
+      );
+      expect(listCalls).toBe(2);
       expect(registry.get(pendingAtom)[0]?.id).toBe(pendingRequest.id);
 
       const stored = yield* operations.storeDetectedSecret.run(registry, {

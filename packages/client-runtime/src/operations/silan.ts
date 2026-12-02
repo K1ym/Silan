@@ -1300,13 +1300,13 @@ export function createSilanOperations<R, E>(
   const credentialRequestsAtom = Atom.family((id: EnvironmentId) =>
     runtime.atom((get) => {
       const generation = get(generationAtom(id));
-      if (get(accessAtom(id)) !== "ready") return Effect.never;
+      if (generation === 0 || get(accessAtom(id)) !== "ready") return Effect.never;
       return runPanelQuery(get.registry, id, WS_METHODS.silanListCredentialRequests, {}).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
             update(get.registry, id, (state) =>
               state.generation === generation
-                ? mergeSilanCredentialRequests(state, result.requests, true)
+                ? mergeSilanCredentialRequests(state, result.requests)
                 : state,
             );
           }),
@@ -1315,11 +1315,20 @@ export function createSilanOperations<R, E>(
     }),
   );
 
-  const pendingCredentialRequestsAtom = Atom.family((id: EnvironmentId) =>
-    Atom.make((get): ReadonlyArray<SilanCredentialRequestRecord> => {
-      if (get(accessAtom(id)) !== "ready") return [];
+  // Separate from `stateAtom` readers so state updates cannot unmount `streamAtom`
+  // or re-enter `credentialRequestsAtom` while its build settles synchronously.
+  const credentialRequestsSyncAtom = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): boolean => {
+      if (get(accessAtom(id)) !== "ready") return false;
       get.mount(streamAtom(id));
       get.mount(credentialRequestsAtom(id));
+      return true;
+    }),
+  );
+
+  const pendingCredentialRequestsAtom = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): ReadonlyArray<SilanCredentialRequestRecord> => {
+      if (!get(credentialRequestsSyncAtom(id))) return [];
       return selectPendingSilanCredentialRequests(get(stateAtom(id)));
     }),
   );
@@ -1327,9 +1336,7 @@ export function createSilanOperations<R, E>(
   const conversationCredentialRequestsFamily = Atom.family((key: string) => {
     const [id, conversationId] = JSON.parse(key) as [EnvironmentId, SilanConversationId];
     return Atom.make((get): ReadonlyArray<SilanCredentialRequestRecord> => {
-      if (get(accessAtom(id)) !== "ready") return [];
-      get.mount(streamAtom(id));
-      get.mount(credentialRequestsAtom(id));
+      if (!get(credentialRequestsSyncAtom(id))) return [];
       return selectSilanCredentialRequestsForConversation(get(stateAtom(id)), conversationId);
     });
   });

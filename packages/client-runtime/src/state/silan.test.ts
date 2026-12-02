@@ -1394,6 +1394,8 @@ it("consumes credentialRequestUpdated events into state and selects pending requ
   expect(selectPendingSilanCredentialRequests(afterSaved)).toEqual([]);
   // Stale pending upsert cannot regress a terminal request.
   expect(upsertSilanCredentialRequest(afterSaved, pendingReq)).toBe(afterSaved);
+  expect(mergeSilanCredentialRequests(afterSaved, [pendingReq])).toBe(afterSaved);
+  expect(mergeSilanCredentialRequests(baseline, [], true)).toBe(baseline);
   const merged = mergeSilanCredentialRequests(afterSaved, [pendingReq], true);
   expect(merged.credentialRequests.get(pendingReq.id)?.status).toBe("saved");
 });
