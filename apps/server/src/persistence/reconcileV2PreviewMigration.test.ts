@@ -116,6 +116,7 @@ describe("V2 preview upgrade", () => {
         [128, "SilanSpaceMountPathsAndConversations"],
         [129, "SilanCredentials"],
         [130, "SilanMemoryConsolidation"],
+        [131, "SilanDropLegacyMemoryTables"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -286,6 +287,7 @@ describe("V2 preview upgrade", () => {
         [128, "SilanSpaceMountPathsAndConversations"],
         [129, "SilanCredentials"],
         [130, "SilanMemoryConsolidation"],
+        [131, "SilanDropLegacyMemoryTables"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -407,6 +409,7 @@ it.effect(
         [128, "SilanSpaceMountPathsAndConversations"],
         [129, "SilanCredentials"],
         [130, "SilanMemoryConsolidation"],
+        [131, "SilanDropLegacyMemoryTables"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -459,6 +462,7 @@ it.effect(
         [128, "SilanSpaceMountPathsAndConversations"],
         [129, "SilanCredentials"],
         [130, "SilanMemoryConsolidation"],
+        [131, "SilanDropLegacyMemoryTables"],
       ]);
 
       assert.deepEqual(
@@ -523,6 +527,7 @@ it.effect(
       assert.deepEqual(yield* runMigrations(), [
         [129, "SilanCredentials"],
         [130, "SilanMemoryConsolidation"],
+        [131, "SilanDropLegacyMemoryTables"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -617,7 +622,10 @@ it.effect(
         INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')
       `;
 
-      assert.deepEqual(yield* runMigrations(), [[130, "SilanMemoryConsolidation"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [130, "SilanMemoryConsolidation"],
+        [131, "SilanDropLegacyMemoryTables"],
+      ]);
       assert.deepEqual(yield* runMigrations(), []);
 
       const tables = yield* sql<{ readonly name: string }>`
@@ -699,5 +707,275 @@ it.effect(
           NULL, '2026-12-02T00:00:00.000Z'
         )
       `;
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "upgrades from migration 130 to 131 backfilling any unmigrated legacy rows before dropping legacy memory tables while preserving matters",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 130 });
+      const ts = "2026-12-02T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, ${ts}, ${ts})
+      `;
+      yield* sql`
+        INSERT INTO silan_conversations (
+          environment_id, conversation_id, owner_scope, created_by_principal_id,
+          title, lifecycle, revision, message_count, last_message_at, created_sequence,
+          created_at, updated_at, provenance_json
+        ) VALUES (
+          'env', 'conv-1', 'owner', 'owner', 'Legacy conv', 'active', 1, 1, ${ts}, 1, ${ts}, ${ts}, NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_experiences (
+          environment_id, owner_scope, experience_id, revision, conversation_id,
+          message_id, message_revision, author_principal_id, occurred_at, created_at, content
+        ) VALUES (
+          'env', 'owner', 'exp-1', 1, 'conv-1', 'msg-1', 1, 'owner', ${ts}, ${ts}, 'Remember our space deploy rule'
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_spaces (
+          environment_id, owner_scope, space_id, author_principal_id, revision,
+          title, goal, progress_summary, blocker, next_step, origin, status, adopted,
+          origin_conversation_id, origin_experience_id, origin_experience_revision,
+          created_at, updated_at
+        ) VALUES (
+          'env', 'owner', 'space-1', 'owner', 1, 'Release', 'Ship v1.1', NULL, NULL, NULL,
+          'userStated', 'active', 1, 'conv-1', 'exp-1', 1, ${ts}, ${ts}
+        )
+      `;
+
+      // 1) Already-migrated memory row (exists in both silan_memories and silan_memory_entries).
+      yield* sql`
+        INSERT INTO silan_memories (
+          environment_id, owner_scope, memory_id, lineage_id, conversation_id,
+          author_principal_id, revision, text, kind, origin, status,
+          experience_id, experience_revision, reference_kind, reference_id, reference_revision,
+          superseded_by, created_at, updated_at
+        ) VALUES (
+          'env', 'owner', 'mem-already', 'mem-already', 'conv-1',
+          'owner', 1, 'Already backfilled fact', 'practical', 'userStated', 'active',
+          'exp-1', 1, NULL, NULL, NULL, NULL, ${ts}, ${ts}
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_memory_entries (
+          environment_id, owner_scope, memory_id, lineage_id, revision,
+          scope_kind, space_id, conversation_id, bot_id,
+          kind, origin, author_kind, author_id, author_thread_id,
+          status, sensitivity, confirmed, pinned,
+          summary, body, tags_json, rule_key, rule_value, context_use, inference_category,
+          source_kind, source_id, source_revision, supporting_source_json, evidence_quote,
+          reference_kind, reference_id, reference_revision,
+          valid_from, valid_until, expires_at, superseded_by,
+          conflict_with_id, consolidation_batch_id, hit_count, last_used_at,
+          created_at, updated_at
+        ) VALUES (
+          'env', 'owner', 'mem-already', 'mem-already', 1,
+          'global', NULL, 'conv-1', NULL,
+          'fact', 'userStated', 'user', 'owner', NULL,
+          'active', 'standard', 1, 0,
+          'Already backfilled fact', 'Already backfilled fact', NULL, NULL, NULL, NULL, NULL,
+          'userMessage', 'exp-1', 1, NULL, NULL,
+          NULL, NULL, NULL,
+          ${ts}, NULL, NULL, NULL,
+          NULL, NULL, 0, NULL,
+          ${ts}, ${ts}
+        )
+      `;
+
+      // 2) Unmigrated space-linked memory row in silan_memories.
+      yield* sql`
+        INSERT INTO silan_memories (
+          environment_id, owner_scope, memory_id, lineage_id, conversation_id,
+          author_principal_id, revision, text, kind, origin, status,
+          experience_id, experience_revision, reference_kind, reference_id, reference_revision,
+          superseded_by, created_at, updated_at
+        ) VALUES (
+          'env', 'owner', 'mem-missed', 'mem-missed', 'conv-1',
+          'owner', 1, 'Canary deploy before prod traffic', 'practical', 'userStated', 'active',
+          'exp-1', 1, 'space', 'space-1', 1, NULL, ${ts}, ${ts}
+        )
+      `;
+
+      // 3) Unmigrated understanding superseded chain + workingRule in silan_understandings.
+      yield* sql`
+        INSERT INTO silan_understandings (
+          environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
+          revision, text, scope, origin, status, confirmed, experience_id, experience_revision,
+          superseded_by, created_at, updated_at, space_id, matter_id, rule_key, rule_value,
+          inference_category, expires_at, supporting_experience_id, supporting_experience_revision,
+          evidence_quote, context_use
+        ) VALUES (
+          'env', 'owner', 'und-v2', 'conv-1', 'owner',
+          2, 'Prefer terse release notes', 'owner', 'userStated', 'active', 1, 'exp-1', 1,
+          NULL, ${ts}, ${ts}, NULL, NULL, NULL, NULL,
+          NULL, NULL, NULL, NULL, 'Keep release notes terse', 'privateDefault'
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_understandings (
+          environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
+          revision, text, scope, origin, status, confirmed, experience_id, experience_revision,
+          superseded_by, created_at, updated_at, space_id, matter_id, rule_key, rule_value,
+          inference_category, expires_at, supporting_experience_id, supporting_experience_revision,
+          evidence_quote, context_use
+        ) VALUES (
+          'env', 'owner', 'und-v1', 'conv-1', 'owner',
+          1, 'Prefer short release notes', 'owner', 'userStated', 'superseded', 1, 'exp-1', 1,
+          'und-v2', ${ts}, ${ts}, NULL, NULL, NULL, NULL,
+          NULL, NULL, NULL, NULL, NULL, 'privateDefault'
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_understandings (
+          environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
+          revision, text, scope, origin, status, confirmed, experience_id, experience_revision,
+          superseded_by, created_at, updated_at, space_id, matter_id, rule_key, rule_value,
+          inference_category, expires_at, supporting_experience_id, supporting_experience_revision,
+          evidence_quote, context_use
+        ) VALUES (
+          'env', 'owner', 'und-rule', 'conv-1', 'silan',
+          1, 'Reply in bullets', 'owner', 'silanInferred', 'active', 1, 'exp-1', 1,
+          NULL, ${ts}, ${ts}, NULL, NULL, 'reply.format', 'bullets',
+          NULL, NULL, NULL, NULL, NULL, 'privateDefault'
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_understanding_suppressions (
+          environment_id, owner_scope, scope_kind, scope_id, rule_key, mode, evidence_cutoff_sequence
+        ) VALUES (
+          'env', 'owner', 'owner', '', 'reply.length', 'block', 7
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_fork_understandings (
+          environment_id, owner_scope, conversation_id, understanding_id, source_ordinal
+        ) VALUES (
+          'env', 'owner', 'conv-1', 'und-v2', 1
+        )
+      `;
+
+      assert.deepEqual(yield* runMigrations(), [[131, "SilanDropLegacyMemoryTables"]]);
+      assert.deepEqual(yield* runMigrations(), []);
+
+      // All 8 legacy memory/understanding tables are dropped.
+      const legacyTables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name IN (
+          'silan_memories',
+          'silan_memory_fts',
+          'silan_understandings',
+          'silan_understanding_fts',
+          'silan_understanding_space_links',
+          'silan_understanding_recall_links',
+          'silan_understanding_suppressions',
+          'silan_fork_understandings'
+        )
+      `;
+      assert.deepEqual(legacyTables, []);
+
+      // Spaces (bridged matters) and experiences remain intact.
+      const spaces = yield* sql<{ readonly space_id: string }>`
+        SELECT space_id FROM silan_spaces
+      `;
+      assert.deepEqual(spaces, [{ space_id: "space-1" }]);
+      const experiences = yield* sql<{ readonly experience_id: string }>`
+        SELECT experience_id FROM silan_experiences
+      `;
+      assert.deepEqual(experiences, [{ experience_id: "exp-1" }]);
+
+      // Unmigrated rows were copied without duplicating already-migrated rows.
+      const entries = yield* sql<{
+        readonly memory_id: string;
+        readonly lineage_id: string;
+        readonly scope_kind: string;
+        readonly space_id: string | null;
+        readonly kind: string;
+        readonly status: string;
+        readonly superseded_by: string | null;
+        readonly rule_key: string | null;
+      }>`
+        SELECT memory_id, lineage_id, scope_kind, space_id, kind, status, superseded_by, rule_key
+        FROM silan_memory_entries
+        ORDER BY memory_id ASC
+      `;
+      assert.deepEqual(entries, [
+        {
+          memory_id: "mem-already",
+          lineage_id: "mem-already",
+          scope_kind: "global",
+          space_id: null,
+          kind: "fact",
+          status: "active",
+          superseded_by: null,
+          rule_key: null,
+        },
+        {
+          memory_id: "mem-missed",
+          lineage_id: "mem-missed",
+          scope_kind: "space",
+          space_id: "space-1",
+          kind: "fact",
+          status: "active",
+          superseded_by: null,
+          rule_key: null,
+        },
+        {
+          memory_id: "u:und-rule",
+          lineage_id: "u:und-rule",
+          scope_kind: "global",
+          space_id: null,
+          kind: "workingRule",
+          status: "active",
+          superseded_by: null,
+          rule_key: "reply.format",
+        },
+        {
+          memory_id: "u:und-v1",
+          lineage_id: "u:und-v1",
+          scope_kind: "global",
+          space_id: null,
+          kind: "preference",
+          status: "superseded",
+          superseded_by: "u:und-v2",
+          rule_key: null,
+        },
+        {
+          memory_id: "u:und-v2",
+          lineage_id: "u:und-v1",
+          scope_kind: "global",
+          space_id: null,
+          kind: "preference",
+          status: "active",
+          superseded_by: null,
+          rule_key: null,
+        },
+      ]);
+
+      // FTS indexed active non-workingRule newly backfilled entries.
+      const ftsIds = yield* sql<{ readonly memory_id: string }>`
+        SELECT memory_id FROM silan_memory_entry_fts ORDER BY memory_id ASC
+      `;
+      assert.deepEqual(ftsIds, [{ memory_id: "mem-missed" }, { memory_id: "u:und-v2" }]);
+
+      // Suppressions & fork memories copied cleanly.
+      const suppressions = yield* sql<{
+        readonly scope_kind: string;
+        readonly rule_key: string;
+        readonly mode: string;
+      }>`SELECT scope_kind, rule_key, mode FROM silan_memory_suppressions`;
+      assert.deepEqual(suppressions, [
+        { scope_kind: "global", rule_key: "reply.length", mode: "block" },
+      ]);
+      const forks = yield* sql<{
+        readonly conversation_id: string;
+        readonly memory_id: string;
+      }>`SELECT conversation_id, memory_id FROM silan_fork_memories`;
+      assert.deepEqual(forks, [{ conversation_id: "conv-1", memory_id: "u:und-v2" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
