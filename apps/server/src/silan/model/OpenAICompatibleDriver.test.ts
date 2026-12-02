@@ -1230,3 +1230,55 @@ it.effect(
       expect(smallError).toMatchObject({ reason: "invalidToolCallArguments", toolIndex: 0 });
     }),
 );
+
+it.effect(
+  "falls back from minimal reasoning_effort when the endpoint rejects it with 400 and caches the fallback",
+  () =>
+    Effect.gen(function* () {
+      const sentBodies: Array<Record<string, unknown>> = [];
+      const upstream: typeof globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        sentBodies.push(body);
+        if (body.reasoning_effort === "minimal") {
+          return Response.json(
+            { error: { message: "Unsupported value: 'minimal' for reasoning_effort." } },
+            { status: 400 },
+          );
+        }
+        return reply(chunk({ content: '{"anchors":[]}' }) + chunk({}, "stop") + done)(url, init);
+      };
+      const binding = yield* SilanModelDriver.SilanModelDriver.pipe(
+        Effect.flatMap((service) => service.binding),
+        Effect.provide(
+          SilanModelDriver.layer.pipe(
+            Layer.provide(
+              ServerSettings.layerTest({
+                silanModel: {
+                  protocol: "chatCompletions",
+                  baseUrl: "https://minimal-fallback.test/v1/",
+                  apiKey: "fixture-key",
+                  model: "gpt-no-minimal",
+                  reasoningEffort: "low",
+                },
+              }),
+            ),
+            Layer.provide([NodeServices.layer, NodeCrypto.layer]),
+          ),
+        ),
+      );
+      const minimalReq: SilanModelRequest = {
+        selection: binding.selection,
+        messages: request.messages,
+        reasoningEffort: "minimal",
+      };
+      const first = yield* binding
+        .stream(minimalReq)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(first.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      const second = yield* binding
+        .stream(minimalReq)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(second.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      expect(sentBodies.map((body) => body.reasoning_effort)).toEqual(["minimal", "low", "low"]);
+    }),
+);

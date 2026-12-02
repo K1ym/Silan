@@ -127,7 +127,10 @@ import {
   emptyProjection,
   ProjectionStoreThreadNotFoundError,
 } from "../../orchestration-v2/ProjectionStore.ts";
-import { layerFromAdapters } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  ProviderAdapterRegistryV2,
+  layerFromAdapters,
+} from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   ThreadLaunchService,
   type ThreadLaunchInput,
@@ -11557,4 +11560,114 @@ it.effect(
         assert.equal(workRow?.status, "approved");
       }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
     }),
+);
+
+it.effect(
+  "defaults inspectMaterial limit to a text page, hints on empty findConversations query, and surfaces availableExecutors on self-approved Work",
+  () => {
+    const toolResults: Array<{ readonly tool: string; readonly body: Record<string, unknown> }> =
+      [];
+    let step = 0;
+    const callTool = (toolName: string, args: SilanModelToolCall["arguments"]) =>
+      Stream.fromIterable<SilanModelStreamEvent>([
+        started,
+        { type: "toolCallCompleted", toolCallId: `call-${step}`, index: 0, toolName, arguments: args },
+        { type: "completed", finishReason: "tool_calls" },
+      ]);
+    const driver = makeSilanLayer((request) => {
+      const last = request.messages.findLast(({ role }) => role === "tool");
+      if (last?.role === "tool") {
+        const prevCall = request.messages
+          .flatMap((message) => (message.role === "assistant" ? (message.toolCalls ?? []) : []))
+          .find((entry) => entry.toolCallId === last.toolCallId);
+        if (prevCall) {
+          toolResults.push({
+            tool: prevCall.toolName,
+            body: JSON.parse(last.content) as Record<string, unknown>,
+          });
+        }
+      }
+      const dynamic = request.messages[1]?.content ?? "";
+      const materialId = /"materialId":"([^"]+)"/u.exec(dynamic)?.[1] ?? "";
+      switch (step++) {
+        case 0:
+          return callTool("inspectMaterial", { materialId });
+        case 1:
+          return callTool("findConversations", { query: "数据清洗" });
+        case 2:
+          return callTool("proposeWork", {
+            title: "Totals job",
+            goal: "Produce totals.csv",
+            target: "sandbox",
+            askUser: false,
+            approvalReason: "Contained in sandbox",
+            categories: ["read", "write"],
+            budget: 1,
+            expiresInMinutes: 15,
+            acceptance: [{ description: "totals.csv exists" }],
+          });
+        case 3:
+          return callTool("checkWork", {});
+        default:
+          return reply("All checked.");
+      }
+    });
+    const adapters = Layer.mock(ProviderAdapterRegistryV2)({
+      list: () => Effect.succeed([ProviderInstanceId.make("codex")]),
+      get: () => Effect.succeed({ driver: "codex" } as never),
+    });
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      yield* service.createConversation(owner, createInput);
+      const sent = yield* service.appendUserMessage(owner, {
+        ...generatingInput,
+        runRequest: {
+          materials: [{ name: "cedar.md", text: "Cedar seats 24." }],
+        },
+      });
+      yield* runtime.drain("foreground");
+
+      const inspect = toolResults.find((entry) => entry.tool === "inspectMaterial")?.body;
+      assert.equal(inspect?.text, "Cedar seats 24.");
+      assert.equal(inspect?.offset, 0);
+      assert.equal(inspect?.nextOffset, null);
+
+      const detail = yield* service.getConversation(owner, {
+        conversationId: createInput.conversationId,
+        includeRuns: true,
+      });
+      const run = detail.runs?.find(({ id }) => id === sent.runId);
+      const inspection = run?.activity.find((entry) => entry.kind === "inspection");
+      assert.isDefined(inspection?.range);
+      assert.isAbove(inspection!.range!.end, inspection!.range!.start);
+
+      const found = toolResults.find((entry) => entry.tool === "findConversations")?.body;
+      assert.deepEqual(found?.conversations, []);
+      assert.isString(found?.hint);
+      assert.include(String(found?.hint).toLowerCase(), "omit query");
+
+      const proposed = toolResults.find((entry) => entry.tool === "proposeWork")?.body;
+      expect(proposed).toMatchObject({
+        status: "approved",
+        revision: 1,
+        availableExecutors: [expect.objectContaining({ instanceId: "codex", driver: "codex" })],
+      });
+
+      const checked = toolResults.find((entry) => entry.tool === "checkWork")?.body;
+      expect(checked).toMatchObject({
+        availableExecutors: [expect.objectContaining({ instanceId: "codex", driver: "codex" })],
+      });
+    }).pipe(
+      Effect.provide(
+        driver.pipe(
+          Layer.provide(adapters),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "silan-work-exec-" })),
+          Layer.provide(NodeServices.layer),
+          Layer.provide(SqlitePersistence.layerMemory),
+        ),
+      ),
+    );
+  },
 );

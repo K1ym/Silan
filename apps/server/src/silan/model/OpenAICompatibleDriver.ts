@@ -489,6 +489,7 @@ function toChatMessages(messages: ReadonlyArray<SilanModelMessage>) {
 }
 
 const geminiThoughtsUnsupported = new Set<string>();
+const minimalReasoningUnsupported = new Set<string>();
 const MAX_UNSUPPORTED_CACHE = 64;
 
 function rememberUnsupported(cache: Set<string>, key: string) {
@@ -509,7 +510,7 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
   input: SilanModelRequest,
   signal?: AbortSignal,
 ) {
-  const effort: SilanReasoningEffort | undefined =
+  const requestedEffort: SilanReasoningEffort | undefined =
     input.reasoningEffort === null
       ? undefined
       : (input.reasoningEffort ?? connection.reasoningEffort);
@@ -517,18 +518,29 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
   const timeoutMs =
     input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
   const cacheKey = `${connection.baseUrl}\0${input.selection.model}`;
+  const fallbackEffort: SilanReasoningEffort =
+    connection.reasoningEffort !== undefined && connection.reasoningEffort !== "minimal"
+      ? connection.reasoningEffort
+      : "low";
+  const initialEffort: SilanReasoningEffort | undefined =
+    requestedEffort === "minimal" && minimalReasoningUnsupported.has(cacheKey)
+      ? fallbackEffort
+      : requestedEffort;
   const isGoogleEndpoint = isGoogleGeminiEndpoint(connection.baseUrl);
   const geminiThinkingMode: "googleExtraBody" | "topLevelThinkingConfig" | "standard" =
-    effort === "none" || geminiThoughtsUnsupported.has(cacheKey)
+    initialEffort === "none" || geminiThoughtsUnsupported.has(cacheKey)
       ? "standard"
       : isGoogleEndpoint
         ? "googleExtraBody"
         : isGeminiModel(input.selection.model)
           ? "topLevelThinkingConfig"
           : "standard";
-  const thinkingLevel = geminiThinkingLevel(effort);
 
-  const makeRequest = (mode: typeof geminiThinkingMode) => {
+  const makeRequest = (
+    mode: typeof geminiThinkingMode,
+    effort: SilanReasoningEffort | undefined,
+  ) => {
+    const thinkingLevel = geminiThinkingLevel(effort);
     const thinkingConfig = {
       include_thoughts: true,
       ...(thinkingLevel === undefined ? {} : { thinking_level: thinkingLevel }),
@@ -558,24 +570,33 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
   const hasImages = input.messages.some(
     (message) => message.role === "user" && (message.images?.length ?? 0) > 0,
   );
-  const opened = yield* openModelStream(
-    makeRequest(geminiThinkingMode),
-    connection.apiKey,
-    signal,
-    timeoutMs,
-    { hasImages },
-  ).pipe(
+  const isUnsupportedParamError = (error: {
+    readonly reason: string;
+    readonly status?: number | undefined;
+  }) => error.reason !== "visionUnsupported" && (error.status === 400 || error.status === 422);
+  const openWithEffort = (
+    mode: typeof geminiThinkingMode,
+    effort: SilanReasoningEffort | undefined,
+  ) => openModelStream(makeRequest(mode, effort), connection.apiKey, signal, timeoutMs, { hasImages });
+
+  const opened = yield* openWithEffort(geminiThinkingMode, initialEffort).pipe(
     Effect.catchIf(
-      (error) =>
-        geminiThinkingMode !== "standard" &&
-        error.reason !== "visionUnsupported" &&
-        (error.status === 400 || error.status === 422),
+      (error) => geminiThinkingMode !== "standard" && isUnsupportedParamError(error),
       () => {
         rememberUnsupported(geminiThoughtsUnsupported, cacheKey);
-        return openModelStream(makeRequest("standard"), connection.apiKey, signal, timeoutMs, {
-          hasImages,
-        });
+        return openWithEffort("standard", initialEffort);
       },
+    ),
+    Effect.catchIf(
+      (error) => initialEffort === "minimal" && isUnsupportedParamError(error),
+      () =>
+        openWithEffort("standard", fallbackEffort).pipe(
+          Effect.tap(() => Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey))),
+          Effect.catchIf(
+            (error) => connection.reasoningEffort === undefined && isUnsupportedParamError(error),
+            () => openWithEffort("standard", undefined),
+          ),
+        ),
     ),
   );
   const argLimits = buildToolArgumentByteLimits(input.tools);

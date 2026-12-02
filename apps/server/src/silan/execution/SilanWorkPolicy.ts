@@ -5,7 +5,14 @@ import type {
 import type { SilanMcpOperation } from "@t3tools/contracts/silan/mcp";
 import type { SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 import { stableStringify } from "@t3tools/shared/relaySigning";
-import type { CommandId, ProjectId } from "@t3tools/contracts";
+import {
+  type CommandId,
+  DEFAULT_MODEL_BY_PROVIDER,
+  isBotExecutionProviderReady,
+  type ProjectId,
+  type ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import {
   SilanRevision,
   type SilanConversationId,
@@ -51,7 +58,7 @@ import { isAllowedRuntimeCredentialEnvVar } from "../../secrets/RuntimeCredentia
 import { ServerSettingsService } from "../../serverSettings.ts";
 import * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
 import { SilanBotService } from "./SilanBotService.ts";
-import { evaluateSelfApproval } from "./SilanDelegationScope.ts";
+import { evaluateSelfApproval, executorAllowed } from "./SilanDelegationScope.ts";
 import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
@@ -291,6 +298,76 @@ const make = Effect.gen(function* () {
             ),
           )
       : Effect.undefined;
+
+  const resolveDefaultModel = (provider: ServerProvider): string | undefined => {
+    const model =
+      provider.models.find((candidate) => candidate.isDefault && !candidate.isCustom)?.slug ??
+      provider.models.find((candidate) => candidate.isDefault)?.slug ??
+      provider.models.find((candidate) => !candidate.isCustom)?.slug ??
+      provider.models[0]?.slug ??
+      DEFAULT_MODEL_BY_PROVIDER[provider.driver];
+    const trimmed = model?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : undefined;
+  };
+
+  const listAvailableExecutors = Effect.fn("SilanWorkPolicy.listAvailableExecutors")(function* () {
+    if (!execution) return [];
+    const settings = yield* delegationSettings().pipe(
+      Effect.orElseSucceed(() => DEFAULT_SILAN_DELEGATION_SETTINGS),
+    );
+    const registeredIds = (yield* execution.listProviderAdapterIds()) as
+      | ReadonlyArray<ProviderInstanceId>
+      | undefined;
+    const registeredSet = registeredIds ? new Set<string>(registeredIds) : undefined;
+    const rankDriver = (driver: string) => (driver === "codex" ? 0 : 1);
+
+    if (execution.available.providerRegistry) {
+      const providers = (yield* execution.listProviders()) ?? [];
+      const allIds = registeredIds ?? providers.map((provider) => provider.instanceId);
+      const ready = providers.filter(
+        (provider) =>
+          isBotExecutionProviderReady(provider) &&
+          (!registeredSet || registeredSet.has(provider.instanceId)) &&
+          executorAllowed(settings, provider.instanceId, allIds),
+      );
+      const ordered =
+        settings.executors && settings.executors.length > 0
+          ? settings.executors.flatMap((id) =>
+              ready.filter((provider) => provider.instanceId === id),
+            )
+          : ready.toSorted((a, b) => rankDriver(a.driver) - rankDriver(b.driver));
+      return ordered.flatMap((provider) => {
+        const model = resolveDefaultModel(provider);
+        return model === undefined
+          ? []
+          : [{ instanceId: provider.instanceId, driver: provider.driver, model }];
+      });
+    }
+
+    if (execution.available.providerAdapters && registeredIds) {
+      const candidateIds =
+        settings.executors && settings.executors.length > 0
+          ? settings.executors.filter((id) => registeredSet?.has(id))
+          : registeredIds;
+      const items: Array<{
+        readonly instanceId: ProviderInstanceId;
+        readonly driver: string;
+        readonly model: string;
+      }> = [];
+      for (const instanceId of candidateIds) {
+        if (!executorAllowed(settings, instanceId, registeredIds)) continue;
+        const driver = yield* execution.getProviderDriver(instanceId).pipe(Effect.option);
+        if (Option.isNone(driver)) continue;
+        const model = DEFAULT_MODEL_BY_PROVIDER[driver.value]?.trim();
+        if (model) items.push({ instanceId, driver: driver.value, model });
+      }
+      return settings.executors && settings.executors.length > 0
+        ? items
+        : items.toSorted((a, b) => rankDriver(a.driver) - rankDriver(b.driver));
+    }
+
+    return [];
+  });
 
   const activeDelegations = Effect.fn("SilanWorkPolicy.activeDelegations")(function* (
     owner: SilanOwner,
@@ -1456,6 +1533,7 @@ const make = Effect.gen(function* () {
 
   return {
     list,
+    listAvailableExecutors,
     get,
     approvedMcp,
     claimMcp,

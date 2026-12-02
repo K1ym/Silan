@@ -115,14 +115,15 @@ const decodeReasoningSummary = Schema.decodeUnknownResult(
 const decodeArguments = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.JsonObject));
 const isIndex = Schema.is(NonNegativeInt);
 const summaryUnsupported = new Set<string>();
+const minimalReasoningUnsupported = new Set<string>();
 const MAX_UNSUPPORTED_CACHE = 64;
 
-function rememberSummaryUnsupported(key: string) {
-  if (summaryUnsupported.size >= MAX_UNSUPPORTED_CACHE) {
-    const oldest = summaryUnsupported.values().next().value;
-    if (oldest !== undefined) summaryUnsupported.delete(oldest);
+function rememberUnsupported(cache: Set<string>, key: string) {
+  if (cache.size >= MAX_UNSUPPORTED_CACHE) {
+    const oldest = cache.values().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
-  summaryUnsupported.add(key);
+  cache.add(key);
 }
 
 interface PendingCall {
@@ -520,7 +521,7 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
   input: SilanModelRequest,
   signal?: AbortSignal,
 ) {
-  const effort: SilanReasoningEffort | undefined =
+  const requestedEffort: SilanReasoningEffort | undefined =
     input.reasoningEffort === null
       ? undefined
       : (input.reasoningEffort ?? connection.reasoningEffort);
@@ -528,9 +529,17 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
   const timeoutMs =
     input.firstOutputTimeoutMs ?? connection.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
   const cacheKey = `${connection.baseUrl}\0${input.selection.model}`;
-  const wantSummary = effort !== "none" && !summaryUnsupported.has(cacheKey);
+  const fallbackEffort: SilanReasoningEffort =
+    connection.reasoningEffort !== undefined && connection.reasoningEffort !== "minimal"
+      ? connection.reasoningEffort
+      : "low";
+  const initialEffort: SilanReasoningEffort | undefined =
+    requestedEffort === "minimal" && minimalReasoningUnsupported.has(cacheKey)
+      ? fallbackEffort
+      : requestedEffort;
+  const wantSummary = initialEffort !== "none" && !summaryUnsupported.has(cacheKey);
 
-  const makeRequest = (includeSummary: boolean) => {
+  const makeRequest = (includeSummary: boolean, effort: SilanReasoningEffort | undefined) => {
     const reasoning =
       effort === undefined && !includeSummary
         ? undefined
@@ -557,23 +566,39 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
   const hasImages = input.messages.some(
     (message) => message.role === "user" && (message.images?.length ?? 0) > 0,
   );
-  const opened = yield* openModelStream(
-    makeRequest(wantSummary),
-    connection.apiKey,
-    signal,
-    timeoutMs,
-    { hasImages },
-  ).pipe(
+  const isUnsupportedParamError = (error: {
+    readonly reason: string;
+    readonly status?: number | undefined;
+  }) => error.reason !== "visionUnsupported" && (error.status === 400 || error.status === 422);
+  const openStream = (includeSummary: boolean, effort: SilanReasoningEffort | undefined) =>
+    openModelStream(makeRequest(includeSummary, effort), connection.apiKey, signal, timeoutMs, {
+      hasImages,
+    });
+
+  const opened = yield* openStream(wantSummary, initialEffort).pipe(
     Effect.catchIf(
-      (error) =>
-        wantSummary &&
-        error.reason !== "visionUnsupported" &&
-        (error.status === 400 || error.status === 422),
+      (error) => initialEffort === "minimal" && isUnsupportedParamError(error),
+      () =>
+        openStream(wantSummary, fallbackEffort).pipe(
+          Effect.tap(() => Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey))),
+          Effect.catchIf(
+            (error) => wantSummary && isUnsupportedParamError(error),
+            () => {
+              rememberUnsupported(summaryUnsupported, cacheKey);
+              return openStream(false, fallbackEffort).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey)),
+                ),
+              );
+            },
+          ),
+        ),
+    ),
+    Effect.catchIf(
+      (error) => wantSummary && initialEffort !== "minimal" && isUnsupportedParamError(error),
       () => {
-        rememberSummaryUnsupported(cacheKey);
-        return openModelStream(makeRequest(false), connection.apiKey, signal, timeoutMs, {
-          hasImages,
-        });
+        rememberUnsupported(summaryUnsupported, cacheKey);
+        return openStream(false, initialEffort);
       },
     ),
   );

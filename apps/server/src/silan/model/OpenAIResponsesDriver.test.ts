@@ -875,3 +875,43 @@ it.effect(
       expect(smallError).toMatchObject({ reason: "invalidToolCallArguments", toolIndex: 0 });
     }),
 );
+
+it.effect(
+  "falls back from minimal reasoning effort on /responses when rejected with 400 and caches the fallback",
+  () =>
+    Effect.gen(function* () {
+      const sentEfforts: Array<unknown> = [];
+      const upstream: typeof globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          reasoning?: { effort?: unknown; summary?: unknown };
+        };
+        sentEfforts.push(body.reasoning?.effort);
+        if (body.reasoning?.effort === "minimal") {
+          return Response.json(
+            { error: { message: "Unsupported value: 'minimal' for reasoning.effort." } },
+            { status: 400 },
+          );
+        }
+        return reply(created + text('{"anchors":[]}') + completed())(url, init);
+      };
+      const binding = yield* bind({
+        baseUrl: "https://minimal-responses-fallback.test/v1/",
+        model: "gpt-no-minimal-responses",
+        reasoningEffort: "low",
+      });
+      const minimalReq: SilanModelRequest = {
+        selection: binding.selection,
+        messages,
+        reasoningEffort: "minimal",
+      };
+      const first = yield* binding
+        .stream(minimalReq)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(first.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      const second = yield* binding
+        .stream(minimalReq)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(second.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+      expect(sentEfforts).toEqual(["minimal", "low", "low"]);
+    }),
+);

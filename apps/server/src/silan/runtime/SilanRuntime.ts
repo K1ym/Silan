@@ -1829,6 +1829,7 @@ const make = Effect.gen(function* () {
           proposeBot: (input) => service.proposeRunBot(job, run, commandId, input),
           startWork: (input) => service.startRunWork(job, run, commandId, input),
           checkWork: (workId) => service.checkRunWork(job, run, workId),
+          listAvailableExecutors: () => service.listAvailableWorkExecutors(),
           cancelWork: (input) => service.cancelRunWork(job, run, commandId, input),
           verifyWork: (input) => yieldForWork(service.verifyRunWork(job, run, commandId, input)),
           readWorkFile: (input) =>
@@ -2646,7 +2647,8 @@ const make = Effect.gen(function* () {
           SUMMARY_OUTPUT_TOKENS + SUMMARY_REASONING_RESERVE_TOKENS,
           silanOutputBudget(summaryWindow.contextWindowTokens, summaryWindow.maxOutputTokens),
         ),
-        reasoningEffort: SUMMARY_REASONING_EFFORT,
+        reasoningEffort:
+          binding.reasoningEffort === "none" ? "none" : SUMMARY_REASONING_EFFORT,
       },
       binding,
       signal,

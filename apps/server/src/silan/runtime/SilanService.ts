@@ -414,6 +414,13 @@ export class SilanService extends Context.Service<
       run: NoteRun,
       workId?: SilanWorkId,
     ) => Effect.Effect<ReadonlyArray<SilanWork>, SilanWorkRpcError>;
+    readonly listAvailableWorkExecutors: () => Effect.Effect<
+      ReadonlyArray<{
+        readonly instanceId: string;
+        readonly driver: string;
+        readonly model: string;
+      }>
+    >;
     readonly cancelRunWork: (
       job: SilanJob,
       run: NoteRun,
@@ -2876,6 +2883,9 @@ const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => new Map<SilanWork["id"], SilanWork>()));
       return works.map((item) => stamped.get(item.id) ?? item);
     }),
+    listAvailableWorkExecutors: Effect.fn("SilanService.listAvailableWorkExecutors")(() =>
+      work.listAvailableExecutors(),
+    ),
     cancelRunWork: Effect.fn("SilanService.cancelRunWork")(
       (job, run, commandId, input) =>
         delegation

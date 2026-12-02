@@ -298,7 +298,7 @@ const toolInventory = [
     name: "inspectMaterial",
     access: "readOnly",
     description:
-      "Read an attachment by id. An id findConversations returned this run opens that earlier conversation's attachment, and the result names it in fromConversationId.",
+      "Read an attachment's text by id (defaults to the first 4096 bytes; pass offset/nextOffset and limit to page further). An id findConversations returned this run opens that earlier conversation's attachment, and the result names it in fromConversationId.",
     parameters: {
       type: "object",
       properties: {
@@ -818,7 +818,7 @@ const toolInventory = [
           type: "string",
           maxLength: 512,
           description:
-            "Optional words; each must appear in the title, a user message, or an attachment name.",
+            "Optional words; each must appear in the title, a user message, or an attachment name. Omit query to list the most recent conversations (especially for 'last time' / '上次' or cross-language lookups).",
         },
         limit: { type: "integer", minimum: 1, maximum: 8 },
         before: {
@@ -1951,6 +1951,13 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     readonly checkWork: (
       workId?: SilanWorkId,
     ) => Effect.Effect<ReadonlyArray<SilanWork>, SilanWorkRpcError>;
+    readonly listAvailableExecutors?: () => Effect.Effect<
+      ReadonlyArray<{
+        readonly instanceId: string;
+        readonly driver: string;
+        readonly model: string;
+      }>
+    >;
     readonly cancelWork: (
       input: typeof WorkCancelArguments.Type,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
@@ -2313,14 +2320,29 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         proposalTarget,
       );
     }
-    const { id, status, title, expiresAt, approval, botId, spaceId, mountId, projectId } =
-      result.success.work;
+    const {
+      id,
+      status,
+      revision,
+      title,
+      expiresAt,
+      approval,
+      botId,
+      spaceId,
+      mountId,
+      projectId,
+    } = result.success.work;
     const memoryGrants = result.success.memoryGrants;
+    const availableExecutors =
+      status === "approved" && actions.listAvailableExecutors
+        ? yield* actions.listAvailableExecutors()
+        : [];
     const workTarget = summarizeSilanToolTarget(title);
     return respond(
       {
         workId: id,
         status,
+        revision,
         expiresAt,
         ...(botId ? { botId } : {}),
         ...(spaceId ? { spaceId } : {}),
@@ -2346,9 +2368,12 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
               },
             }
           : {}),
+        ...(availableExecutors.length > 0 ? { availableExecutors } : {}),
         message:
           status === "approved"
-            ? "Self-approved (shown as 「替你定的」 with Undo in chat). Call startWork to begin it."
+            ? availableExecutors.length > 0
+              ? "Self-approved (shown as 「替你定的」 with Undo in chat). Call startWork with expectedRevision and an entry from availableExecutors (instanceId, model) to begin it."
+              : "Self-approved (shown as 「替你定的」 with Undo in chat). Call startWork to begin it."
             : "Shown in chat and in Now (「此刻」) waiting for the user's Allow / No. Explain why in plain words (no raw rule or enum codes) and do not start it.",
       },
       {
@@ -2546,6 +2571,14 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     }
     const summary = call.toolName === "checkWork" && call.arguments.workId === undefined;
     const works = result.success.map((work) => workToolView(work, summary));
+    const availableExecutors =
+      call.toolName === "checkWork" &&
+      actions.listAvailableExecutors &&
+      result.success.some(
+        (work) => work.status === "approved" && work.delegation === undefined,
+      )
+        ? yield* actions.listAvailableExecutors()
+        : [];
     const workTarget =
       call.toolName === "checkWork"
         ? works.length === 1
@@ -2555,6 +2588,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     return respond(
       {
         works,
+        ...(availableExecutors.length > 0 ? { availableExecutors } : {}),
         ...(call.toolName === "startWork" && works[0]?.status === "proposed"
           ? {
               message:
@@ -2886,6 +2920,11 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
                 a: result.success.nextCursor.activityAt,
                 c: result.success.nextCursor.conversationId,
               }),
+        ...(input.query && input.query.trim().length > 0 && result.success.conversations.length === 0
+          ? {
+              hint: "No conversations matched this query. Omit query to list recent conversations (earlier turns may use different wording or language).",
+            }
+          : {}),
       },
       {
         kind: "tool",
@@ -3385,7 +3424,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
   if (call.toolName !== "inspectMaterial") return respond({ error: "unknownTool" });
   const decoded = decode(call.arguments);
   if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
-  const { materialId, offset = 0, limit } = decoded.success;
+  const { materialId, offset = 0, limit = MAX_PAGE_BYTES } = decoded.success;
   const loaded = yield* Effect.result(actions.loadMaterial(materialId));
   if (Result.isFailure(loaded)) return respond({ error: loaded.failure });
   if (loaded.success === undefined) return respond({ error: "materialNotFound" });
@@ -3394,7 +3433,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     ...materialMetadata(material),
     ...(fromConversationId === undefined ? {} : { fromConversationId }),
   };
-  if (limit === undefined) return respond(metadata, { kind: "inspection", name: material.name });
 
   const page = resultPage(material.text, offset, limit);
   if (!page) return respond({ error: "invalidOffset" });
