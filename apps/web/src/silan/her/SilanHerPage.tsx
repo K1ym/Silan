@@ -2389,29 +2389,32 @@ function SilanHerConnectedView({
                         </div>
 
                         {view.listEntries.length === 0 ? (
-                          <div
-                            data-silan-her-empty="no-match"
-                            className="flex flex-col items-center gap-2.5 px-4 py-13 text-center"
-                          >
-                            <p className="text-base font-medium text-foreground">
-                              <T context="silan her no-match title">
-                                No memories match these filters
-                              </T>
-                            </p>
-                            <p className="max-w-100 text-sm leading-5.25 text-muted-foreground">
-                              <T context="silan her no-match desc">
-                                Try another keyword, or broaden your scope and sensitivity filters.
-                              </T>
-                            </p>
-                            <Button
-                              type="button"
-                              variant="primary-text"
-                              size="compact"
-                              onClick={clearAllFilters}
+                          view.isFirstTimeEmpty ? null : (
+                            <div
+                              data-silan-her-empty="no-match"
+                              className="flex flex-col items-center gap-2.5 px-4 py-13 text-center"
                             >
-                              <T context="silan her no-match clear">Clear filters</T>
-                            </Button>
-                          </div>
+                              <p className="text-base font-medium text-foreground">
+                                <T context="silan her no-match title">
+                                  No memories match these filters
+                                </T>
+                              </p>
+                              <p className="max-w-100 text-sm leading-5.25 text-muted-foreground">
+                                <T context="silan her no-match desc">
+                                  Try another keyword, or broaden your scope and sensitivity
+                                  filters.
+                                </T>
+                              </p>
+                              <Button
+                                type="button"
+                                variant="primary-text"
+                                size="compact"
+                                onClick={clearAllFilters}
+                              >
+                                <T context="silan her no-match clear">Clear filters</T>
+                              </Button>
+                            </div>
+                          )
                         ) : (
                           <>
                             <div
