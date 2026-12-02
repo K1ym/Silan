@@ -668,3 +668,145 @@ export const SilanRevokeMemoryGrantResult = Schema.Struct({
   revoked: Schema.Boolean,
 });
 export type SilanRevokeMemoryGrantResult = typeof SilanRevokeMemoryGrantResult.Type;
+
+export const SilanMemoryConsolidationBatchId = SilanMemoryRefId.pipe(
+  Schema.brand("SilanMemoryConsolidationBatchId"),
+);
+export type SilanMemoryConsolidationBatchId = typeof SilanMemoryConsolidationBatchId.Type;
+
+export const SilanMemoryRestorationId = SilanMemoryRefId.pipe(
+  Schema.brand("SilanMemoryRestorationId"),
+);
+export type SilanMemoryRestorationId = typeof SilanMemoryRestorationId.Type;
+
+export const SilanMemoryConsolidationTrigger = Schema.Literals(["idle", "manual"]);
+export type SilanMemoryConsolidationTrigger = typeof SilanMemoryConsolidationTrigger.Type;
+
+export const SilanMemoryConsolidationMode = Schema.Literals(["deterministic", "llm"]);
+export type SilanMemoryConsolidationMode = typeof SilanMemoryConsolidationMode.Type;
+
+export const SilanMemoryConsolidationStatus = Schema.Literals([
+  "applied",
+  "undone",
+  "noop",
+  "budgetExceeded",
+  "failed",
+]);
+export type SilanMemoryConsolidationStatus = typeof SilanMemoryConsolidationStatus.Type;
+
+export const SilanMemoryConsolidationScope = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("global") }),
+  Schema.Struct({ kind: Schema.Literal("space"), spaceId: SilanSpaceId }),
+]);
+export type SilanMemoryConsolidationScope = typeof SilanMemoryConsolidationScope.Type;
+
+const ConsolidationReason = TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(240));
+
+export const SilanMemoryConsolidationOperation = Schema.Union([
+  Schema.Struct({
+    op: Schema.Literal("dedupe"),
+    keepId: SilanMemoryId,
+    supersededIds: Schema.Array(SilanMemoryId).check(Schema.isMinLength(1)),
+    body: SilanMemoryBody,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("merge"),
+    sourceIds: Schema.Array(SilanMemoryId).check(Schema.isMinLength(2)),
+    keepId: SilanMemoryId,
+    createdMemoryId: SilanMemoryId,
+    mergedBody: SilanMemoryBody,
+    mergedSummary: SilanMemorySummary,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("rewrite"),
+    memoryId: SilanMemoryId,
+    createdMemoryId: SilanMemoryId,
+    previousBody: SilanMemoryBody,
+    body: SilanMemoryBody,
+    summary: SilanMemorySummary,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("proposeRetire"),
+    memoryId: SilanMemoryId,
+    reason: ConsolidationReason,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("flagConflict"),
+    memoryId: SilanMemoryId,
+    conflictWithId: SilanMemoryId,
+    reason: ConsolidationReason,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("pauseExpired"),
+    memoryId: SilanMemoryId,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("syncFts"),
+    repairedCount: NonNegativeInt,
+    removedCount: NonNegativeInt,
+  }),
+]);
+export type SilanMemoryConsolidationOperation = typeof SilanMemoryConsolidationOperation.Type;
+
+export const SilanMemoryConsolidationBatch = Schema.Struct({
+  position: PositiveInt,
+  batchId: SilanMemoryConsolidationBatchId,
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  trigger: SilanMemoryConsolidationTrigger,
+  mode: SilanMemoryConsolidationMode,
+  status: SilanMemoryConsolidationStatus,
+  scope: Schema.NullOr(SilanMemoryConsolidationScope),
+  conversationId: Schema.NullOr(SilanConversationId),
+  summary: Schema.String.check(wellFormedUnicode, Schema.isMaxLength(400)),
+  operations: Schema.Array(SilanMemoryConsolidationOperation),
+  touchedMemoryIds: Schema.Array(SilanMemoryId),
+  model: Schema.NullOr(TrimmedNonEmptyString),
+  usageDay: TrimmedNonEmptyString.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
+  inputTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  costUsd: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  createdAt: IsoDateTime,
+  undoneAt: Schema.NullOr(IsoDateTime),
+});
+export type SilanMemoryConsolidationBatch = typeof SilanMemoryConsolidationBatch.Type;
+
+export const SilanMemoryConsolidationDailyUsage = Schema.Struct({
+  usageDay: TrimmedNonEmptyString.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
+  calls: NonNegativeInt,
+  tokens: NonNegativeInt,
+  costUsd: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  maxCalls: PositiveInt,
+  maxTokens: PositiveInt,
+  maxCostUsd: Schema.Finite.check(Schema.isGreaterThan(0)),
+  budgetExceeded: Schema.Boolean,
+});
+export type SilanMemoryConsolidationDailyUsage = typeof SilanMemoryConsolidationDailyUsage.Type;
+
+export const SilanMemoryRestorationAttemptedAction = Schema.Literals([
+  "retract",
+  "delete",
+  "block",
+]);
+export type SilanMemoryRestorationAttemptedAction =
+  typeof SilanMemoryRestorationAttemptedAction.Type;
+
+export const SilanMemoryRestorationRecord = Schema.Struct({
+  position: PositiveInt,
+  restorationId: SilanMemoryRestorationId,
+  environmentId: EnvironmentId,
+  ownerScope: SilanScopeId,
+  conversationId: Schema.NullOr(SilanConversationId),
+  runId: Schema.NullOr(SilanRunId),
+  memoryId: SilanMemoryId,
+  lineageId: SilanMemoryId,
+  restoredRevision: SilanRevision,
+  previousStatus: SilanMemoryStatus,
+  attemptedAction: SilanMemoryRestorationAttemptedAction,
+  reason: ConsolidationReason,
+  memorySummary: SilanMemorySummary,
+  memoryBody: SilanMemoryBody,
+  acknowledgedAt: Schema.NullOr(IsoDateTime),
+  createdAt: IsoDateTime,
+});
+export type SilanMemoryRestorationRecord = typeof SilanMemoryRestorationRecord.Type;

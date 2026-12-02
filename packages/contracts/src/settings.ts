@@ -1129,6 +1129,66 @@ export const SilanDelegationSettingsWrite = Schema.Struct({
 });
 export type SilanDelegationSettingsWrite = typeof SilanDelegationSettingsWrite.Type;
 
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_CALLS_MIN = 1;
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_CALLS_DEFAULT = 15;
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_CALLS_MAX = 100;
+
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_TOKENS_MIN = 1_000;
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_TOKENS_DEFAULT = 100_000;
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_TOKENS_MAX = 2_000_000;
+
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_COST_USD_MIN = 0.01;
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_COST_USD_DEFAULT = 0.1;
+const SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_COST_USD_MAX = 10;
+
+const consolidationDailyMaxCalls = Schema.Int.check(
+  Schema.isBetween({
+    minimum: SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_CALLS_MIN,
+    maximum: SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_CALLS_MAX,
+  }),
+);
+const consolidationDailyMaxTokens = Schema.Int.check(
+  Schema.isBetween({
+    minimum: SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_TOKENS_MIN,
+    maximum: SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_TOKENS_MAX,
+  }),
+);
+const consolidationDailyMaxCostUsd = Schema.Finite.check(
+  Schema.isBetween({
+    minimum: SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_COST_USD_MIN,
+    maximum: SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_COST_USD_MAX,
+  }),
+);
+
+/**
+ * Opt-in background LLM memory consolidation settings. Default OFF so only zero-cost local FTS
+ * sync and deterministic dedupe run automatically until the user opts in or triggers manually.
+ */
+export const SilanMemoryConsolidationSettings = Schema.Struct({
+  llmEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  dailyMaxCalls: consolidationDailyMaxCalls.pipe(
+    Schema.withDecodingDefault(Effect.succeed(SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_CALLS_DEFAULT)),
+  ),
+  dailyMaxTokens: consolidationDailyMaxTokens.pipe(
+    Schema.withDecodingDefault(Effect.succeed(SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_TOKENS_DEFAULT)),
+  ),
+  dailyMaxCostUsd: consolidationDailyMaxCostUsd.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed(SILAN_MEMORY_CONSOLIDATION_DAILY_MAX_COST_USD_DEFAULT),
+    ),
+  ),
+});
+export type SilanMemoryConsolidationSettings = typeof SilanMemoryConsolidationSettings.Type;
+export const DEFAULT_SILAN_MEMORY_CONSOLIDATION_SETTINGS: SilanMemoryConsolidationSettings =
+  Schema.decodeSync(SilanMemoryConsolidationSettings)({});
+
+const SilanMemoryConsolidationSettingsWrite = Schema.Struct({
+  llmEnabled: Schema.optionalKey(Schema.Boolean),
+  dailyMaxCalls: Schema.optionalKey(consolidationDailyMaxCalls),
+  dailyMaxTokens: Schema.optionalKey(consolidationDailyMaxTokens),
+  dailyMaxCostUsd: Schema.optionalKey(consolidationDailyMaxCostUsd),
+});
+
 export const TextGeneratorModel = Schema.Struct({
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
@@ -1770,6 +1830,9 @@ export const ServerSettings = Schema.Struct({
   silanDelegation: SilanDelegationSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SILAN_DELEGATION_SETTINGS)),
   ),
+  silanMemoryConsolidation: SilanMemoryConsolidationSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SILAN_MEMORY_CONSOLIDATION_SETTINGS)),
+  ),
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2185,6 +2248,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   silanModel: Schema.optionalKey(Schema.NullOr(SilanModelSettingsWrite)),
   silanDelegation: Schema.optionalKey(SilanDelegationSettingsWrite),
+  silanMemoryConsolidation: Schema.optionalKey(SilanMemoryConsolidationSettingsWrite),
   secretProviders: Schema.optionalKey(
     Schema.Record(SecretProviderId, Schema.NullOr(SecretProviderConfigWrite)),
   ),

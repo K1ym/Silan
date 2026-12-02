@@ -13,7 +13,7 @@ it.effect("loads the shipped Markdown and overrides prompts independently", () =
     const state = yield* fs.makeTempDirectoryScoped({ prefix: "silan-prompts-" });
     const prompts = path.join(state, "silan", "prompts");
     yield* fs.makeDirectory(prompts, { recursive: true });
-    for (const name of ["system", "compaction"] as const) {
+    for (const name of ["system", "compaction", "consolidation"] as const) {
       const file = new URL(`../../../prompts/silan/${name}.md`, import.meta.url);
       assert.equal(
         defaultSilanPrompts[name].content,
@@ -25,6 +25,7 @@ it.effect("loads the shipped Markdown and overrides prompts independently", () =
     assert.deepEqual(loadSilanPrompts(state), {
       system: { role: "system", content: "# Local Silan\n" },
       compaction: defaultSilanPrompts.compaction,
+      consolidation: defaultSilanPrompts.consolidation,
     });
     yield* fs.writeFileString(path.join(prompts, "compaction.md"), "Local summary\n");
     assert.deepEqual(loadSilanPrompts(state).compaction, {

@@ -100,6 +100,13 @@ import {
   SilanMemoryMutationError,
   SilanMutateMemoryInput,
   SilanMutateMemoryResult,
+  SilanListConsolidationRunsInput,
+  SilanListConsolidationRunsResult,
+  SilanRunMemoryConsolidationInput,
+  SilanRunMemoryConsolidationResult,
+  SilanUndoConsolidationBatchInput,
+  SilanUndoConsolidationBatchResult,
+  SilanConsolidationMutationError,
   SilanListUnderstandingInput,
   SilanListUnderstandingResult,
   SilanMutateUnderstandingInput,
@@ -2755,6 +2762,24 @@ const WsSilanRevokeMemoryGrantRpc = Rpc.make(WS_METHODS.silanRevokeMemoryGrant, 
   error: SilanAccessDeniedError,
 });
 
+const WsSilanListConsolidationRunsRpc = Rpc.make(WS_METHODS.silanListConsolidationRuns, {
+  payload: SilanListConsolidationRunsInput,
+  success: SilanListConsolidationRunsResult,
+  error: SilanReadError,
+});
+
+const WsSilanRunMemoryConsolidationRpc = Rpc.make(WS_METHODS.silanRunMemoryConsolidation, {
+  payload: SilanRunMemoryConsolidationInput,
+  success: SilanRunMemoryConsolidationResult,
+  error: SilanConsolidationMutationError,
+});
+
+const WsSilanUndoConsolidationBatchRpc = Rpc.make(WS_METHODS.silanUndoConsolidationBatch, {
+  payload: SilanUndoConsolidationBatchInput,
+  success: SilanUndoConsolidationBatchResult,
+  error: SilanConsolidationMutationError,
+});
+
 const WsSilanListUnderstandingRpc = Rpc.make(WS_METHODS.silanListUnderstanding, {
   payload: SilanListUnderstandingInput,
   success: SilanListUnderstandingResult,
@@ -2927,6 +2952,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanListMemoryAccessLogRpc,
   WsSilanListMemoryGrantsRpc,
   WsSilanRevokeMemoryGrantRpc,
+  WsSilanListConsolidationRunsRpc,
+  WsSilanRunMemoryConsolidationRpc,
+  WsSilanUndoConsolidationBatchRpc,
   WsSilanListUnderstandingRpc,
   WsSilanMutateUnderstandingRpc,
   WsSilanGetBotRosterRpc,

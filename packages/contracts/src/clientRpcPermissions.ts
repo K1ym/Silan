@@ -73,6 +73,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanListMemoryAccessLog]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListMemoryGrants]: AuthOrchestrationReadScope,
   [WS_METHODS.silanRevokeMemoryGrant]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanListConsolidationRuns]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanRunMemoryConsolidation]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanUndoConsolidationBatch]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanListUnderstanding]: AuthOrchestrationReadScope,
   [WS_METHODS.silanMutateUnderstanding]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanSubscribeRuns]: AuthOrchestrationReadScope,
@@ -204,6 +207,9 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanListMemoryAccessLog ||
     method === WS_METHODS.silanListMemoryGrants ||
     method === WS_METHODS.silanRevokeMemoryGrant ||
+    method === WS_METHODS.silanListConsolidationRuns ||
+    method === WS_METHODS.silanRunMemoryConsolidation ||
+    method === WS_METHODS.silanUndoConsolidationBatch ||
     method === WS_METHODS.silanListUnderstanding ||
     method === WS_METHODS.silanMutateUnderstanding ||
     method === WS_METHODS.silanGetBotRoster ||

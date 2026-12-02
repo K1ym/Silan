@@ -115,6 +115,7 @@ describe("V2 preview upgrade", () => {
         [127, "SilanMemoryGrantsAndAudit"],
         [128, "SilanSpaceMountPathsAndConversations"],
         [129, "SilanCredentials"],
+        [130, "SilanMemoryConsolidation"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -284,6 +285,7 @@ describe("V2 preview upgrade", () => {
         [127, "SilanMemoryGrantsAndAudit"],
         [128, "SilanSpaceMountPathsAndConversations"],
         [129, "SilanCredentials"],
+        [130, "SilanMemoryConsolidation"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -404,6 +406,7 @@ it.effect(
         [127, "SilanMemoryGrantsAndAudit"],
         [128, "SilanSpaceMountPathsAndConversations"],
         [129, "SilanCredentials"],
+        [130, "SilanMemoryConsolidation"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -455,6 +458,7 @@ it.effect(
       assert.deepEqual(yield* runMigrations(), [
         [128, "SilanSpaceMountPathsAndConversations"],
         [129, "SilanCredentials"],
+        [130, "SilanMemoryConsolidation"],
       ]);
 
       assert.deepEqual(
@@ -516,7 +520,10 @@ it.effect(
       INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')
     `;
 
-      assert.deepEqual(yield* runMigrations(), [[129, "SilanCredentials"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [129, "SilanCredentials"],
+        [130, "SilanMemoryConsolidation"],
+      ]);
       assert.deepEqual(yield* runMigrations(), []);
 
       const tables = yield* sql<{ readonly name: string }>`
@@ -597,5 +604,84 @@ it.effect(
       `,
       );
       assert.isTrue(Exit.isFailure(dupActiveSlug));
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "upgrades from migration 129 to 130 creating memory consolidation and restoration tables",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 129 });
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')
+      `;
+
+      assert.deepEqual(yield* runMigrations(), [[130, "SilanMemoryConsolidation"]]);
+      assert.deepEqual(yield* runMigrations(), []);
+
+      const tables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name IN (
+          'silan_memory_consolidation_watermarks',
+          'silan_memory_consolidation_batches',
+          'silan_memory_restorations'
+        )
+        ORDER BY name
+      `;
+      assert.deepEqual(
+        tables.map((t) => t.name),
+        [
+          "silan_memory_consolidation_batches",
+          "silan_memory_consolidation_watermarks",
+          "silan_memory_restorations",
+        ],
+      );
+
+      // Reject a space-scoped consolidation batch missing space_id.
+      const invalidBatchScope = yield* Effect.exit(
+        sql`
+          INSERT INTO silan_memory_consolidation_batches (
+            batch_id, environment_id, owner_scope, trigger, mode, status,
+            scope_kind, space_id, conversation_id, summary, operations_json, snapshots_json,
+            model, usage_day, input_tokens, output_tokens, cost_usd, created_at
+          ) VALUES (
+            'batch-bad', 'env', 'owner', 'manual', 'llm', 'applied',
+            'space', NULL, NULL, 'bad', '[]', '[]',
+            NULL, '2026-12-02', 0, 0, 0, '2026-12-02T00:00:00.000Z'
+          )
+        `,
+      );
+      assert.isTrue(Exit.isFailure(invalidBatchScope));
+
+      // Valid watermark, batch, and restoration rows persist cleanly.
+      yield* sql`
+        INSERT INTO silan_memory_consolidation_watermarks VALUES (
+          'env', 'owner', '', 3, '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z'
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_memory_consolidation_batches (
+          batch_id, environment_id, owner_scope, trigger, mode, status,
+          scope_kind, space_id, conversation_id, summary, operations_json, snapshots_json,
+          model, usage_day, input_tokens, output_tokens, cost_usd, created_at
+        ) VALUES (
+          'batch-ok', 'env', 'owner', 'idle', 'deterministic', 'applied',
+          'global', NULL, NULL, 'Merged 1 duplicate', '[]', '[]',
+          NULL, '2026-12-02', 0, 0, 0, '2026-12-02T00:00:00.000Z'
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_memory_restorations (
+          restoration_id, environment_id, owner_scope, conversation_id, run_id,
+          memory_id, lineage_id, restored_revision, previous_status, attempted_action,
+          reason, memory_summary, memory_body, acknowledged_at, created_at
+        ) VALUES (
+          'rest-1', 'env', 'owner', 'conv-1', 'run-1',
+          'mem-1', 'mem-1', 2, 'active', 'retract',
+          'Retracted without explicit user forget intent', 'Prefers dark mode', 'Prefers dark mode',
+          NULL, '2026-12-02T00:00:00.000Z'
+        )
+      `;
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

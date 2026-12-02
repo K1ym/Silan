@@ -1,16 +1,20 @@
 import { CommandId, silanRunWallClockBudgetMs } from "@t3tools/contracts";
 import {
   isWellFormedUnicode,
+  SilanConversationId,
   SilanConversationTitle,
   SilanMemoryId,
   workingRuleParts,
-  type SilanConversationId,
   type SilanRunId,
   type SilanSpaceId,
   type SilanWorkObjectId,
   type SilanWorkingDefault,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanMemoryScope, SilanRunMemoryUse } from "@t3tools/contracts/silan/memory";
+import type {
+  SilanMemoryRestorationRecord,
+  SilanMemoryScope,
+  SilanRunMemoryUse,
+} from "@t3tools/contracts/silan/memory";
 import {
   SILAN_REASONING_MAX_BYTES_PER_ROUND,
   SILAN_REASONING_MAX_BYTES_PER_RUN,
@@ -73,6 +77,11 @@ import {
 import { SilanPrompts } from "../context/SilanPrompts.ts";
 import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
+import {
+  SilanMemoryConsolidator,
+  type PreRunMemorySnapshot,
+} from "../memory/SilanMemoryConsolidator.ts";
+import { verifyUserRetractGuard } from "../memory/SilanMemoryGuard.ts";
 import * as UnifiedMemoryStore from "../memory/SilanMemoryStore.ts";
 import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
 import {
@@ -82,6 +91,7 @@ import {
   materializeSteeringImages,
 } from "../foundation/SilanAttachments.ts";
 import {
+  MEMORY_CONSOLIDATION_JOB_PREFIX,
   SilanJournalCommand,
   SilanOutbox,
   WORKING_RULE_JOB_PREFIX,
@@ -320,6 +330,7 @@ const make = Effect.gen(function* () {
   const matters = yield* SilanMatters;
   const experiences = yield* SilanExperiences;
   const unifiedMemory = yield* UnifiedMemoryStore.SilanMemoryStore;
+  const consolidator = yield* SilanMemoryConsolidator;
   const understanding = yield* SilanUnderstandingStore;
   const runs = yield* SilanRunStore;
   const store = yield* SilanStore;
@@ -354,6 +365,15 @@ const make = Effect.gen(function* () {
   const usageByRun = new Map<SilanRunId, RunUsage>();
   // In-memory per-run memory access buffer flushed atomically inside commitTerminal.
   const memoryAccessesByRun = new Map<SilanRunId, UnifiedMemoryStore.SilanMemoryAccessLogInput[]>();
+  // Pre-run memory snapshot & explicitly authorized retract IDs for Orca ① anti-accidental-delete.
+  const memoryGuardByRun = new Map<
+    SilanRunId,
+    {
+      readonly snapshot: PreRunMemorySnapshot;
+      readonly authorizedRetractIds: Set<SilanMemoryId>;
+    }
+  >();
+  let nextIdleWakeMs: number | undefined;
   const addCallUsage = (acc: RunUsage, usage: SilanModelTokenUsage | undefined) => {
     acc.modelCalls += 1;
     if (usage === undefined) return;
@@ -673,6 +693,9 @@ const make = Effect.gen(function* () {
     usageByRun.set(initial.id, usage);
     const runMemoryAccesses: UnifiedMemoryStore.SilanMemoryAccessLogInput[] = [];
     memoryAccessesByRun.set(initial.id, runMemoryAccesses);
+    const preRunSnapshot = yield* consolidator.capturePreRunSnapshot(initial);
+    const authorizedRetractIds = new Set<SilanMemoryId>();
+    memoryGuardByRun.set(initial.id, { snapshot: preRunSnapshot, authorizedRetractIds });
     const trackMemoryAccess = (entry: UnifiedMemoryStore.SilanMemoryAccessLogInput) => {
       runMemoryAccesses.push(entry);
     };
@@ -1826,6 +1849,17 @@ const make = Effect.gen(function* () {
               Effect.tap((result) =>
                 Effect.sync(() => {
                   nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);
+                  if (
+                    (change.action === "retract" || change.action === "block") &&
+                    typeof call.arguments.quote === "string" &&
+                    verifyUserRetractGuard({
+                      action: change.action,
+                      quote: call.arguments.quote,
+                      userEvidenceText: steered.length ? steered.at(-1)!.input : contextBasis.input,
+                    })
+                  ) {
+                    authorizedRetractIds.add(SilanMemoryId.make(`u:${change.understandingId}`));
+                  }
                 }),
               ),
             ),
@@ -2139,6 +2173,17 @@ const make = Effect.gen(function* () {
                       expectedRevision: input.expectedRevision,
                       now,
                     });
+                    if (
+                      verifyUserRetractGuard({
+                        action: "retract",
+                        quote: input.quote,
+                        userEvidenceText: steered.length
+                          ? steered.at(-1)!.input
+                          : contextBasis.input,
+                      })
+                    ) {
+                      authorizedRetractIds.add(input.memoryId);
+                    }
                     yield* bumpEpoch;
                     result = { entry };
                   } else if (input.memoryId !== undefined && input.expectedRevision !== undefined) {
@@ -2153,6 +2198,17 @@ const make = Effect.gen(function* () {
                       expectedRevision: input.expectedRevision,
                       now,
                     });
+                    if (
+                      verifyUserRetractGuard({
+                        action: "block",
+                        quote: input.quote,
+                        userEvidenceText: steered.length
+                          ? steered.at(-1)!.input
+                          : contextBasis.input,
+                      })
+                    ) {
+                      authorizedRetractIds.add(input.memoryId);
+                    }
                     const ruleKey =
                       existing.ruleKey ??
                       (existing.inferenceCategory
@@ -2592,19 +2648,20 @@ const make = Effect.gen(function* () {
     const { job, run, text, status, failure, outcome } = terminal;
     const usage = usageByRun.get(run.id);
     const pendingMemoryAccesses = memoryAccessesByRun.get(run.id);
+    const memoryGuard = memoryGuardByRun.get(run.id);
     let enqueueTitle = false;
     let settledCompleted = false;
+    let restorations: ReadonlyArray<SilanMemoryRestorationRecord> = [];
+    let authorizedOwner: SilanOwner | undefined;
     yield* control.synchronizeText(
       Effect.gen(function* () {
         yield* outbox.transaction(
           Effect.gen(function* () {
             if (!(yield* outbox.owns(job))) return;
-            const authorized = yield* control
+            authorizedOwner = yield* control
               .authorizeRun(run)
-              .pipe(
-                Effect.as(true),
-                Effect.catchTags({ SilanAccessDeniedError: () => Effect.succeed(false) }),
-              );
+              .pipe(Effect.catchTags({ SilanAccessDeniedError: () => Effect.undefined }));
+            const authorized = authorizedOwner !== undefined;
             if (authorized) {
               yield* control.writeText(text);
             } else if (text.deltas.length) {
@@ -2613,6 +2670,14 @@ const make = Effect.gen(function* () {
             if (usage && usage.modelCalls > 0) {
               const endedAt = yield* Clock.currentTimeMillis;
               yield* runs.mergeUsage(run.id, settleUsage(usage, endedAt));
+            }
+            if (authorizedOwner && memoryGuard) {
+              restorations = yield* consolidator.reconcilePostRunSnapshot(authorizedOwner, {
+                runId: run.id,
+                conversationId: run.conversationId,
+                snapshot: memoryGuard.snapshot,
+                authorizedRetractIds: memoryGuard.authorizedRetractIds,
+              });
             }
             let memoryUses: ReadonlyArray<SilanRunMemoryUse> | undefined;
             if (authorized && pendingMemoryAccesses && pendingMemoryAccesses.length > 0) {
@@ -2634,6 +2699,11 @@ const make = Effect.gen(function* () {
             if (authorized && status === "completed") {
               settledCompleted = true;
               enqueueTitle = yield* store.shouldAutoTitle(run);
+              yield* outbox.enqueue(
+                "summary",
+                MEMORY_CONSOLIDATION_JOB_PREFIX + run.conversationId,
+                run.id,
+              );
             }
             yield* outbox.finish(job);
           }),
@@ -2642,9 +2712,13 @@ const make = Effect.gen(function* () {
         // a failed commit is retried from the pending map, so both stay until then.
         usageByRun.delete(run.id);
         memoryAccessesByRun.delete(run.id);
+        memoryGuardByRun.delete(run.id);
         control.closeText(text);
         pending.delete(job.lease);
         yield* runs.publish(run.conversationId);
+        if (authorizedOwner && restorations.length > 0) {
+          yield* service.publishMemoryRestorations(authorizedOwner, restorations);
+        }
         if (enqueueTitle && !pendingTitles.has(run.conversationId)) {
           if (pendingTitles.size >= MAX_PENDING_TITLES) {
             const oldest = pendingTitles.keys().next().value;
@@ -2794,6 +2868,9 @@ const make = Effect.gen(function* () {
           );
           if (settledCompleted) {
             yield* service.dispatchNextQueued(run);
+            if (executing.size === 0) {
+              yield* outbox.wake("summary");
+            }
           }
           yield* outbox.wake("foreground");
           return true;
@@ -2808,6 +2885,51 @@ const make = Effect.gen(function* () {
         if (!next) return false;
         if (next.job.key.startsWith(WORKING_RULE_JOB_PREFIX)) {
           yield* service.mergeRunWorkingRule(next.job, next.run);
+          return true;
+        }
+        if (next.job.key.startsWith(MEMORY_CONSOLIDATION_JOB_PREFIX)) {
+          if (executing.size > 0) {
+            yield* outbox.unclaim(next.job);
+            return false;
+          }
+          const conversationId = SilanConversationId.make(
+            next.job.key.slice(MEMORY_CONSOLIDATION_JOB_PREFIX.length),
+          );
+          const authorized = yield* Effect.result(control.fence(next.job, next.run));
+          if (Result.isFailure(authorized)) {
+            if (authorized.failure._tag === "SqlError") return yield* authorized.failure;
+            yield* outbox.finish(next.job);
+            return true;
+          }
+          const owner = authorized.success;
+          const outcome = yield* restore(
+            consolidator.runIdleConsolidation(owner, { conversationId }),
+          ).pipe(Effect.exit);
+          if (Exit.isFailure(outcome)) {
+            yield* Effect.logWarning("Silan idle memory consolidation failed", {
+              runId: next.run.id,
+              conversationId,
+              cause: Cause.squash(outcome.cause),
+            });
+            yield* outbox.finish(next.job);
+            return true;
+          }
+          if (!outcome.value.ran) {
+            if (outcome.value.skip) {
+              yield* outbox.finish(next.job);
+              return true;
+            }
+            nextIdleWakeMs =
+              nextIdleWakeMs === undefined
+                ? outcome.value.retryAfterMs
+                : Math.min(nextIdleWakeMs, outcome.value.retryAfterMs);
+            yield* outbox.unclaim(next.job);
+            return false;
+          }
+          yield* outbox.finish(next.job);
+          if (outcome.value.mutated) {
+            yield* service.publishMemoryChanged(owner);
+          }
           return true;
         }
         const exit = yield* restore(
@@ -2934,10 +3056,26 @@ const make = Effect.gen(function* () {
     while (pending) pending = yield* executeOne(channel);
   });
 
+  const awaitChannelWork = (channel: SilanWorkChannel) => {
+    if (channel === "title") return Queue.take(titleReady);
+    if (channel === "summary") {
+      return Effect.suspend(() => {
+        const delayMs = nextIdleWakeMs;
+        nextIdleWakeMs = undefined;
+        if (delayMs === undefined) return outbox.awaitWork("summary");
+        return Effect.raceFirst(
+          outbox.awaitWork("summary"),
+          Effect.sleep(Duration.millis(delayMs)),
+        );
+      });
+    }
+    return outbox.awaitWork(channel);
+  };
+
   const workLoop = (channel: SilanWorkChannel) =>
     Effect.forever(
       drain(channel).pipe(
-        Effect.andThen(channel === "title" ? Queue.take(titleReady) : outbox.awaitWork(channel)),
+        Effect.andThen(awaitChannelWork(channel)),
         Effect.catchCause(() =>
           Effect.logError("Silan outbox could not process pending work", { channel }).pipe(
             Effect.andThen(Effect.sleep("1 second")),

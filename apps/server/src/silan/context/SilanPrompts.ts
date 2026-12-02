@@ -10,6 +10,7 @@ import { ServerConfig } from "../../config.ts";
 
 declare const __SILAN_SYSTEM_PROMPT__: string;
 declare const __SILAN_COMPACTION_PROMPT__: string;
+declare const __SILAN_CONSOLIDATION_PROMPT__: string;
 
 const defaults = {
   system:
@@ -21,6 +22,13 @@ const defaults = {
       ? __SILAN_COMPACTION_PROMPT__
       : NodeFS.readFileSync(
           new URL("../../../prompts/silan/compaction.md", import.meta.url),
+          "utf8",
+        ),
+  consolidation:
+    typeof __SILAN_CONSOLIDATION_PROMPT__ === "string"
+      ? __SILAN_CONSOLIDATION_PROMPT__
+      : NodeFS.readFileSync(
+          new URL("../../../prompts/silan/consolidation.md", import.meta.url),
           "utf8",
         ),
 };
@@ -40,7 +48,11 @@ export function loadSilanPrompts(stateDir?: string) {
     }
     return { role: "system", content } as const;
   };
-  return { system: load("system"), compaction: load("compaction") };
+  return {
+    system: load("system"),
+    compaction: load("compaction"),
+    consolidation: load("consolidation"),
+  };
 }
 
 export const defaultSilanPrompts = loadSilanPrompts();

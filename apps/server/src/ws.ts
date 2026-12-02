@@ -2128,6 +2128,12 @@ export const layerWsRpc = (
           silan.listMemoryGrants(currentSession, input),
         [WS_METHODS.silanRevokeMemoryGrant]: (input) =>
           silan.revokeMemoryGrant(currentSession, input),
+        [WS_METHODS.silanListConsolidationRuns]: (input) =>
+          silan.listConsolidationRuns(currentSession, input),
+        [WS_METHODS.silanRunMemoryConsolidation]: (input) =>
+          silan.runMemoryConsolidation(currentSession, input),
+        [WS_METHODS.silanUndoConsolidationBatch]: (input) =>
+          silan.undoConsolidationBatch(currentSession, input),
         [WS_METHODS.silanListUnderstanding]: (input) =>
           silan.listUnderstanding(currentSession, input),
         [WS_METHODS.silanMutateUnderstanding]: (input) =>

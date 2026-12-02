@@ -12,6 +12,7 @@ import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 
 export const WORKING_RULE_JOB_PREFIX = "working-rule:";
+export const MEMORY_CONSOLIDATION_JOB_PREFIX = "memory-consolidate:";
 
 export type SilanChannel = "foreground" | "summary";
 
@@ -51,6 +52,14 @@ const make = Effect.gen(function* () {
     key: string,
     runId: SilanRunId,
   ) {
+    if (key.startsWith(MEMORY_CONSOLIDATION_JOB_PREFIX)) {
+      yield* sql`
+        INSERT INTO silan_outbox (channel, job_key, run_id) VALUES (${channel}, ${key}, ${runId})
+        ON CONFLICT (channel, job_key) DO UPDATE SET run_id = excluded.run_id
+        WHERE silan_outbox.lease IS NULL
+      `;
+      return;
+    }
     yield* sql`
       INSERT INTO silan_outbox (channel, job_key, run_id) VALUES (${channel}, ${key}, ${runId})
       ON CONFLICT (channel, job_key) DO NOTHING
@@ -60,8 +69,13 @@ const make = Effect.gen(function* () {
   const claim = Effect.fn("SilanOutbox.claim")(function* (
     channel: SilanChannel,
     executing: ReadonlySet<SilanConversationId> = new Set(),
+    options?: {
+      readonly skipConsolidation?: boolean | undefined;
+    },
   ) {
     const lease = yield* random.uuidV4();
+    const consolidationPattern = MEMORY_CONSOLIDATION_JOB_PREFIX + "%";
+    const skipConsolidation = options?.skipConsolidation === true || executing.size > 0;
     const [job] = yield* sql<SilanJob>`
       UPDATE silan_outbox SET lease = ${lease}
       WHERE rowid = (
@@ -87,13 +101,46 @@ const make = Effect.gen(function* () {
           )
           ${executing.size ? sql`AND candidate.conversation_id NOT IN ${sql.in([...executing])}` : sql``}
         `
-            : sql``
+            : skipConsolidation
+              ? sql`AND queued.job_key NOT LIKE ${consolidationPattern}`
+              : sql`
+          AND (
+            queued.job_key NOT LIKE ${consolidationPattern}
+            OR (
+              NOT EXISTS (
+                SELECT 1 FROM silan_runs active
+                WHERE active.environment_id = candidate.environment_id
+                  AND active.owner_scope = candidate.owner_scope
+                  AND active.status IN ('running', 'queued')
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM silan_outbox fg
+                JOIN silan_runs active ON active.run_id = fg.run_id
+                WHERE fg.channel = 'foreground'
+                  AND active.environment_id = candidate.environment_id
+                  AND active.owner_scope = candidate.owner_scope
+              )
+            )
+          )
+        `
         }
-        ORDER BY queued.rowid LIMIT 1
+        ORDER BY ${
+          channel === "summary"
+            ? sql`CASE WHEN queued.job_key LIKE ${consolidationPattern} THEN 1 ELSE 0 END, queued.rowid`
+            : sql`queued.rowid`
+        } LIMIT 1
       )
       RETURNING channel, job_key AS key, run_id AS runId, lease
     `;
     return job;
+  });
+
+  const unclaim = Effect.fn("SilanOutbox.unclaim")(function* (job: SilanJob) {
+    yield* sql`
+      UPDATE silan_outbox SET lease = NULL
+      WHERE channel = ${job.channel} AND job_key = ${job.key}
+        AND run_id = ${job.runId} AND lease = ${job.lease}
+    `;
   });
 
   const owns = Effect.fn("SilanOutbox.owns")(function* (job: SilanJob) {
@@ -206,7 +253,11 @@ const make = Effect.gen(function* () {
   const recover = Effect.fn("SilanOutbox.recover")(function* () {
     yield* sql`
       DELETE FROM silan_outbox
-      WHERE (channel = 'summary' AND job_key NOT LIKE ${WORKING_RULE_JOB_PREFIX + "%"})
+      WHERE (
+        channel = 'summary'
+        AND job_key NOT LIKE ${WORKING_RULE_JOB_PREFIX + "%"}
+        AND job_key NOT LIKE ${MEMORY_CONSOLIDATION_JOB_PREFIX + "%"}
+      )
         OR (channel = 'foreground' AND run_id NOT IN (SELECT run_id FROM silan_runs WHERE status = 'queued'))
     `;
     yield* sql`UPDATE silan_outbox SET lease = NULL WHERE lease IS NOT NULL`;
@@ -221,6 +272,7 @@ const make = Effect.gen(function* () {
   return {
     enqueue,
     claim,
+    unclaim,
     owns,
     finish,
     prepareAction,

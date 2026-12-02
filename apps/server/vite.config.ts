@@ -153,6 +153,9 @@ export default mergeConfig(
         __SILAN_COMPACTION_PROMPT__: JSON.stringify(
           NodeFS.readFileSync(new URL("./prompts/silan/compaction.md", import.meta.url), "utf8"),
         ),
+        __SILAN_CONSOLIDATION_PROMPT__: JSON.stringify(
+          NodeFS.readFileSync(new URL("./prompts/silan/consolidation.md", import.meta.url), "utf8"),
+        ),
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
         __SILAN_BUILD_TELEMETRY_KEY__: JSON.stringify(repoEnv.SILAN_TELEMETRY_KEY?.trim() ?? ""),

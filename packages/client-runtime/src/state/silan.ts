@@ -332,7 +332,7 @@ export function applySilanEvent(
   if (event.type === "matterChanged") {
     return { ...next, afterSequence: event.sequence, matterSequence: event.sequence };
   }
-  if (event.type === "memoryChanged") {
+  if (event.type === "memoryChanged" || event.type === "memoryRestored") {
     return { ...next, afterSequence: event.sequence, memorySequence: event.sequence };
   }
   if (event.type === "understandingChanged") {

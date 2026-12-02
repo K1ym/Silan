@@ -138,6 +138,10 @@ import type {
 } from "../foundation/SilanStore.ts";
 import { normalizeMatterTitle } from "../memory/SilanMatters.ts";
 import {
+  SILAN_BLOCK_INTENT_PATTERN,
+  SILAN_RETRACT_INTENT_PATTERN,
+} from "../memory/SilanMemoryGuard.ts";
+import {
   formatMemoryScopeLabel,
   type SilanGrantMemoriesToBotResult,
   type SilanMemorySearchHit,
@@ -199,10 +203,8 @@ function hasUserDirective(text: string, directive: RegExp, quote = text) {
   return false;
 }
 const correctionRequest = {
-  retract:
-    /\b(?:retract|withdraw|forget|remove|delete|discard|drop|erase|take back|no longer)\b|撤回|撤销|撤銷|删除|刪除|删了|刪了|删掉|刪掉|去掉|忘掉|不要了|不再保留|别记了|別記了|不用记了|不用記了|清除|抹掉/,
-  block:
-    /\b(?:stop inferring|never infer|do not infer|don't infer|don’t infer|stop learning|block|do not learn|don't learn|don’t learn)\b|别再推断|別再推斷|不要推断|不要推斷|禁止推断|禁止推斷/,
+  retract: SILAN_RETRACT_INTENT_PATTERN,
+  block: SILAN_BLOCK_INTENT_PATTERN,
 };
 const idProperty = { type: "string" };
 const revisionProperty = { type: "integer", minimum: 1 };

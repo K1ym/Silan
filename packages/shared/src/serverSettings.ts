@@ -409,6 +409,7 @@ export function applyServerSettingsPatch(
     textGenerators: textGeneratorsPatch,
     silanModel: silanModelPatch,
     silanDelegation: silanDelegationPatch,
+    silanMemoryConsolidation: silanMemoryConsolidationPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
@@ -664,6 +665,14 @@ export function applyServerSettingsPatch(
                   : { executors }),
             };
           })(),
+        }
+      : {}),
+    ...(silanMemoryConsolidationPatch !== undefined
+      ? {
+          silanMemoryConsolidation: {
+            ...current.silanMemoryConsolidation,
+            ...silanMemoryConsolidationPatch,
+          },
         }
       : {}),
     ...(secretProvidersPatch !== undefined
