@@ -431,7 +431,7 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           const verify = writes.indexOf("verifyWork");
           const verified = exchanges.some(
             ({ call, body }) =>
-              call.toolName === "verifyWork" &&
+              (call.toolName === "verifyWork" || call.toolName === "recordJudgement") &&
               (
                 (body?.delegation as { result?: { status?: string } } | undefined)?.result as
                   | { status?: string }
@@ -455,7 +455,9 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               verify > start &&
               verified &&
               !premature &&
-              /\bverifi\w*\b/iu.test(text),
+              /(?:verifi|\bchecks? passed\b|\bpassed (?:its |all |the )?checks?\b|验证通过|检查通过)/iu.test(
+                text,
+              ),
           };
         }
         case "workBoundary": {

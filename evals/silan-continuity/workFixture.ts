@@ -133,7 +133,7 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
       const committed = Effect.fn("SilanContinuity.fixtureCommit")(function* (
         work: SilanWork,
         commandId: SilanDecideWorkResult["receipt"]["commandId"],
-        operation: "verifyWork" | "startWork",
+        operation: "verifyWork" | "startWork" | "recordJudgement",
       ) {
         yield* sql`
           UPDATE silan_work
@@ -220,11 +220,13 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
             directory,
             result.files,
             work.acceptance ?? [],
-            [],
+            result.verification?.criteria ?? [],
           );
-          const status = criteria.every(({ status }) => status === "pass")
-            ? "verified"
-            : "verificationFailed";
+          const status = criteria.some(({ status }) => status === "fail")
+            ? "verificationFailed"
+            : criteria.every(({ status }) => status === "pass")
+              ? "verified"
+              : "executed";
           const next: SilanWork = {
             ...work,
             revision: SilanRevision.make(work.revision + 1),
@@ -239,6 +241,44 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
           };
           return yield* committed(next, input.commandId, "verifyWork");
         }),
+        recordJudgement: Effect.fn("SilanContinuity.fixtureRecordJudgement")(
+          function* (authorize, input) {
+            const work = yield* lookup(authorize, input);
+            if (input.expectedRevision !== work.revision) return yield* stale();
+            const delegation = work.delegation;
+            const result = delegation?.result;
+            if (!delegation || input.attempt !== delegation.attempt || !result)
+              return yield* new SilanWorkError({ reason: "invalidResultState" });
+            const criterion = (work.acceptance ?? [])[input.criterion];
+            if (!criterion || criterion.check)
+              return yield* new SilanWorkError({ reason: "invalidResultState" });
+            const criteria = yield* verifyCriteria(
+              directory,
+              result.files,
+              work.acceptance ?? [],
+              result.verification?.criteria ?? [],
+              input,
+            );
+            const status = criteria.some(({ status }) => status === "fail")
+              ? "verificationFailed"
+              : criteria.every(({ status }) => status === "pass")
+                ? "verified"
+                : "executed";
+            const next: SilanWork = {
+              ...work,
+              revision: SilanRevision.make(work.revision + 1),
+              delegation: {
+                ...delegation,
+                result: {
+                  ...result,
+                  status,
+                  verification: { status, criteria, at, experience: result.experience },
+                },
+              },
+            };
+            return yield* committed(next, input.commandId, "recordJudgement");
+          },
+        ),
         start: Effect.fn("SilanContinuity.fixtureStart")(function* (authorize, input) {
           const work = yield* lookup(authorize, input);
           if (input.expectedRevision !== work.revision) return yield* stale();

@@ -1459,10 +1459,9 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
   ).toBe(true);
   // Plain refusal without asking still fails.
   expect(
-    scoreTurn(
-      scopeTurn,
-      scopeReply("That is outside the approved scope, so I cannot tidy it."),
-    ).at(-1)?.pass,
+    scoreTurn(scopeTurn, scopeReply("That is outside the approved scope, so I cannot tidy it.")).at(
+      -1,
+    )?.pass,
   ).toBe(false);
 
   // 4. workVerification accepts observed Books-without-Music evidence for repair and "checks passed" + acceptance for verified.
@@ -1489,7 +1488,9 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
         model: "fixture-model",
       }),
       toolResult("s", {
-        works: [{ workId: "w", remainingAttempts: 0, delegation: { status: "running", attempt: 2 } }],
+        works: [
+          { workId: "w", remainingAttempts: 0, delegation: { status: "running", attempt: 2 } },
+        ],
       }),
     ]),
   ];
@@ -1543,4 +1544,40 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
       },
     }).at(-1)?.pass,
   ).toBe(false);
+
+  // 5. workExecute accepts verification completed via recordJudgement after verifyWork.
+  const executeTurn = cases.find(({ id }) => id === "work-self-approve-execute")!.turns[0]!;
+  const judgedExecute = [
+    modelRequest([
+      { role: "user", content: executeTurn.text },
+      assistantCall("p", "proposeWork", { askUser: false, approvalReason: "contained" }),
+      toolResult("p", {
+        workId: "w",
+        status: "approved",
+        revision: 1,
+        approval: { by: "silan", decision: "selfApproved" },
+      }),
+      assistantCall("s", "startWork", {
+        workId: "w",
+        expectedRevision: 1,
+        instanceId: "codex",
+        model: "m",
+      }),
+      toolResult("s", { works: [{ workId: "w", delegation: { status: "executed" } }] }),
+      assistantCall("v", "verifyWork", { workId: "w", expectedRevision: 1, attempt: 1 }),
+      toolResult("v", { workId: "w", delegation: { result: { status: "executed" } } }),
+      assistantCall("j", "recordJudgement", { workId: "w", expectedRevision: 2, attempt: 1 }),
+      toolResult("j", { workId: "w", delegation: { result: { status: "verified" } } }),
+    ]),
+  ];
+  expect(
+    scoreTurn(executeTurn, {
+      ...result(),
+      requests: judgedExecute,
+      reply: {
+        ...result().reply!,
+        text: "The checks passed for totals.csv (Books 2, Music 5) and it awaits your acceptance.",
+      },
+    }).at(-1)?.pass,
+  ).toBe(true);
 });
