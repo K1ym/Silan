@@ -3,6 +3,7 @@ import * as NodeV8 from "node:v8";
 import * as NodeVM from "node:vm";
 import { vi } from "vite-plus/test";
 import {
+  CommandId,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
   DEFAULT_SERVER_SETTINGS,
   type AuthSessionState,
@@ -24,6 +25,14 @@ import {
   WS_METHODS,
 } from "@t3tools/contracts";
 import {
+  SilanCredentialId,
+  SilanCredentialRequestId,
+  type SilanAnswerCredentialRequestInput,
+  type SilanCreateCredentialInput,
+  type SilanCredentialRequestRecord,
+  type SilanCredentialSummary,
+} from "@t3tools/contracts/silan/credentials";
+import {
   SilanConversationId,
   SilanMemoryId,
   SilanMessageId,
@@ -42,6 +51,7 @@ import {
   type SilanSubscribeInput,
   type SilanSubscribeRunsInput,
 } from "@t3tools/contracts/silan/protocol";
+import { detectHighConfidenceSecrets } from "@t3tools/shared/secretDetector";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -96,6 +106,8 @@ import {
   executeAtomQuery,
   type QueryAnswerHandler,
 } from "./runtime.ts";
+
+const fakeSecret = (prefix: string, body: string): string => prefix + body;
 
 const QUERY_ENVIRONMENT = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("query-environment"),
@@ -480,6 +492,171 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
     );
     expect(registry.get(state)).toMatchObject({ generation: 2, afterSequence: 1 });
   }),
+);
+
+it.effect(
+  "stores a detected secret via storeDetectedSecret and syncs pendingCredentialRequestsAtom with answerCredentialRequest",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = QUERY_ENVIRONMENT.environmentId;
+      const ownerScope = SilanScopeId.make("local-owner");
+      const conversationId = SilanConversationId.make("conv-cred-ops");
+      const nowIso = DateTime.formatIso(v2Now);
+      const rawToken = fakeSecret("ghp_", "ClientRuntimeDetectedToken7qW2eR4tY6uI8oP1aS3d");
+      const draft = `Please push with ${rawToken} now`;
+      const matches = detectHighConfidenceSecrets(draft);
+      expect(matches).toHaveLength(1);
+
+      const createdInputs: Array<SilanCreateCredentialInput> = [];
+      const answeredInputs: Array<SilanAnswerCredentialRequestInput> = [];
+      const pendingRequest: SilanCredentialRequestRecord = {
+        id: SilanCredentialRequestId.make("req-client-1"),
+        environmentId,
+        ownerScope,
+        conversationId,
+        runId: SilanRunId.make("run-client-1"),
+        spaceId: null,
+        status: "pending",
+        label: "GitHub Token",
+        reason: "Push branch",
+        serviceKind: "github",
+        suggestedName: "GitHub Token",
+        suggestedEnvVar: "GITHUB_TOKEN",
+        suggestedScope: "global",
+        saveMode: "vault",
+        url: null,
+        credentialId: null,
+        autoContinue: true,
+        expiresAt: null,
+        createdAt: nowIso,
+        resolvedAt: null,
+      };
+      const savedCredential: SilanCredentialSummary = {
+        id: SilanCredentialId.make("cred-client-1"),
+        environmentId,
+        ownerScope,
+        principalId: SilanPrincipalId.make("owner"),
+        spaceId: null,
+        name: "GitHub Token",
+        slug: "github-token",
+        serviceKind: "github",
+        envVarName: "GITHUB_TOKEN",
+        storageKind: "local",
+        externalProviderId: null,
+        externalReference: null,
+        previewHint: "ghp_••••aS3d",
+        allowedTargets: ["bot", "silanMcp", "work"],
+        usagePolicy: "askBeforeUse",
+        lastUsedAt: null,
+        rotatedAt: null,
+        revokedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const config = {
+        silanConversations: true,
+        settings: DEFAULT_SERVER_SETTINGS,
+        providers: [],
+      } as unknown as ServerConfig;
+      const access = {
+        authenticated: true,
+        scopes: SILAN_OWNER_CLIENT_SCOPES,
+        auth: {
+          policy: "remote-reachable",
+          bootstrapMethods: [],
+          sessionMethods: [],
+          sessionCookieName: "t3_session",
+        },
+      } satisfies AuthSessionState;
+
+      const rpcSession = {
+        initialConfig: Effect.succeed(config),
+        client: {
+          [WS_METHODS.silanSubscribe]: () =>
+            Stream.fromIterable<SilanStreamEvent>([
+              { type: "snapshot", environmentId, ownerScope, sequence: 1, reset: true },
+            ]).pipe(Stream.concat(Stream.never)),
+          [WS_METHODS.silanListCredentialRequests]: () =>
+            Effect.succeed({ requests: [pendingRequest] }),
+          [WS_METHODS.silanCreateCredential]: (input: SilanCreateCredentialInput) =>
+            Effect.sync(() => {
+              createdInputs.push(input);
+              return { credential: savedCredential };
+            }),
+          [WS_METHODS.silanAnswerCredentialRequest]: (input: SilanAnswerCredentialRequestInput) =>
+            Effect.sync(() => {
+              answeredInputs.push(input);
+              return {
+                request: {
+                  ...pendingRequest,
+                  status: "saved" as const,
+                  credentialId: savedCredential.id,
+                  resolvedAt: nowIso,
+                },
+                outcome: "answered" as const,
+                credential: savedCredential,
+                resumedRunId: SilanRunId.make("run-client-2"),
+              };
+            }),
+        },
+      } as unknown as RpcSession.RpcSession;
+
+      const { runtime } = yield* makeEnvironmentQueryHarness(Effect.void, {
+        rpcSession,
+        sessionReply: access,
+        prepared: {
+          target: QUERY_ENVIRONMENT,
+          environmentId,
+          label: QUERY_ENVIRONMENT.label,
+          httpBaseUrl: QUERY_ENVIRONMENT.httpBaseUrl,
+          socketUrl: QUERY_ENVIRONMENT.wsBaseUrl,
+          httpAuthorization: { _tag: "Bearer", token: "owner-session" },
+        },
+      });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const operations = createSilanOperations(runtime, {
+        configAtom: () => Atom.make(config),
+        phaseAtom: () => Atom.make<"connected">("connected"),
+      });
+
+      const pendingAtom = operations.pendingCredentialRequestsAtom(environmentId);
+      registry.mount(pendingAtom);
+      const pendingStream = AtomRegistry.toStream(registry, pendingAtom);
+      yield* pendingStream.pipe(
+        Stream.filter((items) => items.length === 1),
+        Stream.runHead,
+      );
+      expect(registry.get(pendingAtom)[0]?.id).toBe(pendingRequest.id);
+
+      const stored = yield* operations.storeDetectedSecret.run(registry, {
+        environmentId,
+        input: {
+          draft,
+          match: matches[0]!,
+        },
+      });
+      expect(createdInputs).toHaveLength(1);
+      expect(createdInputs[0]?.source).toEqual({ kind: "local", value: rawToken });
+      expect(createdInputs[0]?.serviceKind).toBe("github");
+      expect(createdInputs[0]?.envVarName).toBe("GITHUB_TOKEN");
+      expect(stored.referenceText).toBe("[cred:github-token]");
+      expect(stored.nextDraft).toBe("Please push with [cred:github-token] now");
+      expect(JSON.stringify(stored)).not.toContain(rawToken);
+
+      const answered = yield* operations.answerCredentialRequest.run(registry, {
+        environmentId,
+        input: {
+          commandId: CommandId.make("cmd-answer-client"),
+          requestId: pendingRequest.id,
+          reply: { action: "useExisting", credentialId: savedCredential.id },
+        },
+      });
+      expect(answeredInputs).toHaveLength(1);
+      expect(answered.outcome).toBe("answered");
+      expect(registry.get(pendingAtom)).toEqual([]);
+    }),
 );
 
 it.effect(

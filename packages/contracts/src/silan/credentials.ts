@@ -1,7 +1,8 @@
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, TrimmedNonEmptyString } from "../baseSchemas.ts";
-import { SilanSpaceId, isWellFormedUnicode } from "./domain.ts";
+import { SecretProviderId, SecretReferencePath } from "../secretReference.ts";
+import { SilanConversationId, SilanRunId, SilanSpaceId, isWellFormedUnicode } from "./domain.ts";
 import {
   SILAN_MAX_CREDENTIAL_BINDINGS,
   SilanCredentialActorKind,
@@ -13,6 +14,7 @@ import {
   SilanCredentialEnvVarName,
   SilanCredentialId,
   SilanCredentialLaunchApproval,
+  SilanCredentialPlaintextValue,
   SilanCredentialRequestId,
   SilanCredentialRequestOrigin,
   SilanCredentialRequestRecord,
@@ -27,7 +29,7 @@ import {
   SilanCredentialTarget,
   SilanCredentialUsagePolicy,
 } from "./credentialSchemas.ts";
-import { SilanAccessDeniedError } from "./protocol.ts";
+import { SilanAccessDeniedError, SilanCommandId } from "./protocol.ts";
 
 export {
   SILAN_MAX_CREDENTIAL_BINDINGS,
@@ -146,6 +148,81 @@ export const SilanListCredentialAuditResult = Schema.Struct({
 });
 export type SilanListCredentialAuditResult = typeof SilanListCredentialAuditResult.Type;
 
+export const SilanListCredentialRequestsInput = Schema.Struct({
+  conversationId: Schema.optionalKey(SilanConversationId),
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  status: Schema.optionalKey(SilanCredentialRequestStatus),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
+});
+export type SilanListCredentialRequestsInput = typeof SilanListCredentialRequestsInput.Type;
+
+export const SilanListCredentialRequestsResult = Schema.Struct({
+  requests: Schema.Array(SilanCredentialRequestRecord),
+});
+export type SilanListCredentialRequestsResult = typeof SilanListCredentialRequestsResult.Type;
+
+export const SilanAnswerCredentialRequestReply = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("saveNew"),
+    secret: SilanCredentialPlaintextValue,
+    name: boundedTrimmed(120),
+    slug: Schema.optionalKey(SilanCredentialSlug),
+    serviceKind: Schema.optionalKey(SilanCredentialServiceKind),
+    envVarName: Schema.optionalKey(Schema.NullOr(SilanCredentialEnvVarName)),
+    scope: SilanCredentialRequestScope,
+    saveMode: Schema.optionalKey(SilanCredentialRequestSaveMode),
+    allowedTargets: Schema.optionalKey(
+      Schema.Array(SilanCredentialTarget).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+    ),
+    usagePolicy: Schema.optionalKey(SilanCredentialUsagePolicy),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("useExisting"),
+    credentialId: SilanCredentialId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("externalRef"),
+    externalProviderId: SecretProviderId,
+    externalReference: SecretReferencePath,
+    name: boundedTrimmed(120),
+    slug: Schema.optionalKey(SilanCredentialSlug),
+    serviceKind: Schema.optionalKey(SilanCredentialServiceKind),
+    envVarName: Schema.optionalKey(Schema.NullOr(SilanCredentialEnvVarName)),
+    scope: SilanCredentialRequestScope,
+    saveMode: Schema.optionalKey(SilanCredentialRequestSaveMode),
+    allowedTargets: Schema.optionalKey(
+      Schema.Array(SilanCredentialTarget).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+    ),
+    usagePolicy: Schema.optionalKey(SilanCredentialUsagePolicy),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("decline"),
+  }),
+]);
+export type SilanAnswerCredentialRequestReply = typeof SilanAnswerCredentialRequestReply.Type;
+
+export const SilanAnswerCredentialRequestInput = Schema.Struct({
+  commandId: SilanCommandId,
+  requestId: SilanCredentialRequestId,
+  reply: SilanAnswerCredentialRequestReply,
+});
+export type SilanAnswerCredentialRequestInput = typeof SilanAnswerCredentialRequestInput.Type;
+
+export const SilanAnswerCredentialRequestOutcome = Schema.Literals([
+  "answered",
+  "declined",
+  "expired",
+]);
+export type SilanAnswerCredentialRequestOutcome = typeof SilanAnswerCredentialRequestOutcome.Type;
+
+export const SilanAnswerCredentialRequestResult = Schema.Struct({
+  request: SilanCredentialRequestRecord,
+  outcome: SilanAnswerCredentialRequestOutcome,
+  credential: Schema.optionalKey(SilanCredentialSummary),
+  resumedRunId: Schema.optionalKey(SilanRunId),
+});
+export type SilanAnswerCredentialRequestResult = typeof SilanAnswerCredentialRequestResult.Type;
+
 export class SilanCredentialError extends Schema.TaggedError<SilanCredentialError>()(
   "SilanCredentialError",
   {
@@ -158,6 +235,9 @@ export class SilanCredentialError extends Schema.TaggedError<SilanCredentialErro
       "invalidInput",
       "secretUnavailable",
       "storageFailed",
+      "requestNotFound",
+      "requestAlreadyResolved",
+      "requestExpired",
     ]),
   },
 ) {
@@ -179,6 +259,12 @@ export class SilanCredentialError extends Schema.TaggedError<SilanCredentialErro
         return "The credential secret value is unavailable.";
       case "storageFailed":
         return "Could not persist the credential.";
+      case "requestNotFound":
+        return "The credential request was not found.";
+      case "requestAlreadyResolved":
+        return "The credential request has already been answered.";
+      case "requestExpired":
+        return "The credential request has expired.";
     }
   }
 }

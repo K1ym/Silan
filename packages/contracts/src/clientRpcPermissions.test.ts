@@ -101,6 +101,8 @@ it.each([
   WS_METHODS.silanRotateCredential,
   WS_METHODS.silanUpdateCredentialScope,
   WS_METHODS.silanRevokeCredential,
+  WS_METHODS.silanListCredentialRequests,
+  WS_METHODS.silanAnswerCredentialRequest,
   WS_METHODS.silanAppendUserMessage,
   WS_METHODS.silanEditAndResendLastMessage,
   WS_METHODS.silanListQueue,

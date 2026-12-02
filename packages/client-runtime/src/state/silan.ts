@@ -1,4 +1,8 @@
 import { isUnknownUnionMember, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import type {
+  SilanCredentialRequestId,
+  SilanCredentialRequestRecord,
+} from "@t3tools/contracts/silan/credentials";
 import {
   SilanMessageAttachments,
   type SilanConversation,
@@ -141,6 +145,8 @@ export interface SilanState {
   readonly spaceSequence: number | undefined;
   readonly memorySequence: number | undefined;
   readonly understandingSequence: number | undefined;
+  readonly credentialRequestSequence: number | undefined;
+  readonly credentialRequests: ReadonlyMap<SilanCredentialRequestId, SilanCredentialRequestRecord>;
   readonly conversations: ReadonlyArray<SilanConversation>;
   readonly conversationCursor: SilanListConversationsResult["nextCursor"] | undefined;
   readonly details: ReadonlyMap<SilanConversationId, SilanDetail>;
@@ -155,6 +161,8 @@ export const emptySilanState: SilanState = {
   spaceSequence: undefined,
   memorySequence: undefined,
   understandingSequence: undefined,
+  credentialRequestSequence: undefined,
+  credentialRequests: new Map(),
   conversations: [],
   conversationCursor: undefined,
   details: new Map(),
@@ -301,6 +309,77 @@ export function applySilanQueueMutation(
   return applySilanQueueUpdate(withConversation, conversationId, result.queuedMessages);
 }
 
+const credentialRequestOrder = (
+  left: SilanCredentialRequestRecord,
+  right: SilanCredentialRequestRecord,
+) => descending(left.createdAt, right.createdAt) || descending(left.id, right.id);
+
+export function upsertSilanCredentialRequest(
+  state: SilanState,
+  request: SilanCredentialRequestRecord,
+): SilanState {
+  const previous = state.credentialRequests.get(request.id);
+  if (
+    previous !== undefined &&
+    previous.status !== "pending" &&
+    request.status === "pending" &&
+    previous.createdAt === request.createdAt
+  ) {
+    return state;
+  }
+  const next = new Map(state.credentialRequests);
+  next.set(request.id, request);
+  return { ...state, credentialRequests: next };
+}
+
+export function mergeSilanCredentialRequests(
+  state: SilanState,
+  requests: ReadonlyArray<SilanCredentialRequestRecord>,
+  replace = false,
+): SilanState {
+  const next = replace
+    ? new Map<SilanCredentialRequestId, SilanCredentialRequestRecord>()
+    : new Map(state.credentialRequests);
+  for (const request of requests) {
+    const previous = state.credentialRequests.get(request.id);
+    if (
+      previous !== undefined &&
+      previous.status !== "pending" &&
+      request.status === "pending" &&
+      previous.createdAt === request.createdAt
+    ) {
+      next.set(request.id, previous);
+      continue;
+    }
+    next.set(request.id, request);
+  }
+  return { ...state, credentialRequests: next };
+}
+
+export function selectPendingSilanCredentialRequests(
+  state: Pick<SilanState, "credentialRequests">,
+  nowIso?: string,
+): ReadonlyArray<SilanCredentialRequestRecord> {
+  const pending: Array<SilanCredentialRequestRecord> = [];
+  for (const request of state.credentialRequests.values()) {
+    if (request.status !== "pending") continue;
+    if (nowIso !== undefined && request.expiresAt !== null && request.expiresAt <= nowIso) continue;
+    pending.push(request);
+  }
+  return pending.sort(credentialRequestOrder);
+}
+
+export function selectSilanCredentialRequestsForConversation(
+  state: Pick<SilanState, "credentialRequests">,
+  conversationId: SilanConversationId,
+): ReadonlyArray<SilanCredentialRequestRecord> {
+  const matched: Array<SilanCredentialRequestRecord> = [];
+  for (const request of state.credentialRequests.values()) {
+    if (request.conversationId === conversationId) matched.push(request);
+  }
+  return matched.sort(credentialRequestOrder);
+}
+
 export function applySilanEvent(
   state: SilanState,
   event: SilanStreamEvent,
@@ -339,7 +418,11 @@ export function applySilanEvent(
     return { ...next, afterSequence: event.sequence, understandingSequence: event.sequence };
   }
   if (event.type === "credentialRequestUpdated") {
-    return { ...next, afterSequence: event.sequence };
+    return {
+      ...upsertSilanCredentialRequest(next, event.request),
+      afterSequence: event.sequence,
+      credentialRequestSequence: event.sequence,
+    };
   }
   if (event.type === "queueUpdated") {
     return {

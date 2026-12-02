@@ -7,6 +7,15 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import {
+  SilanCredentialEnvVarName,
+  SilanCredentialId,
+  SilanCredentialRequestId,
+  SilanCredentialRequestSaveMode,
+  SilanCredentialRequestScope,
+  SilanCredentialServiceKind,
+  SilanCredentialSlug,
+} from "@t3tools/contracts/silan/credentials";
+import {
   SilanBotId,
   SilanConversationId,
   SilanMatterId,
@@ -96,17 +105,57 @@ const ModelActivity = Schema.Struct({
   reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
 });
 type ModelActivity = typeof ModelActivity.Type;
+// Internal `credentialContinuation` entry carries the typed metadata-only result of
+// resolved credential request(s) so a resumed run feeds it back to the model without
+// storing any plaintext or fake user messages.
+export const SilanCredentialContinuationItem = Schema.Struct({
+  requestId: SilanCredentialRequestId,
+  label: Schema.String,
+  status: Schema.Literals(["answered", "declined", "expired"]),
+  credential: Schema.optionalKey(
+    Schema.Struct({
+      credentialId: SilanCredentialId,
+      name: Schema.String,
+      slug: SilanCredentialSlug,
+      serviceKind: SilanCredentialServiceKind,
+      envVarName: Schema.NullOr(SilanCredentialEnvVarName),
+      scope: SilanCredentialRequestScope,
+      spaceId: Schema.NullOr(SilanSpaceId),
+      previewHint: Schema.String,
+      saveMode: SilanCredentialRequestSaveMode,
+    }),
+  ),
+});
+export type SilanCredentialContinuationItem = typeof SilanCredentialContinuationItem.Type;
+const CredentialContinuationActivity = Schema.Struct({
+  kind: Schema.Literal("credentialContinuation"),
+  items: Schema.Array(SilanCredentialContinuationItem),
+});
+type CredentialContinuationActivity = typeof CredentialContinuationActivity.Type;
 const storedActivityJson = Schema.fromJsonString(
   Schema.Array(
-    Schema.Union([...SilanRunActivity.members, UsageActivity, FoundActivity, ModelActivity]),
+    Schema.Union([
+      ...SilanRunActivity.members,
+      UsageActivity,
+      FoundActivity,
+      ModelActivity,
+      CredentialContinuationActivity,
+    ]),
   ),
 );
 const decodeStoredActivity = Schema.decodeSync(storedActivityJson);
 const encodeStoredActivity = Schema.encodeSync(storedActivityJson);
 const isInternalStoredActivity = (
   entry: (typeof storedActivityJson.Type)[number],
-): entry is UsageActivity | typeof FoundActivity.Type | ModelActivity =>
-  entry.kind === "usage" || entry.kind === "found" || entry.kind === "model";
+): entry is
+  | UsageActivity
+  | typeof FoundActivity.Type
+  | ModelActivity
+  | CredentialContinuationActivity =>
+  entry.kind === "usage" ||
+  entry.kind === "found" ||
+  entry.kind === "model" ||
+  entry.kind === "credentialContinuation";
 const usageFromEntry = ({ kind: _kind, ...usage }: UsageActivity): SilanRunUsage => usage;
 const namesJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const encodeNames = Schema.encodeSync(namesJson);
@@ -445,12 +494,16 @@ const make = Effect.gen(function* () {
     const entries = decodeStoredActivity(row.activityJson);
     const recovery = entries.find((entry) => entry.kind === "recovery");
     const modelEntry = entries.find((entry) => entry.kind === "model");
+    const continuationEntry = entries.find((entry) => entry.kind === "credentialContinuation");
     const effectiveModel = modelEntry?.model ?? modelEntry?.requestedModel;
     return {
       ...fields,
       truncated: row.truncated === 1,
       budgetLimited: row.budgetLimited === 1,
       ...(recovery ? { recovered: recovery.recovered } : {}),
+      ...(continuationEntry && continuationEntry.items.length > 0
+        ? { credentialContinuations: continuationEntry.items }
+        : {}),
       ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
       ...(modelEntry?.requestedModel === undefined
         ? {}
@@ -478,7 +531,7 @@ const make = Effect.gen(function* () {
             status = 'failed' AND failure IN ${sql.in([...SILAN_RETRYABLE_FAILURES])}
             AND NOT EXISTS (
               SELECT 1 FROM json_each(activity_json)
-              WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...SILAN_RETRY_SAFE_ACTIVITY_KINDS, "usage", "found", "model"])}
+              WHERE json_extract(value, '$.kind') NOT IN ${sql.in([...SILAN_RETRY_SAFE_ACTIVITY_KINDS, "usage", "found", "model", "credentialContinuation"])}
                 OR (json_extract(value, '$.kind') = 'tool' AND json_extract(value, '$.mutating') = 1)
             )
           )
@@ -491,9 +544,66 @@ const make = Effect.gen(function* () {
     yield* sql`UPDATE silan_runs SET steering_run_id = ${newRunId} WHERE steering_run_id = ${id}`;
     yield* sql`UPDATE silan_memory_access_log SET run_id = ${newRunId} WHERE run_id = ${id}`;
     yield* sql`UPDATE silan_memory_grants SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
+    yield* sql`UPDATE silan_credential_requests SET run_id = ${newRunId} WHERE run_id = ${id}`;
     yield* record(scope, newRunId, { type: "runUpdated", run: summaryFromRow(row) });
     return { runId: newRunId, inputMessageId: row.inputMessageId };
   });
+
+  const requeueForCredentialResult = Effect.fn("SilanRunStore.requeueForCredentialResult")(
+    function* (
+      scope: SilanRunScope,
+      id: SilanRunId,
+      sessionId: AuthSessionId | undefined,
+      epoch: number,
+      items: ReadonlyArray<SilanCredentialContinuationItem>,
+    ) {
+      if (items.length === 0) return undefined;
+      const [existing] = yield* sql<RunRow>`
+        SELECT ${columns} FROM silan_runs r
+        WHERE r.environment_id = ${scope.environmentId}
+          AND r.owner_scope = ${scope.ownerScope}
+          AND r.conversation_id = ${scope.conversationId}
+          AND r.run_id = ${id}
+          AND r.status IN ('completed', 'interrupted')
+          AND r.steering_run_id IS NULL
+      `;
+      if (!existing) return undefined;
+      const entries = decodeStoredActivity(existing.activityJson).filter(
+        (entry) => entry.kind !== "credentialContinuation",
+      );
+      const nextActivity = encodeStoredActivity([
+        ...entries,
+        { kind: "credentialContinuation", items: [...items] },
+      ]);
+      const nextSessionId = sessionId ?? existing.sessionId;
+      const newRunId = SilanRunId.make(yield* random.uuidV4());
+      yield* sql`PRAGMA defer_foreign_keys = ON`;
+      const [row] = yield* sql<RunRow>`
+        UPDATE silan_runs
+        SET run_id = ${newRunId},
+            status = 'queued',
+            session_id = ${nextSessionId},
+            failure = NULL,
+            lease = NULL,
+            scope_context_epoch = ${epoch},
+            activity_json = ${nextActivity}
+        WHERE ${scoped(scope)}
+          AND run_id = ${id}
+          AND status IN ('completed', 'interrupted')
+          AND steering_run_id IS NULL
+        RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
+          material_names_json AS materialNamesJson, activity_json AS activityJson
+      `;
+      if (!row) return undefined;
+      yield* sql`UPDATE silan_work SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
+      yield* sql`UPDATE silan_runs SET steering_run_id = ${newRunId} WHERE steering_run_id = ${id}`;
+      yield* sql`UPDATE silan_memory_access_log SET run_id = ${newRunId} WHERE run_id = ${id}`;
+      yield* sql`UPDATE silan_memory_grants SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
+      yield* sql`UPDATE silan_credential_requests SET run_id = ${newRunId} WHERE run_id = ${id}`;
+      yield* record(scope, newRunId, { type: "runUpdated", run: summaryFromRow(row) });
+      return { runId: newRunId, inputMessageId: row.inputMessageId };
+    },
+  );
 
   const start = Effect.fn("SilanRunStore.start")(function* (id: SilanRunId, lease: string) {
     const [row] = yield* sql<RunRow>`
@@ -1240,6 +1350,9 @@ const make = Effect.gen(function* () {
         case "providerSetup":
           push("提示先准备编程执行器");
           break;
+        case "credentialRequest":
+          push(`请求了凭据「${entry.label}」`);
+          break;
         case "note":
           if (entry.tool === "createNote") {
             push(entry.title ? `创建了笔记《${entry.title}》` : "创建了笔记");
@@ -1323,6 +1436,7 @@ const make = Effect.gen(function* () {
         case "usage":
         case "found":
         case "model":
+        case "credentialContinuation":
           break;
       }
     }
@@ -1455,6 +1569,7 @@ const make = Effect.gen(function* () {
     get,
     start,
     requeue,
+    requeueForCredentialResult,
     append,
     recordActivity,
     recordCompletedActivity,

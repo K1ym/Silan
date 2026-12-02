@@ -167,7 +167,7 @@ export const SilanCredentialRequestRecord = Schema.Struct({
 });
 export type SilanCredentialRequestRecord = typeof SilanCredentialRequestRecord.Type;
 
-const SilanCredentialPlaintextValue = Schema.String.check(
+export const SilanCredentialPlaintextValue = Schema.String.check(
   wellFormed,
   Schema.isMinLength(1),
   Schema.isMaxLength(16_384),

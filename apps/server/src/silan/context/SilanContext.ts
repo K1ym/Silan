@@ -7,6 +7,12 @@ import type {
   SilanBotTenancy,
 } from "@t3tools/contracts/silan/bots";
 import type {
+  SilanCredentialEnvVarName,
+  SilanCredentialId,
+  SilanCredentialServiceKind,
+  SilanCredentialSlug,
+} from "@t3tools/contracts/silan/credentials";
+import type {
   SilanBotDecisionId,
   SilanPinnedNoteReference,
   SilanWorkObjectId,
@@ -78,6 +84,7 @@ export const SILAN_DEFAULT_WINDOW = 128_000;
 const SILAN_OUTPUT_TOKENS = 8_192;
 const SILAN_MEMORY_L0_WORKING_RULES_LIMIT = 12;
 const SILAN_MEMORY_L0_PINNED_LIMIT = 8;
+const SILAN_CONTEXT_CREDENTIALS_LIMIT = 24;
 
 export const silanExchangeBudget = (window = SILAN_DEFAULT_WINDOW) =>
   Math.min(Math.floor(window / 4), clamp(Math.floor(window * 0.12), 4_096, 24_000));
@@ -249,6 +256,16 @@ export type AvailableBotContext = {
     readonly access: SilanBotAccessLevel;
   }>;
 };
+
+export interface AvailableCredentialContext {
+  readonly credentialId: SilanCredentialId;
+  readonly name: string;
+  readonly slug: SilanCredentialSlug;
+  readonly serviceKind: SilanCredentialServiceKind;
+  readonly envVarName: SilanCredentialEnvVarName | null;
+  readonly scope: "global" | "space";
+  readonly previewHint: string;
+}
 
 export type SilanNowSurfaceAttentionItem =
   | {
@@ -441,6 +458,7 @@ function dynamicMessage(context: {
   readonly workingDefaults?: ReadonlyArray<SilanWorkingDefault> | undefined;
   readonly memoryL0?: SerializedMemoryL0 | undefined;
   readonly availableBots?: ReadonlyArray<AvailableBotContext> | undefined;
+  readonly availableCredentials?: ReadonlyArray<AvailableCredentialContext> | undefined;
   readonly externalMcp?:
     | {
         readonly guidance: string;
@@ -523,6 +541,7 @@ export function compileSilanContext(options: {
   readonly steeringMessageIds?: ReadonlyArray<string>;
   readonly tools: ReadonlyArray<SilanModelToolDefinition>;
   readonly availableBots?: ReadonlyArray<AvailableBotContext>;
+  readonly availableCredentials?: ReadonlyArray<AvailableCredentialContext>;
   readonly nowSurface?: SilanNowSurfaceContext;
   readonly externalMcpTools?: ReadonlyArray<ExternalMcpTool>;
   readonly proposableMcpWrites?: ReadonlyArray<ExternalMcpWriteTool>;
@@ -596,6 +615,9 @@ export function compileSilanContext(options: {
       workingDefaults: l0WorkingDefaults.length ? l0WorkingDefaults : undefined,
       memoryL0: buildMemoryL0(),
       availableBots: options.availableBots?.length ? options.availableBots : undefined,
+      availableCredentials: options.availableCredentials?.length
+        ? options.availableCredentials.slice(0, SILAN_CONTEXT_CREDENTIALS_LIMIT)
+        : undefined,
       externalMcp:
         options.externalMcpTools?.length || options.proposableMcpWrites?.length
           ? {

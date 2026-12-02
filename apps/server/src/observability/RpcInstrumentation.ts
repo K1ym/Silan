@@ -19,6 +19,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.silanRotateCredential]: "silan",
   [WS_METHODS.silanUpdateCredentialScope]: "silan",
   [WS_METHODS.silanRevokeCredential]: "silan",
+  [WS_METHODS.silanListCredentialRequests]: "silan",
+  [WS_METHODS.silanAnswerCredentialRequest]: "silan",
   [WS_METHODS.silanForkConversation]: "silan",
   [WS_METHODS.silanCreateConversation]: "silan",
   [WS_METHODS.silanAppendUserMessage]: "silan",

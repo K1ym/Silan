@@ -23,6 +23,7 @@ import {
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
+  type SecretRequestAnswerInput,
   type ServerProvider,
   type ThreadId,
   type VcsStatusLocalResult,
@@ -212,6 +213,9 @@ export class SilanExecutionPort extends Context.Service<
     readonly getRuntimeCredentialSecrets?: (
       threadId: ThreadId,
     ) => Effect.Effect<ReadonlyArray<RedactableSecret>>;
+    readonly answerSecretRequest?: (
+      input: SecretRequestAnswerInput,
+    ) => Effect.Effect<void, SilanExecutionError>;
     readonly dispatch: (
       command: OrchestrationV2ServerCommand,
     ) => Effect.Effect<SilanExecutionDispatchResult, SilanExecutionError>;

@@ -1,4 +1,5 @@
 import { CommandId, silanRunWallClockBudgetMs } from "@t3tools/contracts";
+import type { SilanCredentialSummary } from "@t3tools/contracts/silan/credentials";
 import {
   isWellFormedUnicode,
   SilanConversationId,
@@ -314,6 +315,7 @@ function attachActivityDuration(
     case "subtask":
     case "bot":
     case "providerSetup":
+    case "credentialRequest":
       return { ...activity, durationMs };
     default:
       return activity;
@@ -734,6 +736,46 @@ const make = Effect.gen(function* () {
     let hasRunProposedWork = false;
     let hasCreatedNote = false;
     let exchange: RunExchange[] = [];
+    let hasSeededCredentialContinuation = false;
+    let needsContinuationSeparator = false;
+    if (initial.credentialContinuations && initial.credentialContinuations.length > 0) {
+      const toolCalls: SilanModelToolCall[] = initial.credentialContinuations.map(
+        (item, index) => ({
+          index,
+          toolName: "requestCredential",
+          toolCallId: `cred_res_${item.requestId}`,
+          arguments: { label: item.label },
+        }),
+      );
+      const toolMessages: SilanModelMessage[] = initial.credentialContinuations.map((item) => ({
+        role: "tool" as const,
+        toolCallId: `cred_res_${item.requestId}`,
+        content: JSON.stringify(
+          item.status === "answered"
+            ? {
+                requestId: item.requestId,
+                status: "answered",
+                ...(item.credential === undefined ? {} : { credential: item.credential }),
+              }
+            : {
+                requestId: item.requestId,
+                status: item.status,
+                label: item.label,
+              },
+        ),
+      }));
+      const seededMessages: SilanModelMessage[] = [
+        {
+          role: "assistant",
+          content: partialReply || null,
+          toolCalls,
+        },
+        ...toolMessages,
+      ];
+      exchange.push({ messages: seededMessages });
+      hasSeededCredentialContinuation = true;
+      needsContinuationSeparator = visibleText.length > 0 && !visibleText.endsWith("\n\n");
+    }
     let compacted: CompactedResult[] = [];
     const recalledResults = new Map<string, string>();
     // The material the run is paging through right now; its saved pages stay
@@ -1024,37 +1066,64 @@ const make = Effect.gen(function* () {
       const run = { ...initial, epoch };
       exchangeEpoch = basis.epoch;
       const nowMs = yield* Clock.currentTimeMillis;
+      const listContextCredentials: Effect.Effect<
+        ReadonlyArray<SilanCredentialSummary>,
+        SilanAccessDeniedError
+      > = service
+        .listRunCredentials(job, run, conversation.spaceId ?? null)
+        .pipe(Effect.catchTags({ SilanCredentialError: () => Effect.succeed([]) }));
       const [
         { tools: externalTools, proposableWrites, canProposeWrite },
         { availableBots, currentGroup },
         nowSurface,
         currentSpace,
+        availableCredentialRows,
       ] = finalizing
         ? [
             { tools: [], proposableWrites: [], canProposeWrite: false },
             { availableBots: [], currentGroup: undefined },
             undefined,
             undefined,
+            [],
           ]
-        : yield* Effect.all([
-            service.runMcpTools(job, run),
-            service.listRunBots(job, run, conversation.spaceId ?? null, conversation.id),
-            service.readRunNowSurface(job, run, {
-              nowMs,
-              ...(contextBasis.previousUserMessageAt === undefined
-                ? {}
-                : { previousUserMessageAt: contextBasis.previousUserMessageAt }),
-              ...(contextBasis.timeZone === undefined ? {} : { timeZone: contextBasis.timeZone }),
-              ...(contextBasis.uiLocale === undefined ? {} : { uiLocale: contextBasis.uiLocale }),
-            }),
-            conversation.spaceId
-              ? service.getRunSpace(job, run, conversation.spaceId)
-              : Effect.undefined,
-          ]).pipe(
+        : yield* Effect.all(
+            [
+              service.runMcpTools(job, run),
+              service.listRunBots(job, run, conversation.spaceId ?? null, conversation.id),
+              service.readRunNowSurface(job, run, {
+                nowMs,
+                ...(contextBasis.previousUserMessageAt === undefined
+                  ? {}
+                  : { previousUserMessageAt: contextBasis.previousUserMessageAt }),
+                ...(contextBasis.timeZone === undefined ? {} : { timeZone: contextBasis.timeZone }),
+                ...(contextBasis.uiLocale === undefined ? {} : { uiLocale: contextBasis.uiLocale }),
+              }),
+              conversation.spaceId
+                ? service.getRunSpace(job, run, conversation.spaceId)
+                : Effect.undefined,
+              listContextCredentials,
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(
             Effect.catchTags({
               SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
             }),
           );
+      const availableCredentials = availableCredentialRows
+        .toSorted((left, right) => {
+          const leftRank = left.spaceId === null ? 1 : 0;
+          const rightRank = right.spaceId === null ? 1 : 0;
+          return leftRank - rightRank;
+        })
+        .map((cred) => ({
+          credentialId: cred.id,
+          name: cred.name,
+          slug: cred.slug,
+          serviceKind: cred.serviceKind,
+          envVarName: cred.envVarName,
+          scope: cred.spaceId === null ? ("global" as const) : ("space" as const),
+          previewHint: cred.previewHint,
+        }));
       const externalByName = new Map(externalTools.map((tool) => [tool.name, tool]));
       const externalToolDefs = externalTools.map(({ name, parameters }) => ({ name, parameters }));
       const contextStartedAt = yield* Clock.currentTimeMillis;
@@ -1119,6 +1188,7 @@ const make = Effect.gen(function* () {
                   namedNotes.size > 0 ||
                   contextBasis.noteReference !== undefined ||
                   steeringNotes.length > 0,
+                hasVisibleCredentials: availableCredentials.length > 0,
               }),
               ...(canProposeWrite ? [proposeMcpWriteTool] : []),
               ...externalToolDefs,
@@ -1135,7 +1205,7 @@ const make = Effect.gen(function* () {
           ...(steer.length
             ? { steeringMessageIds: steer.map(({ inputMessageId }) => inputMessageId) }
             : {}),
-          partialReply,
+          partialReply: hasSeededCredentialContinuation ? "" : partialReply,
           conversation: {
             conversationId: conversation.id,
             title: conversation.title,
@@ -1156,6 +1226,7 @@ const make = Effect.gen(function* () {
           ...(initial.recovered ? { recovered: initial.recovered } : {}),
           tools: roundTools,
           availableBots,
+          ...(availableCredentials.length > 0 ? { availableCredentials } : {}),
           ...(nowSurface === undefined ? {} : { nowSurface }),
           externalMcpTools: externalTools.map(
             ({ name, label, description, approvedArguments }) => ({
@@ -1418,6 +1489,11 @@ const make = Effect.gen(function* () {
                   if (usage.firstTextAt === undefined) {
                     usage.firstTextAt = yield* Clock.currentTimeMillis;
                   }
+                  if (needsContinuationSeparator) {
+                    needsContinuationSeparator = false;
+                    const sep = visibleText.endsWith("\n") ? "\n" : "\n\n";
+                    yield* pushText(sep, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2);
+                  }
                   yield* pushText(delta, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2);
                 }),
               flushRoundReasoning().pipe(Effect.andThen(control.flushText(text))),
@@ -1623,6 +1699,9 @@ const make = Effect.gen(function* () {
           }
           if (call.toolName === "delegateSubtask") {
             return summarizeSilanToolTarget(call.arguments.task);
+          }
+          if (call.toolName === "requestCredential") {
+            return summarizeSilanToolTarget(call.arguments.label);
           }
           if (call.toolName === "proposeMcpWrite") {
             return typeof call.arguments.server === "string" &&
@@ -2246,6 +2325,9 @@ const make = Effect.gen(function* () {
               ...input,
               commandId,
             }),
+          listCredentials: (input) =>
+            service.listRunCredentials(job, run, conversation.spaceId ?? null, input),
+          requestCredential: (input) => service.requestRunCredential(job, run, commandId, input),
           loadMaterial: (id) =>
             outbox
               .transaction(
@@ -2769,7 +2851,12 @@ const make = Effect.gen(function* () {
           if (typeof next === "boolean") return next;
           if (next.channel === "settled") {
             if (next.completed) {
-              yield* service.dispatchNextQueued(next.run);
+              const resumedCredential = yield* service.dispatchPendingCredentialContinuation(
+                next.run,
+              );
+              if (!resumedCredential) {
+                yield* service.dispatchNextQueued(next.run);
+              }
             }
             yield* outbox.wake("foreground");
             return true;
@@ -2865,7 +2952,10 @@ const make = Effect.gen(function* () {
             }),
           );
           if (settledCompleted) {
-            yield* service.dispatchNextQueued(run);
+            const resumedCredential = yield* service.dispatchPendingCredentialContinuation(run);
+            if (!resumedCredential) {
+              yield* service.dispatchNextQueued(run);
+            }
             if (executing.size === 0) {
               yield* outbox.wake("summary");
             }

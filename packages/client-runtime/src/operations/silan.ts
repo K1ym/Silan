@@ -6,6 +6,17 @@ import {
   type ServerConfig,
 } from "@t3tools/contracts";
 import {
+  SilanCredentialEnvVarName,
+  SilanCredentialError,
+  type SilanCredentialId,
+  type SilanCredentialRequestRecord,
+  type SilanCredentialServiceKind,
+  type SilanCredentialSlug,
+  type SilanCredentialSummary,
+  type SilanCredentialTarget,
+  type SilanCredentialUsagePolicy,
+} from "@t3tools/contracts/silan/credentials";
+import {
   isWellFormedUnicode,
   SilanConversationId,
   SilanMessageContentOrEmpty,
@@ -18,7 +29,6 @@ import {
   type SilanSpaceId,
   type SilanSpaceMountId,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanCredentialId } from "@t3tools/contracts/silan/credentials";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import {
   SILAN_OWNER_CLIENT_SCOPES,
@@ -27,6 +37,11 @@ import {
   type SilanListMessagesInput,
   type SilanRunRequest,
 } from "@t3tools/contracts/silan/protocol";
+import {
+  formatCredentialReference,
+  substituteDetectedSecret,
+  type DetectedSecretMatch,
+} from "@t3tools/shared/secretDetector";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -58,9 +73,13 @@ import {
   emptySilanState,
   isSilanAccessDenied,
   mergeSilanConversationPage,
+  mergeSilanCredentialRequests,
   mergeSilanDetail,
   mergeSilanMessagePage,
   resolveSilanReadiness,
+  selectPendingSilanCredentialRequests,
+  selectSilanCredentialRequestsForConversation,
+  upsertSilanCredentialRequest,
   type SilanActiveTool,
   type SilanPendingMessage,
   type SilanState,
@@ -68,6 +87,7 @@ import {
 import {
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
+  createRuntimeCommand,
   followStreamInEnvironment,
   runInEnvironment,
   withEnvironmentRpcPermissions,
@@ -98,6 +118,25 @@ const requestSilan = Effect.fn("SilanClient.request")(function* <T extends Silan
 
 const isMessageContentOrEmpty = Schema.is(SilanMessageContentOrEmpty);
 const isObjectRef = Schema.is(SilanObjectRef);
+const isCredentialEnvVarName = Schema.is(SilanCredentialEnvVarName);
+
+export interface StoreDetectedSecretInput {
+  readonly draft: string;
+  readonly match: DetectedSecretMatch;
+  readonly name?: string;
+  readonly slug?: SilanCredentialSlug;
+  readonly spaceId?: SilanSpaceId | null;
+  readonly serviceKind?: SilanCredentialServiceKind;
+  readonly envVarName?: SilanCredentialEnvVarName | null;
+  readonly allowedTargets?: ReadonlyArray<SilanCredentialTarget>;
+  readonly usagePolicy?: SilanCredentialUsagePolicy;
+}
+
+export interface StoreDetectedSecretResult {
+  readonly credential: SilanCredentialSummary;
+  readonly referenceText: string;
+  readonly nextDraft: string;
+}
 const SILAN_CLIENT_TIME_ZONE_MAX_LENGTH = 64;
 const SILAN_CLIENT_UI_LOCALE_MAX_LENGTH = 32;
 
@@ -753,6 +792,77 @@ export function createSilanOperations<R, E>(
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateUnderstanding, input),
   });
 
+  const answerCredentialRequest = createEnvironmentRpcCommand(runtime, {
+    label: "silan-answer-credential-request",
+    tag: WS_METHODS.silanAnswerCredentialRequest,
+    execute: (input, _registry, id) =>
+      requestSilan(id, WS_METHODS.silanAnswerCredentialRequest, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        update(registry, target.environmentId, (state) =>
+          upsertSilanCredentialRequest(state, result.request),
+        );
+        if (result.credential !== undefined) {
+          registry.refresh(credentialsAtom(target.environmentId));
+        }
+      }),
+  });
+
+  const storeDetectedSecretCommand = createRuntimeCommand(runtime, {
+    label: "silan-store-detected-secret",
+    execute: Effect.fn("SilanClient.storeDetectedSecret")(function* (
+      target: {
+        readonly environmentId: EnvironmentId;
+        readonly input: StoreDetectedSecretInput;
+      },
+      registry,
+    ) {
+      const { draft, match } = target.input;
+      if (match.start < 0 || match.end <= match.start || match.end > draft.length) {
+        return yield* new SilanCredentialError({ reason: "invalidInput" });
+      }
+      const rawValue = draft.slice(match.start, match.end);
+      if (rawValue.length === 0) {
+        return yield* new SilanCredentialError({ reason: "invalidInput" });
+      }
+      const name = (target.input.name ?? match.label).trim() || match.label;
+      const envVarName =
+        target.input.envVarName !== undefined
+          ? target.input.envVarName
+          : match.suggestedEnvVar !== null && isCredentialEnvVarName(match.suggestedEnvVar)
+            ? match.suggestedEnvVar
+            : null;
+      const created = yield* createCredential.run(registry, {
+        environmentId: target.environmentId,
+        input: {
+          name,
+          ...(target.input.slug === undefined ? {} : { slug: target.input.slug }),
+          spaceId: target.input.spaceId ?? null,
+          serviceKind: target.input.serviceKind ?? match.serviceKind,
+          envVarName,
+          source: { kind: "local" as const, value: rawValue },
+          ...(target.input.allowedTargets === undefined
+            ? {}
+            : { allowedTargets: target.input.allowedTargets }),
+          ...(target.input.usagePolicy === undefined
+            ? {}
+            : { usagePolicy: target.input.usagePolicy }),
+        },
+      });
+      const referenceText = formatCredentialReference(created.credential);
+      return {
+        credential: created.credential,
+        referenceText,
+        nextDraft: substituteDetectedSecret(draft, match, referenceText),
+      } satisfies StoreDetectedSecretResult;
+    }),
+  });
+  const storeDetectedSecret = {
+    ...storeDetectedSecretCommand,
+    requiredScopes: createCredential.requiredScopes,
+    permissionAtom: createCredential.permissionAtom,
+  };
+
   const stopRun = createEnvironmentRpcCommand(runtime, {
     label: "silan-stop-run",
     tag: WS_METHODS.silanStopRun,
@@ -1187,6 +1297,43 @@ export function createSilanOperations<R, E>(
     });
   });
 
+  const credentialRequestsAtom = Atom.family((id: EnvironmentId) =>
+    runtime.atom((get) => {
+      const generation = get(generationAtom(id));
+      if (get(accessAtom(id)) !== "ready") return Effect.never;
+      return runPanelQuery(get.registry, id, WS_METHODS.silanListCredentialRequests, {}).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            update(get.registry, id, (state) =>
+              state.generation === generation
+                ? mergeSilanCredentialRequests(state, result.requests, true)
+                : state,
+            );
+          }),
+        ),
+      );
+    }),
+  );
+
+  const pendingCredentialRequestsAtom = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): ReadonlyArray<SilanCredentialRequestRecord> => {
+      if (get(accessAtom(id)) !== "ready") return [];
+      get.mount(streamAtom(id));
+      get.mount(credentialRequestsAtom(id));
+      return selectPendingSilanCredentialRequests(get(stateAtom(id)));
+    }),
+  );
+
+  const conversationCredentialRequestsFamily = Atom.family((key: string) => {
+    const [id, conversationId] = JSON.parse(key) as [EnvironmentId, SilanConversationId];
+    return Atom.make((get): ReadonlyArray<SilanCredentialRequestRecord> => {
+      if (get(accessAtom(id)) !== "ready") return [];
+      get.mount(streamAtom(id));
+      get.mount(credentialRequestsAtom(id));
+      return selectSilanCredentialRequestsForConversation(get(stateAtom(id)), conversationId);
+    });
+  });
+
   const loadMoreConversations = createEnvironmentCommand(runtime, {
     label: "silan-load-more-conversations",
     execute: (_input: undefined, registry, id) =>
@@ -1308,6 +1455,12 @@ export function createSilanOperations<R, E>(
     memoryReferencesAtom: (id: EnvironmentId, memoryId: SilanMemoryId, revision: SilanRevision) =>
       memoryReferencesFamily(JSON.stringify([id, memoryId, revision])),
     mutateMemory,
+    credentialRequestsAtom,
+    pendingCredentialRequestsAtom,
+    conversationCredentialRequestsAtom: (id: EnvironmentId, conversationId: SilanConversationId) =>
+      conversationCredentialRequestsFamily(conversationKey(id, conversationId)),
+    answerCredentialRequest,
+    storeDetectedSecret,
     createConversation,
     forkConversation,
     configureMcp,

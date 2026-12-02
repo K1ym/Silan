@@ -195,6 +195,9 @@ function mapCredentialError(
       return fail("invalidConfig");
     case "secretUnavailable":
     case "storageFailed":
+    case "requestNotFound":
+    case "requestAlreadyResolved":
+    case "requestExpired":
       return fail("unavailable");
   }
 }

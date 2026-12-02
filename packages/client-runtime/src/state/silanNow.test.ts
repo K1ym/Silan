@@ -1,6 +1,10 @@
 // @effect-diagnostics globalDate:off -- Unit tests pass explicit local calendar Dates to Now resolution and today-bound helpers.
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { SilanBotDecisionId, SilanBotId } from "@t3tools/contracts/silan/bots";
+import {
+  SilanCredentialRequestId,
+  type SilanCredentialRequestRecord,
+} from "@t3tools/contracts/silan/credentials";
 import {
   SilanConversationId,
   SilanExperienceId,
@@ -549,5 +553,72 @@ describe("silanNow", () => {
         works: [consumedByStampWork, unconsumedWork],
       }).completedTodayCount,
     ).toBe(1);
+  });
+
+  it("surfaces pending credential requests in wait state and deduplicates bridged Bot threads", () => {
+    const now = new Date("2026-12-01T12:00:00.000Z");
+    const envId = EnvironmentId.make("env-1");
+    const scope = SilanScopeId.make("owner");
+    const convId = SilanConversationId.make("conv-cred");
+    const botThreadId = ThreadId.make("thread-bot-secret");
+    const botId = SilanBotId.make("bot-deployer");
+
+    const chatRequest: SilanCredentialRequestRecord = {
+      id: SilanCredentialRequestId.make("req-chat"),
+      environmentId: envId,
+      ownerScope: scope,
+      conversationId: convId,
+      runId: SilanRunId.make("run-chat"),
+      spaceId: null,
+      status: "pending",
+      label: "Cloudflare Deploy Token",
+      reason: "Deploy staging worker",
+      serviceKind: "cloudflare",
+      suggestedName: "CF Staging",
+      suggestedEnvVar: "CLOUDFLARE_API_TOKEN",
+      suggestedScope: "global",
+      saveMode: "vault",
+      url: null,
+      credentialId: null,
+      autoContinue: true,
+      expiresAt: "2026-12-02T12:00:00.000Z",
+      createdAt: "2026-12-01T11:55:00.000Z",
+      resolvedAt: null,
+    };
+    const botRequest: SilanCredentialRequestRecord = {
+      ...chatRequest,
+      id: SilanCredentialRequestId.make("req-bot"),
+      conversationId: null,
+      runId: null,
+      label: "GitHub Push Token",
+      reason: "Push PR branch",
+      origin: {
+        kind: "botThread",
+        threadId: botThreadId,
+        turnItemId: TurnItemId.make("turn-item-secret"),
+        botId,
+      },
+      createdAt: "2026-12-01T11:58:00.000Z",
+    };
+    const expiredRequest: SilanCredentialRequestRecord = {
+      ...chatRequest,
+      id: SilanCredentialRequestId.make("req-expired"),
+      expiresAt: "2026-12-01T11:00:00.000Z",
+    };
+
+    const state = resolveSilanNowState({
+      now,
+      threads: [makeThread({ id: botThreadId, hasPendingUserInput: true })],
+      credentialRequests: [chatRequest, botRequest, expiredRequest],
+    });
+
+    expect(state.kind).toBe("wait");
+    if (state.kind !== "wait") return;
+    expect(state.items.map((item) => item.key)).toEqual([
+      "credential-request:req-bot",
+      "credential-request:req-chat",
+    ]);
+    expect(state.items[0]?.jumpTarget).toEqual({ kind: "thread", threadId: botThreadId });
+    expect(state.items[1]?.jumpTarget).toEqual({ kind: "conversation", conversationId: convId });
   });
 });

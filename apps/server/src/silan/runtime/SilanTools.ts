@@ -4,7 +4,16 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { ProjectId } from "@t3tools/contracts";
-import { SILAN_MAX_CREDENTIAL_BINDINGS } from "@t3tools/contracts/silan/credentials";
+import {
+  SILAN_MAX_CREDENTIAL_BINDINGS,
+  SilanCredentialEnvVarName,
+  SilanCredentialRequestSaveMode,
+  SilanCredentialRequestScope,
+  SilanCredentialServiceKind,
+  type SilanCredentialRequestRecord,
+  type SilanCredentialRpcError,
+  type SilanCredentialSummary,
+} from "@t3tools/contracts/silan/credentials";
 import {
   SilanBotProjectRole,
   SilanBotTemplateId,
@@ -1053,6 +1062,46 @@ const toolInventory = [
       additionalProperties: false,
     },
   },
+  {
+    name: "listCredentials",
+    access: "readOnly",
+    description:
+      "List saved credential metadata visible in the current Space and global scope (never secret values). Optionally filter by serviceKind or scope.",
+    parameters: {
+      type: "object",
+      properties: {
+        serviceKind: { enum: SilanCredentialServiceKind.literals },
+        scope: { enum: ["eligible", "space", "global"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "requestCredential",
+    access: "write",
+    description:
+      "Ask the user for one credential through a private card (never ask them to paste secrets in chat). Returns pending immediately; the turn resumes once they answer or decline.",
+    parameters: {
+      type: "object",
+      properties: {
+        label: { type: "string", minLength: 1, maxLength: 240 },
+        reason: { type: "string", minLength: 1, maxLength: 1_000 },
+        serviceKind: { enum: SilanCredentialServiceKind.literals },
+        suggestedName: { type: "string", minLength: 1, maxLength: 120 },
+        suggestedEnvVar: { type: "string", pattern: "^[A-Za-z_][A-Za-z0-9_]{0,127}$" },
+        scope: { enum: SilanCredentialRequestScope.literals },
+        saveMode: { enum: SilanCredentialRequestSaveMode.literals },
+        url: {
+          type: "string",
+          minLength: 1,
+          maxLength: 2_048,
+          description: "Optional official https:// URL where the user can create this token.",
+        },
+      },
+      required: ["label", "reason", "scope"],
+      additionalProperties: false,
+    },
+  },
 ] as const satisfies ReadonlyArray<
   SilanModelToolDefinition & { access: "readOnly" | "write" | "serial" }
 >;
@@ -1094,6 +1143,7 @@ export interface SilanToolVisibilityState {
   readonly hasCompactedResults: boolean;
   readonly hasConversationWork: boolean;
   readonly hasEditableNote: boolean;
+  readonly hasVisibleCredentials?: boolean | undefined;
 }
 
 export function selectSilanTools(
@@ -1102,6 +1152,7 @@ export function selectSilanTools(
   return SILAN_TOOLS.filter((tool) => {
     if (tool.name === "recallToolResult" && !state.hasCompactedResults) return false;
     if (tool.name === "inspectMaterial" && !state.hasMaterials) return false;
+    if (tool.name === "listCredentials" && state.hasVisibleCredentials !== true) return false;
     if (!state.hasConversationWork && workFollowUpTools.has(tool.name)) return false;
     if (!state.hasEditableNote && noteWriteTools.has(tool.name)) return false;
     return true;
@@ -1316,6 +1367,51 @@ const decodeWorkCheck = Schema.decodeUnknownResult(
 const decodeVerifyWork = Schema.decodeUnknownResult(SilanWorkResultTarget, noteArgs);
 const decodeReadWorkFile = Schema.decodeUnknownResult(SilanReadWorkFile, noteArgs);
 const decodeJudgement = Schema.decodeUnknownResult(SilanRecordWorkJudgement, noteArgs);
+
+const ListCredentialsArguments = Schema.Struct({
+  serviceKind: Schema.optionalKey(SilanCredentialServiceKind),
+  scope: Schema.optionalKey(Schema.Literals(["eligible", "space", "global"])),
+});
+const decodeListCredentials = Schema.decodeUnknownResult(ListCredentialsArguments, noteArgs);
+
+const RequestCredentialArguments = Schema.Struct({
+  label: Schema.String.check(
+    Schema.makeFilter((value) => isWellFormedUnicode(value) || "Expected well-formed Unicode"),
+    Schema.isMinLength(1),
+    Schema.isMaxLength(240),
+  ),
+  reason: Schema.String.check(
+    Schema.makeFilter((value) => isWellFormedUnicode(value) || "Expected well-formed Unicode"),
+    Schema.isMinLength(1),
+    Schema.isMaxLength(1_000),
+  ),
+  serviceKind: Schema.optionalKey(SilanCredentialServiceKind),
+  suggestedName: Schema.optionalKey(
+    Schema.String.check(
+      Schema.makeFilter((value) => isWellFormedUnicode(value) || "Expected well-formed Unicode"),
+      Schema.isMinLength(1),
+      Schema.isMaxLength(120),
+    ),
+  ),
+  suggestedEnvVar: Schema.optionalKey(SilanCredentialEnvVarName),
+  scope: SilanCredentialRequestScope,
+  saveMode: Schema.optionalKey(SilanCredentialRequestSaveMode),
+  url: Schema.optionalKey(
+    Schema.String.check(
+      Schema.makeFilter((value) => isWellFormedUnicode(value) || "Expected well-formed Unicode"),
+      Schema.isMinLength(1),
+      Schema.isMaxLength(2_048),
+      Schema.makeFilter((value) => {
+        try {
+          return new URL(value.trim()).protocol === "https:";
+        } catch {
+          return false;
+        }
+      }),
+    ),
+  ),
+});
+const decodeRequestCredential = Schema.decodeUnknownResult(RequestCredentialArguments, noteArgs);
 
 function workToolView(
   {
@@ -1709,6 +1805,8 @@ export function writeCallTarget(call: SilanModelToolCall) {
       return [args.workId, args.attempt];
     case "recordJudgement":
       return [args.workId, args.attempt, args.criterion];
+    case "requestCredential":
+      return [args.label, args.serviceKind];
   }
 }
 
@@ -1927,6 +2025,16 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     readonly setConversationTitle: (
       input: typeof TitleArguments.Type,
     ) => Effect.Effect<SilanSetConversationTitleResult, SilanMutationError>;
+    readonly listCredentials?: (
+      input: typeof ListCredentialsArguments.Type,
+    ) => Effect.Effect<ReadonlyArray<SilanCredentialSummary>, SilanCredentialRpcError>;
+    readonly requestCredential?: (input: typeof RequestCredentialArguments.Type) => Effect.Effect<
+      {
+        readonly request: SilanCredentialRequestRecord;
+        readonly deduplicated: boolean;
+      },
+      SilanCredentialRpcError
+    >;
   },
 ) {
   const respond = (
@@ -1985,6 +2093,103 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     return respond(
       { id, offset, text: page.text, nextOffset: page.nextOffset },
       { kind: "tool", tool: "recallToolResult", target: id },
+    );
+  }
+  if (call.toolName === "listCredentials") {
+    const decoded = decodeListCredentials(call.arguments);
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    if (!actions.listCredentials) return respond({ error: "toolUnavailable" });
+    if (decoded.success.scope === "space" && actions.currentSpace === undefined) {
+      return respond({
+        error: "invalidArguments",
+        message: "No active Space in this conversation.",
+      });
+    }
+    const result = yield* Effect.result(actions.listCredentials(decoded.success));
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      return respond({
+        error: error._tag === "SilanCredentialError" ? error.reason : error._tag,
+      });
+    }
+    return respond(
+      {
+        credentials: result.success.map((cred) => ({
+          credentialId: cred.id,
+          name: cred.name,
+          slug: cred.slug,
+          serviceKind: cred.serviceKind,
+          envVarName: cred.envVarName,
+          scope: cred.spaceId === null ? "global" : "space",
+          ...(cred.spaceId === null ? {} : { spaceId: cred.spaceId }),
+          storageKind: cred.storageKind,
+          previewHint: cred.previewHint,
+          usagePolicy: cred.usagePolicy,
+          allowedTargets: cred.allowedTargets,
+          lastUsedAt: cred.lastUsedAt,
+        })),
+      },
+      { kind: "tool", tool: "listCredentials" },
+    );
+  }
+  if (call.toolName === "requestCredential") {
+    const decoded = decodeRequestCredential(call.arguments);
+    if (Result.isFailure(decoded)) {
+      return respond({
+        error: "invalidArguments",
+        message:
+          "requestCredential requires non-empty label, reason, scope ('space' or 'global'), and an https:// url if provided.",
+      });
+    }
+    if (!actions.requestCredential) return respond({ error: "toolUnavailable" });
+    const args = decoded.success;
+    const label = args.label.trim();
+    const reason = args.reason.trim();
+    if (label.length === 0 || reason.length === 0) {
+      return respond({ error: "invalidArguments" });
+    }
+    if (args.scope === "space" && actions.currentSpace === undefined) {
+      return respond({
+        error: "invalidScope",
+        message: "No active Space in this conversation; use scope 'global'.",
+      });
+    }
+    const target = summarizeSilanToolTarget(label);
+    const result = yield* Effect.result(
+      actions.requestCredential({
+        ...args,
+        label,
+        reason,
+        ...(args.suggestedName === undefined ? {} : { suggestedName: args.suggestedName.trim() }),
+        ...(args.url === undefined ? {} : { url: args.url.trim() }),
+      }),
+    );
+    if (Result.isFailure(result)) {
+      const error = result.failure;
+      return respond(
+        { error: error._tag === "SilanCredentialError" ? error.reason : error._tag },
+        undefined,
+        false,
+        target,
+      );
+    }
+    const { request, deduplicated } = result.success;
+    return respond(
+      {
+        requestId: request.id,
+        status: request.status,
+        label: request.label,
+        scope: request.suggestedScope,
+        saveMode: request.saveMode,
+        ...(request.expiresAt === null ? {} : { expiresAt: request.expiresAt }),
+        ...(deduplicated ? { deduplicated: true } : {}),
+      },
+      {
+        kind: "credentialRequest",
+        requestId: request.id,
+        label: request.label,
+        ...(request.serviceKind === null ? {} : { serviceKind: request.serviceKind }),
+      },
     );
   }
   if (call.toolName === "proposeWork") {

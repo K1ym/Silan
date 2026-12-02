@@ -646,6 +646,10 @@
     "./silanBrand": {
       "types": "./src/silanBrand.ts",
       "import": "./src/silanBrand.ts"
+    },
+    "./secretDetector": {
+      "types": "./src/secretDetector.ts",
+      "import": "./src/secretDetector.ts"
     }
   },
   "scripts": {

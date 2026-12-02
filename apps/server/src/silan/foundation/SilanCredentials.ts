@@ -4,10 +4,14 @@ import {
   SecretProviderId,
   SecretReferencePath,
   type SecretReference,
+  type SecretRequestAnswerInput,
 } from "@t3tools/contracts";
 import {
+  type SilanAnswerCredentialRequestInput,
+  type SilanAnswerCredentialRequestOutcome,
   SilanCredentialAuditEntry,
   SilanCredentialError,
+  type SilanCredentialEnvVarName,
   SilanCredentialId,
   SilanCredentialRequestId,
   SilanCredentialRequestRecord,
@@ -64,6 +68,7 @@ export { redactCredentialValues, type RedactableSecret };
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
+const CREDENTIAL_REQUEST_TTL_HOURS = 24;
 const DEFAULT_ALLOWED_TARGETS: ReadonlyArray<SilanCredentialTarget> = ["silanMcp", "work", "bot"];
 const KNOWN_TOKEN_PREFIXES = [
   "github_pat_",
@@ -259,6 +264,41 @@ export interface SilanListCredentialRequestsInput {
   readonly limit?: number;
 }
 
+export interface SilanCreateCredentialRequestInput {
+  readonly requestId?: SilanCredentialRequestId;
+  readonly conversationId: SilanConversationId;
+  readonly runId: SilanRunId | null;
+  readonly spaceId: SilanSpaceId | null;
+  readonly label: string;
+  readonly reason: string;
+  readonly serviceKind?: SilanCredentialServiceKind | null;
+  readonly suggestedName?: string | null;
+  readonly suggestedEnvVar?: SilanCredentialEnvVarName | null;
+  readonly suggestedScope: SilanCredentialRequestScope;
+  readonly saveMode?: SilanCredentialRequestSaveMode;
+  readonly url?: string | null;
+  readonly autoContinue?: boolean;
+  readonly expiresAt?: IsoDateTime | null;
+}
+
+export interface SilanCreateCredentialRequestResult {
+  readonly request: SilanCredentialRequestRecord;
+  readonly deduplicated: boolean;
+}
+
+export interface SilanResolveCredentialRequestResult {
+  readonly request: SilanCredentialRequestRecord;
+  readonly outcome: SilanAnswerCredentialRequestOutcome;
+  readonly credential?: SilanCredentialSummary;
+  readonly transitioned: boolean;
+}
+
+export interface SilanPendingCredentialContinuation {
+  readonly request: SilanCredentialRequestRecord;
+  readonly outcome: SilanAnswerCredentialRequestOutcome;
+  readonly credential?: SilanCredentialSummary;
+}
+
 interface CredentialRequestRow {
   readonly requestId: string;
   readonly environmentId: string;
@@ -328,6 +368,25 @@ const make = Effect.gen(function* () {
   const resolver = yield* Effect.serviceOption(SecretResolver.SecretResolver);
   const runtimeLeases = yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease);
   const gate = yield* Semaphore.make(1);
+  // In-memory origin map for bridged Bot secret_request records (no extra DB column needed).
+  const originByRequestKey = new Map<string, SilanCredentialRequestOrigin>();
+  const requestMapKey = (
+    owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
+    requestId: string,
+  ) => `${owner.environmentId}\0${owner.ownerScope}\0${requestId}`;
+  const toRequestRecord = (
+    owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
+    row: CredentialRequestRow,
+    explicitOrigin?: SilanCredentialRequestOrigin,
+  ) =>
+    rowToRequestRecord(
+      row,
+      explicitOrigin ?? originByRequestKey.get(requestMapKey(owner, row.requestId)),
+    );
+  const plusTtlIso = (baseIso: IsoDateTime, ttlHours = CREDENTIAL_REQUEST_TTL_HOURS): IsoDateTime =>
+    IsoDateTime.make(
+      DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(baseIso), { hours: ttlHours })),
+    );
 
   const credentialColumns = sql`
     credential_id AS credentialId,
@@ -443,6 +502,25 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  const ensureNotExpiredOneTime = Effect.fnUntraced(function* (
+    owner: SilanOwner,
+    credentialId: string,
+    now: IsoDateTime,
+  ) {
+    const [expired] = yield* sql<{ readonly present: number }>`
+      SELECT 1 AS present
+      FROM silan_credential_requests
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND credential_id = ${credentialId}
+        AND save_mode = 'oneTime'
+        AND expires_at IS NOT NULL
+        AND expires_at <= ${now}
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    if (expired) return yield* fail("revoked");
+  });
+
   const checkExecutionAccess = Effect.fnUntraced(function* (
     owner: SilanOwner,
     row: CredentialRow,
@@ -450,6 +528,7 @@ const make = Effect.gen(function* () {
     target: SilanCredentialTarget,
   ) {
     if (row.revokedAt !== null) return yield* fail("revoked");
+    yield* ensureNotExpiredOneTime(owner, row.credentialId, yield* nowIso());
     if (row.spaceId !== null) {
       if (spaceId === null || row.spaceId !== spaceId) {
         return yield* fail("invalidScope");
@@ -520,7 +599,18 @@ const make = Effect.gen(function* () {
               : sql`(space_id IS NULL OR space_id = ${input.spaceId})`;
     const serviceClause =
       input.serviceKind === undefined ? sql`1 = 1` : sql`service_kind = ${input.serviceKind}`;
-    const revokedClause = includeRevoked ? sql`1 = 1` : sql`revoked_at IS NULL`;
+    const now = yield* nowIso();
+    const revokedClause = includeRevoked
+      ? sql`1 = 1`
+      : sql`revoked_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM silan_credential_requests req
+          WHERE req.environment_id = silan_credentials.environment_id
+            AND req.owner_scope = silan_credentials.owner_scope
+            AND req.credential_id = silan_credentials.credential_id
+            AND req.save_mode = 'oneTime'
+            AND req.expires_at IS NOT NULL
+            AND req.expires_at <= ${now}
+        )`;
 
     const rows = yield* sql<CredentialRow>`
       SELECT ${credentialColumns}
@@ -535,7 +625,7 @@ const make = Effect.gen(function* () {
     return { credentials: rows.map(rowToSummary) };
   });
 
-  const create = Effect.fn("SilanCredentials.create")(function* (
+  const createUnlocked = Effect.fn("SilanCredentials.createUnlocked")(function* (
     owner: SilanOwner,
     input: SilanCreateCredentialInput,
   ): Effect.fn.Return<SilanCreateCredentialResult, SilanCredentialError> {
@@ -600,6 +690,13 @@ const make = Effect.gen(function* () {
     const row = yield* readRow(owner, credentialId);
     if (!row) return yield* fail("storageFailed");
     return { credential: rowToSummary(row) };
+  });
+
+  const create = Effect.fn("SilanCredentials.create")(function* (
+    owner: SilanOwner,
+    input: SilanCreateCredentialInput,
+  ): Effect.fn.Return<SilanCreateCredentialResult, SilanCredentialError> {
+    return yield* createUnlocked(owner, input);
   }, gate.withPermit);
 
   const rotate = Effect.fn("SilanCredentials.rotate")(function* (
@@ -1158,9 +1255,432 @@ const make = Effect.gen(function* () {
         LIMIT 1
       `.pipe(Effect.orDie);
       if (!row) return yield* fail("storageFailed");
-      return rowToRequestRecord(row, input.origin);
+      if (input.origin !== undefined) {
+        originByRequestKey.set(requestMapKey(owner, input.requestId), input.origin);
+      }
+      return toRequestRecord(owner, row, input.origin);
     },
     gate.withPermit,
+  );
+
+  const readRequestRow = Effect.fnUntraced(function* (
+    owner: SilanOwner,
+    requestId: SilanCredentialRequestId,
+  ) {
+    const [row] = yield* sql<CredentialRequestRow>`
+      SELECT ${requestColumns}
+      FROM silan_credential_requests
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND request_id = ${requestId}
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    return row;
+  });
+
+  const createCredentialRequest = Effect.fn("SilanCredentials.createCredentialRequest")(function* (
+    owner: SilanOwner,
+    input: SilanCreateCredentialRequestInput,
+  ): Effect.fn.Return<SilanCreateCredentialRequestResult, SilanCredentialError> {
+    const spaceId = input.spaceId;
+    if (input.suggestedScope === "space" && spaceId === null) {
+      return yield* fail("invalidScope");
+    }
+    yield* ensureSpaceAssignable(owner, spaceId);
+
+    const now = yield* nowIso();
+    const label = input.label.trim().slice(0, 240);
+    const reason = input.reason.trim().slice(0, 1_000);
+    if (label.length === 0 || reason.length === 0) return yield* fail("invalidInput");
+    const serviceKind = input.serviceKind ?? null;
+    const suggestedName = (input.suggestedName ?? label).trim().slice(0, 120) || null;
+    const suggestedEnvVar = input.suggestedEnvVar ?? null;
+    const saveMode: SilanCredentialRequestSaveMode = input.saveMode ?? "vault";
+    const url = input.url?.trim().slice(0, 2_048) ?? null;
+    const autoContinue = input.autoContinue === false ? 0 : 1;
+    const expiresAt = input.expiresAt === undefined ? plusTtlIso(now) : input.expiresAt;
+
+    // Deduplicate against an active non-expired pending request with the same label + serviceKind.
+    const existingPending = yield* sql<CredentialRequestRow>`
+      SELECT ${requestColumns}
+      FROM silan_credential_requests
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND conversation_id = ${input.conversationId}
+        AND status = 'pending'
+        AND lower(trim(label)) = ${label.toLowerCase()}
+        AND coalesce(service_kind, '') = ${serviceKind ?? ""}
+        AND (expires_at IS NULL OR expires_at > ${now})
+      ORDER BY created_at DESC
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    if (existingPending[0] !== undefined) {
+      return {
+        request: toRequestRecord(owner, existingPending[0]),
+        deduplicated: true,
+      };
+    }
+
+    const requestId = input.requestId ?? SilanCredentialRequestId.make(yield* nextId("req"));
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* ensureScopeStateInTx(owner, now);
+          yield* sql`
+            INSERT INTO silan_credential_requests (
+              request_id, environment_id, owner_scope, conversation_id, run_id, space_id,
+              status, label, reason, service_kind, suggested_name, suggested_env_var,
+              suggested_scope, save_mode, url, credential_id, auto_continue,
+              expires_at, created_at, resolved_at
+            ) VALUES (
+              ${requestId}, ${owner.environmentId}, ${owner.ownerScope},
+              ${input.conversationId}, ${input.runId}, ${spaceId},
+              'pending', ${label}, ${reason}, ${serviceKind}, ${suggestedName},
+              ${suggestedEnvVar}, ${input.suggestedScope}, ${saveMode}, ${url}, NULL, ${autoContinue},
+              ${expiresAt}, ${now}, NULL
+            )
+            ON CONFLICT (environment_id, owner_scope, request_id) DO NOTHING
+          `;
+        }),
+      )
+      .pipe(Effect.mapError(() => fail("storageFailed")));
+
+    const row = yield* readRequestRow(owner, requestId);
+    if (!row) return yield* fail("storageFailed");
+    originByRequestKey.set(requestMapKey(owner, requestId), { kind: "silan" });
+    return {
+      request: toRequestRecord(owner, row, { kind: "silan" }),
+      deduplicated: false,
+    };
+  }, gate.withPermit);
+
+  const getCredentialRequest = Effect.fn("SilanCredentials.getCredentialRequest")(function* (
+    owner: SilanOwner,
+    requestId: SilanCredentialRequestId,
+  ): Effect.fn.Return<SilanCredentialRequestRecord | undefined, SilanCredentialError> {
+    const row = yield* readRequestRow(owner, requestId);
+    return row ? toRequestRecord(owner, row) : undefined;
+  });
+
+  const expirePendingRequests = Effect.fn("SilanCredentials.expirePendingRequests")(function* (
+    owner: SilanOwner,
+    cutoff?: IsoDateTime,
+  ): Effect.fn.Return<ReadonlyArray<SilanCredentialRequestRecord>, SilanCredentialError> {
+    const now = cutoff ?? (yield* nowIso());
+    const expiredRows = yield* sql<CredentialRequestRow>`
+      UPDATE silan_credential_requests
+      SET status = 'expired',
+          resolved_at = COALESCE(resolved_at, ${now})
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND status = 'pending'
+        AND expires_at IS NOT NULL
+        AND expires_at <= ${now}
+      RETURNING ${requestColumns}
+    `.pipe(Effect.mapError(() => fail("storageFailed")));
+    return expiredRows.map((row) => toRequestRecord(owner, row));
+  }, gate.withPermit);
+
+  const expireAllPendingRequests = Effect.fn("SilanCredentials.expireAllPendingRequests")(
+    function* (
+      cutoff?: IsoDateTime,
+    ): Effect.fn.Return<ReadonlyArray<SilanCredentialRequestRecord>, SilanCredentialError> {
+      const now = cutoff ?? (yield* nowIso());
+      const expiredRows = yield* sql<CredentialRequestRow>`
+      UPDATE silan_credential_requests
+      SET status = 'expired',
+          resolved_at = COALESCE(resolved_at, ${now})
+      WHERE status = 'pending'
+        AND expires_at IS NOT NULL
+        AND expires_at <= ${now}
+      RETURNING ${requestColumns}
+    `.pipe(Effect.mapError(() => fail("storageFailed")));
+      return expiredRows.map((row) =>
+        toRequestRecord(
+          {
+            environmentId: EnvironmentId.make(row.environmentId),
+            ownerScope: SilanScopeId.make(row.ownerScope),
+          },
+          row,
+        ),
+      );
+    },
+    gate.withPermit,
+  );
+
+  const resolveCredentialRequest = Effect.fn("SilanCredentials.resolveCredentialRequest")(
+    function* (
+      owner: SilanOwner,
+      input: SilanAnswerCredentialRequestInput,
+      options: {
+        readonly answerBotSecret?: (
+          input: SecretRequestAnswerInput,
+        ) => Effect.Effect<void, SilanCredentialError>;
+      } = {},
+    ): Effect.fn.Return<SilanResolveCredentialRequestResult, SilanCredentialError> {
+      const existing = yield* readRequestRow(owner, input.requestId);
+      if (!existing) return yield* fail("requestNotFound");
+      const origin = originByRequestKey.get(requestMapKey(owner, existing.requestId));
+      const now = yield* nowIso();
+
+      if (existing.status === "expired") {
+        return {
+          request: toRequestRecord(owner, existing, origin),
+          outcome: "expired",
+          transitioned: false,
+        };
+      }
+      if (existing.status !== "pending") {
+        return yield* fail("requestAlreadyResolved");
+      }
+      if (existing.expiresAt !== null && existing.expiresAt <= now) {
+        yield* sql`
+        UPDATE silan_credential_requests
+        SET status = 'expired', resolved_at = ${now}
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND request_id = ${existing.requestId}
+          AND status = 'pending'
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+        const expiredRow = yield* readRequestRow(owner, input.requestId);
+        if (!expiredRow) return yield* fail("storageFailed");
+        return {
+          request: toRequestRecord(owner, expiredRow, origin),
+          outcome: "expired",
+          transitioned: true,
+        };
+      }
+
+      const requestSpaceId = existing.spaceId === null ? null : SilanSpaceId.make(existing.spaceId);
+      const reply = input.reply;
+
+      if (reply.action === "decline") {
+        if (origin?.kind === "botThread") {
+          if (!options.answerBotSecret) return yield* fail("secretUnavailable");
+          yield* options.answerBotSecret({
+            threadId: origin.threadId,
+            turnItemId: origin.turnItemId,
+            answer: { type: "decline" },
+          });
+        }
+        yield* sql`
+        UPDATE silan_credential_requests
+        SET status = 'cancelled', resolved_at = ${now}
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND request_id = ${existing.requestId}
+          AND status = 'pending'
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+        const updated = yield* readRequestRow(owner, input.requestId);
+        if (!updated) return yield* fail("storageFailed");
+        return {
+          request: toRequestRecord(owner, updated, origin),
+          outcome: "declined",
+          transitioned: true,
+        };
+      }
+
+      if (reply.action === "useExisting") {
+        const credRow = yield* readRow(owner, reply.credentialId);
+        if (!credRow) return yield* fail("notFound");
+        if (credRow.revokedAt !== null) return yield* fail("revoked");
+        yield* ensureNotExpiredOneTime(owner, credRow.credentialId, now);
+        if (credRow.spaceId !== null) {
+          if (requestSpaceId === null || credRow.spaceId !== requestSpaceId) {
+            return yield* fail("invalidScope");
+          }
+          yield* ensureSpaceActiveForExecution(owner, SilanSpaceId.make(credRow.spaceId));
+        }
+        if (origin?.kind === "botThread") {
+          if (!options.answerBotSecret) return yield* fail("secretUnavailable");
+          const resolved = yield* resolveForExecution(owner, {
+            credentialId: reply.credentialId,
+            spaceId: requestSpaceId,
+            target: "bot",
+            actorKind: "bot",
+            actorRef: origin.botId ? `bot:${origin.botId}` : `thread:${origin.threadId}`,
+          });
+          yield* options.answerBotSecret({
+            threadId: origin.threadId,
+            turnItemId: origin.turnItemId,
+            answer: { type: "save", secret: resolved.value },
+          });
+        }
+        yield* sql`
+        UPDATE silan_credential_requests
+        SET status = 'saved',
+            credential_id = ${credRow.credentialId},
+            resolved_at = ${now}
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND request_id = ${existing.requestId}
+          AND status = 'pending'
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+        const updated = yield* readRequestRow(owner, input.requestId);
+        if (!updated) return yield* fail("storageFailed");
+        return {
+          request: toRequestRecord(owner, updated, origin),
+          outcome: "answered",
+          credential: rowToSummary(credRow),
+          transitioned: true,
+        };
+      }
+
+      // saveNew or externalRef
+      const targetSpaceId = reply.scope === "space" ? requestSpaceId : null;
+      if (reply.scope === "space" && targetSpaceId === null) {
+        return yield* fail("invalidScope");
+      }
+      const saveMode: SilanCredentialRequestSaveMode =
+        reply.saveMode ?? (existing.saveMode as SilanCredentialRequestSaveMode);
+      const serviceKind: SilanCredentialServiceKind =
+        reply.serviceKind ??
+        (existing.serviceKind === null
+          ? "generic"
+          : (existing.serviceKind as SilanCredentialServiceKind));
+      const envVarName =
+        reply.envVarName !== undefined
+          ? reply.envVarName
+          : existing.suggestedEnvVar === null
+            ? null
+            : (existing.suggestedEnvVar as SilanCredentialEnvVarName);
+      const source =
+        reply.action === "saveNew"
+          ? ({ kind: "local", value: reply.secret } as const)
+          : ({
+              kind: "external_ref",
+              externalProviderId: reply.externalProviderId,
+              externalReference: reply.externalReference,
+            } as const);
+
+      let createdCredential: SilanCredentialSummary | undefined;
+      if (origin?.kind === "botThread") {
+        if (!options.answerBotSecret) return yield* fail("secretUnavailable");
+        if (saveMode === "vault") {
+          yield* ensureSpaceAssignable(owner, targetSpaceId);
+        }
+        yield* options.answerBotSecret({
+          threadId: origin.threadId,
+          turnItemId: origin.turnItemId,
+          answer:
+            reply.action === "saveNew"
+              ? { type: "save", secret: reply.secret }
+              : {
+                  type: "reference",
+                  reference: {
+                    provider: reply.externalProviderId,
+                    reference: reply.externalReference,
+                  },
+                },
+        });
+        if (saveMode === "vault") {
+          const created = yield* createUnlocked(owner, {
+            name: reply.name,
+            ...(reply.slug === undefined ? {} : { slug: reply.slug }),
+            spaceId: targetSpaceId,
+            serviceKind,
+            envVarName,
+            source,
+            ...(reply.allowedTargets === undefined ? {} : { allowedTargets: reply.allowedTargets }),
+            ...(reply.usagePolicy === undefined ? {} : { usagePolicy: reply.usagePolicy }),
+          });
+          createdCredential = created.credential;
+        }
+        yield* sql`
+        UPDATE silan_credential_requests
+        SET status = 'saved',
+            credential_id = ${createdCredential?.id ?? null},
+            save_mode = ${saveMode},
+            resolved_at = ${now}
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND request_id = ${existing.requestId}
+          AND status = 'pending'
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+      } else {
+        const created = yield* createUnlocked(owner, {
+          name: reply.name,
+          ...(reply.slug === undefined ? {} : { slug: reply.slug }),
+          spaceId: targetSpaceId,
+          serviceKind,
+          envVarName,
+          source,
+          ...(reply.allowedTargets === undefined ? {} : { allowedTargets: reply.allowedTargets }),
+          ...(reply.usagePolicy === undefined ? {} : { usagePolicy: reply.usagePolicy }),
+        });
+        createdCredential = created.credential;
+        const nextExpiresAt = saveMode === "oneTime" ? plusTtlIso(now) : null;
+        yield* sql`
+        UPDATE silan_credential_requests
+        SET status = 'saved',
+            credential_id = ${created.credential.id},
+            save_mode = ${saveMode},
+            expires_at = ${nextExpiresAt},
+            resolved_at = ${now}
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND request_id = ${existing.requestId}
+          AND status = 'pending'
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+      }
+
+      const updated = yield* readRequestRow(owner, input.requestId);
+      if (!updated) return yield* fail("storageFailed");
+      return {
+        request: toRequestRecord(owner, updated, origin),
+        outcome: "answered",
+        ...(createdCredential === undefined ? {} : { credential: createdCredential }),
+        transitioned: true,
+      };
+    },
+    gate.withPermit,
+  );
+
+  const listPendingContinuationsForRun = Effect.fn(
+    "SilanCredentials.listPendingContinuationsForRun",
+  )(function* (
+    owner: SilanOwner,
+    runId: SilanRunId,
+  ): Effect.fn.Return<ReadonlyArray<SilanPendingCredentialContinuation>, SilanCredentialError> {
+    const rows = yield* sql<CredentialRequestRow>`
+      SELECT ${requestColumns}
+      FROM silan_credential_requests
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND run_id = ${runId}
+        AND auto_continue = 1
+        AND status IN ('saved', 'cancelled', 'expired')
+      ORDER BY created_at ASC, request_id ASC
+    `.pipe(Effect.orDie);
+    const results: SilanPendingCredentialContinuation[] = [];
+    for (const row of rows) {
+      const request = toRequestRecord(owner, row);
+      const outcome: SilanAnswerCredentialRequestOutcome =
+        row.status === "saved" ? "answered" : row.status === "expired" ? "expired" : "declined";
+      const credRow =
+        row.credentialId === null
+          ? undefined
+          : yield* readRow(owner, SilanCredentialId.make(row.credentialId));
+      results.push({
+        request,
+        outcome,
+        ...(credRow ? { credential: rowToSummary(credRow) } : {}),
+      });
+    }
+    return results;
+  });
+
+  const markContinuationsDispatched = Effect.fn("SilanCredentials.markContinuationsDispatched")(
+    function* (owner: SilanOwner, requestIds: ReadonlyArray<SilanCredentialRequestId>) {
+      if (requestIds.length === 0) return;
+      yield* sql`
+        UPDATE silan_credential_requests
+        SET auto_continue = 0
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND request_id IN ${sql.in(requestIds)}
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+    },
   );
 
   const listCredentialRequests = Effect.fn("SilanCredentials.listCredentialRequests")(function* (
@@ -1190,7 +1710,7 @@ const make = Effect.gen(function* () {
       ORDER BY created_at DESC, request_id DESC
       LIMIT ${limit}
     `.pipe(Effect.orDie);
-    return rows.map((row) => rowToRequestRecord(row));
+    return rows.map((row) => toRequestRecord(owner, row));
   });
 
   const purgeExpiredRequests = Effect.fn("SilanCredentials.purgeExpiredRequests")(function* (
@@ -1198,6 +1718,22 @@ const make = Effect.gen(function* () {
     cutoff?: IsoDateTime,
   ): Effect.fn.Return<number, SilanCredentialError> {
     const now = cutoff ?? (yield* nowIso());
+    const expiredOneTimeCreds = yield* sql<{ readonly credentialId: string }>`
+      SELECT DISTINCT credential_id AS credentialId
+      FROM silan_credential_requests
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND save_mode = 'oneTime'
+        AND credential_id IS NOT NULL
+        AND expires_at IS NOT NULL
+        AND expires_at <= ${now}
+    `.pipe(Effect.orDie);
+    for (const { credentialId } of expiredOneTimeCreds) {
+      const credRow = yield* readRow(owner, SilanCredentialId.make(credentialId));
+      if (credRow) {
+        yield* wipeSecretStorage(credRow);
+      }
+    }
     const deleted = yield* sql<{ readonly requestId: string }>`
       DELETE FROM silan_credential_requests
       WHERE environment_id = ${owner.environmentId}
@@ -1206,6 +1742,24 @@ const make = Effect.gen(function* () {
         AND expires_at <= ${now}
       RETURNING request_id AS requestId
     `.pipe(Effect.mapError(() => fail("storageFailed")));
+    if (expiredOneTimeCreds.length > 0) {
+      const ids = expiredOneTimeCreds.map((entry) => entry.credentialId);
+      yield* sql`
+        DELETE FROM silan_credential_audit
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND credential_id IN ${sql.in(ids)}
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+      yield* sql`
+        DELETE FROM silan_credentials
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND credential_id IN ${sql.in(ids)}
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+    }
+    for (const { requestId } of deleted) {
+      originByRequestKey.delete(requestMapKey(owner, requestId));
+    }
     return deleted.length;
   }, gate.withPermit);
 
@@ -1219,6 +1773,13 @@ const make = Effect.gen(function* () {
     resolveForExecution,
     readSecretsForRedaction,
     upsertBridgedSecretRequest,
+    createCredentialRequest,
+    getCredentialRequest,
+    expirePendingRequests,
+    expireAllPendingRequests,
+    resolveCredentialRequest,
+    listPendingContinuationsForRun,
+    markContinuationsDispatched,
     listCredentialRequests,
     listAudit,
     purgeCredential,

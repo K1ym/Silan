@@ -1,5 +1,6 @@
 // @effect-diagnostics globalDate:off -- Now item ordering and local today bounds follow the user's device calendar.
 import type { ThreadId } from "@t3tools/contracts";
+import type { SilanCredentialRequestRecord } from "@t3tools/contracts/silan/credentials";
 import type {
   SilanBot,
   SilanBotDecision,
@@ -317,6 +318,7 @@ export function resolveSilanNowState(input: {
   readonly workProgressById?: ReadonlyMap<SilanWorkId, SilanWorkProgress>;
   readonly bots?: ReadonlyArray<SilanNowBotInput>;
   readonly botDecisions?: ReadonlyArray<SilanNowBotDecisionInput>;
+  readonly credentialRequests?: ReadonlyArray<SilanCredentialRequestRecord>;
   readonly threadAssignments?: ReadonlyArray<SilanNowThreadAssignmentInput>;
   readonly delegatedUnderParentKeys?: ReadonlySet<string>;
   readonly dismissedDoneKeys?: ReadonlySet<string>;
@@ -354,6 +356,50 @@ export function resolveSilanNowState(input: {
   const errorItems: SilanNowErrorItem[] = [];
   const workItems: SilanNowWorkItem[] = [];
   const doneItems: SilanNowDoneItem[] = [];
+
+  // 0. Pending credential requests (conversation-originated or bridged from a Bot thread).
+  for (const request of input.credentialRequests ?? []) {
+    if (request.status !== "pending") continue;
+    if (request.expiresAt !== null && parseMs(request.expiresAt) <= nowMs) continue;
+    const botOrigin = request.origin?.kind === "botThread" ? request.origin : undefined;
+    const assignment =
+      botOrigin === undefined ? undefined : assignmentByThreadId.get(botOrigin.threadId);
+    const botId = botOrigin?.botId ?? assignment?.botId ?? null;
+    const bot = botId === null ? undefined : botById.get(botId);
+    const conversationId = request.conversationId ?? assignment?.conversationId ?? undefined;
+    if (botOrigin !== undefined) {
+      coveredThreadIds.add(botOrigin.threadId);
+      if (botOrigin.workId !== undefined) coveredWorkIds.add(botOrigin.workId);
+    }
+
+    waitItems.push({
+      key: `credential-request:${request.id}`,
+      recordedAtMs: parseMs(request.createdAt),
+      title: request.label,
+      actorName: bot?.name ?? null,
+      botId,
+      avatar: bot
+        ? {
+            seed: bot.avatar.seed,
+            title: bot.name,
+            summary: bot.summary,
+          }
+        : null,
+      fact: { kind: "reasonText", text: request.reason.trim() || request.label },
+      primaryAction: null,
+      secondaryAction: null,
+      jumpTarget:
+        botOrigin !== undefined
+          ? {
+              kind: "thread",
+              threadId: botOrigin.threadId,
+              ...(conversationId === undefined ? {} : { conversationId }),
+            }
+          : conversationId !== undefined
+            ? { kind: "conversation", conversationId }
+            : null,
+    });
+  }
 
   // 1. Pending Bot governance decisions escalated to the user.
   for (const decision of input.botDecisions ?? []) {

@@ -349,6 +349,7 @@ it.effect(
         "readMemoryEvidence",
         "saveMemory",
         "proposeWork",
+        "requestCredential",
         "findNotes",
         "readNote",
         "createNote",
@@ -356,6 +357,7 @@ it.effect(
       for (const pruned of [
         "recallToolResult",
         "inspectMaterial",
+        "listCredentials",
         "startWork",
         "checkWork",
         "cancelWork",
@@ -515,16 +517,26 @@ it("prunes unreachable tools dynamically and achieves substantial per-round toke
     hasCompactedResults: false,
     hasConversationWork: false,
     hasEditableNote: false,
+    hasVisibleCredentials: false,
   });
   const withAllActive = selectSilanTools({
     hasMaterials: true,
     hasCompactedResults: true,
     hasConversationWork: true,
     hasEditableNote: true,
+    hasVisibleCredentials: true,
   });
 
   assert.equal(withAllActive.length, fullTools.length);
   assert.isBelow(minimalTools.length, fullTools.length - 12);
+  assert.notInclude(
+    minimalTools.map((t) => t.name),
+    "listCredentials",
+  );
+  assert.include(
+    minimalTools.map((t) => t.name),
+    "requestCredential",
+  );
 
   const fullToolTokens = estimateSilanInput([], fullTools);
   const minimalToolTokens = estimateSilanInput([], minimalTools);
@@ -539,15 +551,29 @@ it("prunes unreachable tools dynamically and achieves substantial per-round toke
     hasCompactedResults: false,
     hasConversationWork: false,
     hasEditableNote: false,
+    hasVisibleCredentials: false,
   }).map((t) => t.name);
   assert.include(withMaterials, "inspectMaterial");
   assert.notInclude(withMaterials, "recallToolResult");
+  assert.notInclude(withMaterials, "listCredentials");
+
+  const withCredentials = selectSilanTools({
+    hasMaterials: false,
+    hasCompactedResults: false,
+    hasConversationWork: false,
+    hasEditableNote: false,
+    hasVisibleCredentials: true,
+  }).map((t) => t.name);
+  assert.include(withCredentials, "listCredentials");
+  assert.include(withCredentials, "requestCredential");
+  assert.notInclude(withCredentials, "inspectMaterial");
 
   const withWork = selectSilanTools({
     hasMaterials: false,
     hasCompactedResults: false,
     hasConversationWork: true,
     hasEditableNote: false,
+    hasVisibleCredentials: false,
   }).map((t) => t.name);
   assert.includeMembers(withWork, [
     "proposeWork",
@@ -564,6 +590,7 @@ it("prunes unreachable tools dynamically and achieves substantial per-round toke
     hasCompactedResults: false,
     hasConversationWork: false,
     hasEditableNote: true,
+    hasVisibleCredentials: false,
   }).map((t) => t.name);
   assert.includeMembers(withNotes, [
     "appendToNote",

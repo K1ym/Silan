@@ -1,4 +1,8 @@
-import { SilanCredentialRequestRecord } from "./credentialSchemas.ts";
+import {
+  SilanCredentialRequestId,
+  SilanCredentialRequestRecord,
+  SilanCredentialServiceKind,
+} from "./credentialSchemas.ts";
 import { SilanInferenceCategory, SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
 import {
   SilanMemoryConsolidationBatch,
@@ -102,6 +106,8 @@ export const SILAN_WS_METHODS = {
   silanRotateCredential: "silan.rotateCredential",
   silanUpdateCredentialScope: "silan.updateCredentialScope",
   silanRevokeCredential: "silan.revokeCredential",
+  silanListCredentialRequests: "silan.listCredentialRequests",
+  silanAnswerCredentialRequest: "silan.answerCredentialRequest",
   silanAppendUserMessage: "silan.appendUserMessage",
   silanEditAndResendLastMessage: "silan.editAndResendLastMessage",
   silanListQueue: "silan.listQueue",
@@ -406,6 +412,13 @@ export const SilanRunActivity = Schema.Union([
     kind: Schema.Literal("providerSetup"),
     reason: Schema.Literal("needsCodingProvider"),
     card: SilanCodingProviderSetupCard,
+    durationMs: Schema.optionalKey(NonNegativeInt),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("credentialRequest"),
+    requestId: SilanCredentialRequestId,
+    label: Schema.String,
+    serviceKind: Schema.optionalKey(SilanCredentialServiceKind),
     durationMs: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({

@@ -25,6 +25,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanRotateCredential]: AuthSettingsWriteScope,
   [WS_METHODS.silanUpdateCredentialScope]: AuthSettingsWriteScope,
   [WS_METHODS.silanRevokeCredential]: AuthSettingsWriteScope,
+  [WS_METHODS.silanListCredentialRequests]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanAnswerCredentialRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanForkConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanCreateConversation]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanAppendUserMessage]: AuthOrchestrationOperateScope,
@@ -174,6 +176,8 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanRotateCredential ||
     method === WS_METHODS.silanUpdateCredentialScope ||
     method === WS_METHODS.silanRevokeCredential ||
+    method === WS_METHODS.silanListCredentialRequests ||
+    method === WS_METHODS.silanAnswerCredentialRequest ||
     method === WS_METHODS.silanAppendUserMessage ||
     method === WS_METHODS.silanEditAndResendLastMessage ||
     method === WS_METHODS.silanListQueue ||

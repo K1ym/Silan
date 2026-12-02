@@ -23,6 +23,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as RuntimeCredentialLease from "../../../secrets/RuntimeCredentialLease.ts";
+import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { splitNullSeparatedGitStdoutPaths } from "../../../vcs/GitVcsDriverCore.ts";
 import * as Execution from "./SilanExecutionPort.ts";
@@ -81,6 +82,9 @@ const make = Effect.gen(function* () {
   const random = Option.getOrUndefined(yield* Effect.serviceOption(SecureRandom.SecureRandom));
   const runtimeLeases = Option.getOrUndefined(
     yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease),
+  );
+  const secretRequests = Option.getOrUndefined(
+    yield* Effect.serviceOption(SecretRequests.SecretRequests),
   );
   const attachments =
     config && fileSystem && documents ? { config, fileSystem, documents } : undefined;
@@ -450,6 +454,9 @@ const make = Effect.gen(function* () {
           : yield* runtimeLeases.getSecretsForThread(threadId);
       },
     ),
+    answerSecretRequest: Effect.fn("SilanExecutionPort.answerSecretRequest")(function (input) {
+      return withBackend(secretRequests, "answerSecretRequest", (service) => service.answer(input));
+    }),
     dispatch: Effect.fn("SilanExecutionPort.dispatch")(function (command) {
       return withBackend(orchestrator, "dispatch", (service) => service.dispatch(command));
     }),

@@ -2063,6 +2063,10 @@ export const layerWsRpc = (
           silan.updateCredentialScope(currentSession, input),
         [WS_METHODS.silanRevokeCredential]: (input) =>
           silan.revokeCredential(currentSession, input),
+        [WS_METHODS.silanListCredentialRequests]: (input) =>
+          silan.listCredentialRequests(currentSession, input),
+        [WS_METHODS.silanAnswerCredentialRequest]: (input) =>
+          silan.answerCredentialRequest(currentSession, input),
         [WS_METHODS.silanCreateConversation]: (input) =>
           silan.createConversation(currentSession, input),
         [WS_METHODS.silanAppendUserMessage]: (input) =>

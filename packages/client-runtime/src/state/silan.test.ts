@@ -1,5 +1,10 @@
 import { EnvironmentId, UnknownUnionMember } from "@t3tools/contracts";
 import {
+  SilanCredentialId,
+  SilanCredentialRequestId,
+  type SilanCredentialRequestRecord,
+} from "@t3tools/contracts/silan/credentials";
+import {
   SilanConversationId,
   SilanMessageId,
   SilanQueuedMessageId,
@@ -44,12 +49,16 @@ import {
   emptySilanState,
   isSilanAccessDenied,
   mergeSilanConversationPage,
+  mergeSilanCredentialRequests,
   mergeSilanDetail,
   mergeSilanMessagePage,
   resolveSilanEnvironment,
   resolveSilanReadiness,
   resolveSilanSurfaceGate,
   seedSilanWorkProgress,
+  selectPendingSilanCredentialRequests,
+  selectSilanCredentialRequestsForConversation,
+  upsertSilanCredentialRequest,
 } from "./silan.ts";
 
 const environmentId = EnvironmentId.make("local");
@@ -1326,4 +1335,65 @@ it("tracks spacesChanged sequence without resetting conversations and forwards s
   if (pending?._tag === "Create") {
     expect(pending.input.title).toBeUndefined();
   }
+});
+
+it("consumes credentialRequestUpdated events into state and selects pending requests", () => {
+  const baseline = applySilanEvent(emptySilanState, { ...snapshot, reset: true, sequence: 1 });
+  const pendingReq: SilanCredentialRequestRecord = {
+    id: SilanCredentialRequestId.make("req-1"),
+    environmentId,
+    ownerScope,
+    conversationId: id,
+    runId: SilanRunId.make("run-1"),
+    spaceId: null,
+    status: "pending",
+    label: "Cloudflare Deploy Token",
+    reason: "Deploy worker",
+    serviceKind: "cloudflare",
+    suggestedName: "Cloudflare Deploy",
+    suggestedEnvVar: "CLOUDFLARE_API_TOKEN",
+    suggestedScope: "global",
+    saveMode: "vault",
+    url: null,
+    credentialId: null,
+    autoContinue: true,
+    expiresAt: "2026-11-19T12:00:00.000Z",
+    createdAt: now,
+    resolvedAt: null,
+  };
+  const afterPending = applySilanEvent(baseline, {
+    type: "credentialRequestUpdated",
+    sequence: 2,
+    environmentId,
+    ownerScope,
+    request: pendingReq,
+  });
+  expect(afterPending.afterSequence).toBe(2);
+  expect(afterPending.credentialRequestSequence).toBe(2);
+  expect(selectPendingSilanCredentialRequests(afterPending, "2026-11-18T13:00:00.000Z")).toEqual([
+    pendingReq,
+  ]);
+  expect(selectPendingSilanCredentialRequests(afterPending, "2026-11-19T12:00:00.000Z")).toEqual(
+    [],
+  );
+  expect(selectSilanCredentialRequestsForConversation(afterPending, id)).toEqual([pendingReq]);
+
+  const savedReq: SilanCredentialRequestRecord = {
+    ...pendingReq,
+    status: "saved",
+    credentialId: SilanCredentialId.make("cred-1"),
+    resolvedAt: "2026-11-18T12:05:00.000Z",
+  };
+  const afterSaved = applySilanEvent(afterPending, {
+    type: "credentialRequestUpdated",
+    sequence: 3,
+    environmentId,
+    ownerScope,
+    request: savedReq,
+  });
+  expect(selectPendingSilanCredentialRequests(afterSaved)).toEqual([]);
+  // Stale pending upsert cannot regress a terminal request.
+  expect(upsertSilanCredentialRequest(afterSaved, pendingReq)).toBe(afterSaved);
+  const merged = mergeSilanCredentialRequests(afterSaved, [pendingReq], true);
+  expect(merged.credentialRequests.get(pendingReq.id)?.status).toBe("saved");
 });

@@ -19,23 +19,42 @@ import {
   type SilanConfigureMcpInput,
   type SilanConfigureMcpResult,
 } from "@t3tools/contracts/silan/mcp";
-import type {
-  SilanCreateCredentialInput,
-  SilanCreateCredentialResult,
-  SilanCredentialRpcError,
-  SilanListCredentialAuditInput,
-  SilanListCredentialAuditResult,
-  SilanListCredentialsInput,
-  SilanListCredentialsResult,
-  SilanRevokeCredentialInput,
-  SilanRevokeCredentialResult,
-  SilanRotateCredentialInput,
-  SilanRotateCredentialResult,
-  SilanUpdateCredentialScopeInput,
-  SilanUpdateCredentialScopeResult,
+import {
+  SilanCredentialError,
+  SilanCredentialRequestId,
+  type SilanAnswerCredentialRequestInput,
+  type SilanAnswerCredentialRequestOutcome,
+  type SilanAnswerCredentialRequestResult,
+  type SilanCreateCredentialInput,
+  type SilanCreateCredentialResult,
+  type SilanCredentialEnvVarName,
+  type SilanCredentialRequestRecord,
+  type SilanCredentialRequestSaveMode,
+  type SilanCredentialRequestScope,
+  type SilanCredentialRpcError,
+  type SilanCredentialServiceKind,
+  type SilanCredentialSummary,
+  type SilanListCredentialAuditInput,
+  type SilanListCredentialAuditResult,
+  type SilanListCredentialRequestsInput,
+  type SilanListCredentialRequestsResult,
+  type SilanListCredentialsInput,
+  type SilanListCredentialsResult,
+  type SilanRevokeCredentialInput,
+  type SilanRevokeCredentialResult,
+  type SilanRotateCredentialInput,
+  type SilanRotateCredentialResult,
+  type SilanUpdateCredentialScopeInput,
+  type SilanUpdateCredentialScopeResult,
 } from "@t3tools/contracts/silan/credentials";
 import { SilanCredentials } from "../foundation/SilanCredentials.ts";
-import type { ChatAttachment } from "@t3tools/contracts";
+import { SilanExecutionPort } from "../execution/port/SilanExecutionPort.ts";
+import type {
+  AuthSessionId,
+  ChatAttachment,
+  IsoDateTime,
+  SecretRequestAnswerInput,
+} from "@t3tools/contracts";
 import type { SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 import { SilanMcp } from "../execution/SilanMcp.ts";
 import type {
@@ -112,8 +131,10 @@ import { SilanWorkError } from "@t3tools/contracts/silan/work";
 import { CommandId, type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import {
   SilanMemoryId,
+  SilanPrincipalId,
   SilanWorkObjectId,
   type SilanConversationId,
+  type SilanRunId,
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryRestorationRecord } from "@t3tools/contracts/silan/memory";
@@ -235,6 +256,7 @@ import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.
 import * as ServerConfig from "../../config.ts";
 import {
   SilanRunStore,
+  type SilanCredentialContinuationItem,
   type SilanMaterial,
   type SilanRunScope,
 } from "../foundation/SilanRunStore.ts";
@@ -577,6 +599,60 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanRevokeCredentialInput,
     ) => Effect.Effect<SilanRevokeCredentialResult, SilanCredentialRpcError>;
+    readonly listCredentialRequests: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListCredentialRequestsInput,
+    ) => Effect.Effect<SilanListCredentialRequestsResult, SilanCredentialRpcError>;
+    readonly answerCredentialRequest: (
+      caller: SilanStore.SilanCaller,
+      input: SilanAnswerCredentialRequestInput,
+    ) => Effect.Effect<SilanAnswerCredentialRequestResult, SilanCredentialRpcError>;
+    readonly expirePendingCredentialRequests: (
+      caller: SilanStore.SilanCaller,
+      cutoff?: IsoDateTime,
+    ) => Effect.Effect<
+      {
+        readonly expired: ReadonlyArray<SilanCredentialRequestRecord>;
+        readonly resumedRunIds: ReadonlyArray<SilanRunId>;
+      },
+      SilanCredentialRpcError
+    >;
+    readonly listRunCredentials: (
+      job: SilanJob,
+      run: NoteRun,
+      spaceId: SilanSpaceId | null,
+      filter?: {
+        readonly scope?: "eligible" | "space" | "global" | undefined;
+        readonly serviceKind?: SilanCredentialServiceKind | undefined;
+      },
+    ) => Effect.Effect<
+      ReadonlyArray<SilanCredentialSummary>,
+      SilanAccessDeniedError | SilanCredentialError
+    >;
+    readonly requestRunCredential: (
+      job: SilanJob,
+      run: NoteRun,
+      commandId: CommandId,
+      input: {
+        readonly label: string;
+        readonly reason: string;
+        readonly serviceKind?: SilanCredentialServiceKind | undefined;
+        readonly suggestedName?: string | undefined;
+        readonly suggestedEnvVar?: SilanCredentialEnvVarName | undefined;
+        readonly scope: SilanCredentialRequestScope;
+        readonly saveMode?: SilanCredentialRequestSaveMode | undefined;
+        readonly url?: string | undefined;
+      },
+    ) => Effect.Effect<
+      {
+        readonly request: SilanCredentialRequestRecord;
+        readonly deduplicated: boolean;
+      },
+      SilanCredentialRpcError
+    >;
+    readonly dispatchPendingCredentialContinuation: (
+      run: SilanRunScope & { readonly id: SilanRunId; readonly sessionId: AuthSessionId },
+    ) => Effect.Effect<boolean>;
     readonly runMcpTools: (
       job: SilanJob,
       run: NoteRun,
@@ -791,6 +867,7 @@ const make = Effect.gen(function* () {
   const model = yield* SilanModelDriver;
   const spaces = yield* SilanSpaces;
   const credentials = yield* SilanCredentials;
+  const execution = Option.getOrUndefined(yield* Effect.serviceOption(SilanExecutionPort));
   const experiences = yield* SilanExperiences;
   const matters = yield* SilanMatters;
   const memory = yield* SilanMemoryStore;
@@ -2259,6 +2336,114 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  const publishCredentialRequestUpdated = Effect.fn("SilanService.publishCredentialRequestUpdated")(
+    function* (owner: SilanStore.SilanOwner, request: SilanCredentialRequestRecord) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const sequence = yield* store
+        .nextScopeEventSequence(owner, now)
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      yield* publishLiveEvent({
+        type: "credentialRequestUpdated",
+        environmentId: owner.environmentId,
+        ownerScope: owner.ownerScope,
+        sequence,
+        request,
+      });
+    },
+  );
+
+  const buildContinuationItem = (
+    request: SilanCredentialRequestRecord,
+    outcome: SilanAnswerCredentialRequestOutcome,
+    credential?: SilanCredentialSummary,
+  ): SilanCredentialContinuationItem => ({
+    requestId: request.id,
+    label: request.label,
+    status: outcome,
+    ...(outcome === "answered" && credential !== undefined
+      ? {
+          credential: {
+            credentialId: credential.id,
+            name: credential.name,
+            slug: credential.slug,
+            serviceKind: credential.serviceKind,
+            envVarName: credential.envVarName,
+            scope: credential.spaceId === null ? "global" : "space",
+            spaceId: credential.spaceId,
+            previewHint: credential.previewHint,
+            saveMode: request.saveMode,
+          },
+        }
+      : {}),
+  });
+
+  const scheduleCredentialContinuation = Effect.fn("SilanService.scheduleCredentialContinuation")(
+    function* (
+      owner: SilanStore.SilanOwner,
+      conversationId: SilanConversationId,
+      runId: SilanRunId,
+      items: ReadonlyArray<SilanCredentialContinuationItem>,
+      sessionId?: AuthSessionId,
+    ) {
+      if (items.length === 0) return undefined;
+      const scope = {
+        environmentId: owner.environmentId,
+        ownerScope: owner.ownerScope,
+        conversationId,
+      };
+      const continued = yield* outbox
+        .transaction(
+          Effect.gen(function* () {
+            if (yield* runs.active(scope)) return undefined;
+            const epoch = yield* store.readEpoch(owner);
+            yield* outbox.retireRun(runId);
+            const requeued = yield* runs.requeueForCredentialResult(
+              scope,
+              runId,
+              sessionId,
+              epoch,
+              items,
+            );
+            if (!requeued) return undefined;
+            yield* credentials
+              .markContinuationsDispatched(
+                owner,
+                items.map((item) => item.requestId),
+              )
+              .pipe(Effect.orDie);
+            yield* outbox.enqueue("foreground", requeued.runId, requeued.runId);
+            return requeued.runId;
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      if (continued !== undefined) {
+        yield* runs.publish(conversationId);
+        yield* outbox.wake("foreground");
+      }
+      return continued;
+    },
+  );
+
+  const expirePendingCredentialRequestsUnlocked = Effect.fn(
+    "SilanService.expirePendingCredentialRequestsUnlocked",
+  )(function* (owner: SilanStore.SilanOwner, cutoff?: IsoDateTime) {
+    const expired = yield* credentials.expirePendingRequests(owner, cutoff);
+    const resumedRunIds: SilanRunId[] = [];
+    for (const request of expired) {
+      yield* publishCredentialRequestUpdated(owner, request);
+      if (request.autoContinue && request.conversationId !== null && request.runId !== null) {
+        const resumed = yield* scheduleCredentialContinuation(
+          owner,
+          request.conversationId,
+          request.runId,
+          [buildContinuationItem(request, "expired")],
+        );
+        if (resumed !== undefined) resumedRunIds.push(resumed);
+      }
+    }
+    return { expired, resumedRunIds };
+  });
+
   const decideWork = Effect.fn("SilanService.decideWork")((
     caller: SilanStore.SilanCaller,
     input: SilanDecideWorkInput,
@@ -2278,6 +2463,21 @@ const make = Effect.gen(function* () {
     recoverWork: Effect.all([
       delegation?.recover(publishWorkChange, publishLiveEvent) ?? Effect.void,
       bots.recover(publishLiveEvent),
+      credentials.expireAllPendingRequests().pipe(
+        Effect.flatMap((expired) =>
+          Effect.forEach(expired, (request) =>
+            publishCredentialRequestUpdated(
+              {
+                environmentId: request.environmentId,
+                ownerScope: request.ownerScope,
+                principalId: SilanPrincipalId.make(request.ownerScope),
+              },
+              request,
+            ),
+          ),
+        ),
+        Effect.ignore,
+      ),
     ]).pipe(Effect.asVoid),
     listWork: Effect.fn("SilanService.listWork")((caller, input) =>
       (delegation ?? work).list(actions.authorizeClient(caller), input),
@@ -2449,6 +2649,135 @@ const make = Effect.gen(function* () {
       const owner = yield* actions.authorizeClient(caller);
       return yield* credentials.revoke(owner, input);
     }),
+    listCredentialRequests: Effect.fn("SilanService.listCredentialRequests")(
+      function* (caller, input) {
+        const owner = yield* actions.authorizeClient(caller);
+        yield* expirePendingCredentialRequestsUnlocked(owner);
+        const requests = yield* credentials.listCredentialRequests(owner, input);
+        return { requests };
+      },
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    answerCredentialRequest: Effect.fn("SilanService.answerCredentialRequest")(
+      function* (caller, input) {
+        const owner = yield* actions.authorizeClient(caller);
+        const answerBotSecret = (answerInput: SecretRequestAnswerInput) => {
+          if (!execution?.answerSecretRequest) {
+            return Effect.fail(new SilanCredentialError({ reason: "secretUnavailable" }));
+          }
+          return execution
+            .answerSecretRequest(answerInput)
+            .pipe(Effect.mapError(() => new SilanCredentialError({ reason: "secretUnavailable" })));
+        };
+        const resolved = yield* credentials.resolveCredentialRequest(owner, input, {
+          answerBotSecret,
+        });
+        if (resolved.transitioned) {
+          yield* publishCredentialRequestUpdated(owner, resolved.request);
+        }
+        let resumedRunId: SilanRunId | undefined;
+        if (
+          resolved.transitioned &&
+          resolved.request.autoContinue &&
+          resolved.request.conversationId !== null &&
+          resolved.request.runId !== null
+        ) {
+          resumedRunId = yield* scheduleCredentialContinuation(
+            owner,
+            resolved.request.conversationId,
+            resolved.request.runId,
+            [buildContinuationItem(resolved.request, resolved.outcome, resolved.credential)],
+            caller?.sessionId,
+          );
+        }
+        return {
+          request: resolved.request,
+          outcome: resolved.outcome,
+          ...(resolved.credential === undefined ? {} : { credential: resolved.credential }),
+          ...(resumedRunId === undefined ? {} : { resumedRunId }),
+        };
+      },
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    expirePendingCredentialRequests: Effect.fn("SilanService.expirePendingCredentialRequests")(
+      function* (caller, cutoff) {
+        const owner = yield* actions.authorizeClient(caller);
+        return yield* expirePendingCredentialRequestsUnlocked(owner, cutoff);
+      },
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    listRunCredentials: Effect.fn("SilanService.listRunCredentials")(
+      function* (job, run, spaceId, filter) {
+        const owner = yield* authorizeNoteRun(job, run);
+        const scopeMode = filter?.scope ?? (spaceId === null ? "global" : "eligible");
+        const listed = yield* credentials.list(owner, {
+          spaceId,
+          scopeMode,
+          ...(filter?.serviceKind === undefined ? {} : { serviceKind: filter.serviceKind }),
+          includeRevoked: false,
+        });
+        return listed.credentials;
+      },
+    ),
+    requestRunCredential: Effect.fn("SilanService.requestRunCredential")(
+      function* (job, run, commandId, input) {
+        const owner = yield* authorizeNoteRun(job, run);
+        const conversation = yield* store
+          .readConversation(owner, run.conversationId)
+          .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+        const hashHex = yield* digest.digestHex(
+          Digest.sha256,
+          encoder.encode(`silan-cred-req:${commandId}`),
+        );
+        const requestId = SilanCredentialRequestId.make(`req_${hashHex.slice(0, 20)}`);
+        const created = yield* credentials.createCredentialRequest(owner, {
+          requestId,
+          conversationId: run.conversationId,
+          runId: run.id,
+          spaceId: conversation.spaceId ?? null,
+          label: input.label,
+          reason: input.reason,
+          ...(input.serviceKind === undefined ? {} : { serviceKind: input.serviceKind }),
+          ...(input.suggestedName === undefined ? {} : { suggestedName: input.suggestedName }),
+          ...(input.suggestedEnvVar === undefined
+            ? {}
+            : { suggestedEnvVar: input.suggestedEnvVar }),
+          suggestedScope: input.scope,
+          ...(input.saveMode === undefined ? {} : { saveMode: input.saveMode }),
+          ...(input.url === undefined ? {} : { url: input.url }),
+          autoContinue: true,
+        });
+        if (!created.deduplicated) {
+          yield* publishCredentialRequestUpdated(owner, created.request);
+        }
+        return created;
+      },
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    dispatchPendingCredentialContinuation: Effect.fn(
+      "SilanService.dispatchPendingCredentialContinuation",
+    )(
+      function* (run) {
+        const owner = yield* store.resolveRunOwner(run.sessionId).pipe(Effect.option);
+        if (Option.isNone(owner)) return false;
+        const pending = yield* credentials
+          .listPendingContinuationsForRun(owner.value, run.id)
+          .pipe(Effect.orElseSucceed(() => []));
+        if (pending.length === 0) return false;
+        const items = pending.map(({ request, outcome, credential }) =>
+          buildContinuationItem(request, outcome, credential),
+        );
+        const resumed = yield* scheduleCredentialContinuation(
+          owner.value,
+          run.conversationId,
+          run.id,
+          items,
+          run.sessionId,
+        );
+        return resumed !== undefined;
+      },
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
     runMcpTools: Effect.fn("SilanService.runMcpTools")(function* (job, run) {
       if (!mcp) return { tools: [], proposableWrites: [], canProposeWrite: false };
       const authorize = control

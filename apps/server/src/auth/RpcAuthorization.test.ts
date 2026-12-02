@@ -57,6 +57,8 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.silanRotateCredential, AuthSettingsWriteScope],
     [WS_METHODS.silanUpdateCredentialScope, AuthSettingsWriteScope],
     [WS_METHODS.silanRevokeCredential, AuthSettingsWriteScope],
+    [WS_METHODS.silanListCredentialRequests, AuthOrchestrationReadScope],
+    [WS_METHODS.silanAnswerCredentialRequest, AuthOrchestrationOperateScope],
     [WS_METHODS.silanForkConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.silanCreateConversation, AuthOrchestrationOperateScope],
     [WS_METHODS.silanAppendUserMessage, AuthOrchestrationOperateScope],
@@ -790,6 +792,8 @@ it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
       WS_METHODS.silanRotateCredential,
       WS_METHODS.silanUpdateCredentialScope,
       WS_METHODS.silanRevokeCredential,
+      WS_METHODS.silanListCredentialRequests,
+      WS_METHODS.silanAnswerCredentialRequest,
     ] as const;
     const group = WsRpcGroup.omit(
       ...[...WsRpcGroup.requests.keys()].filter(
@@ -815,6 +819,12 @@ it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
       [WS_METHODS.silanRotateCredential]: () => Effect.die("unused"),
       [WS_METHODS.silanUpdateCredentialScope]: () => Effect.die("unused"),
       [WS_METHODS.silanRevokeCredential]: () => Effect.die("unused"),
+      [WS_METHODS.silanListCredentialRequests]: () =>
+        Effect.sync(() => {
+          handled += 1;
+          return { requests: [] };
+        }),
+      [WS_METHODS.silanAnswerCredentialRequest]: () => Effect.die("unused"),
     });
     const narrow = yield* RpcTest.makeClient(group).pipe(
       Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthSettingsWriteScope]))),
@@ -823,6 +833,12 @@ it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
     expect(rejected).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
     const auditRejected = yield* narrow[WS_METHODS.silanListCredentialAudit]({}).pipe(Effect.flip);
     expect(auditRejected).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
+    const rejectedAnswer = yield* narrow[WS_METHODS.silanAnswerCredentialRequest]({
+      commandId: CommandId.make("cmd-narrow-answer"),
+      requestId: "req_narrow" as never,
+      reply: { action: "decline" },
+    }).pipe(Effect.flip);
+    expect(rejectedAnswer).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
     expect(handled).toBe(0);
 
     const owner = yield* RpcTest.makeClient(group).pipe(
@@ -830,7 +846,8 @@ it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
     );
     expect(yield* owner[WS_METHODS.silanListCredentials]({})).toEqual({ credentials: [] });
     expect(yield* owner[WS_METHODS.silanListCredentialAudit]({})).toEqual({ entries: [] });
-    expect(handled).toBe(2);
+    expect(yield* owner[WS_METHODS.silanListCredentialRequests]({})).toEqual({ requests: [] });
+    expect(handled).toBe(3);
   }).pipe(Effect.scoped),
 );
 
