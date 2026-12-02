@@ -651,10 +651,18 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       const isWorkingRuleKey = (key: string): key is SilanWorkingRuleKey =>
         workingRuleKeySet.has(key);
       const blockedRules = suppressions.flatMap((s) =>
-        isWorkingRuleKey(s.ruleKey) ? [s.ruleKey] : [],
+        isWorkingRuleKey(s.ruleKey) &&
+        (s.scopeKind === "global" ||
+          (s.scopeKind === "conversation" && s.scopeId === conversationId))
+          ? [s.ruleKey]
+          : [],
       );
       const understandings: TurnResult["understandings"] = allListed.entries
-        .filter((entry) => entry.kind === "preference" || entry.kind === "workingRule")
+        .filter(
+          (entry) =>
+            (entry.kind === "preference" || entry.kind === "workingRule") &&
+            (entry.scope.kind !== "conversation" || entry.scope.conversationId === conversationId),
+        )
         .map((entry) => {
           const firstSupport = entry.supportingSources?.[0];
           return {

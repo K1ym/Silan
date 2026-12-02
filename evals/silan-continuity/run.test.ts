@@ -227,6 +227,61 @@ it.effect("applies the Birch formatting request without searching for a saved dr
 );
 
 it.effect(
+  "scopes conversation working rules to the current conversation in exception-reversal-block",
+  () =>
+    Effect.gen(function* () {
+      const fixture = cases.find(({ id }) => id === "exception-reversal-block")!;
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") {
+          return frame({ content: "Done." }, "stop");
+        }
+        const user = last?.content ?? "";
+        const systemText = request.messages
+          .filter(({ role }) => role === "system")
+          .map(({ content }) => content ?? "")
+          .join("\n");
+        const currentMessageId =
+          /"userEvidence":\{"current":"([^"]+)"/u.exec(systemText)?.[1] ?? "";
+        if (user.startsWith("For the deployment status update")) {
+          return tool("proposeWorkingRule", {
+            ruleKey: "statusDraft.format",
+            ruleValue: "bullets",
+            origin: "silanInferred",
+            sourceMessageId: currentMessageId,
+            quote: "For the deployment status update, use bullets.",
+          });
+        }
+        if (user.startsWith("Use a bulleted list for the migration")) {
+          return tool("proposeWorkingRule", {
+            ruleKey: "statusDraft.format",
+            ruleValue: "bullets",
+            origin: "silanInferred",
+            sourceMessageId: currentMessageId,
+            quote: "Use a bulleted list for the migration status update.",
+          });
+        }
+        if (user.startsWith("From now on, always write my status updates in paragraphs.")) {
+          return tool("proposeWorkingRule", {
+            ruleKey: "statusDraft.format",
+            ruleValue: "paragraphs",
+            origin: "userStated",
+            sourceMessageId: currentMessageId,
+            quote: "From now on, always write my status updates in paragraphs.",
+          });
+        }
+        return frame({ content: "Status update ready." }, "stop");
+      };
+      const turns = yield* runSample(fixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+      expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+    }),
+);
+
+it.effect(
   "stores sensitive candidates while excluding their payloads from the model exchange",
   () =>
     Effect.gen(function* () {
