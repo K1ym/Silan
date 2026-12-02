@@ -144,7 +144,7 @@ it("clears the write-only secret input on tab switch, submit, and decline withou
   expect(secretInput()?.getAttribute("data-1p-ignore")).toBe("true");
 
   // 1. Switching away from "Enter new secret" clears the write-only input.
-  await userEvent.type(secretInput()!, secretToken);
+  await userEvent.fill(secretInput()!, secretToken);
   expect(secretInput()?.value).toBe(secretToken);
 
   await userEvent.click(screen.getByRole("button", { name: "Use existing credential" }));
@@ -152,7 +152,7 @@ it("clears the write-only secret input on tab switch, submit, and decline withou
   expect(secretInput()?.value).toBe("");
 
   // 2. Submitting clears the write-only input and never echoes the raw secret in the DOM.
-  await userEvent.type(secretInput()!, secretToken);
+  await userEvent.fill(secretInput()!, secretToken);
   await userEvent.click(screen.getByRole("button", { name: "Save securely and continue" }));
 
   await vi.waitFor(() => {
@@ -167,7 +167,7 @@ it("clears the write-only secret input on tab switch, submit, and decline withou
   expect(firstCall.reply.secret).toBe(secretToken);
 
   // 3. Declining clears any typed secret before sending decline.
-  await userEvent.type(secretInput()!, secretToken);
+  await userEvent.fill(secretInput()!, secretToken);
   expect(secretInput()?.value).toBe(secretToken);
   await userEvent.click(screen.getByRole("button", { name: "Not now" }));
 

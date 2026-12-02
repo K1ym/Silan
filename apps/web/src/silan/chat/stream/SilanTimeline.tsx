@@ -910,8 +910,6 @@ export function SilanTimeline({
                         environmentId={environmentId}
                         explicitEnvironmentId={explicitEnvironmentId}
                         works={anchoredWorks}
-                        credentials={credentials}
-                        spacesById={spacesById}
                         refresh={refreshWorks}
                         isExpanded={isExpanded}
                         onToggleExpanded={toggleExpanded}
@@ -980,8 +978,6 @@ export function SilanTimeline({
                   environmentId={environmentId}
                   explicitEnvironmentId={explicitEnvironmentId}
                   works={partitionedWorks.trailing}
-                  credentials={credentials}
-                  spacesById={spacesById}
                   refresh={refreshWorks}
                   isExpanded={isExpanded}
                   onToggleExpanded={toggleExpanded}

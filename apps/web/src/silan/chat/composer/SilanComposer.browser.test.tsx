@@ -374,7 +374,7 @@ it("blocks plain send on a detected secret, then stores and replaces it with a r
   );
 
   const textarea = screen.getByLabelText("Message for Silan");
-  await userEvent.type(textarea, draftText);
+  await userEvent.fill(textarea, draftText);
   await userEvent.click(screen.getByRole("button", { name: "Send message" }));
 
   // Plain send is blocked; interception bar shows masked digest and never echoes raw secret.
@@ -426,7 +426,7 @@ it("does not trigger secret interception while IME composition is active", async
   );
 
   const textarea = screen.getByLabelText("Message for Silan");
-  await userEvent.type(textarea, `Use ${secretToken}`);
+  await userEvent.fill(textarea, `Use ${secretToken}`);
 
   const element = textarea.element() as HTMLTextAreaElement;
   element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
