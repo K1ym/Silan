@@ -577,7 +577,8 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
   const openWithEffort = (
     mode: typeof geminiThinkingMode,
     effort: SilanReasoningEffort | undefined,
-  ) => openModelStream(makeRequest(mode, effort), connection.apiKey, signal, timeoutMs, { hasImages });
+  ) =>
+    openModelStream(makeRequest(mode, effort), connection.apiKey, signal, timeoutMs, { hasImages });
 
   const opened = yield* openWithEffort(geminiThinkingMode, initialEffort).pipe(
     Effect.catchIf(
@@ -591,7 +592,9 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
       (error) => initialEffort === "minimal" && isUnsupportedParamError(error),
       () =>
         openWithEffort("standard", fallbackEffort).pipe(
-          Effect.tap(() => Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey))),
+          Effect.tap(() =>
+            Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey)),
+          ),
           Effect.catchIf(
             (error) => connection.reasoningEffort === undefined && isUnsupportedParamError(error),
             () => openWithEffort("standard", undefined),

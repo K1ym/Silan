@@ -580,7 +580,9 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
       (error) => initialEffort === "minimal" && isUnsupportedParamError(error),
       () =>
         openStream(wantSummary, fallbackEffort).pipe(
-          Effect.tap(() => Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey))),
+          Effect.tap(() =>
+            Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey)),
+          ),
           Effect.catchIf(
             (error) => wantSummary && isUnsupportedParamError(error),
             () => {

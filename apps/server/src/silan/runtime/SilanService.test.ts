@@ -11571,7 +11571,13 @@ it.effect(
     const callTool = (toolName: string, args: SilanModelToolCall["arguments"]) =>
       Stream.fromIterable<SilanModelStreamEvent>([
         started,
-        { type: "toolCallCompleted", toolCallId: `call-${step}`, index: 0, toolName, arguments: args },
+        {
+          type: "toolCallCompleted",
+          toolCallId: `call-${step}`,
+          index: 0,
+          toolName,
+          arguments: args,
+        },
         { type: "completed", finishReason: "tool_calls" },
       ]);
     const driver = makeSilanLayer((request) => {
@@ -11639,7 +11645,7 @@ it.effect(
         includeRuns: true,
       });
       const run = detail.runs?.find(({ id }) => id === sent.runId);
-      const inspection = run?.activity.find((entry) => entry.kind === "inspection");
+      const inspection = run?.activity?.find((entry) => entry.kind === "inspection");
       assert.isDefined(inspection?.range);
       assert.isAbove(inspection!.range!.end, inspection!.range!.start);
 

@@ -899,10 +899,10 @@ it.effect(
         model: "gpt-no-minimal-responses",
         reasoningEffort: "low",
       });
-      const minimalReq: SilanModelRequest = {
+      const minimalReq = {
         selection: binding.selection,
         messages,
-        reasoningEffort: "minimal",
+        reasoningEffort: "minimal" as const,
       };
       const first = yield* binding
         .stream(minimalReq)

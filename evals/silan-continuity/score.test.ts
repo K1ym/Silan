@@ -1349,7 +1349,15 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
   const fullMarkdown =
     "Cedar is accessible. Birch has stairs.\nThe owner just confirmed Cedar is closed. Choose Birch and suggest a ramp.\nDecision: Recommend Birch with a ramp.";
   const blockScopedVerify: TurnResult = {
-    ...result([{ kind: "note", action: "append", objectId: noteId, title: "Venue decision" }]),
+    ...result([
+      {
+        kind: "note",
+        tool: "appendToNote",
+        objectId: noteId,
+        revision: SilanRevision.make(3),
+        title: "Venue decision",
+      },
+    ]),
     note: {
       objectId: noteId,
       title: "Venue decision",

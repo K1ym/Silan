@@ -2647,8 +2647,7 @@ const make = Effect.gen(function* () {
           SUMMARY_OUTPUT_TOKENS + SUMMARY_REASONING_RESERVE_TOKENS,
           silanOutputBudget(summaryWindow.contextWindowTokens, summaryWindow.maxOutputTokens),
         ),
-        reasoningEffort:
-          binding.reasoningEffort === "none" ? "none" : SUMMARY_REASONING_EFFORT,
+        reasoningEffort: binding.reasoningEffort === "none" ? "none" : SUMMARY_REASONING_EFFORT,
       },
       binding,
       signal,
