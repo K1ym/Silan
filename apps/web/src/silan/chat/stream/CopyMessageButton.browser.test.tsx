@@ -2,7 +2,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../../test/render";
+import { act, fakeTimers, render } from "../../../../test/render";
 import { CopyMessageButton } from "./CopyMessageButton";
 
 it("waits for clipboard write before showing Copied", async () => {
@@ -20,6 +20,8 @@ it("waits for clipboard write before showing Copied", async () => {
   await using screen = await render(<CopyMessageButton text="Hello Silan" />, {
     router: false, // standalone button has no router links
   });
+  // The feedback label resets after a real-time delay; freeze it so slow runners still see it.
+  using _timers = fakeTimers();
 
   const button = screen.getByRole("button", { name: "Copy" });
   await userEvent.click(button);
@@ -43,6 +45,8 @@ it("shows Couldn't copy instead of Copied when clipboard write rejects", async (
   await using screen = await render(<CopyMessageButton text="Hello Silan" />, {
     router: false, // standalone button has no router links
   });
+  // The feedback label resets after a real-time delay; freeze it so slow runners still see it.
+  using _timers = fakeTimers();
 
   await userEvent.click(screen.getByRole("button", { name: "Copy" }));
 
@@ -50,6 +54,11 @@ it("shows Couldn't copy instead of Copied when clipboard write rejects", async (
   expect(screen.container.querySelector("[data-silan-copy-check]")).toBeNull();
   expect(screen.container.querySelector("[data-silan-copy-error]")).not.toBeNull();
   await expect.element(page.getByText("Couldn't copy")).toBeInTheDocument();
+
+  await act(() => {
+    vi.advanceTimersByTime(1_500);
+  });
+  await expect.element(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
 });
 
 it("shows Couldn't copy when navigator.clipboard is unavailable and execCommand fails", async () => {
@@ -62,6 +71,8 @@ it("shows Couldn't copy when navigator.clipboard is unavailable and execCommand 
   await using screen = await render(<CopyMessageButton text="Hello Silan" />, {
     router: false, // standalone button has no router links
   });
+  // The feedback label resets after a real-time delay; freeze it so slow runners still see it.
+  using _timers = fakeTimers();
 
   await userEvent.click(screen.getByRole("button", { name: "Copy" }));
 
