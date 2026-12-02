@@ -529,7 +529,7 @@ it.effect.each([
         return tool("checkWork", {}, "check-recent-again");
       }
       if (step === 8) return tool("listMatters", {}, "unrelated-matter-read");
-      if (step === 9) return tool("listUnderstanding", {}, "unrelated-understanding-read");
+      if (step === 9) return tool("searchMemory", { query: "unrelated" }, "unrelated-memory-read");
       return frame(
         {
           content:

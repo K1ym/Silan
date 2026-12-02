@@ -7,10 +7,14 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import {
+  SilanExperienceId,
   SilanRevision,
   SilanSpaceId,
+  SilanUnderstandingId,
   SilanWorkObjectId,
+  silanWorkingRuleKeys,
   type SilanConversation,
+  type SilanWorkingRuleKey,
 } from "@t3tools/contracts/silan/domain";
 import type {
   SilanModelError,
@@ -445,25 +449,28 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           });
         }
       } else if (input.panel) {
-        const { entries } = yield* service.listUnderstanding(owner, { conversationId });
-        const entry = entries.find(({ understanding }) =>
+        const memOwner = { environmentId, ownerScope: conversation.ownerScope };
+        const { entries } = yield* memoryStore.list(memOwner, {
+          kinds: ["preference", "workingRule"],
+          limit: 100,
+        });
+        const entry = entries.find((item) =>
           input.panel === "adoptUnderstanding"
-            ? understanding.status === "candidate"
-            : understanding.status === "active" &&
-              understanding.scope === "owner" &&
-              understanding.ruleKey,
+            ? item.status === "candidate"
+            : item.status === "active" &&
+              item.scope.kind === "global" &&
+              item.ruleKey !== undefined,
         );
         if (entry) {
           const target = {
-            understandingId: entry.understanding.id,
-            expectedRevision: entry.understanding.revision,
+            memoryId: entry.id,
+            expectedRevision: entry.revision,
           };
-          yield* service.mutateUnderstanding(owner, {
-            conversationId,
+          yield* service.mutateMemoryEntry(owner, {
             commandId: CommandId.make(`panel-${index}`),
             change:
               input.panel === "adoptUnderstanding"
-                ? { ...target, action: "revise", confirm: true }
+                ? { ...target, action: "confirm" }
                 : { ...target, action: "block" },
           });
         }
@@ -473,8 +480,8 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           {
             index: 0,
             toolCallId: "probe-eligible-understanding",
-            toolName: "listUnderstanding",
-            arguments: {},
+            toolName: "searchMemory",
+            arguments: { query: input.text.slice(0, 80) || "memory" },
           },
         ];
       } else if (input.probe === "matterEligibility") {
@@ -606,7 +613,6 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       if (!input.deferMerge) yield* runtime.drain("summary");
       const detail = yield* service.getConversation(owner, { conversationId, includeRuns: true });
       conversation = detail.conversation;
-      const panel = yield* service.listUnderstanding(owner, { conversationId });
       const reply = detail.runs?.find(({ id }) => id === appended.runId);
       const noteWrites = [
         ...new Set(
@@ -624,27 +630,88 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       );
       const turnTelemetry = roundTelemetry.slice(telemetryStart);
       const memOwner = { environmentId, ownerScope: conversation.ownerScope };
-      const memoryEntries = (yield* memoryStore.list(memOwner, {
+      const allListed = yield* memoryStore.list(memOwner, {
         limit: 100,
         includeSuperseded: true,
-      })).entries.map(({ id, scope, status, kind, summary, body, origin, confirmed }) => ({
-        id,
-        scope,
-        status,
-        kind,
-        summary,
-        body,
-        origin,
-        confirmed,
-      }));
+      });
+      const suppressions = yield* memoryStore.listSuppressions(memOwner, { mode: "block" });
+      const memoryEntries = allListed.entries.map(
+        ({ id, scope, status, kind, summary, body, origin, confirmed }) => ({
+          id,
+          scope,
+          status,
+          kind,
+          summary,
+          body,
+          origin,
+          confirmed,
+        }),
+      );
+      const workingRuleKeySet = new Set<string>(silanWorkingRuleKeys);
+      const isWorkingRuleKey = (key: string): key is SilanWorkingRuleKey =>
+        workingRuleKeySet.has(key);
+      const blockedRules = suppressions.flatMap((s) =>
+        isWorkingRuleKey(s.ruleKey) ? [s.ruleKey] : [],
+      );
+      const understandings: TurnResult["understandings"] = allListed.entries
+        .filter((entry) => entry.kind === "preference" || entry.kind === "workingRule")
+        .map((entry) => {
+          const firstSupport = entry.supportingSources?.[0];
+          return {
+            id: SilanUnderstandingId.make(entry.id),
+            origin:
+              entry.origin === "thirdPartyClaim"
+                ? "thirdPartyClaim"
+                : entry.origin === "userStated"
+                  ? "userStated"
+                  : "silanInferred",
+            status: entry.status,
+            supersededBy: entry.supersededBy ? SilanUnderstandingId.make(entry.supersededBy) : null,
+            text: entry.body,
+            scope: entry.scope.kind === "conversation" ? "conversation" : "owner",
+            confirmed: entry.confirmed,
+            ...(entry.ruleKey ? { ruleKey: entry.ruleKey } : {}),
+            ...(entry.ruleValue ? { ruleValue: entry.ruleValue } : {}),
+            ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
+            ...(firstSupport
+              ? {
+                  supportingSource: {
+                    experienceId: SilanExperienceId.make(firstSupport.id),
+                    experienceRevision: firstSupport.revision,
+                  },
+                }
+              : {}),
+            ...(entry.contextUse ? { contextUse: entry.contextUse } : {}),
+            ...(entry.inferenceCategory ? { inferenceCategory: entry.inferenceCategory } : {}),
+          };
+        });
+      const memories: TurnResult["memories"] = allListed.entries
+        .filter((entry) => entry.kind !== "workingRule" && entry.kind !== "preference")
+        .map((entry) => ({
+          id: entry.id,
+          kind:
+            entry.kind === "commemorative"
+              ? "commemorative"
+              : entry.kind === "witness"
+                ? "witness"
+                : "practical",
+          origin: entry.origin === "userStated" ? "userStated" : "silanInferred",
+          status: entry.status === "retracted" ? "superseded" : entry.status,
+          reference:
+            entry.reference && entry.reference.kind !== "note"
+              ? {
+                  kind: entry.reference.kind,
+                  id: entry.reference.id as never,
+                  revision: entry.reference.revision,
+                }
+              : null,
+        }));
       const result: TurnResult = {
         conversation,
         reply,
-        understandings: panel.entries.map(({ understanding }) => understanding),
-        blockedRules: panel.entries.flatMap(({ blocked, understanding }) =>
-          blocked && understanding.ruleKey ? [understanding.ruleKey] : [],
-        ),
-        memories: (yield* service.listMemories(owner, {})).entries,
+        understandings,
+        blockedRules,
+        memories,
         memoryEntries,
         matters: (yield* service.listMatters(owner, {})).entries,
         workCount: (yield* service.listWork(owner, { conversationId })).works.length,

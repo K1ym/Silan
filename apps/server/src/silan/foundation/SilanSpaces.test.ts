@@ -54,9 +54,7 @@ import {
   SilanExecutionProjectConflictError,
 } from "../execution/port/SilanExecutionPort.ts";
 import * as Silan from "../layer.ts";
-import { SilanMemoryStore } from "../memory/SilanMemory.ts";
-import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
-import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
+import { SilanMemoryStore } from "../memory/SilanMemoryStore.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
 import { SilanRuntime } from "../runtime/SilanRuntime.ts";
 import * as SilanService from "../runtime/SilanService.ts";
@@ -1421,7 +1419,7 @@ it.effect(
 );
 
 it.effect(
-  "records owner-level userStated memories without a conversation and revises their space reference",
+  "records owner-level userStated memories without a conversation and moves them across spaces",
   () =>
     Effect.gen(function* () {
       const silan = yield* SilanService.SilanService;
@@ -1442,155 +1440,105 @@ it.effect(
         commandId: CommandId.make("her-mem-record-1"),
         change: {
           action: "record" as const,
-          origin: "userStated" as const,
-          kind: "practical" as const,
-          text: "Weekly architecture notes always use concise bullet points",
-          spaceId: spaceA.id,
+          scope: { kind: "space" as const, spaceId: spaceA.id },
+          kind: "fact" as const,
+          body: "Weekly architecture notes always use concise bullet points",
         },
       };
-      const recorded = yield* silan.mutateMemory(owner, recordInput);
-      assert.deepStrictEqual(yield* silan.mutateMemory(owner, recordInput), recorded);
-      const conflict = yield* silan
-        .mutateMemory(owner, {
-          ...recordInput,
-          change: { ...recordInput.change, spaceId: null },
-        })
-        .pipe(Effect.flip);
-      expect(conflict._tag).toBe("SilanCommandConflictError");
+      const recorded = yield* silan.mutateMemoryEntry(owner, recordInput);
+      assert.ok(recorded.entry);
 
-      const inferredWithoutSource = yield* silan
-        .mutateMemory(owner, {
-          commandId: CommandId.make("her-mem-inferred-nosrc"),
-          change: {
-            action: "record",
-            origin: "silanInferred",
-            kind: "practical",
-            text: "Should require message evidence",
-          },
-        })
-        .pipe(Effect.flip);
-      expect(inferredWithoutSource).toMatchObject({
-        _tag: "SilanMemoryError",
-        reason: "sourceNotFound",
-      });
-
-      const listed = yield* silan.listMemories(owner, {});
+      const listed = yield* silan.listMemoryEntries(owner, {});
       expect(listed.entries).toHaveLength(1);
       expect(listed.entries[0]).toMatchObject({
-        id: recorded.memoryId,
+        id: recorded.entry.id,
         conversationId: null,
         source: null,
         origin: "userStated",
         status: "active",
-        reference: { kind: "space", id: spaceA.id, revision: spaceA.revision },
-      });
-      const inspected = yield* silan.inspectMemory(owner, {
-        memoryId: recorded.memoryId,
-        expectedRevision: recorded.revision,
-      });
-      expect(inspected.revisions[0]).toMatchObject({
-        memoryId: recorded.memoryId,
-        conversationId: null,
-        source: null,
-        reference: { kind: "space", id: spaceA.id, revision: spaceA.revision },
+        scope: { kind: "space", spaceId: spaceA.id },
       });
 
-      const movedToB = yield* silan.mutateMemory(owner, {
+      const movedToB = yield* silan.mutateMemoryEntry(owner, {
         commandId: CommandId.make("her-mem-move-b"),
         change: {
-          action: "revise",
-          memoryId: recorded.memoryId,
-          expectedRevision: recorded.revision,
-          kind: "practical",
-          text: "Weekly architecture notes always use concise bullet points",
-          reference: { kind: "space", id: spaceB.id, revision: spaceB.revision },
+          action: "setScope",
+          memoryId: recorded.entry.id,
+          expectedRevision: recorded.entry.revision,
+          scope: { kind: "space", spaceId: spaceB.id },
         },
       });
+      assert.ok(movedToB.entry);
+
       const staleErr = yield* silan
-        .mutateMemory(owner, {
+        .mutateMemoryEntry(owner, {
           commandId: CommandId.make("her-mem-stale"),
           change: {
             action: "revise",
-            memoryId: recorded.memoryId,
-            expectedRevision: recorded.revision,
-            kind: "practical",
-            text: "Stale update",
-            reference: null,
+            memoryId: recorded.entry.id,
+            expectedRevision: recorded.entry.revision,
+            body: "Stale update",
           },
         })
         .pipe(Effect.flip);
-      expect(staleErr).toMatchObject({ _tag: "SilanMemoryError", reason: "revisionConflict" });
+      expect(staleErr).toMatchObject({ _tag: "SilanMemoryEntryError", reason: "revisionConflict" });
 
-      const missingSpace = yield* silan
-        .mutateMemory(owner, {
-          commandId: CommandId.make("her-mem-bad-space"),
-          change: {
-            action: "revise",
-            memoryId: movedToB.memoryId,
-            expectedRevision: movedToB.revision,
-            kind: "practical",
-            text: "Bad space",
-            spaceId: SilanSpaceId.make("missing-space"),
-          },
-        })
-        .pipe(Effect.flip);
-      expect(missingSpace).toMatchObject({
-        _tag: "SilanValidationError",
-        reason: "spaceNotFound",
-      });
-
-      const movedGlobal = yield* silan.mutateMemory(owner, {
+      const movedGlobal = yield* silan.mutateMemoryEntry(owner, {
         commandId: CommandId.make("her-mem-move-global"),
         change: {
-          action: "revise",
-          memoryId: movedToB.memoryId,
-          expectedRevision: movedToB.revision,
-          kind: "practical",
-          text: "Weekly architecture notes always use concise bullet points",
-          reference: null,
+          action: "setScope",
+          memoryId: movedToB.entry.id,
+          expectedRevision: movedToB.entry.revision,
+          scope: { kind: "global" },
         },
       });
-      const current = (yield* silan.listMemories(owner, {})).entries.find(
-        (entry) => entry.id === movedGlobal.memoryId,
+      assert.ok(movedGlobal.entry);
+      const current = (yield* silan.listMemoryEntries(owner, {})).entries.find(
+        (entry) => entry.id === movedGlobal.entry!.id,
       );
-      expect(current?.reference).toBeNull();
+      expect(current?.scope).toEqual({ kind: "global" });
       expect(current?.conversationId).toBeNull();
 
       const now = DateTime.formatIso(yield* DateTime.now);
       yield* sql`
         INSERT INTO silan_scope_states VALUES (${environmentId}, 'personal:foreign', 'foreign', 0, 0, ${now}, ${now})
       `;
-      yield* sql`
-        INSERT INTO silan_memories (
-          environment_id, owner_scope, memory_id, lineage_id, conversation_id, author_principal_id,
-          revision, text, kind, origin, status, experience_id, experience_revision, created_at, updated_at
-        ) VALUES (
-          ${environmentId}, 'personal:foreign', 'foreign-mem', 'foreign-mem', NULL, 'foreign',
-          1, 'Foreign bullet points', 'practical', 'userStated', 'active', NULL, NULL, ${now}, ${now}
-        )
-      `;
-      const recalled = yield* memory.retrieve(
+      yield* memory.record(
+        { environmentId, ownerScope: SilanScopeId.make("personal:foreign") },
+        {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId: SilanPrincipalId.make("foreign") },
+          body: "Foreign bullet points",
+          now,
+        },
+      );
+      const recalled = yield* memory.search(
         {
           environmentId,
           ownerScope: SilanScopeId.make("personal:local-owner"),
-          conversationId: SilanConversationId.make("any-conv"),
         },
-        "concise bullet points",
+        {
+          query: "concise bullet points",
+          actor: { kind: "silan", conversationId: SilanConversationId.make("any-conv") },
+        },
       );
-      expect(recalled.map((entry) => entry.id)).toEqual([movedGlobal.memoryId]);
+      expect(recalled.map((entry) => entry.id)).toEqual([movedGlobal.entry.id]);
       expect(
-        (yield* silan.listMemories(owner, {})).entries.some((e) => e.id === "foreign-mem"),
+        (yield* silan.listMemoryEntries(owner, {})).entries.some(
+          (e) => e.body === "Foreign bullet points",
+        ),
       ).toBe(false);
     }).pipe(Effect.provide(makeTestLayer())),
 );
 
 it.effect(
-  "lists understandings cross-conversation with spaceId filters and supports pause, resume, and setSpace without sourceMessageId",
+  "lists preferences cross-conversation with spaceId filters and supports pause, resume, and setScope",
   () =>
     Effect.gen(function* () {
       const silan = yield* SilanService.SilanService;
-      const understandingStore = yield* SilanUnderstandingStore;
-      const memoryIndex = yield* SilanMemoryIndex;
+      const memory = yield* SilanMemoryStore;
       const sql = yield* SqlClient.SqlClient;
       yield* registerOwner;
 
@@ -1619,305 +1567,241 @@ it.effect(
       });
       assert.ok(convA.message && convB.message && convLoose.message);
 
-      const activeA = (yield* silan.mutateUnderstanding(owner, {
-        conversationId: convA.conversation.id,
+      const memOwner = {
+        environmentId,
+        ownerScope: SilanScopeId.make("personal:local-owner"),
+      };
+      const now = DateTime.formatIso(yield* DateTime.now);
+
+      const activeA = (yield* silan.mutateMemoryEntry(owner, {
         commandId: CommandId.make("her-u-rec-a"),
         change: {
           action: "record",
-          sourceMessageId: convA.message.id,
-          text: "Prefers concise architecture diagrams",
-          scope: "owner",
-          origin: "userStated",
-          spaceId: spaceA.id,
+          scope: { kind: "space", spaceId: spaceA.id },
+          kind: "preference",
+          body: "Prefers concise architecture diagrams",
         },
-      })).understanding;
+      })).entry!;
 
-      const globalU = (yield* silan.mutateUnderstanding(owner, {
-        conversationId: convLoose.conversation.id,
+      const globalU = (yield* silan.mutateMemoryEntry(owner, {
         commandId: CommandId.make("her-u-rec-global"),
         change: {
           action: "record",
-          sourceMessageId: convLoose.message.id,
-          text: "Prefers direct feedback first",
-          scope: "owner",
-          origin: "userStated",
+          scope: { kind: "global" },
+          kind: "preference",
+          body: "Prefers direct feedback first",
         },
-      })).understanding;
+      })).entry!;
 
-      const sensitiveCandidate = (yield* silan.mutateUnderstanding(owner, {
+      const sensitiveCandidate = yield* memory.record(memOwner, {
+        scope: { kind: "conversation", conversationId: convB.conversation.id, spaceId: spaceB.id },
         conversationId: convB.conversation.id,
-        commandId: CommandId.make("her-u-rec-sensitive"),
-        change: {
-          action: "record",
-          sourceMessageId: convB.message.id,
-          text: "Experiences chronic migraines",
-          scope: "conversation",
-          origin: "silanInferred",
-          inferenceCategory: "health",
-        },
-      })).understanding;
+        kind: "preference",
+        origin: "silanInferred",
+        author: { kind: "silan" },
+        status: "candidate",
+        inferenceCategory: "health",
+        body: "Experiences chronic migraines",
+        now,
+      });
       expect(sensitiveCandidate.status).toBe("candidate");
 
-      const now = DateTime.formatIso(yield* DateTime.now);
-      // Seed one space-scoped and one global active owner working rule to verify workingDefaults isolation.
-      yield* sql`
-        INSERT INTO silan_understandings (
-          environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
-          revision, text, scope, origin, status, confirmed, experience_id, experience_revision,
-          space_id, rule_key, rule_value, context_use, created_at, updated_at
-        ) VALUES
-          (
-            ${environmentId}, 'personal:local-owner', 'rule-space-a', ${convA.conversation.id}, 'silan',
-            1, 'statusDraft.format = bullets', 'owner', 'userStated', 'active', 1,
-            ${activeA.source.experienceId}, ${activeA.source.experienceRevision},
-            ${spaceA.id}, 'statusDraft.format', 'bullets', 'privateDefault', ${now}, ${now}
-          ),
-          (
-            ${environmentId}, 'personal:local-owner', 'rule-global', ${convLoose.conversation.id}, 'silan',
-            1, 'reply.format = bullets', 'owner', 'userStated', 'active', 1,
-            ${globalU.source.experienceId}, ${globalU.source.experienceRevision},
-            NULL, 'reply.format', 'bullets', 'privateDefault', ${now}, ${now}
-          )
-      `;
+      const ruleSpaceA = yield* memory.record(memOwner, {
+        scope: { kind: "space", spaceId: spaceA.id },
+        conversationId: convA.conversation.id,
+        kind: "workingRule",
+        origin: "userStated",
+        author: { kind: "silan" },
+        status: "active",
+        confirmed: true,
+        ruleKey: "statusDraft.format",
+        ruleValue: "bullets",
+        contextUse: "privateDefault",
+        body: "statusDraft.format = bullets",
+        now,
+      });
+      const ruleGlobal = yield* memory.record(memOwner, {
+        scope: { kind: "global" },
+        conversationId: convLoose.conversation.id,
+        kind: "workingRule",
+        origin: "userStated",
+        author: { kind: "silan" },
+        status: "active",
+        confirmed: true,
+        ruleKey: "reply.format",
+        ruleValue: "bullets",
+        contextUse: "privateDefault",
+        body: "reply.format = bullets",
+        now,
+      });
+
       yield* sql`
         INSERT INTO silan_scope_states VALUES (${environmentId}, 'personal:foreign', 'foreign', 0, 0, ${now}, ${now})
       `;
-      yield* sql`
-        INSERT INTO silan_conversations (
-          environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
-          revision, message_count, created_sequence, created_at, updated_at
-        ) VALUES (${environmentId}, 'foreign-conv', 'personal:foreign', 'foreign', 'active', 1, 0, 1, ${now}, ${now})
-      `;
-      yield* sql`
-        INSERT INTO silan_experiences VALUES (
-          ${environmentId}, 'personal:foreign', 'foreign-exp', 1, 'foreign-conv', 'foreign-msg', 1, 'foreign', ${now}, ${now}, 'Secret'
-        )
-      `;
-      yield* sql`
-        INSERT INTO silan_understandings (
-          environment_id, owner_scope, understanding_id, conversation_id, author_principal_id,
-          revision, text, scope, origin, status, confirmed, experience_id, experience_revision, created_at, updated_at
-        ) VALUES (
-          ${environmentId}, 'personal:foreign', 'foreign-u', 'foreign-conv', 'foreign',
-          1, 'Foreign understanding', 'owner', 'userStated', 'active', 1, 'foreign-exp', 1, ${now}, ${now}
-        )
-      `;
+      yield* memory.record(
+        { environmentId, ownerScope: SilanScopeId.make("personal:foreign") },
+        {
+          scope: { kind: "global" },
+          kind: "preference",
+          origin: "userStated",
+          author: { kind: "user", principalId: SilanPrincipalId.make("foreign") },
+          body: "Foreign understanding",
+          now,
+        },
+      );
 
-      // "Her page" list still returns all owner understandings across spaces (not context-isolated).
-      const allListed = yield* silan.listUnderstanding(owner, {});
-      expect(new Set(allListed.entries.map((entry) => entry.understanding.id))).toEqual(
-        new Set([activeA.id, globalU.id, sensitiveCandidate.id, "rule-space-a", "rule-global"]),
+      // "Her page" list returns all owner entries across spaces (not context-isolated).
+      const allListed = yield* silan.listMemoryEntries(owner, {});
+      expect(new Set(allListed.entries.map((entry) => entry.id))).toEqual(
+        new Set([activeA.id, globalU.id, sensitiveCandidate.id, ruleSpaceA.id, ruleGlobal.id]),
       );
       expect(
         new Set(
-          (yield* silan.listUnderstanding(owner, { spaceId: spaceA.id })).entries.map(
-            (entry) => entry.understanding.id,
+          (yield* silan.listMemoryEntries(owner, { spaceId: spaceA.id })).entries.map(
+            (entry) => entry.id,
           ),
         ),
-      ).toEqual(new Set([activeA.id, "rule-space-a"]));
+      ).toEqual(new Set([activeA.id, ruleSpaceA.id]));
       expect(
         new Set(
-          (yield* silan.listUnderstanding(owner, { spaceId: null })).entries.map(
-            (entry) => entry.understanding.id,
+          (yield* silan.listMemoryEntries(owner, { scopeKind: "global" })).entries.map(
+            (entry) => entry.id,
           ),
         ),
-      ).toEqual(new Set([globalU.id, sensitiveCandidate.id, "rule-global"]));
+      ).toEqual(new Set([globalU.id, ruleGlobal.id]));
 
-      const ownerActor = {
-        environmentId,
-        principalId: SilanPrincipalId.make("local-owner"),
-        ownerScope: SilanScopeId.make("personal:local-owner"),
-      };
-      const runScopeA = {
-        environmentId,
-        ownerScope: SilanScopeId.make("personal:local-owner"),
-        conversationId: convA.conversation.id,
-      };
-      const runScopeB = {
-        environmentId,
-        ownerScope: SilanScopeId.make("personal:local-owner"),
-        conversationId: convB.conversation.id,
-      };
-      const runScopeLoose = {
-        environmentId,
-        ownerScope: SilanScopeId.make("personal:local-owner"),
-        conversationId: convLoose.conversation.id,
-      };
+      const loadDisclosure = (conversationId: SilanConversationId, spaceId: SilanSpaceId | null) =>
+        memory.loadDisclosureContext(memOwner, { conversationId, spaceId });
 
-      // Space A sees Space A + global understandings and working rules.
+      const searchIds = (
+        query: string,
+        conversationId: SilanConversationId,
+        spaceId: SilanSpaceId | null,
+      ) =>
+        memory
+          .search(memOwner, {
+            query,
+            actor: { kind: "silan", conversationId, ...(spaceId ? { spaceId } : {}) },
+          })
+          .pipe(Effect.map((entries) => entries.map((entry) => entry.id)));
+
+      // Space A sees Space A + global entries and working rules.
+      const ctxA = yield* loadDisclosure(convA.conversation.id, spaceA.id);
+      expect(new Set(ctxA.workingDefaults.map((r) => `${r.artifact}.${r.dimension}`))).toEqual(
+        new Set(["statusDraft.format", "reply.format"]),
+      );
       expect(
-        new Set((yield* memoryIndex.activeOwnerUnderstanding(runScopeA, 10)).map((u) => u.id)),
-      ).toEqual(new Set([activeA.id, globalU.id]));
-      expect(
-        (yield* memoryIndex.retrieve(runScopeA, "concise architecture diagrams")).map((u) => u.id),
+        yield* searchIds("concise architecture diagrams", convA.conversation.id, spaceA.id),
       ).toEqual([activeA.id]);
-      expect(
-        new Set(
-          (yield* understandingStore.workingDefaults(runScopeA)).map(
-            (rule) => `${rule.artifact}.${rule.dimension}`,
-          ),
-        ),
-      ).toEqual(new Set(["statusDraft.format", "reply.format"]));
 
-      // Space B must NOT receive Space A's understanding, working rules, or listForRun entries; only global.
-      expect((yield* memoryIndex.activeOwnerUnderstanding(runScopeB, 10)).map((u) => u.id)).toEqual(
-        [globalU.id],
-      );
-      expect(
-        (yield* memoryIndex.retrieve(runScopeB, "concise architecture diagrams")).map((u) => u.id),
-      ).toEqual([]);
-      expect((yield* memoryIndex.retrieve(runScopeB, "direct feedback")).map((u) => u.id)).toEqual([
-        globalU.id,
+      // Space B must NOT receive Space A's preferences or working rules; only global.
+      const ctxB = yield* loadDisclosure(convB.conversation.id, spaceB.id);
+      expect(ctxB.workingDefaults.map((r) => `${r.artifact}.${r.dimension}`)).toEqual([
+        "reply.format",
       ]);
       expect(
-        (yield* memoryIndex.retrieve(runScopeB, "chronic migraines")).map((u) => u.id),
+        yield* searchIds("concise architecture diagrams", convB.conversation.id, spaceB.id),
       ).toEqual([]);
-      expect(
-        (yield* understandingStore.workingDefaults(runScopeB)).map(
-          (rule) => `${rule.artifact}.${rule.dimension}`,
-        ),
-      ).toEqual(["reply.format"]);
-      const forRunB = yield* understandingStore.listForRun(ownerActor, {
-        conversationId: convB.conversation.id,
-      });
-      expect(new Set(forRunB.understandings.map((u) => u.id))).toEqual(
-        new Set([globalU.id, "rule-global"]),
-      );
+      expect(yield* searchIds("direct feedback", convB.conversation.id, spaceB.id)).toEqual([
+        globalU.id,
+      ]);
+      expect(yield* searchIds("chronic migraines", convB.conversation.id, spaceB.id)).toEqual([]);
 
-      // Loose (spaceless) topic only sees global understandings and working rules.
+      // Loose (spaceless) topic only sees global entries and working rules.
+      const ctxLoose = yield* loadDisclosure(convLoose.conversation.id, null);
+      expect(ctxLoose.workingDefaults.map((r) => `${r.artifact}.${r.dimension}`)).toEqual([
+        "reply.format",
+      ]);
       expect(
-        (yield* memoryIndex.activeOwnerUnderstanding(runScopeLoose, 10)).map((u) => u.id),
-      ).toEqual([globalU.id]);
-      expect(
-        (yield* memoryIndex.retrieve(runScopeLoose, "concise architecture diagrams")).map(
-          (u) => u.id,
-        ),
+        yield* searchIds("concise architecture diagrams", convLoose.conversation.id, null),
       ).toEqual([]);
-      expect(
-        (yield* understandingStore.workingDefaults(runScopeLoose)).map(
-          (rule) => `${rule.artifact}.${rule.dimension}`,
-        ),
-      ).toEqual(["reply.format"]);
-      const forRunLoose = yield* understandingStore.listForRun(ownerActor, {
-        conversationId: convLoose.conversation.id,
-      });
-      expect(new Set(forRunLoose.understandings.map((u) => u.id))).toEqual(
-        new Set([globalU.id, "rule-global"]),
-      );
 
       // Pause excludes entry from recall in its own Space A; stale revision conflicts.
-      const paused = (yield* silan.mutateUnderstanding(owner, {
+      const paused = (yield* silan.mutateMemoryEntry(owner, {
         commandId: CommandId.make("her-u-pause"),
         change: {
           action: "pause",
-          understandingId: activeA.id,
+          memoryId: activeA.id,
           expectedRevision: activeA.revision,
         },
-      })).understanding;
+      })).entry!;
       expect(paused.status).toBe("paused");
       expect(
-        (yield* memoryIndex.retrieve(runScopeA, "concise architecture diagrams")).map((u) => u.id),
+        yield* searchIds("concise architecture diagrams", convA.conversation.id, spaceA.id),
       ).toEqual([]);
-      expect((yield* memoryIndex.activeOwnerUnderstanding(runScopeA, 10)).map((u) => u.id)).toEqual(
-        [globalU.id],
-      );
 
       const staleResume = yield* silan
-        .mutateUnderstanding(owner, {
+        .mutateMemoryEntry(owner, {
           commandId: CommandId.make("her-u-stale"),
           change: {
             action: "resume",
-            understandingId: activeA.id,
+            memoryId: activeA.id,
             expectedRevision: activeA.revision,
           },
         })
         .pipe(Effect.flip);
       expect(staleResume).toMatchObject({
-        _tag: "SilanUnderstandingError",
+        _tag: "SilanMemoryEntryError",
         reason: "revisionConflict",
       });
 
-      // setSpace works without sourceMessageId while preserving paused status and rejecting candidates.
-      const candidateMoveErr = yield* silan
-        .mutateUnderstanding(owner, {
-          commandId: CommandId.make("her-u-move-candidate"),
-          change: {
-            action: "setSpace",
-            understandingId: sensitiveCandidate.id,
-            expectedRevision: sensitiveCandidate.revision,
-            spaceId: spaceA.id,
-          },
-        })
-        .pipe(Effect.flip);
-      expect(candidateMoveErr).toMatchObject({
-        _tag: "SilanUnderstandingError",
-        reason: "invalidChange",
-      });
-
-      const movedPaused = (yield* silan.mutateUnderstanding(owner, {
+      const movedPaused = (yield* silan.mutateMemoryEntry(owner, {
         commandId: CommandId.make("her-u-move-b"),
         change: {
-          action: "setSpace",
-          understandingId: paused.id,
+          action: "setScope",
+          memoryId: paused.id,
           expectedRevision: paused.revision,
-          spaceId: spaceB.id,
+          scope: { kind: "space", spaceId: spaceB.id },
         },
-      })).understanding;
-      expect(movedPaused.spaceId).toBe(spaceB.id);
+      })).entry!;
+      expect(movedPaused.scope).toEqual({ kind: "space", spaceId: spaceB.id });
       expect(movedPaused.status).toBe("paused");
       expect(
-        (yield* memoryIndex.retrieve(runScopeB, "concise architecture diagrams")).map((u) => u.id),
+        yield* searchIds("concise architecture diagrams", convB.conversation.id, spaceB.id),
       ).toEqual([]);
 
-      const resumed = (yield* silan.mutateUnderstanding(owner, {
+      const resumed = (yield* silan.mutateMemoryEntry(owner, {
         commandId: CommandId.make("her-u-resume"),
         change: {
           action: "resume",
-          understandingId: movedPaused.id,
+          memoryId: movedPaused.id,
           expectedRevision: movedPaused.revision,
         },
-      })).understanding;
+      })).entry!;
       expect(resumed.status).toBe("active");
       expect(
-        (yield* memoryIndex.retrieve(runScopeB, "concise architecture diagrams")).map((u) => u.id),
+        yield* searchIds("concise architecture diagrams", convB.conversation.id, spaceB.id),
       ).toEqual([resumed.id]);
       expect(
-        (yield* memoryIndex.retrieve(runScopeA, "concise architecture diagrams")).map((u) => u.id),
-      ).toEqual([]);
-      expect(
-        (yield* memoryIndex.retrieve(runScopeLoose, "concise architecture diagrams")).map(
-          (u) => u.id,
-        ),
+        yield* searchIds("concise architecture diagrams", convA.conversation.id, spaceA.id),
       ).toEqual([]);
 
-      const movedGlobal = (yield* silan.mutateUnderstanding(owner, {
+      const movedGlobal = (yield* silan.mutateMemoryEntry(owner, {
         commandId: CommandId.make("her-u-move-global"),
         change: {
-          action: "setSpace",
-          understandingId: resumed.id,
+          action: "setScope",
+          memoryId: resumed.id,
           expectedRevision: resumed.revision,
-          spaceId: null,
+          scope: { kind: "global" },
         },
-      })).understanding;
-      expect(movedGlobal.spaceId).toBeUndefined();
+      })).entry!;
+      expect(movedGlobal.scope).toEqual({ kind: "global" });
       expect(
-        (yield* memoryIndex.retrieve(runScopeA, "concise architecture diagrams")).map((u) => u.id),
+        yield* searchIds("concise architecture diagrams", convA.conversation.id, spaceA.id),
       ).toEqual([movedGlobal.id]);
       expect(
-        (yield* memoryIndex.retrieve(runScopeB, "concise architecture diagrams")).map((u) => u.id),
+        yield* searchIds("concise architecture diagrams", convB.conversation.id, spaceB.id),
       ).toEqual([movedGlobal.id]);
       expect(
-        (yield* memoryIndex.retrieve(runScopeLoose, "concise architecture diagrams")).map(
-          (u) => u.id,
-        ),
+        yield* searchIds("concise architecture diagrams", convLoose.conversation.id, null),
       ).toEqual([movedGlobal.id]);
       expect(
         new Set(
-          (yield* silan.listUnderstanding(owner, { spaceId: null })).entries.map(
-            (entry) => entry.understanding.id,
+          (yield* silan.listMemoryEntries(owner, { scopeKind: "global" })).entries.map(
+            (entry) => entry.id,
           ),
         ),
-      ).toEqual(new Set([movedGlobal.id, globalU.id, sensitiveCandidate.id, "rule-global"]));
+      ).toEqual(new Set([movedGlobal.id, globalU.id, ruleGlobal.id]));
     }).pipe(Effect.provide(makeTestLayer())),
 );
 

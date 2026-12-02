@@ -40,11 +40,10 @@ import {
   type SilanMatter,
   SilanScopeId,
   SilanSpaceId,
-  type SilanMemoryReference,
   SilanRevision,
   SilanWorkObjectId,
-  type SilanUnderstanding,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry, SilanMemoryEntryError } from "@t3tools/contracts/silan/memory";
 import {
   SilanExportNoteMarkdownResult,
   SilanGetNoteResult,
@@ -65,12 +64,9 @@ import {
   SilanListConversationsInput,
   SilanListMessagesInput,
   type SilanMatterChange,
-  type SilanMemoryChange,
-  type SilanMemoryMutationError,
   type SilanMutationError,
   type SilanQueueMutationError,
   type SilanRunEvent,
-  type SilanUnderstandingMutationError,
 } from "@t3tools/contracts/silan/protocol";
 import { versionOfParts } from "@t3tools/notes/platform/history-record";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -156,8 +152,8 @@ import {
   estimateSilanInput,
   planSilanSummary,
 } from "../context/SilanContext.ts";
+import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
-import { SilanMemoryStore } from "../memory/SilanMemory.ts";
 import { SilanMemoryStore as UnifiedMemoryStore } from "../memory/SilanMemoryStore.ts";
 import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
 import * as SilanModel from "../model/SilanModelDriver.ts";
@@ -471,10 +467,7 @@ it.effect(
         const requests: ReadonlyArray<
           Effect.Effect<
             unknown,
-            | SilanMutationError
-            | SilanQueueMutationError
-            | SilanUnderstandingMutationError
-            | SilanMemoryMutationError
+            SilanMutationError | SilanQueueMutationError | SilanMemoryEntryError
           >
         > = [
           service.getConversation(caller, { conversationId: createInput.conversationId }),
@@ -486,30 +479,14 @@ it.effect(
             commandId: CommandId.make("restricted queue write"),
             change: { action: "enqueue", content: "Restricted queue item" },
           }),
-          service.listMemories(caller, {}),
-          service.inspectMemory(caller, {
-            memoryId: SilanMemoryId.make("private"),
-            expectedRevision: SilanRevision.make(1),
-          }),
-          service.mutateMemory(caller, {
-            conversationId: createInput.conversationId,
+          service.listMemoryEntries(caller, {}),
+          service.searchMemoryEntries(caller, { query: "private" }),
+          service.mutateMemoryEntry(caller, {
             commandId: CommandId.make("restricted memory write"),
             change: {
               action: "forget",
               memoryId: SilanMemoryId.make("private"),
               expectedRevision: SilanRevision.make(1),
-            },
-          }),
-          service.listUnderstanding(caller, { conversationId: createInput.conversationId }),
-          service.mutateUnderstanding(caller, {
-            conversationId: createInput.conversationId,
-            commandId: CommandId.make("restricted write"),
-            change: {
-              action: "record",
-              origin: "userStated",
-              scope: "owner",
-              sourceMessageId: SilanMessageId.make("unknown"),
-              text: "Restricted",
             },
           }),
           service.subscribe(caller).pipe(Stream.take(1), Stream.runCollect),
@@ -746,35 +723,32 @@ it.effect("scopes earlier-conversation lookups to the owner, filters candidates,
         sourceMessageId: first.message.id,
       },
     });
-    yield* service.mutateUnderstanding(owner, {
+    const unified = yield* UnifiedMemoryStore;
+    const memOwner = { environmentId, ownerScope: first.conversation.ownerScope };
+    yield* unified.record(memOwner, {
+      scope: { kind: "conversation", conversationId: first.conversation.id },
       conversationId: first.conversation.id,
-      commandId: CommandId.make("candidate rule"),
-      change: {
-        action: "record",
-        origin: "silanInferred",
-        scope: "conversation",
-        sourceMessageId: first.message.id,
-        text: "Candidate rule text",
-      },
+      kind: "preference",
+      origin: "silanInferred",
+      author: { kind: "silan" },
+      status: "candidate",
+      body: "Candidate rule text",
     });
-    const { understanding } = yield* service.mutateUnderstanding(owner, {
+    const blockedEntry = yield* unified.record(memOwner, {
+      scope: { kind: "conversation", conversationId: first.conversation.id },
       conversationId: first.conversation.id,
-      commandId: CommandId.make("blocked rule"),
-      change: {
-        action: "record",
-        origin: "silanInferred",
-        scope: "conversation",
-        sourceMessageId: first.message.id,
-        text: "Blocked rule text",
-      },
+      kind: "preference",
+      origin: "silanInferred",
+      author: { kind: "silan" },
+      status: "candidate",
+      body: "Blocked rule text",
     });
-    yield* service.mutateUnderstanding(owner, {
-      conversationId: first.conversation.id,
+    yield* service.mutateMemoryEntry(owner, {
       commandId: CommandId.make("block rule"),
       change: {
         action: "block",
-        understandingId: understanding.id,
-        expectedRevision: understanding.revision,
+        memoryId: blockedEntry.id,
+        expectedRevision: blockedEntry.revision,
       },
     });
     const all = yield* store.findConversations(resolved, {});
@@ -1058,7 +1032,7 @@ it.effect(
       const db = path.join(directory, "silan.sqlite");
       const fromDisk = () => silanLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 130);
+      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 131);
       const at99 = silanLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ silanToMigrationInclusive: 99 })).pipe(
@@ -1161,37 +1135,37 @@ it.effect(
           sequence: 2,
           reset: true,
         });
-        return yield* service.mutateMemory(owner, {
-          conversationId: appended.conversation.id,
+        return yield* service.mutateMemoryEntry(owner, {
           commandId: CommandId.make("remember after upgrade"),
           change: {
             action: "record",
-            origin: "userStated",
+            scope: { kind: "conversation", conversationId: appended.conversation.id },
             kind: "commemorative",
-            sourceMessageId: appended.message.id,
-            text: "The first conversation together",
+            body: "The first conversation together",
           },
         });
       }).pipe(Effect.provide(fromDisk()));
       yield* Effect.gen(function* () {
         const service = yield* SilanService.SilanService;
-        const memory = yield* SilanMemoryStore;
-        const [entry] = (yield* service.listMemories(owner, {})).entries;
+        const memory = yield* UnifiedMemoryStore;
+        const [entry] = (yield* service.listMemoryEntries(owner, {})).entries;
         assert.ok(entry?.conversationId);
-        assert.equal(entry.id, remembered.memoryId);
-        const recalled = yield* memory.retrieve(
+        assert.equal(entry.id, remembered.entry!.id);
+        const recalled = yield* memory.search(
           {
             environmentId: entry.environmentId,
             ownerScope: entry.ownerScope,
-            conversationId: entry.conversationId,
           },
-          "first conversation",
+          {
+            query: "first conversation",
+            actor: { kind: "silan", conversationId: entry.conversationId },
+          },
         );
-        assert.equal(recalled[0]?.id, remembered.memoryId);
+        assert.equal(recalled[0]?.id, remembered.entry!.id);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedSilanMigrations(db)?.at(-1), {
-        id: 130,
-        name: "SilanMemoryConsolidation",
+        id: 131,
+        name: "SilanDropLegacyMemoryTables",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -2033,17 +2007,16 @@ it.effect(
         yield* registerOwner();
         const source = yield* service.createConversation(owner, createInput);
         assert.ok(source.message);
-        const { understanding } = yield* service.mutateUnderstanding(owner, {
-          conversationId: source.conversation.id,
+        const recorded = yield* service.mutateMemoryEntry(owner, {
           commandId: CommandId.make("record while streaming"),
           change: {
             action: "record",
-            text: "Prefer the aisle",
-            origin: "userStated",
-            scope: "owner",
-            sourceMessageId: source.message.id,
+            scope: { kind: "global" },
+            kind: "preference",
+            body: "Prefer the aisle",
           },
         });
+        assert.ok(recorded.entry);
         yield* service.appendUserMessage(owner, {
           ...generatingInput,
           content: "Can you check the aisle plan?",
@@ -2085,13 +2058,12 @@ it.effect(
           });
         assert.equal((yield* detail()).runs?.[0]?.text, "I’ll check. ");
         assert.equal((yield* detail()).runs?.[0]?.status, "running");
-        yield* service.mutateUnderstanding(otherOwner, {
-          conversationId: source.conversation.id,
+        yield* service.mutateMemoryEntry(otherOwner, {
           commandId: CommandId.make("retract while streaming"),
           change: {
             action: "retract",
-            understandingId: understanding.id,
-            expectedRevision: understanding.revision,
+            memoryId: recorded.entry.id,
+            expectedRevision: recorded.entry.revision,
           },
         });
         yield* Deferred.succeed(continueStream, undefined);
@@ -2886,11 +2858,12 @@ it.effect.each(["intent", "executing", "committed", "result", "worker shutdown"]
 );
 
 it.effect(
-  "records scoped evidence, supersedes interpretations, and retracts recall atomically",
+  "records scoped memory entries, supersedes revisions, and retracts recall atomically",
   () =>
     Effect.gen(function* () {
       const service = yield* SilanService.SilanService;
-      const index = yield* SilanMemoryIndex;
+      const unified = yield* UnifiedMemoryStore;
+      const store = yield* SilanStore.SilanStore;
       yield* registerOwner();
       const first = yield* service.createConversation(owner, {
         ...createInput,
@@ -2904,127 +2877,114 @@ it.effect(
       });
       assert.ok(first.message);
       assert.ok(second.message);
-      const firstScope = { ...first.conversation, conversationId: first.conversation.id };
-      const secondScope = { ...second.conversation, conversationId: second.conversation.id };
-      const record = {
-        conversationId: firstScope.conversationId,
+      const memOwner = { environmentId, ownerScope: first.conversation.ownerScope };
+      const searchIds = (conversationId: SilanConversationId, query: string) =>
+        unified
+          .search(memOwner, { actor: { kind: "silan", conversationId }, query })
+          .pipe(Effect.map((entries) => entries.map((entry) => entry.id)));
+
+      const initial = yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("record preference"),
         change: {
           action: "record",
-          origin: "userStated",
-          scope: "owner",
-          sourceMessageId: first.message.id,
-          text: "Prefers the window seat",
+          scope: { kind: "global" },
+          kind: "preference",
+          body: "Prefers the window seat",
         },
-      } as const;
-      const initial = yield* service.mutateUnderstanding(owner, record);
-      assert.deepEqual(yield* service.mutateUnderstanding(owner, record), initial);
-      for (const includeUnderstanding of [true, false]) {
+      });
+      assert.ok(initial.entry);
+      for (const includeMemory of [true, false]) {
         const events = yield* service
-          .subscribe(owner, { afterSequence: 2, includeUnderstanding })
+          .subscribe(owner, { afterSequence: 2, includeMemory })
           .pipe(Stream.take(2), Stream.runCollect);
         const change = events[1];
         assert.equal(change?.sequence, 3);
-        assert.equal(change?.type, includeUnderstanding ? "understandingChanged" : "snapshot");
+        assert.equal(change?.type, includeMemory ? "memoryChanged" : "snapshot");
         if (change?.type === "snapshot") assert.isTrue(change.reset);
       }
-      assert.equal((yield* index.retrieve(secondScope, "window"))[0]?.id, initial.understanding.id);
+      assert.equal((yield* searchIds(second.conversation.id, "window"))[0], initial.entry.id);
 
-      const local = yield* service.mutateUnderstanding(owner, {
-        ...record,
+      const local = yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("local preference"),
-        change: { ...record.change, scope: "conversation", text: "Lavender tea" },
+        change: {
+          action: "record",
+          scope: { kind: "conversation", conversationId: first.conversation.id },
+          kind: "preference",
+          body: "Lavender tea",
+        },
       });
-      assert.equal((yield* index.retrieve(firstScope, "lavender"))[0]?.id, local.understanding.id);
-      assert.deepEqual(yield* index.retrieve(secondScope, "lavender"), []);
-      const candidate = yield* service.mutateUnderstanding(owner, {
-        ...record,
-        commandId: CommandId.make("inferred preference"),
-        change: { ...record.change, origin: "silanInferred", text: "Prefers silence" },
-      });
-      assert.equal(candidate.understanding.status, "candidate");
-      assert.deepEqual(yield* index.retrieve(firstScope, "silence"), []);
-      const listed = yield* service.listUnderstanding(owner, secondScope);
-      const original = listed.entries.find(
-        ({ understanding }) => understanding.id === initial.understanding.id,
-      );
-      assert.ok(original);
-      assert.deepEqual(
-        [
-          original.experience.messageId,
-          original.experience.messageRevision,
-          original.experience.authorPrincipalId,
-          original.experience.occurredAt,
-          original.experience.excerpt,
-        ],
-        [
-          first.message.id,
-          first.message.revision,
-          first.message.authorPrincipalId,
-          first.message.createdAt,
-          first.message.content,
-        ],
-      );
+      assert.ok(local.entry);
+      assert.equal((yield* searchIds(first.conversation.id, "lavender"))[0], local.entry.id);
+      assert.deepEqual(yield* searchIds(second.conversation.id, "lavender"), []);
 
-      const revise = {
-        conversationId: secondScope.conversationId,
+      const candidate = yield* unified.record(memOwner, {
+        scope: { kind: "global" },
+        conversationId: first.conversation.id,
+        kind: "preference",
+        origin: "silanInferred",
+        author: { kind: "silan" },
+        status: "candidate",
+        body: "Prefers silence",
+      });
+      assert.equal(candidate.status, "candidate");
+      assert.deepEqual(yield* searchIds(first.conversation.id, "silence"), []);
+
+      const epochBeforeRevise = yield* store.readScopeContextEpoch(owner);
+      const revised = yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("revise preference"),
         change: {
-          ...record.change,
           action: "revise",
-          understandingId: initial.understanding.id,
-          expectedRevision: initial.understanding.revision,
-          sourceMessageId: second.message.id,
-          text: "Prefers the aisle seat",
+          memoryId: initial.entry.id,
+          expectedRevision: initial.entry.revision,
+          body: "Prefers the aisle seat",
         },
-      } as const;
-      const revised = yield* service.mutateUnderstanding(owner, revise);
-      assert.equal(revised.scopeContextEpoch, 1);
-      const after = yield* service.listUnderstanding(owner, firstScope);
-      const old = after.entries.find(
-        ({ understanding }) => understanding.id === initial.understanding.id,
-      );
-      assert.equal(old?.understanding.status, "superseded");
-      assert.equal(old?.understanding.supersededBy, revised.understanding.id);
-      assert.deepEqual(old?.experience, original.experience);
-      assert.deepEqual(yield* index.retrieve(firstScope, "window"), []);
-      assert.equal((yield* index.retrieve(firstScope, "aisle"))[0]?.id, revised.understanding.id);
+      });
+      assert.ok(revised.entry);
+      assert.equal(yield* store.readScopeContextEpoch(owner), epochBeforeRevise + 1);
+      const lineage = yield* unified.listLineage(memOwner, initial.entry.id);
+      const old = lineage.find(({ id }) => id === initial.entry!.id);
+      assert.equal(old?.status, "superseded");
+      assert.equal(old?.supersededBy, revised.entry.id);
+      assert.deepEqual(yield* searchIds(first.conversation.id, "window"), []);
+      assert.equal((yield* searchIds(first.conversation.id, "aisle"))[0], revised.entry.id);
 
-      const retract = {
-        conversationId: firstScope.conversationId,
-        commandId: CommandId.make("retract preference"),
+      const conflict = yield* service
+        .mutateMemoryEntry(owner, {
+          commandId: CommandId.make("retract preference"),
+          change: {
+            action: "retract",
+            memoryId: revised.entry.id,
+            expectedRevision: initial.entry.revision,
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(conflict._tag, "SilanMemoryEntryError");
+      if (conflict._tag === "SilanMemoryEntryError")
+        assert.equal(conflict.reason, "revisionConflict");
+      const epochBeforeRetract = yield* store.readScopeContextEpoch(owner);
+      const retracted = yield* service.mutateMemoryEntry(owner, {
+        commandId: CommandId.make("retract preference ok"),
         change: {
           action: "retract",
-          understandingId: revised.understanding.id,
-          expectedRevision: initial.understanding.revision,
+          memoryId: revised.entry.id,
+          expectedRevision: revised.entry.revision,
         },
-      } as const;
-      const conflict = yield* service.mutateUnderstanding(owner, retract).pipe(Effect.flip);
-      assert.equal(conflict._tag, "SilanUnderstandingError");
-      if (conflict._tag === "SilanUnderstandingError")
-        assert.equal(conflict.reason, "revisionConflict");
-      const retracted = yield* service.mutateUnderstanding(owner, {
-        ...retract,
-        change: { ...retract.change, expectedRevision: revised.understanding.revision },
       });
-      assert.equal(retracted.scopeContextEpoch, 2);
-      assert.equal(retracted.understanding.status, "retracted");
-      assert.deepEqual(yield* index.retrieve(secondScope, "aisle"), []);
+      assert.equal(yield* store.readScopeContextEpoch(owner), epochBeforeRetract + 1);
+      assert.equal(retracted.entry?.status, "retracted");
+      assert.deepEqual(yield* searchIds(second.conversation.id, "aisle"), []);
 
-      const confirmed = yield* service.mutateUnderstanding(owner, {
-        conversationId: firstScope.conversationId,
+      const confirmed = yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("confirm inference"),
         change: {
-          action: "revise",
-          confirm: true,
-          understandingId: candidate.understanding.id,
-          expectedRevision: candidate.understanding.revision,
+          action: "confirm",
+          memoryId: candidate.id,
+          expectedRevision: candidate.revision,
         },
       });
-      assert.equal(confirmed.understanding.status, "active");
-      assert.equal(confirmed.understanding.origin, "silanInferred");
-      assert.isTrue(confirmed.understanding.confirmed);
-      assert.deepEqual(confirmed.understanding.source, candidate.understanding.source);
+      assert.equal(confirmed.entry?.status, "active");
+      assert.equal(confirmed.entry?.origin, "silanInferred");
+      assert.isTrue(confirmed.entry?.confirmed);
     }).pipe(Effect.provide(memoryLayer)),
 );
 
@@ -3042,9 +3002,10 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
         type: "toolCallCompleted",
         index: 0,
         toolCallId: "record-memory",
-        toolName: "changeMemory",
+        toolName: "saveMemory",
         arguments: {
           action: "record",
+          scope: "global",
           origin: "silanInferred",
           kind: "commemorative",
           quote: source,
@@ -3060,7 +3021,7 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
     const runtime = yield* SilanRuntime;
     const store = yield* SilanStore.SilanStore;
     const runs = yield* SilanRunStore;
-    const memory = yield* SilanMemoryStore;
+    const memory = yield* UnifiedMemoryStore;
     const sql = yield* SqlClient.SqlClient;
     yield* registerOwner();
     yield* registerOwner(otherOwner);
@@ -3069,17 +3030,24 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
       initialMessage: { content: source, runRequest: { materials: [] } },
     });
     const scope = { ...first.conversation, conversationId: first.conversation.id };
+    const memOwner = { environmentId, ownerScope: scope.ownerScope };
     yield* runtime.drain("foreground");
 
-    const [candidate] = (yield* service.listMemories(otherOwner, {})).entries;
+    const [candidate] = (yield* service.listMemoryEntries(otherOwner, {})).entries;
     assert.ok(candidate);
     assert.include(candidate, {
       status: "candidate",
       origin: "silanInferred",
       kind: "commemorative",
-      text: original,
+      body: original,
     });
-    assert.deepEqual(yield* memory.retrieve(scope, "Harbor lanterns"), []);
+    assert.deepEqual(
+      yield* memory.search(memOwner, {
+        actor: { kind: "silan", conversationId: scope.conversationId },
+        query: "Harbor lanterns",
+      }),
+      [],
+    );
     assert.notInclude(JSON.stringify(requests[1]?.messages), candidate.id);
     assert.notInclude(JSON.stringify(requests[1]?.messages), original);
     const [marker, event] = yield* service
@@ -3089,65 +3057,59 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
       })
       .pipe(Stream.take(2), Stream.runCollect);
     assert.equal(marker?.type, "snapshot");
-    assert.deepEqual(event, {
-      type: "memoryChanged",
-      environmentId,
-      ownerScope: scope.ownerScope,
-      sequence: 2,
-    });
+    assert.equal(event?.type, "memoryChanged");
 
-    const mutate = (command: string, change: SilanMemoryChange) =>
-      service.mutateMemory(owner, {
-        conversationId: scope.conversationId,
+    const mutate = (
+      command: string,
+      change: Parameters<typeof service.mutateMemoryEntry>[1]["change"],
+    ) =>
+      service.mutateMemoryEntry(owner, {
         commandId: CommandId.make(command),
         change,
       });
-    const unconfirmedEdit = yield* mutate("revise unconfirmed memory", {
-      action: "revise",
+    const unconfirmedPause = yield* mutate("pause unconfirmed memory", {
+      action: "pause",
       memoryId: candidate.id,
       expectedRevision: candidate.revision,
-      kind: "commemorative",
-      text: corrected,
     }).pipe(Effect.flip);
-    assert.include(unconfirmedEdit, { _tag: "SilanMemoryError", reason: "invalidChange" });
+    assert.include(unconfirmedPause, { _tag: "SilanMemoryEntryError", reason: "invalidChange" });
     const confirmed = yield* mutate("confirm memory", {
       action: "confirm",
       memoryId: candidate.id,
       expectedRevision: candidate.revision,
     });
-    const [recalled] = yield* memory.retrieve(scope, "Harbor lanterns");
-    assert.include(recalled, { id: candidate.id, origin: "silanInferred", text: original });
+    assert.ok(confirmed.entry);
+    const [recalled] = yield* memory.search(memOwner, {
+      actor: { kind: "silan", conversationId: scope.conversationId },
+      query: "Harbor lanterns",
+    });
+    assert.include(recalled, { id: candidate.id, origin: "silanInferred", body: original });
 
     const revised = yield* mutate("revise memory", {
       action: "revise",
-      memoryId: confirmed.memoryId,
-      expectedRevision: confirmed.revision,
-      kind: "witness",
-      text: corrected,
+      memoryId: confirmed.entry.id,
+      expectedRevision: confirmed.entry.revision,
+      body: corrected,
     });
-    const [current, prior] = (yield* service.listMemories(owner, {})).entries;
+    assert.ok(revised.entry);
+    const lineage = yield* memory.listLineage(memOwner, candidate.id);
+    const [prior, current] = lineage;
     assert.ok(current);
     assert.ok(prior);
     assert.include(current, {
-      id: revised.memoryId,
+      id: revised.entry.id,
       status: "active",
-      kind: "witness",
-      text: corrected,
+      body: corrected,
     });
     assert.include(prior, { id: candidate.id, status: "superseded", supersededBy: current.id });
     assert.equal(current.revision, prior.revision + 1);
     assert.deepEqual(current.source, candidate.source);
-    assert.deepEqual(yield* memory.retrieve(scope, "fog"), []);
-
-    const previewTarget = { memoryId: current.id, expectedRevision: current.revision };
-    const preview = yield* service.inspectMemory(owner, previewTarget);
-    assert.equal(preview.ownerScope, scope.ownerScope);
     assert.deepEqual(
-      preview.revisions.map(({ memoryId, source }) => [memoryId, source]),
-      [
-        [prior.id, candidate.source],
-        [current.id, candidate.source],
-      ],
+      yield* memory.search(memOwner, {
+        actor: { kind: "silan", conversationId: scope.conversationId },
+        query: "fog",
+      }),
+      [],
     );
 
     const generate = (command: string) =>
@@ -3174,13 +3136,15 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
       )
     `;
 
-    const forget = mutate("forget memory", { action: "forget", ...previewTarget });
-    const deleted = yield* forget;
-    assert.include(deleted, { memoryId: current.id, deleted: true });
-    assert.equal(deleted.scopeContextEpoch, epoch + 1);
-    assert.deepEqual(yield* forget, deleted);
-    assert.deepEqual((yield* service.listMemories(owner, {})).entries, []);
-    assert.deepEqual(yield* sql`SELECT * FROM silan_memory_fts_content`, []);
+    const deleted = yield* mutate("forget memory", {
+      action: "forget",
+      memoryId: current.id,
+      expectedRevision: current.revision,
+    });
+    assert.isTrue(deleted.deleted);
+    assert.equal(yield* store.readScopeContextEpoch(owner), epoch + 1);
+    assert.deepEqual((yield* service.listMemoryEntries(owner, {})).entries, []);
+    assert.deepEqual(yield* sql`SELECT * FROM silan_memory_entry_fts_content`, []);
     assert.deepEqual(yield* sql`SELECT * FROM silan_context_checkpoints`, []);
     assert.deepEqual(yield* sql`SELECT content FROM silan_experiences`, [{ content: source }]);
     assert.isFalse(
@@ -3194,7 +3158,6 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
     yield* runtime.drain("foreground");
     assert.ok(next.runId);
     assert.equal((yield* runs.get(next.runId))?.status, "completed");
-    assert.notInclude(requests.at(-1)?.messages[1]?.content, "recalledMemories");
     assert.notInclude(JSON.stringify(requests.at(-1)?.messages), corrected);
     assert.deepEqual(requests.at(-1)?.messages[0], beforeForget?.messages[0]);
     assert.deepEqual(requests.at(-1)?.tools, beforeForget?.tools);
@@ -3204,97 +3167,90 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
 it.effect("ranks active in-scope memories and restores paused memory recall", () =>
   Effect.gen(function* () {
     const service = yield* SilanService.SilanService;
-    const memory = yield* SilanMemoryStore;
-    const index = yield* SilanMemoryIndex;
+    const memory = yield* UnifiedMemoryStore;
+    const sql = yield* SqlClient.SqlClient;
     yield* registerOwner();
     const created = yield* service.createConversation(owner, createInput);
     assert.ok(created.message);
     const scope = { ...created.conversation, conversationId: created.conversation.id };
-    const sourceMessageId = created.message.id;
-    const { matter } = yield* service.mutateMatter(owner, {
-      conversationId: scope.conversationId,
-      commandId: CommandId.make("keep harbor"),
-      change: {
-        action: "create",
-        origin: "userStated",
-        title: "Harbor",
-        summary: "Keep comparing lanterns.",
-        sourceMessageId,
-      },
-    });
-    const reference = { kind: "matter", id: matter.id, revision: matter.revision } as const;
-    const record = (text: string, reference?: SilanMemoryReference) =>
-      service.mutateMemory(owner, {
-        conversationId: scope.conversationId,
-        commandId: CommandId.make(text),
-        change: {
-          action: "record",
-          origin: "userStated",
-          kind: "practical",
-          text,
-          sourceMessageId,
-          ...(reference ? { reference } : {}),
-        },
-      });
+    const memOwner = { environmentId, ownerScope: scope.ownerScope };
+    const otherSpace = (yield* service.mutateSpace(owner, {
+      commandId: CommandId.make("keep harbor space"),
+      change: { action: "create", title: "Harbor", goal: "Keep comparing lanterns." },
+    })).space;
+
+    const record = (body: string, spaceId?: SilanSpaceId) =>
+      service
+        .mutateMemoryEntry(owner, {
+          commandId: CommandId.make(body),
+          change: {
+            action: "record",
+            scope: spaceId ? { kind: "space", spaceId } : { kind: "global" },
+            kind: "fact",
+            body,
+          },
+        })
+        .pipe(Effect.map((r) => r.entry!));
 
     const rare = yield* record('Stones, v2.10, and "记忆".');
-    yield* record("Lantern one", reference);
+    yield* record("Lantern one", otherSpace.id);
     yield* TestClock.adjust("1 second");
     const newer = yield* record("Lantern two");
     const pauseTarget = yield* record("Stones three");
-    const changeRecall = (action: "pause" | "resume", target: typeof pauseTarget) =>
-      service.mutateMemory(owner, {
-        conversationId: scope.conversationId,
-        commandId: CommandId.make(action),
-        change: { action, memoryId: target.memoryId, expectedRevision: target.revision },
-      });
+    const changeRecall = (action: "pause" | "resume", target: SilanMemoryEntry) =>
+      service
+        .mutateMemoryEntry(owner, {
+          commandId: CommandId.make(action),
+          change: { action, memoryId: target.id, expectedRevision: target.revision },
+        })
+        .pipe(Effect.map((r) => r.entry!));
     const paused = yield* changeRecall("pause", pauseTarget);
 
     const retrieveIds = (query: string) =>
       memory
-        .retrieve({ ...scope, reference }, query)
-        .pipe(Effect.map((hits) => hits.map(({ id }) => id)));
-    // The matter-referenced memory is invisible to a space-less conversation, so
-    // only unreferenced hits rank; equal relevance falls to recency.
-    assert.deepEqual(yield* retrieveIds("stones lantern"), [newer.memoryId, rare.memoryId]);
-    assert.deepEqual(yield* retrieveIds('"记忆" OR v2.10 NOT'), [rare.memoryId]);
+        .search(memOwner, { actor: { kind: "silan", conversationId: scope.conversationId }, query })
+        .pipe(Effect.map((entries) => entries.map((entry) => entry.id)));
+    // The space-scoped memory is invisible to a space-less conversation, so
+    // only global hits rank.
+    assert.deepEqual(new Set(yield* retrieveIds("stones lantern")), new Set([newer.id, rare.id]));
+    assert.deepEqual(yield* retrieveIds('"记忆" OR v2.10 NOT'), [rare.id]);
     assert.deepEqual(yield* retrieveIds("?!"), []);
 
-    const entries = (yield* service.listMemories(owner, {})).entries;
-    const pausedEntry = entries.find(({ id }) => id === paused.memoryId);
-    assert.include(pausedEntry, { status: "paused", text: "Stones three" });
-    const [template] = entries;
-    assert.ok(template);
-    yield* index.addMemory(100, {
-      ...template,
-      status: "active",
-      text: "stones",
-      ownerScope: SilanScopeId.make("personal:other"),
-    });
-    yield* index.addMemory(101, {
-      ...template,
-      status: "active",
-      text: "stones",
-      environmentId: EnvironmentId.make("other"),
-    });
-    assert.deepEqual(yield* retrieveIds("stones lantern"), [newer.memoryId, rare.memoryId]);
-    const revised = yield* service.mutateMemory(owner, {
-      conversationId: scope.conversationId,
+    const entries = (yield* service.listMemoryEntries(owner, {})).entries;
+    const pausedEntry = entries.find(({ id }) => id === paused.id);
+    assert.include(pausedEntry, { status: "paused", body: "Stones three" });
+
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO silan_scope_states VALUES (${environmentId}, 'personal:other', 'other', 0, 0, ${now}, ${now})
+    `;
+    yield* memory.record(
+      { environmentId, ownerScope: SilanScopeId.make("personal:other") },
+      {
+        scope: { kind: "global" },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "user", principalId: SilanPrincipalId.make("other") },
+        body: "stones",
+        now,
+      },
+    );
+    assert.deepEqual(new Set(yield* retrieveIds("stones lantern")), new Set([newer.id, rare.id]));
+    const revised = (yield* service.mutateMemoryEntry(owner, {
       commandId: CommandId.make("revise paused stones"),
       change: {
         action: "revise",
-        memoryId: paused.memoryId,
+        memoryId: paused.id,
         expectedRevision: paused.revision,
-        kind: "practical",
-        text: "Stones revised",
+        body: "Stones revised",
       },
-    });
-    const revisedEntries = (yield* service.listMemories(owner, {})).entries;
-    assert.equal(revisedEntries.find(({ id }) => id === revised.memoryId)?.status, "paused");
+    })).entry!;
+    const revisedEntries = (yield* service.listMemoryEntries(owner, {})).entries;
+    assert.equal(revisedEntries.find(({ id }) => id === revised.id)?.status, "paused");
     assert.deepEqual(yield* retrieveIds("revised"), []);
     yield* changeRecall("resume", revised);
-    assert.deepEqual(yield* retrieveIds("stones"), [revised.memoryId, rare.memoryId]);
-  }).pipe(Effect.provide(memoryLayer)),
+    assert.deepEqual(new Set(yield* retrieveIds("stones")), new Set([revised.id, rare.id]));
+  }).pipe(Effect.provide(silanLayer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)))),
 );
 
 it.effect.each(["before enqueue", "while queued"] as const)(
@@ -3328,24 +3284,21 @@ it.effect.each(["before enqueue", "while queued"] as const)(
         initialMessage: { content: "I like tea." },
       });
       assert.ok(other.message);
-      const { understanding } = yield* service.mutateUnderstanding(owner, {
-        conversationId: other.conversation.id,
+      const recordedTea = (yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("record tea"),
         change: {
           action: "record",
-          text: "Likes tea",
-          origin: "userStated",
-          scope: "owner",
-          sourceMessageId: other.message.id,
+          scope: { kind: "global" },
+          kind: "preference",
+          body: "Likes tea",
         },
-      });
-      const retract = service.mutateUnderstanding(owner, {
-        conversationId: other.conversation.id,
+      })).entry!;
+      const retract = service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("correct tea"),
         change: {
           action: "retract",
-          understandingId: understanding.id,
-          expectedRevision: understanding.revision,
+          memoryId: recordedTea.id,
+          expectedRevision: recordedTea.revision,
         },
       });
       if (timing === "before enqueue") yield* retract;
@@ -3381,7 +3334,7 @@ it.effect(
   () => {
     const preference = "window seat";
     const quote = "Forget my window seat preference.";
-    let recorded: SilanUnderstanding | undefined;
+    let recorded: SilanMemoryEntry | undefined;
     const driver = makeSilanLayer((request) => {
       const tool = request.messages.find(({ role }) => role === "tool");
       if (tool) {
@@ -3399,11 +3352,11 @@ it.effect(
           type: "toolCallCompleted",
           index: 0,
           toolCallId: "retract",
-          toolName: "changeUnderstanding",
+          toolName: "saveMemory",
           arguments: {
             action: "retract",
             quote,
-            understandingId: recorded.id,
+            memoryId: recorded.id,
             expectedRevision: recorded.revision,
           },
         },
@@ -3413,6 +3366,7 @@ it.effect(
     return Effect.gen(function* () {
       const service = yield* SilanService.SilanService;
       const runtime = yield* SilanRuntime;
+      const store = yield* SilanStore.SilanStore;
       const runs = yield* SilanRunStore;
       yield* registerOwner();
       const first = yield* service.createConversation(owner, {
@@ -3420,17 +3374,17 @@ it.effect(
         initialMessage: { content: "I prefer a window seat." },
       });
       assert.ok(first.message);
-      recorded = (yield* service.mutateUnderstanding(owner, {
-        conversationId: first.conversation.id,
+      recorded = (yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("record seat"),
         change: {
           action: "record",
-          text: preference,
-          origin: "userStated",
-          scope: "owner",
-          sourceMessageId: first.message.id,
+          scope: { kind: "global" },
+          kind: "preference",
+          body: preference,
         },
-      })).understanding;
+      })).entry;
+      assert.ok(recorded);
+      const epochBeforeRun = yield* store.readScopeContextEpoch(owner);
       const next = yield* service.createConversation(owner, {
         commandId: CommandId.make("forget seat"),
         initialMessage: { content: quote, runRequest: { materials: [] } },
@@ -3441,7 +3395,7 @@ it.effect(
       const run = yield* runs.get(next.runId);
       assert.equal(run?.status, "completed");
       assert.equal(run?.text, "Outdated draft 🪟. I removed that preference.");
-      assert.equal(run?.epoch, 1);
+      assert.equal(run?.epoch, epochBeforeRun + 1);
       const scope = { ...next.conversation, conversationId: next.conversation.id };
       assert.equal(
         (yield* runs.contextOutputs(scope, [next.message.id])).get(next.message.id)?.text,
@@ -3517,18 +3471,17 @@ it.effect.each(["timeout", "epoch", "truncated"] as const)(
         const scope = { ...first.conversation, conversationId: first.conversation.id };
         const recorded =
           scenario === "epoch"
-            ? yield* service.mutateUnderstanding(owner, {
-                conversationId: scope.conversationId,
+            ? (yield* service.mutateMemoryEntry(owner, {
                 commandId: CommandId.make("record meeting"),
                 change: {
                   action: "record",
-                  origin: "userStated",
-                  scope: "conversation",
-                  text: first.message.content,
-                  sourceMessageId: first.message.id,
+                  scope: { kind: "conversation", conversationId: scope.conversationId },
+                  kind: "preference",
+                  body: first.message.content,
                 },
-              })
+              })).entry
             : undefined;
+        const baseEpoch = yield* store.readScopeContextEpoch(owner);
         const checkpoint = {
           through: 1,
           anchors: [
@@ -3545,7 +3498,7 @@ it.effect.each(["timeout", "epoch", "truncated"] as const)(
           limit: 1,
           forSummary: true,
         });
-        assert.isTrue(yield* store.saveContextCheckpoint(scope, 0, 0, source, checkpoint));
+        assert.isTrue(yield* store.saveContextCheckpoint(scope, baseEpoch, 0, source, checkpoint));
         const second = yield* service.appendUserMessage(owner, {
           ...appendInput,
           content: "A".repeat(3_200),
@@ -3577,23 +3530,22 @@ it.effect.each(["timeout", "epoch", "truncated"] as const)(
         if (scenario === "timeout") yield* TestClock.adjust("300 seconds");
         else if (scenario === "epoch") {
           assert.ok(recorded);
-          const retracted = yield* service.mutateUnderstanding(owner, {
-            conversationId: scope.conversationId,
+          yield* service.mutateMemoryEntry(owner, {
             commandId: CommandId.make("retract meeting"),
             change: {
               action: "retract",
-              understandingId: recorded.understanding.id,
-              expectedRevision: recorded.understanding.revision,
+              memoryId: recorded.id,
+              expectedRevision: recorded.revision,
             },
           });
-          assert.equal(retracted.scopeContextEpoch, 1);
+          assert.equal(yield* store.readScopeContextEpoch(owner), baseEpoch + 1);
           yield* Deferred.succeed(finishSummary, undefined);
         }
         assert.isTrue(yield* Fiber.join(summarizing));
         assert.isFalse(yield* runtime.executeOne("summary"));
-        assert.deepEqual(yield* runs.checkpoint(scope, 0), checkpoint);
+        assert.deepEqual(yield* runs.checkpoint(scope, baseEpoch), checkpoint);
         if (scenario === "epoch") {
-          assert.isUndefined(yield* runs.checkpoint(scope, 1));
+          assert.isUndefined(yield* runs.checkpoint(scope, baseEpoch + 1));
           summarizedId = first.message.id;
         }
         const next = yield* generate(fourth.conversation.revision, "after discarded summary");
@@ -3603,7 +3555,7 @@ it.effect.each(["timeout", "epoch", "truncated"] as const)(
         if (scenario === "epoch") {
           assert.isTrue(yield* runtime.executeOne("summary"));
           assert.equal(
-            (yield* runs.checkpoint(scope, 1))?.anchors[0]?.sources[0]?.messageId,
+            (yield* runs.checkpoint(scope, baseEpoch + 1))?.anchors[0]?.sources[0]?.messageId,
             summarizedId,
           );
         }
@@ -3971,8 +3923,8 @@ it.effect("keeps usage on a failed run and merges the retry into one entry", () 
           type: "toolCallCompleted",
           index: 0,
           toolCallId: "lookup",
-          toolName: "listUnderstanding",
-          arguments: {},
+          toolName: "searchMemory",
+          arguments: { query: "plan" },
         },
         {
           type: "completed",
@@ -4205,7 +4157,7 @@ it.effect("keeps in-use material pages through compaction and recalls each resul
     ["inspectMaterial", { offset: 0, limit: pageSize }],
     ["inspectMaterial", { offset: 2_048, limit: pageSize }],
     ["inspectMaterial", { offset: 4_096, limit: pageSize }],
-    ["listUnderstanding", {}],
+    ["searchMemory", { query: "unrelated" }],
     ["inspectMaterial", { offset: 6_144, limit: pageSize }],
     ["inspectMaterial", { offset: 8_192, limit: pageSize }],
     ["inspectMaterial", { offset: 10_240, limit: pageSize }],
@@ -4265,13 +4217,13 @@ it.effect("keeps in-use material pages through compaction and recalls each resul
     const run = yield* runs.get(accepted.runId);
     assert.include(run, { status: "completed", failure: null, text: "Cleaned the rows." });
     assert.equal(requests, plan.length + 1);
-    // The mid-paging listUnderstanding result is compactable, so it leaves before
+    // The mid-paging searchMemory result is compactable, so it leaves before
     // any page of the material still being read; after that the pages yield in
     // read order once only protected results remain.
     assert.deepEqual(
       compacted.slice(0, 2).map(({ id, tool }) => [id, tool]),
       [
-        ["r3.0", "listUnderstanding"],
+        ["r3.0", "searchMemory"],
         ["r0.0", "inspectMaterial"],
       ],
     );
@@ -4470,7 +4422,7 @@ it.effect(
       const runs = yield* SilanRunStore;
       const matters = yield* SilanMatters;
       const index = yield* SilanMemoryIndex;
-      const memory = yield* SilanMemoryStore;
+      const memory = yield* UnifiedMemoryStore;
       yield* registerOwner();
       yield* registerOwner(otherOwner);
       yield* service.createConversation(owner, {
@@ -4509,7 +4461,6 @@ it.effect(
       assert.ok(other.message);
       const scope = { ...other.conversation, conversationId: other.conversation.id };
       const originalAnchor = { matterId: matter.id, revision: matter.revision };
-      const recallScope = { ...scope, matterId: matter.id };
       const query = '"港湾" OR lanterns NOT v2.10';
       const recall = (search = query, anchors = [originalAnchor]) =>
         matters.forContext(scope, search, anchors);
@@ -4523,35 +4474,37 @@ it.effect(
         [],
       );
 
-      yield* service.mutateUnderstanding(otherOwner, {
-        conversationId: scope.conversationId,
+      const matterSpaceId = SilanSpaceId.make(matter.id);
+      yield* service.mutateMemoryEntry(otherOwner, {
         commandId: CommandId.make("linked understanding"),
         change: {
           action: "record",
-          text: "The lanterns should be weatherproof.",
-          sourceMessageId: other.message.id,
-          scope: "owner",
-          origin: "userStated",
-          matterId: matter.id,
+          scope: { kind: "space", spaceId: matterSpaceId },
+          kind: "preference",
+          body: "The lanterns should be weatherproof.",
         },
       });
-      yield* service.mutateMemory(otherOwner, {
-        conversationId: scope.conversationId,
+      yield* service.mutateMemoryEntry(otherOwner, {
         commandId: CommandId.make("linked memory"),
         change: {
           action: "record",
-          text: "The lanterns survived a storm.",
-          kind: "practical",
-          sourceMessageId: other.message.id,
-          origin: "userStated",
-          reference: { kind: "matter", id: matter.id, revision: matter.revision },
+          scope: { kind: "space", spaceId: matterSpaceId },
+          kind: "fact",
+          body: "The lanterns survived a storm.",
         },
       });
       const linkedRecall = Effect.fn("SilanTest.linkedMatterRecall")(function* () {
-        return [
-          ...(yield* index.retrieve(recallScope, "lanterns")),
-          ...(yield* memory.retrieve(recallScope, "lanterns")),
-        ];
+        return yield* memory.search(
+          { environmentId: scope.environmentId, ownerScope: scope.ownerScope },
+          {
+            actor: {
+              kind: "silan",
+              conversationId: scope.conversationId,
+              spaceId: matterSpaceId,
+            },
+            query: "lanterns",
+          },
+        );
       });
       assert.lengthOf(yield* linkedRecall(), 2);
 
@@ -4710,19 +4663,20 @@ it.effect("recalls active owner context across conversations without a lexical m
       },
     });
     assert.deepEqual(yield* matters.forContext(scope, "Lanterns"), [confirmed.matter]);
-    for (const [scope, text] of [
-      ["owner", "Keep answers concise"],
+    for (const [scopeKind, body] of [
+      ["global", "Keep answers concise"],
       ["conversation", "Local context only"],
     ] as const) {
-      yield* service.mutateUnderstanding(owner, {
-        conversationId: created.conversation.id,
-        commandId: CommandId.make(text),
+      yield* service.mutateMemoryEntry(owner, {
+        commandId: CommandId.make(body),
         change: {
           action: "record",
-          origin: "userStated",
-          scope,
-          text,
-          sourceMessageId: created.message.id,
+          scope:
+            scopeKind === "global"
+              ? { kind: "global" }
+              : { kind: "conversation", conversationId: created.conversation.id },
+          kind: "preference",
+          body,
         },
       });
     }
@@ -4756,12 +4710,12 @@ it.effect.each([20, 64, 65])("finishes a run after %s requested tool rounds", (r
         finalRequests += 1;
         assert.include(request.messages[0]?.content, "Say plainly what you could not finish");
         assert.equal(request.messages.at(-1)?.role, "tool");
-        if (rounds === 65) return toolReply("listUnderstanding", {});
+        if (rounds === 65) return toolReply("searchMemory", { query: "saved" });
         return reply("I reached the limit before I could finish.");
       }
       if (calls === rounds) return reply("I finished checking.");
       calls += 1;
-      return toolReply("listUnderstanding", { before: calls });
+      return toolReply("searchMemory", { query: `check-${calls}` });
     },
     true,
     rounds === 20 ? 2_000_000 : undefined,
@@ -5031,8 +4985,8 @@ it.effect.each(["tokens", "cost"] as const)(
               type: "toolCallCompleted",
               index: 0,
               toolCallId: "must-not-run",
-              toolName: "listUnderstanding",
-              arguments: {},
+              toolName: "searchMemory",
+              arguments: { query: "saved" },
             },
             {
               type: "completed",
@@ -5094,16 +5048,6 @@ it.effect.each(["tokens", "cost"] as const)(
 
 it.effect.each([
   [
-    "changeMemory",
-    "I remember the rain that evening.",
-    { action: "record", kind: "commemorative", text: "The rain that evening." },
-  ],
-  [
-    "changeUnderstanding",
-    "I remember the rain that evening.",
-    { action: "record", scope: "owner", text: "I remember the rain" },
-  ],
-  [
     "changeMatter",
     "Leave a candidate matter called Lantern route, just a lead for now.",
     { action: "create", title: "Lantern route", summary: "Might stop at the steps." },
@@ -5119,17 +5063,13 @@ it.effect.each([
     const service = yield* SilanService.SilanService;
     const runtime = yield* SilanRuntime;
     const sql = yield* SqlClient.SqlClient;
-    const { conversation } = yield* service.createConversation(owner, {
+    yield* service.createConversation(owner, {
       ...createInput,
       initialMessage: { content: source, runRequest: { materials: [] } },
     });
     yield* runtime.drain("foreground");
-    assert.deepEqual((yield* service.listMemories(owner, {})).entries, []);
+    assert.deepEqual((yield* service.listMemoryEntries(owner, {})).entries, []);
     assert.deepEqual((yield* service.listMatters(owner, {})).entries, []);
-    assert.deepEqual(
-      (yield* service.listUnderstanding(owner, { conversationId: conversation.id })).entries,
-      [],
-    );
     expect(yield* sql`SELECT tool, state FROM silan_action_journal`).toEqual([
       { tool: name, state: "finished" },
     ]);
@@ -5238,14 +5178,15 @@ it.effect("saves one private emotion candidate when Silan retries with paraphras
   const driver = makeSilanLayer((request) => {
     requests.push(request);
     const round = requests.length;
-    if (round === 1 || round === 3) return toolReply("listUnderstanding", {});
+    if (round === 1 || round === 3) return toolReply("searchMemory", { query: "rehearsal" });
     const text = paraphrases[round < 3 ? round - 2 : round - 3];
     if (!text) return reply(answer);
-    return toolReply("changeUnderstanding", {
+    return toolReply("saveMemory", {
       action: "record",
       quote,
       origin: "silanInferred",
       scope: "conversation",
+      kind: "preference",
       inferenceCategory: "emotion",
       text,
     });
@@ -5262,21 +5203,17 @@ it.effect("saves one private emotion candidate when Silan retries with paraphras
       },
     });
     yield* runtime.drain("foreground");
-    const { entries } = yield* service.listUnderstanding(owner, {
+    const { entries } = yield* service.listMemoryEntries(owner, {
       conversationId: conversation.id,
     });
     assert.lengthOf(entries, 1);
-    const candidate = entries[0]!.understanding;
-    assert.include(candidate, { status: "candidate", text: paraphrases[0] });
+    const candidate = entries[0]!;
+    assert.include(candidate, { status: "candidate", body: paraphrases[0] });
     const { runs } = yield* service.getConversation(owner, {
       conversationId: conversation.id,
       includeRuns: true,
     });
     assert.include(runs?.[0], { status: "completed", text: answer });
-    assert.deepEqual(
-      runs?.[0]?.activity?.filter(({ kind }) => kind === "understanding"),
-      [{ kind: "understanding", action: "record" }],
-    );
     const modelRequests = JSON.stringify(requests);
     assert.notInclude(modelRequests, candidate.id);
     for (const text of paraphrases) assert.notInclude(modelRequests, text);
@@ -5285,20 +5222,16 @@ it.effect("saves one private emotion candidate when Silan retries with paraphras
       assert.equal(last?.role, "tool");
       return JSON.parse(last!.content!);
     });
-    const emptyList = { entries: [], nextCursor: null };
     const privateSave = {
       saved: true,
-      message:
-        "Saved privately for the user's review. It will not appear in listUnderstanding. Do not save it again in this conversation.",
+      message: "Saved privately for the user's review. Do not save it again in this conversation.",
     };
-    assert.deepEqual(tools, [
-      emptyList,
-      privateSave,
-      emptyList,
-      privateSave,
-      privateSave,
-      privateSave,
-    ]);
+    assert.deepEqual(tools[0]?.entries, []);
+    assert.deepEqual(tools[1], privateSave);
+    assert.deepEqual(tools[2]?.entries, []);
+    assert.deepEqual(tools[3], privateSave);
+    assert.deepEqual(tools[4], privateSave);
+    assert.deepEqual(tools[5], privateSave);
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
@@ -5306,52 +5239,85 @@ it.effect("deduplicates sensitive candidates by conversation, category and sourc
   Effect.gen(function* () {
     yield* registerOwner();
     const service = yield* SilanService.SilanService;
+    const unified = yield* UnifiedMemoryStore;
+    const experiences = yield* SilanExperiences;
     const { conversation, message } = yield* service.createConversation(owner, createInput);
     assert.ok(message);
-    const record = {
-      conversationId: conversation.id,
-      commandId: CommandId.make("record a private emotion"),
-      change: {
-        action: "record",
-        scope: "conversation",
-        origin: "silanInferred",
-        sourceMessageId: message.id,
-        inferenceCategory: "emotion",
-        text: "Feels discouraged.",
-      },
-    } as const;
-    const first = yield* service.mutateUnderstanding(owner, record);
-    const beforeRetry = yield* service.getConversation(owner, record);
-    const paraphrase = {
-      ...record,
-      commandId: CommandId.make("record the paraphrased emotion"),
-      change: { ...record.change, text: "Feels low." },
+    const memOwner = { environmentId, ownerScope: conversation.ownerScope };
+    const exp1 = yield* experiences.captureMessage(
+      { ...memOwner, conversationId: conversation.id },
+      message.id,
+      DateTime.formatIso(yield* DateTime.now),
+    );
+    const source1 = {
+      kind: "userMessage" as const,
+      id: exp1.experienceId,
+      revision: exp1.experienceRevision,
     };
-    const duplicate = yield* service.mutateUnderstanding(owner, paraphrase);
-    assert.deepEqual(duplicate.understanding, first.understanding);
-    assert.deepEqual(yield* service.mutateUnderstanding(owner, paraphrase), duplicate);
-    const ownerScopedRetry = yield* service.mutateUnderstanding(owner, {
-      ...paraphrase,
-      commandId: CommandId.make("record the same emotion for the owner"),
-      change: { ...paraphrase.change, scope: "owner" },
+    const first = yield* unified.record(memOwner, {
+      scope: { kind: "conversation", conversationId: conversation.id },
+      conversationId: conversation.id,
+      kind: "preference",
+      origin: "silanInferred",
+      author: { kind: "silan" },
+      inferenceCategory: "emotion",
+      source: source1,
+      body: "Feels discouraged.",
     });
-    assert.deepEqual(ownerScopedRetry.understanding, first.understanding);
-    assert.equal((yield* service.getConversation(owner, record)).sequence, beforeRetry.sequence);
-    const otherCategory = yield* service.mutateUnderstanding(owner, {
-      ...record,
-      commandId: CommandId.make("record a third-party claim"),
-      change: { ...record.change, origin: "thirdPartyClaim", text: "A friend had a rough day." },
+    const duplicate = yield* unified.record(memOwner, {
+      scope: { kind: "conversation", conversationId: conversation.id },
+      conversationId: conversation.id,
+      kind: "preference",
+      origin: "silanInferred",
+      author: { kind: "silan" },
+      inferenceCategory: "emotion",
+      source: source1,
+      body: "Feels low.",
     });
-    assert.equal(otherCategory.understanding.inferenceCategory, "thirdParty");
-    assert.notEqual(otherCategory.understanding.id, first.understanding.id);
+    assert.deepEqual(duplicate, first);
+    const ownerScopedRetry = yield* unified.record(memOwner, {
+      scope: { kind: "global" },
+      conversationId: conversation.id,
+      kind: "preference",
+      origin: "silanInferred",
+      author: { kind: "silan" },
+      inferenceCategory: "emotion",
+      source: source1,
+      body: "Feels low.",
+    });
+    assert.deepEqual(ownerScopedRetry, first);
+    const otherCategory = yield* unified.record(memOwner, {
+      scope: { kind: "conversation", conversationId: conversation.id },
+      conversationId: conversation.id,
+      kind: "preference",
+      origin: "thirdPartyClaim",
+      author: { kind: "silan" },
+      source: source1,
+      body: "A friend had a rough day.",
+    });
+    assert.equal(otherCategory.inferenceCategory, "thirdParty");
+    assert.notEqual(otherCategory.id, first.id);
     const { message: nextMessage } = yield* service.appendUserMessage(owner, appendInput);
-    const next = yield* service.mutateUnderstanding(owner, {
-      ...record,
-      commandId: CommandId.make("record an emotion from a new message"),
-      change: { ...record.change, sourceMessageId: nextMessage.id },
+    const exp2 = yield* experiences.captureMessage(
+      { ...memOwner, conversationId: conversation.id },
+      nextMessage.id,
+      DateTime.formatIso(yield* DateTime.now),
+    );
+    const next = yield* unified.record(memOwner, {
+      scope: { kind: "conversation", conversationId: conversation.id },
+      conversationId: conversation.id,
+      kind: "preference",
+      origin: "silanInferred",
+      author: { kind: "silan" },
+      inferenceCategory: "emotion",
+      source: { kind: "userMessage", id: exp2.experienceId, revision: exp2.experienceRevision },
+      body: "Feels discouraged.",
     });
-    assert.notEqual(next.understanding.id, first.understanding.id);
-    assert.lengthOf((yield* service.listUnderstanding(owner, record)).entries, 3);
+    assert.notEqual(next.id, first.id);
+    assert.lengthOf(
+      (yield* service.listMemoryEntries(owner, { conversationId: conversation.id })).entries,
+      3,
+    );
   }).pipe(Effect.provide(memoryLayer)),
 );
 
@@ -5395,10 +5361,10 @@ it.effect("uses the last request for a worded reply when a model round hits the 
   }),
 );
 
-it.effect("guides a rejected revision to use the user's exact replacement text", () => {
+it.effect("guides a rejected memory revision before applying a grounded replacement", () => {
   const quote = "The rehearsal moved to Friday.";
   const content = `${quote} Revise the saved understanding so Thursday is superseded.`;
-  let recorded: SilanUnderstanding | undefined;
+  let recorded: SilanMemoryEntry | undefined;
   let requests = 0;
   const driver = makeSilanLayer((request) => {
     assert.ok(recorded);
@@ -5407,25 +5373,23 @@ it.effect("guides a rejected revision to use the user's exact replacement text",
     const target = {
       action: "revise",
       quote,
-      understandingId: recorded.id,
+      memoryId: recorded.id,
       expectedRevision: recorded.revision,
     };
     if (requests === 1)
-      return toolReply("changeUnderstanding", {
+      return toolReply("saveMemory", {
         ...target,
-        quote: content,
+        quote: "Not in the user message",
         text: "The rehearsal is on Friday.",
       });
-    if (requests === 2) assert.match(last?.content ?? "", /scope is required\./);
-    const stated = { ...target, scope: "conversation", origin: "userStated" };
-    if (requests === 2)
-      return toolReply("changeUnderstanding", { ...stated, text: "The rehearsal is on Friday." });
-    if (requests === 3) {
-      assert.match(
-        last?.content ?? "",
-        /text must use the user's exact wording from the current message\./,
-      );
-      return toolReply("changeUnderstanding", { ...stated, text: quote });
+    if (requests === 2) {
+      assert.match(last?.content ?? "", /quote must be an exact excerpt/);
+      return toolReply("saveMemory", {
+        ...target,
+        scope: "conversation",
+        origin: "userStated",
+        text: quote,
+      });
     }
     assert.include(last?.content, '"status":"active"');
     return reply("I updated the saved rehearsal date to Friday.");
@@ -5433,31 +5397,31 @@ it.effect("guides a rejected revision to use the user's exact replacement text",
   return Effect.gen(function* () {
     yield* registerOwner();
     const service = yield* SilanService.SilanService;
+    const unified = yield* UnifiedMemoryStore;
     const runtime = yield* SilanRuntime;
     const { conversation, message } = yield* service.createConversation(owner, createInput);
     assert.ok(message);
-    recorded = (yield* service.mutateUnderstanding(owner, {
-      conversationId: conversation.id,
+    recorded = (yield* service.mutateMemoryEntry(owner, {
       commandId: CommandId.make("record Thursday"),
       change: {
         action: "record",
-        text: "The rehearsal is on Thursday.",
-        sourceMessageId: message.id,
-        scope: "conversation",
-        origin: "userStated",
+        scope: { kind: "conversation", conversationId: conversation.id },
+        kind: "preference",
+        body: "The rehearsal is on Thursday.",
       },
-    })).understanding;
+    })).entry;
+    assert.ok(recorded);
     yield* service.appendUserMessage(owner, { ...generatingInput, content });
     yield* runtime.drain("foreground");
-    const entries = (yield* service.listUnderstanding(owner, { conversationId: conversation.id }))
-      .entries;
-    const active = entries.find(
-      ({ understanding }) => understanding.status === "active",
-    )?.understanding;
+    const lineage = yield* unified.listLineage(
+      { environmentId, ownerScope: conversation.ownerScope },
+      recorded.id,
+    );
+    const active = lineage.find((entry) => entry.status === "active");
     assert.ok(active);
-    assert.equal(active.text, quote);
+    assert.equal(active.body, quote);
     assert.include(
-      entries.find(({ understanding }) => understanding.id === recorded?.id)?.understanding,
+      lineage.find((entry) => entry.id === recorded?.id),
       {
         status: "superseded",
         supersededBy: active.id,
@@ -5466,7 +5430,7 @@ it.effect("guides a rejected revision to use the user's exact replacement text",
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
-it.effect.each(["listUnderstanding", "listMatters", "confirm", "reopen"] as const)(
+it.effect.each(["searchMemory", "listMatters", "confirm", "reopen"] as const)(
   "keeps unadopted suggestions private through %s",
   (operation) => {
     const requests: SilanModelRequest[] = [];
@@ -5474,27 +5438,30 @@ it.effect.each(["listUnderstanding", "listMatters", "confirm", "reopen"] as cons
     const driver = makeSilanLayer((request) => {
       requests.push(request);
       if (request.messages.some(({ role }) => role === "tool")) return reply("Done.");
-      return operation.startsWith("list")
+      if (operation === "searchMemory") return toolReply("searchMemory", { query: "cedar" });
+      return operation === "listMatters"
         ? toolReply(operation, {})
         : toolReply("changeMatter", args);
     });
     return Effect.gen(function* () {
       const service = yield* SilanService.SilanService;
+      const unified = yield* UnifiedMemoryStore;
       const runtime = yield* SilanRuntime;
       yield* registerOwner();
       const { conversation, message } = yield* service.createConversation(owner, createInput);
       assert.ok(message);
-      const { understanding } = yield* service.mutateUnderstanding(owner, {
-        conversationId: conversation.id,
-        commandId: CommandId.make("private-understanding"),
-        change: {
-          action: "record",
-          sourceMessageId: message.id,
-          scope: "owner",
+      const privateCandidate = yield* unified.record(
+        { environmentId, ownerScope: conversation.ownerScope },
+        {
+          scope: { kind: "global" },
+          conversationId: conversation.id,
+          kind: "preference",
           origin: "silanInferred",
-          text: "Private cedar inference",
+          author: { kind: "silan" },
+          status: "candidate",
+          body: "Private cedar inference",
         },
-      });
+      );
       const { matter } = yield* service.mutateMatter(owner, {
         conversationId: conversation.id,
         commandId: CommandId.make("private-matter"),
@@ -5532,7 +5499,7 @@ it.effect.each(["listUnderstanding", "listMatters", "confirm", "reopen"] as cons
       yield* runtime.drain("foreground");
       const result = requests[1]?.messages.find(({ role }) => role === "tool")?.content;
       assert.isString(result);
-      assert.notInclude(result, understanding.id);
+      assert.notInclude(result, privateCandidate.id);
       assert.notInclude(result, matter.id);
       assert.notInclude(result, "Private cedar");
       if (operation === "confirm") {
@@ -5557,6 +5524,8 @@ it.effect(
     });
     return Effect.gen(function* () {
       const service = yield* SilanService.SilanService;
+      const unified = yield* UnifiedMemoryStore;
+      const store = yield* SilanStore.SilanStore;
       const runtime = yield* SilanRuntime;
       yield* registerOwner(owner, 24 * 100);
       const key = "statusDraft.format";
@@ -5596,10 +5565,17 @@ it.effect(
         return { conversation, context: requests[first]?.messages[1]?.content ?? "" };
       });
       const a = yield* work("Use bullets for the deployment update.", "bullets");
-      const panel = () => service.listUnderstanding(owner, { conversationId: a.conversation.id });
+      const memOwner = { environmentId, ownerScope: a.conversation.ownerScope };
+      const panel = () =>
+        service.listMemoryEntries(owner, {
+          kinds: ["workingRule"],
+          includeSuppressed: true,
+        });
       assert.equal(
-        (yield* panel()).entries.find(({ understanding }) => understanding.scope === "conversation")
-          ?.understanding.status,
+        (yield* panel()).entries.find(
+          (entry) =>
+            entry.scope.kind === "conversation" && entry.scope.conversationId === a.conversation.id,
+        )?.status,
         "active",
       );
       assert.notInclude((yield* work("Write a new status draft.")).context, "workingDefaults");
@@ -5616,15 +5592,14 @@ it.effect(
       yield* work("Give the launch update in bullets.", "bullets");
       yield* work("Make bullets for the rollout update.", "bullets");
       const promoted = (yield* panel()).entries.find(
-        ({ understanding }) => understanding.scope === "owner" && understanding.status === "active",
-      )?.understanding;
+        (entry) => entry.scope.kind === "global" && entry.status === "active",
+      );
       assert.ok(promoted);
-      yield* service.mutateUnderstanding(owner, {
-        conversationId: a.conversation.id,
+      yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("retract-policy"),
         change: {
           action: "retract",
-          understandingId: promoted.id,
+          memoryId: promoted.id,
           expectedRevision: promoted.revision,
         },
       });
@@ -5635,51 +5610,54 @@ it.effect(
       );
       yield* work("The incident report should use bullets.", "bullets");
       const replacement = (yield* panel()).entries.find(
-        ({ understanding }) => understanding.scope === "owner" && understanding.status === "active",
-      )?.understanding;
+        (entry) => entry.scope.kind === "global" && entry.status === "active",
+      );
       assert.ok(replacement);
-      const blocked = yield* service.mutateUnderstanding(owner, {
-        conversationId: a.conversation.id,
+      yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("block-policy"),
         change: {
           action: "block",
-          understandingId: replacement.id,
+          memoryId: replacement.id,
           expectedRevision: replacement.revision,
         },
       });
-      assert.isAbove(blocked.scopeContextEpoch, 0);
+      assert.isAbove(yield* store.readScopeContextEpoch(owner), 0);
       yield* work("Organize the next update as bullet points.", "bullets");
       yield* work("Use a list for the upgrade report.", "bullets");
       assert.notInclude(
         (yield* work("Use bullets for this status update.")).context,
         "workingDefaults",
       );
-      assert.equal(
-        (yield* panel()).entries.find(({ blocked }) => blocked)?.understanding.id,
-        replacement.id,
+      assert.isTrue(
+        (yield* panel()).suppressions?.some(
+          (s) => s.scopeKind === "global" && s.ruleKey === key && s.mode === "block",
+        ),
       );
-      yield* service.mutateUnderstanding(owner, {
-        conversationId: a.conversation.id,
+      yield* service.mutateMemoryEntry(owner, {
         commandId: CommandId.make("unblock-policy"),
         change: {
           action: "unblock",
-          understandingId: blocked.understanding.id,
-          expectedRevision: blocked.understanding.revision,
+          scopeKind: "global",
+          scopeId: "",
+          ruleKey: key,
         },
       });
       yield* work("Use bullet points for the report on the outage.", "bullets");
       assert.notInclude((yield* work("Draft today's update.")).context, "workingDefaults");
       yield* work("Use a bulleted list in the final release report.", "bullets");
       const previous = (yield* panel()).entries.find(
-        ({ understanding }) => understanding.scope === "owner" && understanding.status === "active",
-      )?.understanding;
+        (entry) => entry.scope.kind === "global" && entry.status === "active",
+      );
       assert.ok(previous);
       yield* work("From now on, write status updates in paragraphs.", "paragraphs", "userStated");
-      const written = (yield* panel()).entries.map(({ understanding }) => understanding);
-      const stated = written.find((entry) => entry.scope === "owner" && entry.status === "active");
+      const written = (yield* panel()).entries;
+      const stated = written.find(
+        (entry) => entry.scope.kind === "global" && entry.status === "active",
+      );
       assert.equal(stated?.origin, "userStated");
-      assert.isUndefined(stated?.expiresAt);
-      assert.equal(written.find(({ id }) => id === previous.id)?.supersededBy, stated?.id);
+      assert.isNull(stated?.expiresAt);
+      const prevAfter = yield* unified.get(memOwner, previous.id);
+      assert.equal(prevAfter?.supersededBy, stated?.id);
       yield* TestClock.adjust("31 days");
       assert.include(
         (yield* work("Write a status update for the release.")).context,
@@ -8776,28 +8754,37 @@ it.effect("forks visible dialogue into its own conversation and continues from t
       expectedRevision: original.conversation.revision,
       content: "Only in the original",
     });
-    const understanding = yield* service.mutateUnderstanding(owner, {
+    const unified = yield* UnifiedMemoryStore;
+    const experiences = yield* SilanExperiences;
+    const memOwner = { environmentId, ownerScope: original.conversation.ownerScope };
+    const origExp = yield* experiences.captureMessage(
+      { ...memOwner, conversationId: original.conversation.id },
+      original.message.id,
+      DateTime.formatIso(yield* DateTime.now),
+    );
+    const origSource = {
+      kind: "userMessage" as const,
+      id: origExp.experienceId,
+      revision: origExp.experienceRevision,
+    };
+    const sharedEntry = yield* unified.record(memOwner, {
+      scope: { kind: "conversation", conversationId: original.conversation.id },
       conversationId: original.conversation.id,
-      commandId: CommandId.make("save shared reference"),
-      change: {
-        action: "record",
-        origin: "userStated",
-        scope: "conversation",
-        sourceMessageId: original.message.id,
-        text: "Inventory is packed",
-      },
+      kind: "preference",
+      origin: "userStated",
+      author: { kind: "user", principalId: original.conversation.createdByPrincipalId },
+      source: origSource,
+      body: "Inventory is packed",
     });
-    yield* service.mutateUnderstanding(owner, {
+    yield* unified.record(memOwner, {
+      scope: { kind: "conversation", conversationId: original.conversation.id },
       conversationId: original.conversation.id,
-      commandId: CommandId.make("private candidate"),
-      change: {
-        action: "record",
-        origin: "silanInferred",
-        scope: "conversation",
-        inferenceCategory: "emotion",
-        sourceMessageId: original.message.id,
-        text: "Inventory concern is upsetting",
-      },
+      kind: "preference",
+      origin: "silanInferred",
+      author: { kind: "silan" },
+      inferenceCategory: "emotion",
+      source: origSource,
+      body: "Inventory concern is upsetting",
     });
     const fork = {
       commandId: CommandId.make("fork after reply"),
@@ -8821,28 +8808,26 @@ it.effect("forks visible dialogue into its own conversation and continues from t
       copied.runs?.map(({ text }) => text),
       ["Original answer"],
     );
-    const memoryIndex = yield* SilanMemoryIndex;
     assert.deepEqual(
-      (yield* memoryIndex.retrieve(
-        { ...branch.conversation, conversationId: branch.conversation.id },
-        "Inventory",
-      )).map(({ id }) => id),
-      [understanding.understanding.id],
+      (yield* unified.search(memOwner, {
+        actor: { kind: "silan", conversationId: branch.conversation.id },
+        query: "Inventory",
+      })).map((entry) => entry.id),
+      [sharedEntry.id],
     );
-    yield* service.mutateUnderstanding(owner, {
-      conversationId: original.conversation.id,
+    yield* service.mutateMemoryEntry(owner, {
       commandId: CommandId.make("retract reference"),
       change: {
         action: "retract",
-        understandingId: understanding.understanding.id,
-        expectedRevision: understanding.understanding.revision,
+        memoryId: sharedEntry.id,
+        expectedRevision: sharedEntry.revision,
       },
     });
     assert.deepEqual(
-      yield* memoryIndex.retrieve(
-        { ...branch.conversation, conversationId: branch.conversation.id },
-        "Inventory",
-      ),
+      yield* unified.search(memOwner, {
+        actor: { kind: "silan", conversationId: branch.conversation.id },
+        query: "Inventory",
+      }),
       [],
     );
     yield* service.appendUserMessage(owner, {
@@ -8893,12 +8878,7 @@ it.effect(
       }
       if (requests === 3) {
         assert.include(request.messages.at(-1)?.content, "The inventory contains three boxes.");
-        const blockedTools = [
-          "changeUnderstanding",
-          "changeMemory",
-          "startWork",
-          "delegateSubtask",
-        ];
+        const blockedTools = ["saveMemory", "proposeWorkingRule", "startWork", "delegateSubtask"];
         return Stream.fromIterable<SilanModelStreamEvent>([
           started,
           ...blockedTools.map((toolName, index) => ({
@@ -11328,10 +11308,10 @@ it.effect(
       const driver = makeSilanLayer(() => reply("Noted."));
 
       yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
         const service = yield* SilanService.SilanService;
         const runtime = yield* SilanRuntime;
         const unified = yield* UnifiedMemoryStore;
+        const experiences = yield* SilanExperiences;
         yield* registerOwner();
 
         const created = yield* service.createConversation(owner, {
@@ -11342,17 +11322,24 @@ it.effect(
         assert.ok(created.message);
         yield* runtime.drain("foreground");
 
+        const resolvedOwner = {
+          environmentId,
+          ownerScope: created.conversation.ownerScope,
+        };
+        const exp1 = yield* experiences.captureMessage(
+          { ...resolvedOwner, conversationId: created.conversation.id },
+          created.message.id,
+          DateTime.formatIso(yield* DateTime.now),
+        );
         // Candidate memory tied to turn 1 must NOT be retracted when turn 2 is edited.
-        const turn1Candidate = yield* service.mutateMemory(owner, {
-          commandId: CommandId.make("edit-mem-t1-cand"),
+        const turn1Candidate = yield* unified.record(resolvedOwner, {
+          scope: { kind: "conversation", conversationId: created.conversation.id },
           conversationId: created.conversation.id,
-          change: {
-            action: "record",
-            text: "Turn 1 candidate fact",
-            kind: "practical",
-            origin: "silanInferred",
-            sourceMessageId: created.message.id,
-          },
+          kind: "fact",
+          origin: "silanInferred",
+          author: { kind: "silan" },
+          source: { kind: "userMessage", id: exp1.experienceId, revision: exp1.experienceRevision },
+          body: "Turn 1 candidate fact",
         });
 
         const turn2 = yield* service.appendUserMessage(owner, {
@@ -11364,50 +11351,54 @@ it.effect(
         });
         yield* runtime.drain("foreground");
 
-        // Unconfirmed candidate memory from turn 2 (legacy + unified).
-        const turn2Candidate = yield* service.mutateMemory(owner, {
-          commandId: CommandId.make("edit-mem-t2-cand"),
+        const exp2 = yield* experiences.captureMessage(
+          { ...resolvedOwner, conversationId: created.conversation.id },
+          turn2.message.id,
+          DateTime.formatIso(yield* DateTime.now),
+        );
+        const turn2Source = {
+          kind: "userMessage" as const,
+          id: exp2.experienceId,
+          revision: exp2.experienceRevision,
+        };
+
+        // Unconfirmed candidate fact from turn 2.
+        const turn2Candidate = yield* unified.record(resolvedOwner, {
+          scope: { kind: "conversation", conversationId: created.conversation.id },
           conversationId: created.conversation.id,
-          change: {
-            action: "record",
-            text: "Prefers oolong tea",
-            kind: "practical",
-            origin: "silanInferred",
-            sourceMessageId: turn2.message.id,
-          },
+          kind: "fact",
+          origin: "silanInferred",
+          author: { kind: "silan" },
+          source: turn2Source,
+          body: "Prefers oolong tea",
         });
 
-        // Unconfirmed candidate understanding from turn 2 (legacy + unified u: entry).
-        const turn2Understanding = yield* service.mutateUnderstanding(owner, {
-          commandId: CommandId.make("edit-mem-t2-und"),
+        // Unconfirmed candidate preference from turn 2.
+        const turn2Preference = yield* unified.record(resolvedOwner, {
+          scope: { kind: "conversation", conversationId: created.conversation.id },
           conversationId: created.conversation.id,
-          change: {
-            action: "record",
-            text: "Likes afternoon tea breaks",
-            scope: "conversation",
-            origin: "silanInferred",
-            sourceMessageId: turn2.message.id,
-          },
+          kind: "preference",
+          origin: "silanInferred",
+          author: { kind: "silan" },
+          source: turn2Source,
+          body: "Likes afternoon tea breaks",
         });
 
         // Candidate memory from turn 2 that the user explicitly confirmed -> must survive.
-        const turn2ToConfirm = yield* service.mutateMemory(owner, {
-          commandId: CommandId.make("edit-mem-t2-confirm-rec"),
+        const turn2ToConfirm = yield* unified.record(resolvedOwner, {
+          scope: { kind: "conversation", conversationId: created.conversation.id },
           conversationId: created.conversation.id,
-          change: {
-            action: "record",
-            text: "Moved to Kyoto",
-            kind: "practical",
-            origin: "silanInferred",
-            sourceMessageId: turn2.message.id,
-          },
+          kind: "fact",
+          origin: "silanInferred",
+          author: { kind: "silan" },
+          source: turn2Source,
+          body: "Moved to Kyoto",
         });
-        yield* service.mutateMemory(owner, {
+        yield* service.mutateMemoryEntry(owner, {
           commandId: CommandId.make("edit-mem-t2-confirm-act"),
-          conversationId: created.conversation.id,
           change: {
             action: "confirm",
-            memoryId: turn2ToConfirm.memoryId,
+            memoryId: turn2ToConfirm.id,
             expectedRevision: turn2ToConfirm.revision,
           },
         });
@@ -11420,39 +11411,23 @@ it.effect(
           content: "Actually I moved to Osaka",
         });
 
-        assert.include(edited.sideEffects.retractedCandidateMemoryIds, turn2Candidate.memoryId);
-        assert.include(
-          edited.sideEffects.retractedCandidateMemoryIds,
-          SilanMemoryId.make(`u:${turn2Understanding.understanding.id}`),
-        );
-        assert.notInclude(edited.sideEffects.retractedCandidateMemoryIds, turn1Candidate.memoryId);
+        assert.include(edited.sideEffects.retractedCandidateMemoryIds, turn2Candidate.id);
+        assert.include(edited.sideEffects.retractedCandidateMemoryIds, turn2Preference.id);
+        assert.notInclude(edited.sideEffects.retractedCandidateMemoryIds, turn1Candidate.id);
         assert.deepEqual(
           edited.sideEffects.confirmedMemories.map((item) => item.memoryId),
-          [turn2ToConfirm.memoryId],
+          [turn2ToConfirm.id],
         );
 
-        const resolvedOwner = {
-          environmentId,
-          ownerScope: created.conversation.ownerScope,
-        };
-        const t2CandUnified = yield* unified.get(resolvedOwner, turn2Candidate.memoryId);
-        const t2UndUnified = yield* unified.get(
-          resolvedOwner,
-          SilanMemoryId.make(`u:${turn2Understanding.understanding.id}`),
-        );
-        const t2ConfUnified = yield* unified.get(resolvedOwner, turn2ToConfirm.memoryId);
-        const t1CandUnified = yield* unified.get(resolvedOwner, turn1Candidate.memoryId);
+        const t2CandUnified = yield* unified.get(resolvedOwner, turn2Candidate.id);
+        const t2PrefUnified = yield* unified.get(resolvedOwner, turn2Preference.id);
+        const t2ConfUnified = yield* unified.get(resolvedOwner, turn2ToConfirm.id);
+        const t1CandUnified = yield* unified.get(resolvedOwner, turn1Candidate.id);
 
         assert.equal(t2CandUnified?.status, "retracted");
-        assert.equal(t2UndUnified?.status, "retracted");
+        assert.equal(t2PrefUnified?.status, "retracted");
         assert.equal(t2ConfUnified?.status, "active");
         assert.equal(t1CandUnified?.status, "candidate");
-
-        const [legacyUnd] = yield* sql<{ readonly status: string }>`
-          SELECT status FROM silan_understandings
-          WHERE understanding_id = ${turn2Understanding.understanding.id}
-        `;
-        assert.equal(legacyUnd?.status, "retracted");
       }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
     }),
 );

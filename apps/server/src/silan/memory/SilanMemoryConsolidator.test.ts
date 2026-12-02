@@ -841,7 +841,7 @@ it.effect(
       });
       targetForAuthorizedRetract = explicitlyRetracted.id;
 
-      const msg1 = yield* service.appendUserMessage(ownerSession, {
+      yield* service.appendUserMessage(ownerSession, {
         commandId: CommandId.make("seed-msg"),
         conversationId: convId,
         expectedRevision: SilanRevision.make(1),
@@ -850,18 +850,16 @@ it.effect(
       });
 
       // Also create a memory that the user explicitly forgets via client RPC during Run 1.
-      const recordedClientMem = yield* service.mutateMemory(ownerSession, {
-        conversationId: convId,
+      const recordedClientMem = yield* service.mutateMemoryEntry(ownerSession, {
         commandId: CommandId.make("record-client-mem"),
         change: {
           action: "record",
-          origin: "userStated",
-          kind: "practical",
-          sourceMessageId: msg1.message.id,
-          text: "Temporary scratch reminder",
+          scope: { kind: "conversation", conversationId: convId },
+          kind: "fact",
+          body: "Temporary scratch reminder",
         },
       });
-      targetForExplicitClientForget = recordedClientMem.memoryId;
+      targetForExplicitClientForget = recordedClientMem.entry!.id;
 
       // Subscribe to Silan stream events (includeMemory: true) to verify memoryRestored events.
       const eventQueue = yield* Queue.unbounded<SilanStreamEvent>();
@@ -886,12 +884,12 @@ it.effect(
             expectedRevision: protectedFromDelete.revision,
           });
           // Explicit user forget via client RPC during the same run MUST stay deleted:
-          yield* service.mutateMemory(ownerSession, {
+          yield* service.mutateMemoryEntry(ownerSession, {
             commandId: CommandId.make("client-forget-during-run"),
             change: {
               action: "forget",
               memoryId: targetForExplicitClientForget,
-              expectedRevision: recordedClientMem.revision,
+              expectedRevision: recordedClientMem.entry!.revision,
             },
           });
         }).pipe(Effect.orDie);
