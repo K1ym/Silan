@@ -279,215 +279,234 @@ vi.mock("../../state/use-atom-command", () => ({
 
 import { SilanInboxPage } from "./SilanInboxPage";
 
-describe("SilanInboxPage", () => {
-  it("renders 4-category cards, filters by space, dispatches mutations, and shows cross-machine + Her footer", async () => {
-    const botEngId = SilanBotId.make("bot-eng");
-    const botDraftId = SilanBotId.make("bot-draft");
-    const decId = SilanBotDecisionId.make("dec-1");
-    const workId = SilanWorkId.make("55".repeat(16));
+function makeStandardBots(botEngId: SilanBotId, botDraftId: SilanBotId): SilanBotRosterEntry[] {
+  return [
+    {
+      id: botEngId,
+      environmentId: ENV_ID,
+      ownerScope: OWNER_SCOPE,
+      revision: SilanRevision.make(1),
+      name: "Engineer",
+      avatar: { seed: "eng" },
+      summary: "Migration specialist",
+      instructions: "",
+      source: "ownerCreated",
+      tenancy: "permanent",
+      spaceId: null,
+      originText: null,
+      leaveAt: null,
+      lifecycle: "active",
+      holds: [],
+      reportsTo: { kind: "silan" },
+      defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+      budgetPolicy: { maxConsecutiveFailures: 3 },
+      skillNoteId: null,
+      categoryId: null,
+      pinnedAt: null,
+      sortOrder: 0,
+      proposal: null,
+      createdAt: "2026-11-20T00:00:00.000Z",
+      updatedAt: "2026-11-25T14:00:00.000Z",
+      activity: { state: "needsYou" },
+      memberships: [],
+      spaceMemberships: [],
+    },
+    {
+      id: botDraftId,
+      environmentId: ENV_ID,
+      ownerScope: OWNER_SCOPE,
+      revision: SilanRevision.make(2),
+      name: "Perf Inspector",
+      avatar: { seed: "qa" },
+      summary: "Monitors frame sizes",
+      instructions: "",
+      source: "silanRecruited",
+      tenancy: "permanent",
+      spaceId: null,
+      originText: null,
+      leaveAt: null,
+      lifecycle: "proposed",
+      holds: [],
+      reportsTo: { kind: "silan" },
+      defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+      budgetPolicy: { maxConsecutiveFailures: 3 },
+      skillNoteId: null,
+      categoryId: null,
+      pinnedAt: null,
+      sortOrder: 1,
+      proposal: {
+        rationale: "Read-only bot to watch WebSocket payload regressions",
+        sourceConversationId: CONV_ID,
+        suggestedMemberships: [],
+        suggestedSpaceMemberships: [
+          { spaceId: SPACE_ESP, role: "reviewer", access: "readOnly", maxHelpers: 0 },
+        ],
+      },
+      createdAt: "2026-11-25T13:45:00.000Z",
+      updatedAt: "2026-11-25T13:45:00.000Z",
+      activity: { state: "idle" },
+      memberships: [],
+      spaceMemberships: [],
+    },
+  ];
+}
 
-    setup({
-      bots: [
-        {
-          id: botEngId,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          revision: SilanRevision.make(1),
-          name: "Engineer",
-          avatar: { seed: "eng" },
-          summary: "Migration specialist",
-          instructions: "",
-          source: "ownerCreated",
-          tenancy: "permanent",
-          spaceId: null,
-          originText: null,
-          leaveAt: null,
-          lifecycle: "active",
-          holds: [],
-          reportsTo: { kind: "silan" },
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
-          budgetPolicy: { maxConsecutiveFailures: 3 },
-          skillNoteId: null,
-          categoryId: null,
-          pinnedAt: null,
-          sortOrder: 0,
-          proposal: null,
-          createdAt: "2026-11-20T00:00:00.000Z",
-          updatedAt: "2026-11-25T14:00:00.000Z",
-          activity: { state: "needsYou" },
-          memberships: [],
-          spaceMemberships: [],
-        },
-        {
-          id: botDraftId,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          revision: SilanRevision.make(2),
-          name: "Perf Inspector",
-          avatar: { seed: "qa" },
-          summary: "Monitors frame sizes",
-          instructions: "",
-          source: "silanRecruited",
-          tenancy: "permanent",
-          spaceId: null,
-          originText: null,
-          leaveAt: null,
-          lifecycle: "proposed",
-          holds: [],
-          reportsTo: { kind: "silan" },
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
-          budgetPolicy: { maxConsecutiveFailures: 3 },
-          skillNoteId: null,
-          categoryId: null,
-          pinnedAt: null,
-          sortOrder: 1,
-          proposal: {
-            rationale: "Read-only bot to watch WebSocket payload regressions",
-            sourceConversationId: CONV_ID,
-            suggestedMemberships: [],
-            suggestedSpaceMemberships: [
-              { spaceId: SPACE_ESP, role: "reviewer", access: "readOnly", maxHelpers: 0 },
-            ],
-          },
-          createdAt: "2026-11-25T13:45:00.000Z",
-          updatedAt: "2026-11-25T13:45:00.000Z",
-          activity: { state: "idle" },
-          memberships: [],
-          spaceMemberships: [],
-        },
-      ],
-      pendingDecisions: [
-        {
-          id: decId,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          botId: botEngId,
+function setupFourCategoryInbox() {
+  const botEngId = SilanBotId.make("bot-eng");
+  const botDraftId = SilanBotId.make("bot-draft");
+  const decId = SilanBotDecisionId.make("dec-1");
+  const workId = SilanWorkId.make("55".repeat(16));
+
+  setup({
+    bots: makeStandardBots(botEngId, botDraftId),
+    pendingDecisions: [
+      {
+        id: decId,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        botId: botEngId,
+        projectId: PROJ_ID,
+        threadId: ThreadId.make("th-1"),
+        workId: null,
+        runtimeRequestId: null,
+        kind: "fileChange",
+        prompt: "Delete 2 unused draft migration files?\n[files: 115_seed.ts, 116_tmp.ts]",
+        verdict: "pendingUser",
+        reason: "Matched rule: deleting tracked files.",
+        canUndo: false,
+        createdAt: "2026-11-25T14:06:00.000Z",
+        decidedAt: null,
+      },
+    ],
+    threadAssignments: [
+      {
+        threadId: ThreadId.make("th-1"),
+        botId: botEngId,
+        spaceId: SPACE_RELEASE,
+        projectId: PROJ_ID,
+        roleInTask: "helper",
+        parentThreadId: null,
+        delegationDepth: 1,
+        effectiveAccess: "workspaceWrite",
+        workId: null,
+        groupId: null,
+        conversationId: CONV_ID,
+        headline: "Clean migrations",
+        createdAt: "2026-11-25T14:00:00.000Z",
+        updatedAt: "2026-11-25T14:06:00.000Z",
+      },
+    ],
+    works: [
+      {
+        id: workId,
+        conversationId: CONV_ID,
+        environmentId: ENV_ID,
+        principalId: PRINCIPAL_ID,
+        ownerScope: OWNER_SCOPE,
+        title: "118/119 schema order & 120 rollback verified",
+        goal: "Fix schema migration order",
+        categories: ["write"],
+        budget: 5,
+        botId: botEngId,
+        spaceId: SPACE_RELEASE,
+        inputs: [],
+        executor: { kind: "t3Provider" },
+        resource: {
+          kind: "projectWorktree",
           projectId: PROJ_ID,
-          threadId: ThreadId.make("th-1"),
-          workId: null,
-          runtimeRequestId: null,
-          kind: "fileChange",
-          prompt: "Delete 2 unused draft migration files?\n[files: 115_seed.ts, 116_tmp.ts]",
-          verdict: "pendingUser",
-          reason: "Matched rule: deleting tracked files.",
-          canUndo: false,
-          createdAt: "2026-11-25T14:06:00.000Z",
-          decidedAt: null,
-        },
-      ],
-      threadAssignments: [
-        {
-          threadId: ThreadId.make("th-1"),
-          botId: botEngId,
           spaceId: SPACE_RELEASE,
-          projectId: PROJ_ID,
-          roleInTask: "helper",
+          directory: "/tmp/wt",
+          branch: "silan/mig-118",
+          baseCommit: "abc1234",
+        },
+        expiresAt: "2026-11-26T00:00:00.000Z",
+        status: "approved",
+        revision: SilanRevision.make(3),
+        acceptance: [{ description: "Migrations pass" }],
+        delegation: {
+          attempt: 1,
+          threadId: ThreadId.make("th-work-1"),
+          sourceRunId: SilanRunId.make("a9".repeat(16)),
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.5",
+          status: "executed",
+          requestedAt: "2026-11-25T13:00:00.000Z",
+          finishedAt: "2026-11-25T13:30:00.000Z",
+          events: [],
+          progress: {
+            revision: SilanRevision.make(1),
+            steps: [],
+            files: ["118_silan.ts"],
+            tests: { passed: 42, failed: 0, total: 42 },
+          },
+          result: {
+            status: "verified",
+            files: [],
+            filesTruncated: false,
+            finalMessage: "[diff: +84 -19] Read-only review complete.",
+            checkpoint: null,
+            experience: {
+              experienceId: SilanExperienceId.make("e9".repeat(16)),
+              experienceRevision: SilanRevision.make(1),
+            },
+          },
+        },
+      },
+    ],
+    understandings: [
+      {
+        understanding: { status: "candidate" } as never,
+        experience: null as never,
+        blocked: false,
+        expired: false,
+      },
+    ],
+    threads: [
+      {
+        id: ThreadId.make("vps-thread"),
+        environmentId: VPS_ID,
+        deletedAt: null,
+        archivedAt: null,
+        settledAt: null,
+        settledOverride: null,
+        snoozedAt: null,
+        snoozedUntil: null,
+        lastVisitedAt: null,
+        lineage: {
           parentThreadId: null,
-          delegationDepth: 1,
-          effectiveAccess: "workspaceWrite",
-          workId: null,
-          groupId: null,
-          conversationId: CONV_ID,
-          headline: "Clean migrations",
-          createdAt: "2026-11-25T14:00:00.000Z",
-          updatedAt: "2026-11-25T14:06:00.000Z",
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("vps-thread"),
+          depth: 0,
         },
-      ],
-      works: [
-        {
-          id: workId,
-          conversationId: CONV_ID,
-          environmentId: ENV_ID,
-          principalId: PRINCIPAL_ID,
-          ownerScope: OWNER_SCOPE,
-          title: "118/119 schema order & 120 rollback verified",
-          goal: "Fix schema migration order",
-          categories: ["write"],
-          budget: 5,
-          botId: botEngId,
-          spaceId: SPACE_RELEASE,
-          inputs: [],
-          executor: { kind: "t3Provider" },
-          resource: {
-            kind: "projectWorktree",
-            projectId: PROJ_ID,
-            spaceId: SPACE_RELEASE,
-            directory: "/tmp/wt",
-            branch: "silan/mig-118",
-            baseCommit: "abc1234",
-          },
-          expiresAt: "2026-11-26T00:00:00.000Z",
-          status: "approved",
-          revision: SilanRevision.make(3),
-          acceptance: [{ description: "Migrations pass" }],
-          delegation: {
-            attempt: 1,
-            threadId: ThreadId.make("th-work-1"),
-            sourceRunId: SilanRunId.make("a9".repeat(16)),
-            instanceId: ProviderInstanceId.make("codex"),
-            model: "gpt-5.5",
-            status: "executed",
-            requestedAt: "2026-11-25T13:00:00.000Z",
-            finishedAt: "2026-11-25T13:30:00.000Z",
-            events: [],
-            progress: {
-              revision: SilanRevision.make(1),
-              steps: [],
-              files: ["118_silan.ts"],
-              tests: { passed: 42, failed: 0, total: 42 },
-            },
-            result: {
-              status: "verified",
-              files: [],
-              filesTruncated: false,
-              finalMessage: "[diff: +84 -19] Read-only review complete.",
-              checkpoint: null,
-              experience: {
-                experienceId: SilanExperienceId.make("e9".repeat(16)),
-                experienceRevision: SilanRevision.make(1),
-              },
-            },
-          },
-        },
-      ],
-      understandings: [
-        {
-          understanding: { status: "candidate" } as never,
-          experience: null as never,
-          blocked: false,
-          expired: false,
-        },
-      ],
-      threads: [
-        {
-          id: ThreadId.make("vps-thread"),
-          environmentId: VPS_ID,
-          deletedAt: null,
-          archivedAt: null,
-          settledAt: null,
-          settledOverride: null,
-          snoozedAt: null,
-          snoozedUntil: null,
-          lastVisitedAt: null,
-          lineage: {
-            parentThreadId: null,
-            relationshipToParent: null,
-            rootThreadId: ThreadId.make("vps-thread"),
-            depth: 0,
-          },
-          interactionMode: "default",
-          hasActionableProposedPlan: false,
-          hasPendingApprovals: true,
-          hasPendingUserInput: false,
-          pendingUserInputAt: null,
-          pendingSubagentRequest: null,
-          pendingGuestMessageCount: 0,
-          latestUserMessageAt: null,
-          latestRun: null,
-          runtime: null,
-        },
-      ],
-    });
+        interactionMode: "default",
+        hasActionableProposedPlan: false,
+        hasPendingApprovals: true,
+        hasPendingUserInput: false,
+        pendingUserInputAt: null,
+        pendingSubagentRequest: null,
+        pendingGuestMessageCount: 0,
+        latestUserMessageAt: null,
+        latestRun: null,
+        runtime: null,
+      },
+    ],
+  });
+
+  return { botEngId, botDraftId, decId, workId };
+}
+
+async function waitForSelectedCard(container: HTMLElement, selectedIndex: number | null) {
+  await vi.waitFor(() => {
+    const cards = [...container.querySelectorAll("[data-silan-inb-card]")];
+    for (const [index, card] of cards.entries()) {
+      expect(card.hasAttribute("data-selected")).toBe(index === selectedIndex);
+    }
+  });
+}
+
+describe("SilanInboxPage", () => {
+  it("renders 4-category cards, filters by space, and shows cross-machine + Her footer", async () => {
+    setupFourCategoryInbox();
 
     await using screen = await render(
       <SidebarProvider>
@@ -502,54 +521,81 @@ describe("SilanInboxPage", () => {
     await expect.element(screen.getByText("Remote machine VPS has 1 waiting")).toBeVisible();
     await expect.element(screen.getByText("She also noticed 1 thing about you ·")).toBeVisible();
 
-    // Approve urgent deletion request
-    await userEvent.click(screen.getByRole("button", { name: /Allow delete/ }));
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "decideBotRequest",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          decisionId: decId,
-          decision: "approve",
-        },
-      },
-    });
-
-    // Accept Bot proposal
-    await userEvent.click(screen.getByRole("button", { name: "Create and enable" }));
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateBot",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "acceptProposal",
-            botId: botDraftId,
-            expectedRevision: 2,
-          },
-        },
-      },
-    });
-
-    // Accept verified code branch work
-    await userEvent.click(screen.getByRole("button", { name: "Accept and merge to main" }));
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "acceptWork",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          conversationId: CONV_ID,
-          workId,
-          expectedRevision: 3,
-          attempt: 1,
-        },
-      },
-    });
-
     // Filter to ESP32 Display space -> updates URL search and filters list
     await userEvent.click(screen.getByRole("tab", { name: /ESP32 Display/ }));
     await vi.waitFor(() => {
       expect(screen.router?.state.location.searchStr).toContain(`space=${SPACE_ESP}`);
+    });
+  });
+
+  it("dispatches approval, Bot proposal, and verified work mutations from inbox cards", async () => {
+    const { botDraftId, decId, workId } = setupFourCategoryInbox();
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanInboxPage search={{}} />
+      </SidebarProvider>,
+      { router: "/inbox" },
+    );
+
+    await expect.element(screen.getByText("3 items waiting on you")).toBeVisible();
+
+    // Approve urgent deletion request
+    const allowDeleteButton = screen.getByRole("button", { name: /Allow delete/ });
+    await userEvent.click(allowDeleteButton);
+    await vi.waitFor(() => {
+      expect(commandCalls).toHaveLength(1);
+      expect(commandCalls.at(-1)).toMatchObject({
+        label: "decideBotRequest",
+        payload: {
+          environmentId: ENV_ID,
+          input: {
+            decisionId: decId,
+            decision: "approve",
+          },
+        },
+      });
+    });
+
+    // Accept Bot proposal once the previous card mutation releases busyCardKey
+    const acceptProposalButton = screen.getByRole("button", { name: "Create and enable" });
+    await expect.element(acceptProposalButton).toBeEnabled();
+    await userEvent.click(acceptProposalButton);
+    await vi.waitFor(() => {
+      expect(commandCalls).toHaveLength(2);
+      expect(commandCalls.at(-1)).toMatchObject({
+        label: "mutateBot",
+        payload: {
+          environmentId: ENV_ID,
+          input: {
+            change: {
+              action: "acceptProposal",
+              botId: botDraftId,
+              expectedRevision: 2,
+            },
+          },
+        },
+      });
+    });
+
+    // Accept verified code branch work
+    const acceptWorkButton = screen.getByRole("button", { name: "Accept and merge to main" });
+    await expect.element(acceptWorkButton).toBeEnabled();
+    await userEvent.click(acceptWorkButton);
+    await vi.waitFor(() => {
+      expect(commandCalls).toHaveLength(3);
+      expect(commandCalls.at(-1)).toMatchObject({
+        label: "acceptWork",
+        payload: {
+          environmentId: ENV_ID,
+          input: {
+            conversationId: CONV_ID,
+            workId,
+            expectedRevision: 3,
+            attempt: 1,
+          },
+        },
+      });
     });
   });
 
@@ -577,75 +623,7 @@ describe("SilanInboxPage", () => {
     const decId = SilanBotDecisionId.make("dec-kbd");
 
     setup({
-      bots: [
-        {
-          id: botEngId,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          revision: SilanRevision.make(1),
-          name: "Engineer",
-          avatar: { seed: "eng" },
-          summary: "Migration specialist",
-          instructions: "",
-          source: "ownerCreated",
-          tenancy: "permanent",
-          spaceId: null,
-          originText: null,
-          leaveAt: null,
-          lifecycle: "active",
-          holds: [],
-          reportsTo: { kind: "silan" },
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
-          budgetPolicy: { maxConsecutiveFailures: 3 },
-          skillNoteId: null,
-          categoryId: null,
-          pinnedAt: null,
-          sortOrder: 0,
-          proposal: null,
-          createdAt: "2026-11-20T00:00:00.000Z",
-          updatedAt: "2026-11-25T14:00:00.000Z",
-          activity: { state: "needsYou" },
-          memberships: [],
-          spaceMemberships: [],
-        },
-        {
-          id: botDraftId,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          revision: SilanRevision.make(2),
-          name: "Perf Inspector",
-          avatar: { seed: "qa" },
-          summary: "Monitors frame sizes",
-          instructions: "",
-          source: "silanRecruited",
-          tenancy: "permanent",
-          spaceId: null,
-          originText: null,
-          leaveAt: null,
-          lifecycle: "proposed",
-          holds: [],
-          reportsTo: { kind: "silan" },
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
-          budgetPolicy: { maxConsecutiveFailures: 3 },
-          skillNoteId: null,
-          categoryId: null,
-          pinnedAt: null,
-          sortOrder: 1,
-          proposal: {
-            rationale: "Read-only bot to watch WebSocket payload regressions",
-            sourceConversationId: CONV_ID,
-            suggestedMemberships: [],
-            suggestedSpaceMemberships: [
-              { spaceId: SPACE_ESP, role: "reviewer", access: "readOnly", maxHelpers: 0 },
-            ],
-          },
-          createdAt: "2026-11-25T13:45:00.000Z",
-          updatedAt: "2026-11-25T13:45:00.000Z",
-          activity: { state: "idle" },
-          memberships: [],
-          spaceMemberships: [],
-        },
-      ],
+      bots: makeStandardBots(botEngId, botDraftId),
       pendingDecisions: [
         {
           id: decId,
@@ -683,43 +661,54 @@ describe("SilanInboxPage", () => {
 
     // J selects the first card and highlights it; Escape clears selection without deciding
     await userEvent.keyboard("j");
-    const cards = () => screen.container.querySelectorAll("[data-silan-inb-card]");
-    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
-    expect(cards()[1]?.hasAttribute("data-selected")).toBe(false);
+    await waitForSelectedCard(screen.container, 0);
 
     await userEvent.keyboard("{Escape}");
-    expect(cards()[0]?.hasAttribute("data-selected")).toBe(false);
+    await waitForSelectedCard(screen.container, null);
     expect(commandCalls).toHaveLength(0);
 
     // Move to second card (proposal) with ArrowDown x2, press D to dismiss the selected card only
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}d");
-    expect(cards()[1]?.hasAttribute("data-selected")).toBe(true);
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "mutateBot",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          change: {
-            action: "rejectProposal",
-            botId: botDraftId,
-            expectedRevision: 2,
+    await userEvent.keyboard("{ArrowDown}");
+    await waitForSelectedCard(screen.container, 0);
+    await userEvent.keyboard("{ArrowDown}");
+    await waitForSelectedCard(screen.container, 1);
+    await userEvent.keyboard("d");
+    await vi.waitFor(() => {
+      expect(commandCalls).toHaveLength(1);
+      expect(commandCalls.at(-1)).toMatchObject({
+        label: "mutateBot",
+        payload: {
+          environmentId: ENV_ID,
+          input: {
+            change: {
+              action: "rejectProposal",
+              botId: botDraftId,
+              expectedRevision: 2,
+            },
           },
         },
-      },
+      });
     });
 
+    // Wait for busyCardKey to release before triggering the next keyboard mutation
+    await expect.element(screen.getByRole("button", { name: /Allow delete/ })).toBeEnabled();
+
     // Move back up to first card with K and press Enter to approve it
-    await userEvent.keyboard("k{Enter}");
-    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
-    expect(commandCalls.at(-1)).toMatchObject({
-      label: "decideBotRequest",
-      payload: {
-        environmentId: ENV_ID,
-        input: {
-          decisionId: decId,
-          decision: "approve",
+    await userEvent.keyboard("k");
+    await waitForSelectedCard(screen.container, 0);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => {
+      expect(commandCalls).toHaveLength(2);
+      expect(commandCalls.at(-1)).toMatchObject({
+        label: "decideBotRequest",
+        payload: {
+          environmentId: ENV_ID,
+          input: {
+            decisionId: decId,
+            decision: "approve",
+          },
         },
-      },
+      });
     });
   });
 
@@ -730,75 +719,7 @@ describe("SilanInboxPage", () => {
 
     setup({
       showMockRightPaper: true,
-      bots: [
-        {
-          id: botEngId,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          revision: SilanRevision.make(1),
-          name: "Engineer",
-          avatar: { seed: "eng" },
-          summary: "Migration specialist",
-          instructions: "",
-          source: "ownerCreated",
-          tenancy: "permanent",
-          spaceId: null,
-          originText: null,
-          leaveAt: null,
-          lifecycle: "active",
-          holds: [],
-          reportsTo: { kind: "silan" },
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
-          budgetPolicy: { maxConsecutiveFailures: 3 },
-          skillNoteId: null,
-          categoryId: null,
-          pinnedAt: null,
-          sortOrder: 0,
-          proposal: null,
-          createdAt: "2026-11-20T00:00:00.000Z",
-          updatedAt: "2026-11-25T14:00:00.000Z",
-          activity: { state: "needsYou" },
-          memberships: [],
-          spaceMemberships: [],
-        },
-        {
-          id: botDraftId,
-          environmentId: ENV_ID,
-          ownerScope: OWNER_SCOPE,
-          revision: SilanRevision.make(2),
-          name: "Perf Inspector",
-          avatar: { seed: "qa" },
-          summary: "Monitors frame sizes",
-          instructions: "",
-          source: "silanRecruited",
-          tenancy: "permanent",
-          spaceId: null,
-          originText: null,
-          leaveAt: null,
-          lifecycle: "proposed",
-          holds: [],
-          reportsTo: { kind: "silan" },
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
-          budgetPolicy: { maxConsecutiveFailures: 3 },
-          skillNoteId: null,
-          categoryId: null,
-          pinnedAt: null,
-          sortOrder: 1,
-          proposal: {
-            rationale: "Read-only bot to watch WebSocket payload regressions",
-            sourceConversationId: CONV_ID,
-            suggestedMemberships: [],
-            suggestedSpaceMemberships: [
-              { spaceId: SPACE_ESP, role: "reviewer", access: "readOnly", maxHelpers: 0 },
-            ],
-          },
-          createdAt: "2026-11-25T13:45:00.000Z",
-          updatedAt: "2026-11-25T13:45:00.000Z",
-          activity: { state: "idle" },
-          memberships: [],
-          spaceMemberships: [],
-        },
-      ],
+      bots: makeStandardBots(botEngId, botDraftId),
       pendingDecisions: [
         {
           id: decId,
@@ -833,31 +754,32 @@ describe("SilanInboxPage", () => {
     );
 
     await expect.element(screen.getByText("2 items waiting on you")).toBeVisible();
-    const cards = () => screen.container.querySelectorAll("[data-silan-inb-card]");
 
     // Select the first card, then move focus into the right paper.
     await userEvent.keyboard("j");
-    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
+    await waitForSelectedCard(screen.container, 0);
 
-    (screen.getByTestId("mock-right-paper-surface").element() as HTMLElement).focus();
+    const rightPaperSurface = screen.getByTestId("mock-right-paper-surface");
+    (rightPaperSurface.element() as HTMLElement).focus();
+    await expect.element(rightPaperSurface).toHaveFocus();
     await userEvent.keyboard("d{Backspace}jk{Enter}");
     expect(commandCalls).toHaveLength(0);
-    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
-    expect(cards()[1]?.hasAttribute("data-selected")).toBe(false);
+    await waitForSelectedCard(screen.container, 0);
 
     // Move focus into the sidebar.
-    (screen.getByTestId("mock-sidebar-surface").element() as HTMLElement).focus();
+    const sidebarSurface = screen.getByTestId("mock-sidebar-surface");
+    (sidebarSurface.element() as HTMLElement).focus();
+    await expect.element(sidebarSurface).toHaveFocus();
     await userEvent.keyboard("d{Backspace}jk{Enter}");
     expect(commandCalls).toHaveLength(0);
-    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
-    expect(cards()[1]?.hasAttribute("data-selected")).toBe(false);
+    await waitForSelectedCard(screen.container, 0);
 
     // Move focus onto an interactive child button inside the selected card.
-    const denyButton = screen.getByRole("button", { name: /Deny/ }).element() as HTMLElement;
-    denyButton.focus();
+    const denyButton = screen.getByRole("button", { name: /Deny/ });
+    (denyButton.element() as HTMLElement).focus();
+    await expect.element(denyButton).toHaveFocus();
     await userEvent.keyboard("d{Backspace}jk");
     expect(commandCalls).toHaveLength(0);
-    expect(cards()[0]?.hasAttribute("data-selected")).toBe(true);
-    expect(cards()[1]?.hasAttribute("data-selected")).toBe(false);
+    await waitForSelectedCard(screen.container, 0);
   });
 });

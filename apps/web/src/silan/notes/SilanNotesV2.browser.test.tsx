@@ -375,6 +375,24 @@ function createTestHarness() {
   return { envId, editor, mainId, looseId, spaceSilanId, spaceEspId, mutationsLog };
 }
 
+async function waitForSettledPopup(locator: ReturnType<typeof page.getByRole>) {
+  await expect.element(locator).toBeVisible();
+  await vi.waitFor(() => {
+    const element = locator.element();
+    expect(element.hasAttribute("data-starting-style")).toBe(false);
+    expect(element.hasAttribute("data-ending-style")).toBe(false);
+  });
+}
+
+async function clickMenuItem(item: ReturnType<typeof page.getByRole>) {
+  await expect.element(item).toBeVisible();
+  await vi.waitFor(() => {
+    const popup = item.element().closest('[data-slot="menu-popup"]');
+    expect(popup?.hasAttribute("data-starting-style") ?? false).toBe(false);
+  });
+  await userEvent.click(item);
+}
+
 describe("Notes nested sidebar space filtering, space moves, and co-editing main surface", () => {
   it("filters notes by All / Space / Other, moves notes into spaces via batch bar, and preserves subpages + archive/trash", async () => {
     await page.viewport(1360, 860);
@@ -433,19 +451,25 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     const searchInput = sidebar.getByRole("textbox", {
       name: "Search or create…",
     });
-    await userEvent.type(searchInput, "Sync");
+    await userEvent.fill(searchInput, "Sync");
     await expect.element(sidebar.getByText("Silan 1 Release / Migration check")).toBeVisible();
     await expect.element(sidebar.getByRole("button", { name: '+ New "Sync"' })).toBeVisible();
     await userEvent.click(sidebar.getByRole("button", { name: "Clear search" }));
 
+    const looseRowButton = sidebar.getByRole("button", { name: "Weekend Hangzhou route" });
+    await expect.element(looseRowButton).toBeVisible();
+
     // Ctrl+Click multi-selects rows and batch-moves them into `ESP32 E-ink`.
     await userEvent.keyboard("{Control>}");
-    await userEvent.click(sidebar.getByRole("button", { name: "Weekend Hangzhou route" }));
-    await userEvent.keyboard("{/Control}");
+    try {
+      await userEvent.click(looseRowButton);
+    } finally {
+      await userEvent.keyboard("{/Control}");
+    }
     const batchBar = screen.getByTestId("silan-notes-batch-bar");
     await expect.element(batchBar.getByText("2 selected")).toBeVisible();
     await userEvent.click(batchBar.getByRole("button", { name: "Move to space…" }));
-    await userEvent.click(page.getByRole("menuitem", { name: /ESP32 E-ink/ }));
+    await clickMenuItem(page.getByRole("menuitem", { name: /ESP32 E-ink/ }));
 
     await vi.waitFor(() => {
       expect(mutationsLog).toHaveLength(1);
@@ -578,14 +602,18 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await userEvent.click(selectionBar.getByRole("button", { name: "Tighten" }));
     await expect.element(selectionBar).toHaveAttribute("data-morphed", "true");
     await expect.element(page.getByTestId("silan-selection-preview")).toBeVisible();
+    const replaceButton = selectionBar.getByRole("button", { name: "Replace ⏎" });
+    await expect.element(replaceButton).toBeEnabled();
     expect(getComputedStyle(selectionBar.element()).boxShadow).not.toBe("none");
-    const morphedRect = selectionBar.element().getBoundingClientRect();
-    const selectedRect = userEditable.getBoundingClientRect();
-    expect(morphedRect.bottom <= selectedRect.top || morphedRect.top >= selectedRect.bottom).toBe(
-      true,
-    );
+    await vi.waitFor(() => {
+      const morphedRect = selectionBar.element().getBoundingClientRect();
+      const selectedRect = userEditable.getBoundingClientRect();
+      expect(morphedRect.bottom <= selectedRect.top || morphedRect.top >= selectedRect.bottom).toBe(
+        true,
+      );
+    });
 
-    await userEvent.click(selectionBar.getByRole("button", { name: "Replace ⏎" }));
+    await userEvent.click(replaceButton);
     await expect.element(selectionBar).not.toBeInTheDocument();
     await vi.waitFor(() => {
       expect(userEditable.textContent).not.toContain("In order to");
@@ -594,6 +622,7 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
 
     // Cmd/Ctrl+Z undoes the in-place replacement cleanly.
     userEditable.focus();
+    await expect.element(page.elementLocator(userEditable)).toHaveFocus();
     await userEvent.keyboard("{Control>}z{/Control}");
     await vi.waitFor(() => {
       expect(userEditable.textContent).toContain("In order to prevent rollback issues");
@@ -628,13 +657,14 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await userEvent.click(authorshipCard.getByRole("button", { name: "Delete this section" }));
 
     const deleteSectionToast = page.getByRole("dialog", { name: "Deleted Silan's section" });
-    await expect.element(deleteSectionToast).toBeVisible();
+    await waitForSettledPopup(deleteSectionToast);
     await vi.waitFor(() => {
       expect(screen.container.querySelector('.block[data-block-id="b-silan"]')).toBeNull();
     });
     await expect.element(reviewPill).not.toBeInTheDocument();
 
     await userEvent.click(deleteSectionToast.getByRole("button", { name: "Undo" }));
+    await expect.element(deleteSectionToast).not.toBeInTheDocument();
 
     await vi.waitFor(() => {
       const blocks = [...screen.container.querySelectorAll<HTMLElement>(".block[data-block-id]")];
@@ -671,33 +701,35 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
 
     // Archive via row menu -> 5s undo toast -> Undo restores the note into the active list.
-    await userEvent.click(
-      sidebar.getByRole("button", { name: "More options for Weekend Hangzhou route" }),
-    );
-    await userEvent.click(page.getByRole("menuitem", { name: "Archive" }));
+    const moreLooseOptions = sidebar.getByRole("button", {
+      name: "More options for Weekend Hangzhou route",
+    });
+    await userEvent.click(moreLooseOptions);
+    await clickMenuItem(page.getByRole("menuitem", { name: "Archive" }));
     const archiveToast = page.getByRole("dialog", { name: 'Archived "Weekend Hangzhou route"' });
-    await expect.element(archiveToast).toBeVisible();
+    await waitForSettledPopup(archiveToast);
     await vi.waitFor(() => {
       expect(screen.container.querySelector('[data-silan-note-row="note-loose"]')).toBeNull();
     });
 
     await userEvent.click(archiveToast.getByRole("button", { name: "Undo" }));
+    await expect.element(archiveToast).not.toBeInTheDocument();
     await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
 
     // Move to Recently deleted via row menu -> 5s undo toast -> Undo restores the note.
-    await userEvent.click(
-      sidebar.getByRole("button", { name: "More options for Weekend Hangzhou route" }),
-    );
-    await userEvent.click(page.getByRole("menuitem", { name: "Delete" }));
+    await expect.element(moreLooseOptions).toBeVisible();
+    await userEvent.click(moreLooseOptions);
+    await clickMenuItem(page.getByRole("menuitem", { name: "Delete" }));
     const trashToast = page.getByRole("dialog", {
       name: 'Moved "Weekend Hangzhou route" to Recently deleted',
     });
-    await expect.element(trashToast).toBeVisible();
+    await waitForSettledPopup(trashToast);
     await vi.waitFor(() => {
       expect(screen.container.querySelector('[data-silan-note-row="note-loose"]')).toBeNull();
     });
 
     await userEvent.click(trashToast.getByRole("button", { name: "Undo" }));
+    await expect.element(trashToast).not.toBeInTheDocument();
     await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
 
     // Permanent delete from Recently deleted -> SilanConfirmDialog with neutral Cancel + brick-red confirm.
@@ -707,7 +739,7 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await userEvent.click(trashView.getByRole("button", { name: "Delete permanently" }));
 
     const dialog = page.getByRole("dialog", { name: 'Delete "Discarded scratch" permanently?' });
-    await expect.element(dialog).toBeVisible();
+    await waitForSettledPopup(dialog);
     await expect.element(dialog.getByText('Delete "Discarded scratch" permanently?')).toBeVisible();
     await expect
       .element(

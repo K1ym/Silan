@@ -524,6 +524,33 @@ async function setup() {
   await page.viewport(1280, 900);
 }
 
+async function waitForSettledPopup(locator: ReturnType<typeof page.getByRole>) {
+  await expect.element(locator).toBeVisible();
+  await vi.waitFor(() => {
+    const element = locator.element();
+    expect(element.hasAttribute("data-starting-style")).toBe(false);
+    expect(element.hasAttribute("data-ending-style")).toBe(false);
+  });
+}
+
+async function clickPopupItem(item: ReturnType<typeof page.getByRole>) {
+  await expect.element(item).toBeVisible();
+  await vi.waitFor(() => {
+    const popup = item.element().closest('[data-slot="menu-popup"], [data-slot="select-popup"]');
+    expect(popup?.hasAttribute("data-starting-style") ?? false).toBe(false);
+  });
+  await userEvent.click(item);
+}
+
+async function submitComposerText(composer: HTMLTextAreaElement, text: string) {
+  const composerLocator = page.elementLocator(composer);
+  await expect.element(composerLocator).toBeEnabled();
+  await userEvent.fill(composerLocator, text);
+  await expect.element(composerLocator).toHaveValue(text);
+  await expect.element(composerLocator).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+}
+
 function makeGroup(): SilanBotGroup {
   return {
     id: GROUP_ID,
@@ -585,6 +612,7 @@ describe("SilanBotFlows browser interactions", () => {
       { router: "/bots" },
     );
 
+    await waitForSettledPopup(page.getByRole("dialog"));
     await expect.element(page.getByTestId("bot-template-grid")).toBeVisible();
     await userEvent.click(page.getByTestId("bot-template-card-code-reviewer"));
     await userEvent.click(page.getByRole("button", { name: "Enable this Bot" }));
@@ -622,6 +650,7 @@ describe("SilanBotFlows browser interactions", () => {
       { router: "/bots" },
     );
 
+    await waitForSettledPopup(page.getByRole("dialog"));
     const createButton = page.getByRole("button", { name: "Create Bot" });
     await userEvent.click(createButton);
     await expect.element(page.getByRole("alert")).toHaveTextContent("Enter a name for this Bot.");
@@ -649,11 +678,11 @@ describe("SilanBotFlows browser interactions", () => {
     await userEvent.click(page.getByRole("button", { name: "Tenancy, category & instructions" }));
     await expect.element(page.getByRole("combobox", { name: "Category" })).toBeVisible();
     await userEvent.click(page.getByRole("combobox", { name: "Tenancy" }));
-    await userEvent.click(page.getByRole("option", { name: "Helping out" }));
+    await clickPopupItem(page.getByRole("option", { name: "Helping out" }));
     await expect.element(page.getByRole("combobox", { name: "Category" })).not.toBeInTheDocument();
     // Switch back to Permanent Bot so both spaces submit.
     await userEvent.click(page.getByRole("combobox", { name: "Tenancy" }));
-    await userEvent.click(page.getByRole("option", { name: "Permanent Bot" }));
+    await clickPopupItem(page.getByRole("option", { name: "Permanent Bot" }));
 
     await userEvent.click(createButton);
 
@@ -831,7 +860,7 @@ describe("SilanBotFlows browser interactions", () => {
     await userEvent.click(
       permTab.getByRole("combobox", { name: "Who may assign in Silan 1 Release" }),
     );
-    await userEvent.click(page.getByRole("option", { name: "Space lead may assign" }));
+    await clickPopupItem(page.getByRole("option", { name: "Space lead may assign" }));
 
     await vi.waitFor(() => {
       const govCall = mockState.calls.find((c) => c.label === silanBots.setSpaceGovernance.label);
@@ -872,6 +901,7 @@ describe("SilanBotFlows browser interactions", () => {
       { router: "/groups/grp-1" },
     );
 
+    await waitForSettledPopup(page.getByRole("dialog"));
     await expect
       .element(
         page.getByText("Schema Guard still has 2 active task(s) running in this Group", {
@@ -1125,8 +1155,9 @@ describe("SilanBotFlows browser interactions", () => {
 
     // Trigger Switch space on the inline This Group card -> temporary Bot conflict -> atomic Remove from Group first
     await userEvent.click(page.getByTestId("group-switch-space-trigger"));
-    await userEvent.click(page.getByRole("menuitem", { name: "AI Hardware Weekly" }));
-    await expect.element(page.getByTestId("group-temp-bot-space-dialog")).toBeVisible();
+    await clickPopupItem(page.getByRole("menuitem", { name: "AI Hardware Weekly" }));
+    const conflictDialog = page.getByTestId("group-temp-bot-space-dialog");
+    await waitForSettledPopup(conflictDialog);
     await userEvent.click(page.getByTestId("group-space-conflict-remove-bot"));
 
     await vi.waitFor(() => {
@@ -1144,11 +1175,12 @@ describe("SilanBotFlows browser interactions", () => {
         },
       });
     });
+    await expect.element(conflictDialog).not.toBeInTheDocument();
 
     // Also verify Remove from space -> Keep as permanent -> mutateBot(keepTemporary) then mutateBotGroup(spaceId: null)
     mockState.calls = [];
     await userEvent.click(page.getByTestId("group-remove-space-btn"));
-    await expect.element(page.getByTestId("group-temp-bot-space-dialog")).toBeVisible();
+    await waitForSettledPopup(conflictDialog);
     await userEvent.click(page.getByTestId("group-space-conflict-keep-permanent"));
 
     await vi.waitFor(() => {
@@ -1177,23 +1209,26 @@ describe("SilanBotFlows browser interactions", () => {
         },
       });
     });
+    await expect.element(conflictDialog).not.toBeInTheDocument();
 
     const composer = screen.container.querySelector(
       "textarea[data-silan-composer-input]",
     ) as HTMLTextAreaElement;
     expect(composer).not.toBeNull();
 
-    await userEvent.click(composer);
-    await userEvent.type(composer, "@");
+    const composerLocator = page.elementLocator(composer);
+    await userEvent.fill(composerLocator, "@");
     const atPop = screen.getByTestId("group-at-popover");
     await expect.element(atPop).toBeVisible();
     await expect.element(atPop.getByText("Engineer")).toBeVisible();
     await expect.element(atPop.getByText("QA")).toBeVisible();
 
+    await expect.element(composerLocator).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    expect(composer.value).toBe("@Engineer ");
+    await expect.element(composerLocator).toHaveValue("@Engineer ");
+    await expect.element(atPop).not.toBeInTheDocument();
 
-    await userEvent.type(composer, "Add DROP INDEX before DROP TABLE{Enter}");
+    await submitComposerText(composer, `${composer.value}Add DROP INDEX before DROP TABLE`);
 
     await vi.waitFor(() => {
       const launchCall = mockState.calls.find((c) => c.label === silanBots.launchBotThread.label);
@@ -1328,8 +1363,7 @@ describe("SilanBotFlows browser interactions", () => {
     expect(composer).not.toBeNull();
 
     // 1. @Silan 你好 with default model MUST include runRequest so the server enqueues Silan's reply.
-    await userEvent.click(composer);
-    await userEvent.type(composer, "@Silan 你好{Enter}");
+    await submitComposerText(composer, "@Silan 你好");
 
     await vi.waitFor(() => {
       const appendCall = mockState.calls.find((c) => c.label === silan.appendUserMessage.label);
@@ -1342,10 +1376,13 @@ describe("SilanBotFlows browser interactions", () => {
         },
       });
     });
+    const composerLocator = page.elementLocator(composer);
+    await expect.element(composerLocator).toBeEnabled();
+    await expect.element(composerLocator).toHaveValue("");
 
     // 2. Addressing an unauthenticated Bot must NOT stay silent: show an inline notice with Settings link.
     mockState.calls = [];
-    await userEvent.type(composer, "@质量核查员 帮我看看{Enter}");
+    await submitComposerText(composer, "@质量核查员 帮我看看");
 
     const notice = screen.getByTestId("group-inline-notice");
     await expect.element(notice).toBeVisible();
@@ -1407,6 +1444,7 @@ describe("SilanBotFlows browser interactions", () => {
       { router: "/bots" },
     );
 
+    await waitForSettledPopup(page.getByRole("dialog"));
     const titleInput = page.getByPlaceholder("Leave blank to name it after the goal");
     await userEvent.fill(titleInput, "不知道");
     const goalInput = page.getByLabelText("What are you solving together?");
@@ -1676,8 +1714,7 @@ describe("SilanBotFlows browser interactions", () => {
     expect(composer).not.toBeNull();
 
     // Even though mockState.projects contains PROJ_EREMION, a standalone mountless group must NOT attach projectId.
-    await userEvent.click(composer);
-    await userEvent.type(composer, "@Engineer Let's brainstorm{Enter}");
+    await submitComposerText(composer, "@Engineer Let's brainstorm");
 
     await vi.waitFor(() => {
       const launchCall = mockState.calls.find((c) => c.label === silanBots.launchBotThread.label);
@@ -1693,11 +1730,14 @@ describe("SilanBotFlows browser interactions", () => {
       expect(input?.spaceId).toBeUndefined();
       expect(input?.mountId).toBeUndefined();
     });
+    const composerLocator = page.elementLocator(composer);
+    await expect.element(composerLocator).toBeEnabled();
+    await expect.element(composerLocator).toHaveValue("");
 
     // If launchBotThread fails in a mountless group, show an explicit inline notice in the group lane.
     mockState.calls = [];
     mockState.launchFailure = new SilanBotError({ reason: "launchFailed" });
-    await userEvent.type(composer, "@Engineer Retry please{Enter}");
+    await submitComposerText(composer, "@Engineer Retry please");
     await expect.element(screen.getByTestId("group-inline-notice")).toBeVisible();
   });
 
@@ -1765,8 +1805,7 @@ describe("SilanBotFlows browser interactions", () => {
     const composer = screen.container.querySelector(
       "textarea[data-silan-composer-input]",
     ) as HTMLTextAreaElement;
-    await userEvent.click(composer);
-    await userEvent.type(composer, "@Engineer Compare benchmarks{Enter}");
+    await submitComposerText(composer, "@Engineer Compare benchmarks");
 
     await vi.waitFor(() => {
       const launchCall = mockState.calls.find((c) => c.label === silanBots.launchBotThread.label);
@@ -1890,23 +1929,28 @@ describe("SilanBotFlows browser interactions", () => {
     };
 
     // A09 (Bot): triggering search.dialog="rename" while already mounted on the same Bot opens Rename dialog pre-filled.
-    await using botScreen = await render(
-      <SidebarProvider>
-        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID }} />
-      </SidebarProvider>,
-      { router: "/bots/bot-a" },
-    );
-    await botScreen.rerender(
-      <SidebarProvider>
-        <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID, dialog: "rename" }} />
-      </SidebarProvider>,
-    );
-    await expect.element(page.getByRole("heading", { name: "Rename Bot" })).toBeVisible();
-    await expect.element(page.getByRole("textbox", { name: "Name" })).toHaveValue("Engineer");
-    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
-    await vi.waitFor(() => {
-      expect(botScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
-    });
+    {
+      await using botScreen = await render(
+        <SidebarProvider>
+          <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID }} />
+        </SidebarProvider>,
+        { router: "/bots/bot-a" },
+      );
+      await botScreen.rerender(
+        <SidebarProvider>
+          <SilanBotPage botId={BOT_A} search={{ environmentId: ENV_ID, dialog: "rename" }} />
+        </SidebarProvider>,
+      );
+      const renameBotDialog = page.getByRole("dialog", { name: "Rename Bot" });
+      await waitForSettledPopup(renameBotDialog);
+      await expect
+        .element(renameBotDialog.getByRole("textbox", { name: "Name" }))
+        .toHaveValue("Engineer");
+      await userEvent.click(renameBotDialog.getByRole("button", { name: "Cancel" }));
+      await vi.waitFor(() => {
+        expect(botScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
+      });
+    }
 
     // A04 + A09 (Group): search.dialog="rename" and search.dialog="addMember" open dialogs and clear search on close.
     await using groupScreen = await render(
@@ -1923,10 +1967,12 @@ describe("SilanBotFlows browser interactions", () => {
         />
       </SidebarProvider>,
     );
+    const renameGroupDialog = page.getByTestId("rename-group-dialog");
+    await waitForSettledPopup(renameGroupDialog);
     await expect
-      .element(page.getByRole("textbox", { name: "Group name" }))
+      .element(renameGroupDialog.getByRole("textbox", { name: "Group name" }))
       .toHaveValue("Release Gate");
-    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(renameGroupDialog.getByRole("button", { name: "Cancel" }));
     await vi.waitFor(() => {
       expect(groupScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
     });
@@ -1939,12 +1985,13 @@ describe("SilanBotFlows browser interactions", () => {
         />
       </SidebarProvider>,
     );
-    await expect.element(page.getByRole("heading", { name: "Add Bot to Group" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: /Reviewer/ })).toBeVisible();
+    const addMemberDialog = page.getByTestId("add-group-member-dialog");
+    await waitForSettledPopup(addMemberDialog);
+    await expect.element(addMemberDialog.getByRole("button", { name: /Reviewer/ })).toBeVisible();
     await expect
-      .element(page.getByRole("button", { name: /Other Space Helper/ }))
+      .element(addMemberDialog.getByRole("button", { name: /Other Space Helper/ }))
       .not.toBeInTheDocument();
-    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(addMemberDialog.getByRole("button", { name: "Cancel" }));
     await vi.waitFor(() => {
       expect(groupScreen.router?.state.location.search).toEqual({ environmentId: ENV_ID });
     });
@@ -1955,8 +2002,12 @@ describe("SilanBotFlows browser interactions", () => {
         <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID, dialog: "dissolve" }} />
       </SidebarProvider>,
     );
-    await expect.element(page.getByRole("button", { name: "Dissolve Group" })).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Dissolve Group" }));
+    const dissolveDialog = page.getByRole("dialog", { name: /Dissolve/ });
+    await waitForSettledPopup(dissolveDialog);
+    await expect
+      .element(dissolveDialog.getByRole("button", { name: "Dissolve Group" }))
+      .toBeVisible();
+    await userEvent.click(dissolveDialog.getByRole("button", { name: "Dissolve Group" }));
     await vi.waitFor(() => {
       expect(groupScreen.router?.state.location.pathname).toBe("/bots");
     });
@@ -2016,6 +2067,7 @@ describe("SilanBotFlows browser interactions", () => {
       { router: "/bots" },
     );
 
+    await waitForSettledPopup(page.getByRole("dialog"));
     await expect.element(page.getByRole("button", { name: "Enable this Bot" })).toBeVisible();
     await expect
       .element(page.getByRole("textbox", { name: "Name" }))
@@ -2054,10 +2106,11 @@ describe("SilanBotFlows browser interactions", () => {
       { router: "/bots" },
     );
 
-    await userEvent.type(
-      page.getByRole("textbox", { name: "What should this Bot handle?" }),
-      "Audit every release migration",
-    );
+    await waitForSettledPopup(page.getByRole("dialog"));
+    const draftInput = page.getByRole("textbox", { name: "What should this Bot handle?" });
+    await expect.element(draftInput).toBeVisible();
+    await userEvent.fill(draftInput, "Audit every release migration");
+    await expect.element(draftInput).toHaveValue("Audit every release migration");
     await userEvent.click(page.getByRole("button", { name: "Draft with Silan" }));
 
     await vi.waitFor(() => {
@@ -2242,8 +2295,9 @@ describe("SilanBotFlows browser interactions", () => {
     const composer = screen.container.querySelector(
       "textarea[data-silan-composer-input]",
     ) as HTMLTextAreaElement;
-    await userEvent.click(composer);
-    await userEvent.type(composer, "Keep this important draft");
+    const composerLocator = page.elementLocator(composer);
+    await userEvent.fill(composerLocator, "Keep this important draft");
+    await expect.element(composerLocator).toHaveValue("Keep this important draft");
     await userEvent.click(screen.getByRole("button", { name: "Send to Bot" }));
 
     await expect.element(screen.getByRole("alert")).toHaveTextContent("Connection dropped");
@@ -2355,8 +2409,9 @@ describe("SilanBotFlows browser interactions", () => {
     const composer = screen.container.querySelector(
       "textarea[data-silan-composer-input]",
     ) as HTMLTextAreaElement;
-    await userEvent.click(composer);
-    await userEvent.type(composer, "Correction while running");
+    const composerLocator = page.elementLocator(composer);
+    await userEvent.fill(composerLocator, "Correction while running");
+    await expect.element(composerLocator).toHaveValue("Correction while running");
     await expect.element(screen.getByRole("button", { name: "Stop" })).toBeVisible();
 
     // B17: merging server-backed queued messages writes mergedUndoSnapshot.
@@ -2745,8 +2800,10 @@ describe("SilanBotFlows browser interactions", () => {
       );
     });
 
-    await expect.element(page.getByText('Restored Bot "Release Auditor"')).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    const restoreToast = page.getByRole("dialog", { name: 'Restored Bot "Release Auditor"' });
+    await waitForSettledPopup(restoreToast);
+    await userEvent.click(restoreToast.getByRole("button", { name: "Undo" }));
+    await expect.element(restoreToast).not.toBeInTheDocument();
     await vi.waitFor(() => {
       expect(mockState.calls).toContainEqual(
         expect.objectContaining({
@@ -2839,8 +2896,10 @@ describe("SilanBotFlows browser interactions", () => {
       expect(screen.router?.state.location.pathname).toBe("/bots");
     });
 
-    await expect.element(page.getByText(`Archived Group "${group.title}"`)).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    const archiveToast = page.getByRole("dialog", { name: `Archived Group "${group.title}"` });
+    await waitForSettledPopup(archiveToast);
+    await userEvent.click(archiveToast.getByRole("button", { name: "Undo" }));
+    await expect.element(archiveToast).not.toBeInTheDocument();
 
     await vi.waitFor(() => {
       expect(mockState.calls).toContainEqual(
@@ -3028,28 +3087,38 @@ describe("SilanBotFlows browser interactions", () => {
     );
 
     // Open "+ New space…" from the Space selector inside CreateBotDialog.
+    await waitForSettledPopup(page.getByRole("dialog"));
     await userEvent.click(page.getByRole("combobox", { name: "Space" }));
-    await userEvent.click(page.getByRole("option", { name: "+ New space…" }));
-    await expect.element(page.getByRole("heading", { name: "Open a space" })).toBeVisible();
+    await clickPopupItem(page.getByRole("option", { name: "+ New space…" }));
+    const spaceDialog = page.getByRole("dialog", { name: "Open a space" });
+    await waitForSettledPopup(spaceDialog);
 
-    const spaceTitleInput = page.getByPlaceholder(
+    const spaceTitleInput = spaceDialog.getByPlaceholder(
       "e.g. Q4 pricing experiment, Firmware serial protocol…",
     );
-    await userEvent.type(spaceTitleInput, "Release Space");
-    await userEvent.click(page.getByRole("button", { name: "Open space" }));
+    await expect.element(spaceTitleInput).toHaveFocus();
+    await userEvent.fill(spaceTitleInput, "Release Space");
+    await userEvent.click(spaceDialog.getByRole("button", { name: "Open space" }));
 
     // G9: mutateSpace failure keeps dialog open and renders inline alert.
-    await expect.element(page.getByRole("heading", { name: "Open a space" })).toBeVisible();
-    await expect.element(page.getByRole("alert")).toHaveTextContent("Space creation rejected");
+    await expect.element(spaceDialog).toBeVisible();
+    await expect
+      .element(spaceDialog.getByRole("alert"))
+      .toHaveTextContent("Space creation rejected");
 
     // G9: mutateSpaceMount failure on invalid local path also keeps dialog open with mount error.
     mockState.mutateSpaceFailure = null;
     mockState.mutateSpaceMountFailure = new Error("Local path does not exist");
-    await userEvent.click(page.getByRole("button", { name: "Choose local folder" }));
-    await userEvent.type(page.getByRole("textbox", { name: "Local workspace path" }), "/bad/path");
-    await userEvent.click(page.getByRole("button", { name: "Open space" }));
+    await userEvent.click(spaceDialog.getByRole("button", { name: "Choose local folder" }));
+    const localPathInput = spaceDialog.getByRole("textbox", { name: "Local workspace path" });
+    await expect.element(localPathInput).toBeVisible();
+    await expect.element(localPathInput).toHaveFocus();
+    await userEvent.fill(localPathInput, "/bad/path");
+    await userEvent.click(spaceDialog.getByRole("button", { name: "Open space" }));
 
-    await expect.element(page.getByRole("heading", { name: "Open a space" })).toBeVisible();
-    await expect.element(page.getByRole("alert")).toHaveTextContent("Local path does not exist");
+    await expect.element(spaceDialog).toBeVisible();
+    await expect
+      .element(spaceDialog.getByRole("alert"))
+      .toHaveTextContent("Local path does not exist");
   });
 });

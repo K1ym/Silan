@@ -494,6 +494,81 @@ function renderHerPage(search: SilanHerSearch = {}) {
   );
 }
 
+async function waitForFocusedRow(memoryId: SilanMemoryId) {
+  await vi.waitFor(() => {
+    const row = document.querySelector(`[data-silan-her-row-id="${memoryId}"]`);
+    expect(row?.getAttribute("data-focused")).toBe("true");
+  });
+}
+
+async function waitForSettledDialog(dialog: ReturnType<typeof page.getByRole>) {
+  await expect.element(dialog).toBeVisible();
+  await vi.waitFor(() => {
+    const element = dialog.element();
+    expect(element.hasAttribute("data-starting-style")).toBe(false);
+    expect(element.hasAttribute("data-ending-style")).toBe(false);
+  });
+}
+
+function setupConsolidationFixture() {
+  const restId = SilanMemoryRestorationId.make("rest-auto-1");
+  const batchId = SilanMemoryConsolidationBatchId.make("batch-tidy-1");
+  setupConsoleFixture();
+  mockData.restorations = [
+    {
+      position: 1,
+      restorationId: restId,
+      environmentId: ENV_ID,
+      ownerScope: OWNER_SCOPE,
+      conversationId: CONV_ID,
+      runId: null,
+      memoryId: MEM_ONE_ID,
+      lineageId: MEM_ONE_ID,
+      restoredRevision: SilanRevision.make(2),
+      previousStatus: "active",
+      attemptedAction: "delete",
+      reason: "No explicit user forget instruction",
+      memorySummary: "Always use shadow tables on billing_ledger",
+      memoryBody: "Always use shadow tables on billing_ledger",
+      acknowledgedAt: null,
+      createdAt: IsoDateTime.make("2026-12-02T01:00:00.000Z"),
+    },
+  ];
+  mockData.batches = [
+    {
+      position: 10,
+      batchId,
+      environmentId: ENV_ID,
+      ownerScope: OWNER_SCOPE,
+      trigger: "manual",
+      mode: "llm",
+      status: "applied",
+      scope: null,
+      conversationId: null,
+      summary: "Merged 1 duplicate memory",
+      operations: [
+        {
+          op: "merge",
+          sourceIds: [MEM_ONE_ID, MEM_TWO_ID],
+          keepId: MEM_ONE_ID,
+          createdMemoryId: MEM_ONE_ID,
+          mergedBody: "Always use shadow tables on billing_ledger",
+          mergedSummary: "Always use shadow tables on billing_ledger",
+        },
+      ],
+      touchedMemoryIds: [MEM_ONE_ID, MEM_TWO_ID],
+      model: "claude-haiku",
+      usageDay: "2026-12-02",
+      inputTokens: 900,
+      outputTokens: 200,
+      costUsd: 0.001,
+      createdAt: IsoDateTime.make("2026-12-02T02:00:00.000Z"),
+      undoneAt: null,
+    },
+  ];
+  return { restId, batchId };
+}
+
 describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
   it("moves focus with J/K, selects current row with X for batch actions, and ignores keys inside inputs or IME", async () => {
     setupConsoleFixture();
@@ -505,12 +580,10 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
 
     // J focuses the first row, J again moves to the second row, X selects ONLY the second row.
     await userEvent.keyboard("j");
-    const firstRow = document.querySelector(`[data-silan-her-row-id="${MEM_ONE_ID}"]`);
-    expect(firstRow?.getAttribute("data-focused")).toBe("true");
+    await waitForFocusedRow(MEM_ONE_ID);
 
     await userEvent.keyboard("j");
-    const secondRow = document.querySelector(`[data-silan-her-row-id="${MEM_TWO_ID}"]`);
-    expect(secondRow?.getAttribute("data-focused")).toBe("true");
+    await waitForFocusedRow(MEM_TWO_ID);
 
     await userEvent.keyboard("x");
     await expect.element(screen.getByText("1 selected")).toBeVisible();
@@ -530,12 +603,14 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
       ).toBe(MEM_TWO_ID);
     });
 
-    // Focus search input with `/` and type `p` + `Enter`: must NOT trigger pin or create a memory.
+    // Focus search input with `/` and submit text: must NOT trigger pin or create a memory.
     const callsBeforeSearch = commandCalls.length;
     await userEvent.keyboard("/");
     const searchInput = screen.getByRole("searchbox", { name: "Search memories" });
     await expect.element(searchInput).toHaveFocus();
-    await userEvent.type(searchInput, "shadow{Enter}");
+    await userEvent.fill(searchInput, "shadow");
+    await expect.element(searchInput).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     expect(
       commandCalls.slice(callsBeforeSearch).filter((c) => c.label === "mutateMemoryEntry"),
     ).toHaveLength(0);
@@ -551,7 +626,12 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     setupConsoleFixture();
     await using screen = await renderHerPage();
 
+    await expect
+      .element(screen.getByText(/Always use shadow tables on billing_ledger/))
+      .toBeVisible();
+
     await userEvent.keyboard("j");
+    await waitForFocusedRow(MEM_ONE_ID);
     await userEvent.keyboard("{Enter}");
 
     const detailPanel = page.getByRole("complementary", { name: "Memory details & provenance" });
@@ -583,7 +663,7 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     expect(document.querySelector("[data-silan-her-grant-btn]")).toBeNull();
   });
 
-  it("defers forget via Backspace without resurrecting across unmount/remount, and renders loading/error/empty states", async () => {
+  it("defers forget via Backspace without resurrecting across unmount/remount", async () => {
     setupConsoleFixture();
     {
       await using screen = await renderHerPage();
@@ -591,6 +671,7 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
         .element(screen.getByText(/Always use shadow tables on billing_ledger/))
         .toBeVisible();
       await userEvent.keyboard("j");
+      await waitForFocusedRow(MEM_ONE_ID);
       await userEvent.keyboard("{Backspace}");
       await expect
         .element(screen.getByText(/Always use shadow tables on billing_ledger/))
@@ -608,7 +689,9 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
         .element(remounted.getByText(/Always use shadow tables on billing_ledger/))
         .not.toBeInTheDocument();
     }
+  });
 
+  it("renders loading, error, and empty states", async () => {
     // Loading state (static bars, no shimmer).
     setup({ isPending: true });
     {
@@ -637,137 +720,83 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     }
   });
 
-  it("acknowledges the host-restore banner and confirms batch undo with honest undoConflict display", async () => {
-    const restId = SilanMemoryRestorationId.make("rest-auto-1");
-    const batchId = SilanMemoryConsolidationBatchId.make("batch-tidy-1");
-    setupConsoleFixture();
-    mockData.restorations = [
-      {
-        position: 1,
-        restorationId: restId,
-        environmentId: ENV_ID,
-        ownerScope: OWNER_SCOPE,
-        conversationId: CONV_ID,
-        runId: null,
-        memoryId: MEM_ONE_ID,
-        lineageId: MEM_ONE_ID,
-        restoredRevision: SilanRevision.make(2),
-        previousStatus: "active",
-        attemptedAction: "delete",
-        reason: "No explicit user forget instruction",
-        memorySummary: "Always use shadow tables on billing_ledger",
-        memoryBody: "Always use shadow tables on billing_ledger",
-        acknowledgedAt: null,
-        createdAt: IsoDateTime.make("2026-12-02T01:00:00.000Z"),
-      },
-    ];
-    mockData.batches = [
-      {
-        position: 10,
-        batchId,
-        environmentId: ENV_ID,
-        ownerScope: OWNER_SCOPE,
-        trigger: "manual",
-        mode: "llm",
-        status: "applied",
-        scope: null,
-        conversationId: null,
-        summary: "Merged 1 duplicate memory",
-        operations: [
-          {
-            op: "merge",
-            sourceIds: [MEM_ONE_ID, MEM_TWO_ID],
-            keepId: MEM_ONE_ID,
-            createdMemoryId: MEM_ONE_ID,
-            mergedBody: "Always use shadow tables on billing_ledger",
-            mergedSummary: "Always use shadow tables on billing_ledger",
-          },
-        ],
-        touchedMemoryIds: [MEM_ONE_ID, MEM_TWO_ID],
-        model: "claude-haiku",
-        usageDay: "2026-12-02",
-        inputTokens: 900,
-        outputTokens: 200,
-        costUsd: 0.001,
-        createdAt: IsoDateTime.make("2026-12-02T02:00:00.000Z"),
-        undoneAt: null,
-      },
-    ];
+  it("acknowledges the host-restore banner and opens the restored memory detail", async () => {
+    const { restId } = setupConsolidationFixture();
+    await using screen = await renderHerPage({ tab: "about" });
+    const banner = screen.getByRole("status");
+    await expect
+      .element(banner.getByText("Host automatically blocked and restored 1 memory"))
+      .toBeVisible();
+    expect(document.querySelector("[data-silan-her-tab-dot]")).not.toBeNull();
 
-    // 1. Host-restore banner on About you tab: View memory opens detail, Got it acknowledges.
-    {
-      await using screen = await renderHerPage({ tab: "about" });
-      const banner = screen.getByRole("status");
-      await expect
-        .element(banner.getByText("Host automatically blocked and restored 1 memory"))
-        .toBeVisible();
-      expect(document.querySelector("[data-silan-her-tab-dot]")).not.toBeNull();
+    await userEvent.click(banner.getByRole("button", { name: "View memory" }));
+    const detailPanel = page.getByRole("complementary", {
+      name: "Memory details & provenance",
+    });
+    await expect.element(detailPanel).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(detailPanel).not.toBeInTheDocument();
 
-      await userEvent.click(banner.getByRole("button", { name: "View memory" }));
-      const detailPanel = page.getByRole("complementary", {
-        name: "Memory details & provenance",
-      });
-      await expect.element(detailPanel).toBeVisible();
-      await userEvent.keyboard("{Escape}");
-      await expect.element(detailPanel).not.toBeInTheDocument();
+    await userEvent.click(banner.getByRole("button", { name: "Got it" }));
+    await vi.waitFor(() => {
+      const ackCalls = commandCalls.filter((c) => c.label === "acknowledgeMemoryRestoration");
+      expect(ackCalls).toHaveLength(1);
+      expect(
+        (ackCalls[0]!.payload as { input: { restorationId: string } }).input.restorationId,
+      ).toBe(restId);
+    });
+    await expect
+      .element(screen.getByText("Host automatically blocked and restored 1 memory"))
+      .not.toBeInTheDocument();
+  });
 
-      await userEvent.click(banner.getByRole("button", { name: "Got it" }));
-      await vi.waitFor(() => {
-        const ackCalls = commandCalls.filter((c) => c.label === "acknowledgeMemoryRestoration");
-        expect(ackCalls).toHaveLength(1);
-        expect(
-          (ackCalls[0]!.payload as { input: { restorationId: string } }).input.restorationId,
-        ).toBe(restId);
-      });
-      await expect
-        .element(screen.getByText("Host automatically blocked and restored 1 memory"))
-        .not.toBeInTheDocument();
-    }
-
-    // 2. Tidy history tab: Undo batch opens confirm dialog, Cancel aborts, Confirm surfaces undoConflict naming conflicting memory, then clean undo clears it.
-    commandCalls.length = 0;
+  it("confirms tidy batch undo and surfaces undoConflict before a clean retry", async () => {
+    setupConsolidationFixture();
     mockData.undoError = new SilanMemoryConsolidationError({
       reason: "undoConflict",
       conflictingMemoryIds: [MEM_ONE_ID],
     });
-    {
-      await using screen = await renderHerPage({ tab: "tidy" });
-      await expect.element(screen.getByText("Merged 1")).toBeVisible();
+    await using screen = await renderHerPage({ tab: "tidy" });
+    await expect.element(screen.getByText("Merged 1")).toBeVisible();
 
-      // Cancel does not send undo RPC.
-      await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
-      const dialog = page.getByRole("dialog");
-      await expect.element(dialog.getByText("Undo this tidy batch?")).toBeVisible();
-      await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
-      await expect.element(dialog).not.toBeInTheDocument();
-      expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(0);
+    const undoDialog = page.getByRole("dialog", { name: "Undo this tidy batch?" });
 
-      // Confirm with undoConflict shows honest conflict naming the conflicting memory.
-      await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
-      await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Confirm undo" }));
-      await vi.waitFor(() => {
-        expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(1);
-      });
-      const conflictAlert = screen.getByRole("alert");
-      await expect
-        .element(
-          conflictAlert.getByText(
-            "Cannot undo automatically. These memories changed after this batch:",
-          ),
-        )
-        .toBeVisible();
-      await expect
-        .element(conflictAlert.getByText("Always use shadow tables on billing_ledger"))
-        .toBeVisible();
+    // Cancel does not send undo RPC.
+    await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+    await waitForSettledDialog(undoDialog);
+    await userEvent.click(undoDialog.getByRole("button", { name: "Cancel" }));
+    await expect.element(undoDialog).not.toBeInTheDocument();
+    expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(0);
 
-      // Confirm when server succeeds clears the conflict alert.
-      mockData.undoError = null;
-      await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
-      await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Confirm undo" }));
-      await vi.waitFor(() => {
-        expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(2);
-      });
-      await expect.element(conflictAlert).not.toBeInTheDocument();
-    }
+    // Confirm with undoConflict shows honest conflict naming the conflicting memory.
+    await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+    await waitForSettledDialog(undoDialog);
+    await userEvent.click(undoDialog.getByRole("button", { name: "Confirm undo" }));
+    await expect.element(undoDialog).not.toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(1);
+    });
+    const conflictAlert = screen.getByRole("alert");
+    await expect
+      .element(
+        conflictAlert.getByText(
+          "Cannot undo automatically. These memories changed after this batch:",
+        ),
+      )
+      .toBeVisible();
+    await expect
+      .element(conflictAlert.getByText("Always use shadow tables on billing_ledger"))
+      .toBeVisible();
+
+    // Confirm when server succeeds clears the conflict alert.
+    mockData.undoError = null;
+    await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+    await waitForSettledDialog(undoDialog);
+    await userEvent.click(undoDialog.getByRole("button", { name: "Confirm undo" }));
+    await expect.element(undoDialog).not.toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(2);
+    });
+    await expect.element(conflictAlert).not.toBeInTheDocument();
   });
 });
