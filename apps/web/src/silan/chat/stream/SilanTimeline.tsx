@@ -15,11 +15,11 @@ import {
   type SilanConversation as Conversation,
   type SilanConversationId,
   type SilanConversationMessage,
-  type SilanMemory,
   type SilanMessageId,
   type SilanRunId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { detectHighConfidenceSecrets } from "@t3tools/shared/secretDetector";
@@ -50,7 +50,6 @@ import {
 } from "../../shell/silanThreadReturn";
 import { SilanSpaceProposalSlot } from "../../spaces";
 import { useSilanSpaces } from "../../spaces/silanSpacesQuery";
-import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { silan, silanDrafts } from "../../../state/silan";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -78,7 +77,7 @@ import {
 import { type SilanCitationEntity, type SilanEntityPauseState } from "../stream/SilanEntityChip";
 import { classifySilanWork, partitionConversationWorks } from "../thinking/WorkApproval.logic";
 import { useConversationWorks, WorkEntries, WorkListError } from "../thinking/WorkApproval";
-import { emptyRuns, emptyUnderstandings, noBusy } from "../state";
+import { emptyRuns, noBusy } from "../state";
 import type { SilanOptimisticUserMessage } from "../types";
 import { startsNewDay } from "./citations.logic";
 import { CopyMessageButton } from "./CopyMessageButton";
@@ -111,7 +110,7 @@ export function SilanTimeline({
   optimisticMessage,
   notes,
   memories,
-  understandingSupported,
+  understandingSupported: _understandingSupported,
   noteReference,
   onOpenNotes,
   onOpenWorkInPanel,
@@ -137,7 +136,7 @@ export function SilanTimeline({
   readonly messages: ReadonlyArray<SilanConversationMessage>;
   readonly optimisticMessage?: SilanOptimisticUserMessage | null | undefined;
   readonly notes: ReadonlyArray<SilanNotePage>;
-  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
   readonly understandingSupported: boolean;
   readonly noteReference: SilanObjectRef | null;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
@@ -177,19 +176,8 @@ export function SilanTimeline({
   const newest = visibleOptimisticMessage?.commandId ?? messages.at(-1)?.id;
   const canFork = useAtomValue(silan.canFork(environmentId));
   const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
-  const canMutateMemory = useAtomValue(silan.mutateMemory.permissionAtom(environmentId));
-  const canMutateUnderstanding = useAtomValue(
-    silan.mutateUnderstanding.permissionAtom(environmentId),
-  );
-  const mutateMemory = useAtomCommand(silan.mutateMemory, { reportFailure: false });
-  const mutateUnderstanding = useAtomCommand(silan.mutateUnderstanding, { reportFailure: false });
-  const understandingQuery = useEnvironmentQuery(
-    conversationId && understandingSupported
-      ? silan.understandingAtom(environmentId, conversationId, null)
-      : null,
-  );
-  const understandings =
-    understandingQuery.data?.entries.map((entry) => entry.understanding) ?? emptyUnderstandings;
+  const canMutateMemory = useAtomValue(silan.mutateMemoryEntry.permissionAtom(environmentId));
+  const mutateMemoryEntry = useAtomCommand(silan.mutateMemoryEntry, { reportFailure: false });
   const { spacesById } = useSilanSpaces(environmentId);
   const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
   const bots = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value.bots : [];
@@ -386,21 +374,17 @@ export function SilanTimeline({
   }
 
   const handleOpenEntity = (entity: SilanCitationEntity) => {
-    if (entity.kind === "memory" || entity.kind === "understanding") {
+    if (entity.kind === "memory") {
       rememberSilanRouteSelection({
         explicitEnvironmentId,
         resolvedEnvironmentId: environmentId,
         conversationId: conversationId ?? undefined,
       });
-      const focus =
-        entity.kind === "memory"
-          ? `memory:${entity.memoryId}`
-          : `understanding:${entity.understandingId}`;
       void router.navigate({
         to: "/her",
         search: {
           ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
-          focus,
+          focus: `memory:${entity.memoryId}`,
         },
       });
       return;
@@ -418,11 +402,7 @@ export function SilanTimeline({
   };
 
   const entityPauseKey = (entity: SilanCitationEntity): string | null =>
-    entity.kind === "memory"
-      ? `memory:${entity.memoryId}`
-      : entity.kind === "understanding"
-        ? `understanding:${entity.understandingId}`
-        : null;
+    entity.kind === "memory" ? `memory:${entity.memoryId}` : null;
 
   const getEntityPauseState = (entity: SilanCitationEntity): SilanEntityPauseState | undefined => {
     const key = entityPauseKey(entity);
@@ -450,7 +430,7 @@ export function SilanTimeline({
           revision: expectedRevision,
         }),
       );
-      const result = await mutateMemory({
+      const result = await mutateMemoryEntry({
         environmentId,
         input: {
           commandId: CommandId.make(randomUUID()),
@@ -466,51 +446,7 @@ export function SilanTimeline({
           new Map(prev).set(key, {
             paused: action === "pause",
             pending: false,
-            revision: result.value.revision,
-          }),
-        );
-        return;
-      }
-      if (isSilanAccessDenied(squashAtomCommandFailure(result))) onDenied();
-      setEntityPauseMap((prev) =>
-        new Map(prev).set(key, {
-          paused: previousPaused,
-          pending: false,
-          failed: true,
-          revision: expectedRevision,
-        }),
-      );
-      return;
-    }
-    if (entity.kind === "understanding" && canMutateUnderstanding) {
-      const expectedRevision = SilanRevision.make(
-        Math.max(entity.revision, existing?.revision ?? 0),
-      );
-      const previousPaused = existing?.paused ?? false;
-      setEntityPauseMap((prev) =>
-        new Map(prev).set(key, {
-          paused: previousPaused,
-          pending: true,
-          revision: expectedRevision,
-        }),
-      );
-      const result = await mutateUnderstanding({
-        environmentId,
-        input: {
-          commandId: CommandId.make(randomUUID()),
-          change: {
-            action,
-            understandingId: entity.understandingId,
-            expectedRevision,
-          },
-        },
-      });
-      if (result._tag === "Success") {
-        setEntityPauseMap((prev) =>
-          new Map(prev).set(key, {
-            paused: action === "pause",
-            pending: false,
-            revision: result.value.understanding.revision,
+            revision: result.value.entry?.revision ?? SilanRevision.make(expectedRevision + 1),
           }),
         );
         return;
@@ -854,7 +790,6 @@ export function SilanTimeline({
                         message={message}
                         notes={notes}
                         memories={memories}
-                        understandings={understandings}
                         bots={bots}
                         anchoredWorks={anchoredWorks}
                         credentials={credentials}
@@ -863,7 +798,6 @@ export function SilanTimeline({
                         fileAttachments={availableFileAttachments}
                         activeNoteReference={noteReference}
                         canPauseMemory={canMutateMemory}
-                        canPauseUnderstanding={canMutateUnderstanding}
                         retainedPausedEntityKeys={retainedPausedEntityKeys}
                         getEntityPauseState={getEntityPauseState}
                         onOpenNotes={onOpenNotes}

@@ -3,7 +3,6 @@ import type { SilanBotId } from "@t3tools/contracts/silan/bots";
 import type {
   SilanMemoryId,
   SilanRevision,
-  SilanUnderstandingId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import { useGT } from "gt-react";
@@ -27,19 +26,6 @@ export type SilanCitationEntity =
       readonly kind: "memory";
       readonly key: string;
       readonly memoryId: SilanMemoryId;
-      readonly revision: SilanRevision;
-      readonly label: string;
-      readonly origin: "userStated" | "silanInferred";
-      readonly dateLabel: string;
-      readonly quote: string;
-      readonly fromTopicTitle?: string;
-      readonly spaceScope?: SilanCitationSpaceScope | undefined;
-      readonly canPause: boolean;
-    }
-  | {
-      readonly kind: "understanding";
-      readonly key: string;
-      readonly understandingId: SilanUnderstandingId;
       readonly revision: SilanRevision;
       readonly label: string;
       readonly origin: "userStated" | "silanInferred" | "thirdPartyClaim";
@@ -100,17 +86,16 @@ export function SilanEntityChip({
     entity.kind === "note" && !entity.label.trim() ? gt("Untitled note") : entity.label;
 
   const originShortLabel =
-    entity.kind === "memory" || entity.kind === "understanding"
+    entity.kind === "memory"
       ? entity.origin === "userStated"
         ? gt("You said")
         : gt("She noticed")
       : null;
 
-  const spaceScope =
-    entity.kind === "memory" || entity.kind === "understanding" ? entity.spaceScope : undefined;
+  const spaceScope = entity.kind === "memory" ? entity.spaceScope : undefined;
 
   const headerTitle =
-    entity.kind === "memory" || entity.kind === "understanding"
+    entity.kind === "memory"
       ? spaceScope !== undefined
         ? `${spaceScope.kind === "global" ? gt("Global", { $context: "silan her space scope" }) : spaceScope.title} · ${originShortLabel}`
         : entity.origin === "userStated"
@@ -125,14 +110,14 @@ export function SilanEntityChip({
       : displayLabel;
 
   const openActionLabel =
-    entity.kind === "memory" || entity.kind === "understanding"
+    entity.kind === "memory"
       ? gt("Open in Remembers")
       : entity.kind === "note"
         ? gt("Open in Notes")
         : gt("Open Bot");
 
   const quoteText =
-    entity.kind === "memory" || entity.kind === "understanding"
+    entity.kind === "memory"
       ? entity.quote
       : entity.kind === "note"
         ? (entity.excerpt ??
@@ -155,10 +140,7 @@ export function SilanEntityChip({
   const canClearNote =
     onClearNoteReference !== undefined && entity.kind === "note" && entity.canClearFromTurn;
 
-  const canPauseItem =
-    onPauseEntity !== undefined &&
-    ((entity.kind === "memory" && entity.canPause) ||
-      (entity.kind === "understanding" && entity.canPause));
+  const canPauseItem = onPauseEntity !== undefined && entity.kind === "memory" && entity.canPause;
   const isPaused = pauseState?.paused ?? false;
   const isPausePending = pauseState?.pending ?? false;
 
@@ -208,15 +190,13 @@ export function SilanEntityChip({
             {quoteText}
           </blockquote>
           {(entity.kind === "memory" && entity.fromTopicTitle) ||
-          (entity.kind === "understanding" && entity.fromTopicTitle) ||
           (entity.kind === "note" && entity.dateLabel) ||
           spaceScope !== undefined ||
           canClearNote ||
           canPauseItem ? (
             <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
               <span className="min-w-0 truncate">
-                {(entity.kind === "memory" || entity.kind === "understanding") &&
-                entity.fromTopicTitle
+                {entity.kind === "memory" && entity.fromTopicTitle
                   ? spaceScope !== undefined
                     ? `${gt("From “{topic}”", {
                         topic: entity.fromTopicTitle,
@@ -228,8 +208,7 @@ export function SilanEntityChip({
                       })
                   : entity.kind === "note" && entity.dateLabel
                     ? entity.dateLabel
-                    : (entity.kind === "memory" || entity.kind === "understanding") &&
-                        spaceScope !== undefined
+                    : entity.kind === "memory" && spaceScope !== undefined
                       ? entity.dateLabel
                       : null}
               </span>

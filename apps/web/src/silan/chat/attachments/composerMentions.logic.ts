@@ -1,6 +1,6 @@
 import type { ProviderInstanceId } from "@t3tools/contracts";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
-import type { SilanMemory } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 
 import {
@@ -36,7 +36,7 @@ export function buildComposerMentionMenuData(input: {
     readonly avatar: { readonly seed: string };
     readonly defaultRunner: { readonly instanceId: ProviderInstanceId };
   }>;
-  readonly memories: ReadonlyArray<Pick<SilanMemory, "id" | "status" | "text" | "createdAt">>;
+  readonly memories: ReadonlyArray<Pick<SilanMemoryEntry, "id" | "status" | "body" | "createdAt">>;
   readonly labels: {
     readonly noteKind: string;
     readonly botKind: string;
@@ -89,9 +89,9 @@ export function buildComposerMentionMenuData(input: {
   const memoryOptions: ComposerMenuOption[] = [];
   for (const memory of input.memories) {
     if (memory.status !== "active") continue;
-    if (q && !memory.text.toLowerCase().includes(q)) continue;
+    if (q && !memory.body.toLowerCase().includes(q)) continue;
     const shortLabel = shortenSilanMemoryLabel(
-      memory.text,
+      memory.body,
       formatShortSilanMonthDay(memory.createdAt),
     );
     memoryOptions.push({

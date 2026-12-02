@@ -21,14 +21,14 @@ import {
   SilanConversationId,
   SilanMessageContentOrEmpty,
   SilanObjectRef,
-  type SilanRevision,
-  type SilanMemoryId,
   type SilanMessageId,
   type SilanQueuedMessage,
+  type SilanRevision,
   type SilanRunId,
   type SilanSpaceId,
   type SilanSpaceMountId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanListMemoryEntriesInput } from "@t3tools/contracts/silan/memory";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import {
   SILAN_OWNER_CLIENT_SCOPES,
@@ -780,16 +780,10 @@ export function createSilanOperations<R, E>(
       }),
   });
 
-  const mutateMemory = createEnvironmentRpcCommand(runtime, {
-    label: "silan-mutate-memory",
-    tag: WS_METHODS.silanMutateMemory,
-    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateMemory, input),
-  });
-
-  const mutateUnderstanding = createEnvironmentRpcCommand(runtime, {
-    label: "silan-mutate-understanding",
-    tag: WS_METHODS.silanMutateUnderstanding,
-    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateUnderstanding, input),
+  const mutateMemoryEntry = createEnvironmentRpcCommand(runtime, {
+    label: "silan-mutate-memory-entry",
+    tag: WS_METHODS.silanMutateMemoryEntry,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateMemoryEntry, input),
   });
 
   const answerCredentialRequest = createEnvironmentRpcCommand(runtime, {
@@ -1118,26 +1112,6 @@ export function createSilanOperations<R, E>(
       requestSilan(id, tag, input).pipe(withEnvironmentRpcPermissions(runtime, registry)),
     );
 
-  const understandingSequence = Atom.family((id: EnvironmentId) =>
-    Atom.map(stateAtom(id), (state) => state.understandingSequence),
-  );
-  const understandingFamily = Atom.family((key: string) => {
-    const [id, conversationId, before] = JSON.parse(key) as [
-      EnvironmentId,
-      SilanConversationId,
-      number | null,
-    ];
-    return runtime.atom((get) => {
-      get(generationAtom(id));
-      get(understandingSequence(id));
-      if (!get(understandingCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runPanelQuery(get.registry, id, WS_METHODS.silanListUnderstanding, {
-        conversationId,
-        ...(before === null ? {} : { before }),
-      });
-    });
-  });
-
   const workSequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.workSequence),
   );
@@ -1284,34 +1258,13 @@ export function createSilanOperations<R, E>(
   const memorySequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.memorySequence),
   );
-  const memoryFamily = Atom.family((key: string) => {
-    const [id, before] = JSON.parse(key) as [EnvironmentId, number | null];
+  const memoryEntriesFamily = Atom.family((key: string) => {
+    const [id, params] = JSON.parse(key) as [EnvironmentId, SilanListMemoryEntriesInput];
     return runtime.atom((get) => {
       get(generationAtom(id));
       get(memorySequence(id));
       if (!get(memoryCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runPanelQuery(
-        get.registry,
-        id,
-        WS_METHODS.silanListMemories,
-        before === null ? {} : { before },
-      );
-    });
-  });
-  const memoryReferencesFamily = Atom.family((key: string) => {
-    const [id, memoryId, expectedRevision] = JSON.parse(key) as [
-      EnvironmentId,
-      SilanMemoryId,
-      SilanRevision,
-    ];
-    return runtime.atom((get) => {
-      get(generationAtom(id));
-      get(memorySequence(id));
-      if (!get(memoryCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runPanelQuery(get.registry, id, WS_METHODS.silanInspectMemory, {
-        memoryId,
-        expectedRevision,
-      });
+      return runPanelQuery(get.registry, id, WS_METHODS.silanListMemoryEntries, params);
     });
   });
 
@@ -1435,12 +1388,6 @@ export function createSilanOperations<R, E>(
     detailAtom: (id: EnvironmentId, conversationId: SilanConversationId) =>
       detailsFamily(conversationKey(id, conversationId)),
     understandingCapability,
-    understandingAtom: (
-      id: EnvironmentId,
-      conversationId: SilanConversationId,
-      before: number | null,
-    ) => understandingFamily(JSON.stringify([id, conversationId, before])),
-    mutateUnderstanding,
     workCapability,
     workAtom: (id: EnvironmentId, conversationId: SilanConversationId) =>
       workFamily(conversationKey(id, conversationId)),
@@ -1475,11 +1422,9 @@ export function createSilanOperations<R, E>(
     mutateSpace,
     mutateSpaceMount,
     memoryCapability,
-    memoryAtom: (id: EnvironmentId, before: number | null) =>
-      memoryFamily(JSON.stringify([id, before])),
-    memoryReferencesAtom: (id: EnvironmentId, memoryId: SilanMemoryId, revision: SilanRevision) =>
-      memoryReferencesFamily(JSON.stringify([id, memoryId, revision])),
-    mutateMemory,
+    memoryEntriesAtom: (id: EnvironmentId, params: SilanListMemoryEntriesInput = {}) =>
+      memoryEntriesFamily(JSON.stringify([id, params])),
+    mutateMemoryEntry,
     credentialRequestsAtom,
     pendingCredentialRequestsAtom,
     conversationCredentialRequestsAtom: (id: EnvironmentId, conversationId: SilanConversationId) =>

@@ -198,7 +198,7 @@ vi.mock("../bots/botOperations", () => ({
 }));
 
 vi.mock("../her/silanHerQueries", () => ({
-  silanOwnerUnderstandingQueryAtom: () => ({ tag: "understandings" }),
+  silanMemoryEntriesQueryAtom: () => ({ tag: "memory-entries" }),
   silanOwnerWorkQueryAtom: () => ({ tag: "works" }),
 }));
 
@@ -229,7 +229,7 @@ vi.mock("../../state/query", async (original) => {
           refresh,
         };
       }
-      if (atom.tag === "understandings") {
+      if (atom.tag === "memory-entries") {
         return {
           data: { entries: [], nextCursor: null },
           dataUpdatedAt: 1,

@@ -10,12 +10,12 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import {
   type SilanConversation as Conversation,
   type SilanConversationId,
-  type SilanMemory,
   type SilanRunId,
   type SilanSpaceId,
   type SilanSpaceMountId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanListSpacesResult } from "@t3tools/contracts/silan/spaces";
 import { SilanCommandId, isSilanRunRetryable } from "@t3tools/contracts/silan/protocol";
@@ -136,7 +136,7 @@ export function SilanComposer({
   readonly modelConfigured: boolean;
   readonly noteReference: SilanObjectRef | null;
   readonly notes: ReadonlyArray<SilanNotePage>;
-  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
   readonly onOpenNotes: (pageId?: SilanWorkObjectId) => void;
   readonly onNewTopic: () => void;
   readonly onDraftBot?: (() => void) | undefined;

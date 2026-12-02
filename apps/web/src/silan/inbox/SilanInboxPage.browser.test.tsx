@@ -14,9 +14,8 @@ import {
   SilanRunId,
   SilanScopeId,
   SilanSpaceId,
-  type SilanMemory,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanListUnderstandingResult } from "@t3tools/contracts/silan/protocol";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
 import { Atom } from "effect/reactivity";
@@ -40,8 +39,7 @@ const { ENV_ID, VPS_ID, CONV_ID, SPACE_RELEASE, SPACE_ESP, commandCalls, mockDat
       threadAssignments: [] as SilanBotThreadAssignment[],
       works: [] as SilanWork[],
       spaces: [] as SilanSpaceEntry[],
-      memories: [] as SilanMemory[],
-      understandings: [] as SilanListUnderstandingResult["entries"][number][],
+      memoryEntries: [] as Array<Pick<SilanMemoryEntry, "status">>,
       threads: [] as Array<Record<string, unknown>>,
       showMockRightPaper: false,
     },
@@ -101,8 +99,7 @@ function setup(overrides: Partial<typeof mockData> = {}) {
         mounts: [],
       },
     ],
-    memories: [],
-    understandings: [],
+    memoryEntries: [],
     threads: [],
     showMockRightPaper: false,
     ...overrides,
@@ -173,7 +170,6 @@ vi.mock(import("../../state/silan"), () => {
       stateAtom: () => stateAtom,
       listAtom: () => ({ tag: "list" }),
       environmentWorksAtom: () => emptyWorksAtom,
-      memoryAtom: () => ({ tag: "memories" }),
       notes: {
         list: () => ({ tag: "notes" }),
       },
@@ -215,7 +211,7 @@ vi.mock(import("../bots/botOperations"), async (original) => {
 });
 
 vi.mock("../her/silanHerQueries", () => ({
-  silanOwnerUnderstandingQueryAtom: () => ({ tag: "understandings" }),
+  silanMemoryEntriesQueryAtom: () => ({ tag: "memory-entries" }),
   silanOwnerWorkQueryAtom: () => ({ tag: "works" }),
 }));
 
@@ -232,22 +228,20 @@ vi.mock("../../state/query", () => ({
           isSuccess: true,
           refresh,
         };
-      case "memories":
+      case "memory-entries": {
+        const waitingCount = mockData.memoryEntries.filter((e) => e.status === "candidate").length;
         return {
-          data: { entries: mockData.memories, nextCursor: null },
+          data: {
+            entries: mockData.memoryEntries,
+            nextCursor: null,
+            stats: { activeCount: 0, pinnedCount: 0, waitingCount },
+          },
           error: null,
           isPending: false,
           isSuccess: true,
           refresh,
         };
-      case "understandings":
-        return {
-          data: { entries: mockData.understandings, nextCursor: null },
-          error: null,
-          isPending: false,
-          isSuccess: true,
-          refresh,
-        };
+      }
       case "notes":
         return { data: { pages: [] }, error: null, isPending: false, isSuccess: true, refresh };
       default:
@@ -453,14 +447,7 @@ function setupFourCategoryInbox() {
         },
       },
     ],
-    understandings: [
-      {
-        understanding: { status: "candidate" } as never,
-        experience: null as never,
-        blocked: false,
-        expired: false,
-      },
-    ],
+    memoryEntries: [{ status: "candidate" }],
     threads: [
       {
         id: ThreadId.make("vps-thread"),

@@ -2,9 +2,9 @@ import type {
   SilanConversation,
   SilanConversationId,
   SilanConversationMessage,
-  SilanMemory,
   SilanMemoryId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 
@@ -375,7 +375,7 @@ export interface SilanTopicMemoryItem {
   readonly id: SilanMemoryId;
   readonly text: string;
   readonly createdAt: string;
-  readonly memory?: SilanMemory | undefined;
+  readonly memory?: SilanMemoryEntry | undefined;
   readonly crossSpace?: true | undefined;
   readonly sourceSpaceTitle?: string | undefined;
 }
@@ -387,7 +387,7 @@ export interface SilanTopicMemoryItem {
  */
 export function resolveSilanTopicMemories(input: {
   readonly runs: ReadonlyArray<Pick<SilanRunSummary, "memoryUses">>;
-  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
   readonly conversationId: SilanConversationId;
   readonly retainedPausedMemoryIds?: ReadonlySet<SilanMemoryId> | undefined;
   readonly limit?: number | undefined;
@@ -409,7 +409,7 @@ export function resolveSilanTopicMemories(input: {
             live.status === "paused" && input.retainedPausedMemoryIds?.has(live.id) === true;
           if (live.status !== "active" && !retainedPaused) continue;
         }
-        const text = live?.text ?? use.quote ?? use.summary ?? "";
+        const text = live?.body ?? use.quote ?? use.summary ?? "";
         if (!text) continue;
         seen.add(use.memoryId);
         items.push({
@@ -435,7 +435,7 @@ export function resolveSilanTopicMemories(input: {
     seen.add(memory.id);
     items.push({
       id: memory.id,
-      text: memory.text,
+      text: memory.body,
       createdAt: memory.createdAt,
       memory,
     });

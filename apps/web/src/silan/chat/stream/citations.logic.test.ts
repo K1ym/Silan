@@ -1,4 +1,4 @@
-import { EnvironmentId, IsoDateTime } from "@t3tools/contracts";
+import { EnvironmentId, IsoDateTime, NonNegativeInt } from "@t3tools/contracts";
 import {
   SilanConversationId,
   SilanMemoryId,
@@ -10,9 +10,8 @@ import {
   SilanSpaceId,
   SilanWorkObjectId,
   type SilanConversationMessage,
-  type SilanMemory,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanRunMemoryUse } from "@t3tools/contracts/silan/memory";
+import type { SilanMemoryEntry, SilanRunMemoryUse } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { describe, expect, it } from "vite-plus/test";
@@ -69,25 +68,39 @@ function makeRun(memoryUses?: ReadonlyArray<SilanRunMemoryUse>): SilanRunSummary
   };
 }
 
-function makeLegacyMemory(
+function makeMemoryEntry(
   id: string,
-  text: string,
-  overrides: Partial<SilanMemory> = {},
-): SilanMemory {
+  body: string,
+  overrides: Partial<SilanMemoryEntry> = {},
+): SilanMemoryEntry {
   return {
     id: SilanMemoryId.make(id),
+    lineageId: SilanMemoryId.make(id),
     environmentId: envId,
     ownerScope: scopeId,
     conversationId: convId,
-    authorPrincipalId: SilanPrincipalId.make("user-1"),
+    scope: { kind: "conversation", conversationId: convId },
+    author: { kind: "user", principalId: SilanPrincipalId.make("user-1") },
     revision: SilanRevision.make(1),
-    text,
-    kind: "practical",
+    summary: body,
+    body,
+    kind: "fact",
     origin: "userStated",
     status: "active",
+    sensitivity: "standard",
+    confirmed: true,
+    pinned: false,
     source: null,
+    evidenceQuote: null,
     reference: null,
+    validFrom: IsoDateTime.make("2026-11-30T09:00:00.000Z"),
+    validUntil: null,
+    expiresAt: null,
     supersededBy: null,
+    conflictWithId: null,
+    consolidationBatchId: null,
+    hitCount: NonNegativeInt.make(0),
+    lastUsedAt: null,
     createdAt: IsoDateTime.make("2026-11-30T09:00:00.000Z"),
     updatedAt: IsoDateTime.make("2026-11-30T09:00:00.000Z"),
     ...overrides,
@@ -96,7 +109,7 @@ function makeLegacyMemory(
 
 describe("resolveTurnCitations", () => {
   it("renders high-signal memoryUses (L2, cross-space, written, grantedToBot) and skips L0/L1 background noise", () => {
-    const liveSpaceAMem = makeLegacyMemory("mem-space-a", "Checkout latency budget is 150ms p99");
+    const liveSpaceAMem = makeMemoryEntry("mem-space-a", "Checkout latency budget is 150ms p99");
     const noteId = SilanWorkObjectId.make("note-rules");
     const note = makeNotePage(noteId, "Checkout Rules");
 
@@ -161,14 +174,12 @@ describe("resolveTurnCitations", () => {
       replyText: "Unrelated reply body that does not quote any memory text verbatim.",
       notes: [note],
       memories: [liveSpaceAMem],
-      understandings: [],
       bots: [],
       conversationTitles: new Map([[convId, "Checkout audit"]]),
       spacesById: new Map([[spaceBId, { title: "Billing" }]]),
       activeNoteReference: null,
       isLatest: true,
       canPauseMemory: true,
-      canPauseUnderstanding: true,
     });
 
     const memoryEntities = entities.filter((entity) => entity.kind === "memory");
@@ -189,7 +200,7 @@ describe("resolveTurnCitations", () => {
   });
 
   it("degrades gracefully on legacy runs without memoryUses and never guesses by substring matching", () => {
-    const legacyMem = makeLegacyMemory(
+    const legacyMem = makeMemoryEntry(
       "mem-legacy-guess",
       "Deploy only on Tuesdays after QA signoff",
     );
@@ -211,14 +222,12 @@ describe("resolveTurnCitations", () => {
       replyText: "Remember: @Deploy only on Tuesdays after QA signoff",
       notes: [pinnedNote],
       memories: [legacyMem],
-      understandings: [],
       bots: [],
       conversationTitles: new Map(),
       spacesById: new Map(),
       activeNoteReference: null,
       isLatest: false,
       canPauseMemory: true,
-      canPauseUnderstanding: true,
     });
 
     expect(entities.filter((entity) => entity.kind === "memory")).toEqual([]);

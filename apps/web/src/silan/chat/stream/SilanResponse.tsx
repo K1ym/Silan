@@ -9,12 +9,11 @@ import {
   type SilanConversation as Conversation,
   type SilanConversationId,
   type SilanConversationMessage,
-  type SilanMemory,
   type SilanRunId,
   type SilanSpaceId,
-  type SilanUnderstanding,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
@@ -71,7 +70,6 @@ export function SilanResponse({
   message,
   notes,
   memories,
-  understandings,
   bots,
   anchoredWorks,
   credentials,
@@ -80,7 +78,6 @@ export function SilanResponse({
   fileAttachments,
   activeNoteReference,
   canPauseMemory,
-  canPauseUnderstanding,
   retainedPausedEntityKeys,
   getEntityPauseState,
   onOpenNotes,
@@ -109,8 +106,7 @@ export function SilanResponse({
   readonly canFork: boolean;
   readonly message: SilanConversationMessage;
   readonly notes: ReadonlyArray<SilanNotePage>;
-  readonly memories: ReadonlyArray<SilanMemory>;
-  readonly understandings: ReadonlyArray<SilanUnderstanding>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
   readonly bots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
   readonly credentials?: ReadonlyArray<SilanCredentialSummary> | undefined;
@@ -119,7 +115,6 @@ export function SilanResponse({
   readonly fileAttachments?: ReadonlyArray<ChatFileAttachment> | undefined;
   readonly activeNoteReference: SilanObjectRef | null;
   readonly canPauseMemory: boolean;
-  readonly canPauseUnderstanding: boolean;
   readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
   readonly getEntityPauseState?:
     | ((entity: SilanCitationEntity) => SilanEntityPauseState | undefined)
@@ -213,7 +208,6 @@ export function SilanResponse({
     replyText: text,
     notes,
     memories,
-    understandings,
     bots,
     turnWorks: anchoredWorks,
     conversationTitles,
@@ -222,7 +216,6 @@ export function SilanResponse({
     isLatest,
     nextMessageCreatedAt,
     canPauseMemory,
-    canPauseUnderstanding,
     retainedPausedEntityKeys,
   });
   const citationGroups = groupSilanTurnCitations(
@@ -264,14 +257,12 @@ export function SilanResponse({
         combinedText={`${message.content}\n${text}`}
         notes={notes}
         memories={memories}
-        understandings={understandings}
         bots={bots}
         anchoredWorks={anchoredWorks}
         conversationTitles={conversationTitles}
         spacesById={spacesById}
         fileAttachments={fileAttachments}
         canPauseMemory={canPauseMemory}
-        canPauseUnderstanding={canPauseUnderstanding}
         retainedPausedEntityKeys={retainedPausedEntityKeys}
         getEntityPauseState={getEntityPauseState}
         onOpenNotes={onOpenNotes}

@@ -4,10 +4,9 @@ import type { SilanBotId } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation,
   SilanConversationId,
-  SilanMemory,
-  SilanUnderstanding,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
@@ -71,14 +70,12 @@ export function SilanTurnTrace({
   combinedText,
   notes,
   memories,
-  understandings,
   bots,
   anchoredWorks,
   conversationTitles,
   spacesById,
   fileAttachments,
   canPauseMemory,
-  canPauseUnderstanding,
   retainedPausedEntityKeys,
   getEntityPauseState,
   onOpenNotes,
@@ -104,8 +101,7 @@ export function SilanTurnTrace({
   readonly nextMessageCreatedAt?: string | undefined;
   readonly combinedText: string;
   readonly notes: ReadonlyArray<SilanNotePage>;
-  readonly memories: ReadonlyArray<SilanMemory>;
-  readonly understandings: ReadonlyArray<SilanUnderstanding>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
   readonly bots: ReadonlyArray<{
     readonly id: SilanBotId;
     readonly name: string;
@@ -118,7 +114,6 @@ export function SilanTurnTrace({
   readonly spacesById?: ReadonlyMap<string, { readonly title: string }> | undefined;
   readonly fileAttachments?: ReadonlyArray<ChatFileAttachment> | undefined;
   readonly canPauseMemory: boolean;
-  readonly canPauseUnderstanding: boolean;
   readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
   readonly getEntityPauseState?:
     | ((entity: SilanCitationEntity) => SilanEntityPauseState | undefined)
@@ -162,13 +157,11 @@ export function SilanTurnTrace({
     combinedText,
     notes,
     memories,
-    understandings,
     bots,
     ...(anchoredWorks === undefined ? {} : { anchoredWorks }),
     conversationTitles,
     ...(spacesById === undefined ? {} : { spacesById }),
     canPauseMemory,
-    canPauseUnderstanding,
     retainedPausedEntityKeys,
     ...(reasoningText === undefined ? {} : { reasoningText }),
     ...(liveReasoningRound === undefined ? {} : { liveReasoningRound }),
@@ -581,34 +574,19 @@ export function SilanTurnTrace({
                   $context: "silan entity hover card header",
                 });
 
-        const citationEntity: SilanCitationEntity =
-          source.kind === "memory"
-            ? {
-                kind: "memory",
-                key: `trace-mem:${source.memoryId}`,
-                memoryId: source.memoryId,
-                revision: source.revision,
-                label: source.label,
-                origin: source.origin,
-                dateLabel: source.dateLabel,
-                quote: source.quote,
-                ...(source.fromTopicTitle ? { fromTopicTitle: source.fromTopicTitle } : {}),
-                ...(spaceScope ? { spaceScope } : {}),
-                canPause: source.canPause,
-              }
-            : {
-                kind: "understanding",
-                key: `trace-und:${source.understandingId}`,
-                understandingId: source.understandingId,
-                revision: source.revision,
-                label: source.label,
-                origin: source.origin,
-                dateLabel: source.dateLabel,
-                quote: source.quote,
-                ...(source.fromTopicTitle ? { fromTopicTitle: source.fromTopicTitle } : {}),
-                ...(spaceScope ? { spaceScope } : {}),
-                canPause: source.canPause,
-              };
+        const citationEntity: SilanCitationEntity = {
+          kind: "memory",
+          key: `trace-mem:${source.memoryId}`,
+          memoryId: source.memoryId,
+          revision: source.revision,
+          label: source.label,
+          origin: source.origin,
+          dateLabel: source.dateLabel,
+          quote: source.quote,
+          ...(source.fromTopicTitle ? { fromTopicTitle: source.fromTopicTitle } : {}),
+          ...(spaceScope ? { spaceScope } : {}),
+          canPause: source.canPause,
+        };
 
         return (
           <Popover>

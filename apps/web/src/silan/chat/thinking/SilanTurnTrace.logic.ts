@@ -1,13 +1,11 @@
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversationId,
-  SilanMemory,
   SilanMemoryId,
   SilanRevision,
-  SilanUnderstanding,
-  SilanUnderstandingId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type {
   SilanRunActivity,
@@ -93,19 +91,6 @@ export interface SilanTraceMemorySource {
   readonly memoryId: SilanMemoryId;
   readonly revision: SilanRevision;
   readonly label: string;
-  readonly origin: "userStated" | "silanInferred";
-  readonly dateLabel: string;
-  readonly quote: string;
-  readonly fromTopicTitle?: string;
-  readonly spaceScope?: SilanTraceSpaceScope;
-  readonly canPause: boolean;
-}
-
-export interface SilanTraceUnderstandingSource {
-  readonly kind: "understanding";
-  readonly understandingId: SilanUnderstandingId;
-  readonly revision: SilanRevision;
-  readonly label: string;
   readonly origin: "userStated" | "silanInferred" | "thirdPartyClaim";
   readonly dateLabel: string;
   readonly quote: string;
@@ -128,7 +113,7 @@ export type SilanTracePillTarget =
   | {
       readonly kind: "understanding";
       readonly label: string;
-      readonly source?: SilanTraceUnderstandingSource;
+      readonly source?: SilanTraceMemorySource;
     }
   | {
       readonly kind: "file";
@@ -496,30 +481,15 @@ export function projectSilanTurnTrace(input: {
   readonly notes?: ReadonlyArray<Pick<SilanNotePage, "id" | "title">>;
   readonly memories?: ReadonlyArray<
     Pick<
-      SilanMemory,
+      SilanMemoryEntry,
       | "id"
       | "revision"
-      | "text"
+      | "body"
       | "kind"
       | "origin"
       | "status"
-      | "conversationId"
-      | "reference"
-      | "createdAt"
-      | "updatedAt"
-    >
-  >;
-  readonly understandings?: ReadonlyArray<
-    Pick<
-      SilanUnderstanding,
-      | "id"
-      | "revision"
-      | "text"
       | "scope"
-      | "origin"
-      | "status"
       | "conversationId"
-      | "spaceId"
       | "createdAt"
       | "updatedAt"
     >
@@ -535,7 +505,6 @@ export function projectSilanTurnTrace(input: {
   readonly conversationTitles?: ReadonlyMap<SilanConversationId, string>;
   readonly spacesById?: ReadonlyMap<string, { readonly title: string }>;
   readonly canPauseMemory?: boolean;
-  readonly canPauseUnderstanding?: boolean;
   readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
   readonly reasoningText?: string;
   readonly liveReasoningRound?: number;
@@ -553,7 +522,6 @@ export function projectSilanTurnTrace(input: {
   const activity = input.run.activity ?? [];
   const notes = input.notes ?? [];
   const memories = input.memories ?? [];
-  const understandings = input.understandings ?? [];
   const bots = input.bots ?? [];
   const anchoredWorks = input.anchoredWorks ?? [];
   const materialSet = new Set(input.run.materialNames);
@@ -678,10 +646,45 @@ export function projectSilanTurnTrace(input: {
     return undefined;
   };
 
+  const toTraceMemorySource = (candidate: (typeof memories)[number]): SilanTraceMemorySource => {
+    const dateLabel = formatShortSilanMonthDay(candidate.createdAt);
+    const fromTopicTitle = candidate.conversationId
+      ? input.conversationTitles?.get(candidate.conversationId)
+      : undefined;
+    const spaceId =
+      candidate.scope.kind === "space" || candidate.scope.kind === "botInSpace"
+        ? candidate.scope.spaceId
+        : candidate.scope.kind === "conversation"
+          ? (candidate.scope.spaceId ?? null)
+          : null;
+    const spaceTitle = spaceId ? input.spacesById?.get(spaceId)?.title : undefined;
+    const spaceScope: SilanTraceSpaceScope =
+      spaceId && spaceTitle ? { kind: "space", spaceId, title: spaceTitle } : { kind: "global" };
+    const origin: SilanTraceMemorySource["origin"] =
+      candidate.origin === "userStated"
+        ? "userStated"
+        : candidate.origin === "thirdPartyClaim"
+          ? "thirdPartyClaim"
+          : "silanInferred";
+    return {
+      kind: "memory",
+      memoryId: candidate.id,
+      revision: candidate.revision,
+      label: shortenSilanMemoryLabel(candidate.body, dateLabel),
+      origin,
+      dateLabel,
+      quote: candidate.body,
+      ...(fromTopicTitle ? { fromTopicTitle } : {}),
+      spaceScope,
+      canPause: Boolean(input.canPauseMemory),
+    };
+  };
+
+  const isEligibleMemory = (m: (typeof memories)[number]) =>
+    m.status === "active" ||
+    (m.status === "paused" && input.retainedPausedEntityKeys?.has(`memory:${m.id}`) === true);
+
   const findRelevantMemory = (): SilanTraceMemorySource | undefined => {
-    const isEligibleMemory = (m: (typeof memories)[number]) =>
-      m.status === "active" ||
-      (m.status === "paused" && input.retainedPausedEntityKeys?.has(`memory:${m.id}`) === true);
     const usedMemoryIds = new Set(
       (input.run.memoryUses ?? []).flatMap((use) =>
         use.memoryId !== undefined ? [use.memoryId] : [],
@@ -696,62 +699,21 @@ export function projectSilanTurnTrace(input: {
               m.conversationId === input.conversationId &&
               withinTurnWindow(m.updatedAt))),
       ) ?? memories.find(isEligibleMemory);
-    if (!candidate) return undefined;
-    const dateLabel = formatShortSilanMonthDay(candidate.createdAt);
-    const fromTopicTitle = candidate.conversationId
-      ? input.conversationTitles?.get(candidate.conversationId)
-      : undefined;
-    const spaceId = candidate.reference?.kind === "space" ? candidate.reference.id : null;
-    const spaceTitle = spaceId ? input.spacesById?.get(spaceId)?.title : undefined;
-    const spaceScope: SilanTraceSpaceScope =
-      spaceId && spaceTitle ? { kind: "space", spaceId, title: spaceTitle } : { kind: "global" };
-    return {
-      kind: "memory",
-      memoryId: candidate.id,
-      revision: candidate.revision,
-      label: shortenSilanMemoryLabel(candidate.text, dateLabel),
-      origin: candidate.origin,
-      dateLabel,
-      quote: candidate.text,
-      ...(fromTopicTitle ? { fromTopicTitle } : {}),
-      spaceScope,
-      canPause: Boolean(input.canPauseMemory),
-    };
+    return candidate ? toTraceMemorySource(candidate) : undefined;
   };
 
-  const findRelevantUnderstanding = (): SilanTraceUnderstandingSource | undefined => {
-    const isEligibleUnderstanding = (u: (typeof understandings)[number]) =>
-      u.status === "active" ||
-      (u.status === "paused" &&
-        input.retainedPausedEntityKeys?.has(`understanding:${u.id}`) === true);
+  const findRelevantUnderstanding = (): SilanTraceMemorySource | undefined => {
+    const understandingEntries = memories.filter(
+      (m) => m.kind === "preference" || m.kind === "workingRule",
+    );
     const candidate =
-      understandings.find(
+      understandingEntries.find(
         (u) =>
-          isEligibleUnderstanding(u) &&
+          isEligibleMemory(u) &&
           (input.conversationId === undefined || u.conversationId === input.conversationId) &&
           withinTurnWindow(u.updatedAt),
-      ) ?? understandings.find(isEligibleUnderstanding);
-    if (!candidate) return undefined;
-    const dateLabel = formatShortSilanMonthDay(candidate.createdAt);
-    const fromTopicTitle = candidate.conversationId
-      ? input.conversationTitles?.get(candidate.conversationId)
-      : undefined;
-    const spaceId = candidate.spaceId ?? null;
-    const spaceTitle = spaceId ? input.spacesById?.get(spaceId)?.title : undefined;
-    const spaceScope: SilanTraceSpaceScope =
-      spaceId && spaceTitle ? { kind: "space", spaceId, title: spaceTitle } : { kind: "global" };
-    return {
-      kind: "understanding",
-      understandingId: candidate.id,
-      revision: candidate.revision,
-      label: shortenSilanMemoryLabel(candidate.text, dateLabel),
-      origin: candidate.origin,
-      dateLabel,
-      quote: candidate.text,
-      ...(fromTopicTitle ? { fromTopicTitle } : {}),
-      spaceScope,
-      canPause: Boolean(input.canPauseUnderstanding),
-    };
+      ) ?? understandingEntries.find(isEligibleMemory);
+    return candidate ? toTraceMemorySource(candidate) : undefined;
   };
 
   const findReferencedNote = (

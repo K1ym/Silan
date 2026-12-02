@@ -381,7 +381,9 @@ export function SilanSpacePage({
     ready ? silan.memoryCapability(environmentId) : noCapabilityAtom,
   );
   const memoryQuery = useEnvironmentQuery(
-    ready && memorySupported ? silan.memoryAtom(environmentId, null) : null,
+    ready && memorySupported
+      ? silan.memoryEntriesAtom(environmentId, { statuses: ["active"], limit: 100 })
+      : null,
   );
   const allMemories = memoryQuery.data?.entries ?? [];
   const canSaveMessage = useAtomValue(

@@ -29,7 +29,6 @@ import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import { Button } from "../../components/ui/button";
 import { PopoverCreateHandle } from "../../components/ui/popover";
 import { MattersPanel } from "../../components/silan/MattersPanel";
-import { MemoryPanel } from "../../components/silan/MemoryPanel";
 import { SilanCodingToolsHintStrip } from "../../components/silan/SilanCodingToolsHintStrip";
 import { type SilanComposerPopoverKind } from "../../components/silan/SilanComposerPillControls";
 import {
@@ -137,7 +136,9 @@ export function SilanEnvironmentView({
       : null,
   );
   const memoriesQuery = useEnvironmentQuery(
-    status === "ready" && memorySupported ? silan.memoryAtom(environmentId, null) : null,
+    status === "ready" && memorySupported
+      ? silan.memoryEntriesAtom(environmentId, { statuses: ["active", "paused"], limit: 100 })
+      : null,
   );
   const workSupported = useAtomValue(silan.workCapability(environmentId));
   const worksQuery = useEnvironmentQuery(
@@ -391,15 +392,6 @@ export function SilanEnvironmentView({
           onClose={closePanel}
         />
       ) : null}
-      {status === "ready" && panel === "memory" && memorySupported ? (
-        <MemoryPanel
-          environmentId={environmentId}
-          conversationId={conversationId}
-          messages={active?.messages ?? emptyMessages}
-          canRecord={active?.conversation?.lifecycle === "active"}
-          onClose={closePanel}
-        />
-      ) : null}
       {status === "ready" &&
       panel === "understanding" &&
       conversationId &&
@@ -407,7 +399,7 @@ export function SilanEnvironmentView({
         <UnderstandingPanel
           environmentId={environmentId}
           conversationId={conversationId}
-          messages={active?.messages ?? emptyMessages}
+          conversationSpaceId={active?.conversation?.spaceId ?? null}
           editable={active?.conversation?.lifecycle === "active"}
           onClose={closePanel}
         />

@@ -247,7 +247,6 @@ vi.mock("./silanHerQueries", () => {
     silanMemoryGrantsQueryAtom: () => grantsAtom,
     silanConsolidationRunsQueryAtom: () => consolidationAtom,
     silanOwnerWorkQueryAtom: () => worksAtom,
-    silanOwnerUnderstandingQueryAtom: () => Object.assign(Atom.make(null), { tag: "und" }),
   };
 });
 

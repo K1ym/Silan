@@ -17,8 +17,8 @@ import {
   SilanMessageId,
   SilanSpaceId,
   type SilanConversation,
-  type SilanMemory,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
@@ -258,21 +258,35 @@ describe("SilanRightPanel.logic", () => {
     const makeMem = (
       id: string,
       conversationId: SilanConversationId,
-      text: string,
-    ): SilanMemory => ({
+      body: string,
+    ): SilanMemoryEntry => ({
       id: SilanMemoryId.make(id),
+      lineageId: SilanMemoryId.make(id),
       environmentId: EnvironmentId.make("env-1"),
       ownerScope: SilanScopeId.make("owner"),
       conversationId,
-      authorPrincipalId: SilanPrincipalId.make("user-1"),
+      scope: { kind: "conversation", conversationId },
+      author: { kind: "user", principalId: SilanPrincipalId.make("user-1") },
       revision: SilanRevision.make(1),
-      text,
-      kind: "practical",
+      summary: body,
+      body,
+      kind: "fact",
       origin: "userStated",
       status: "active",
+      sensitivity: "standard",
+      confirmed: true,
+      pinned: false,
       source: null,
+      evidenceQuote: null,
       reference: null,
+      validFrom: IsoDateTime.make("2026-11-30T10:00:00.000Z"),
+      validUntil: null,
+      expiresAt: null,
       supersededBy: null,
+      conflictWithId: null,
+      consolidationBatchId: null,
+      hitCount: NonNegativeInt.make(0),
+      lastUsedAt: null,
       createdAt: IsoDateTime.make("2026-11-30T10:00:00.000Z"),
       updatedAt: IsoDateTime.make("2026-11-30T10:00:00.000Z"),
     });

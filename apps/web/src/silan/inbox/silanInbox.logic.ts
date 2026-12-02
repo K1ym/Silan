@@ -22,13 +22,12 @@ import type {
 import type {
   SilanConversation,
   SilanConversationId,
-  SilanMemory,
   SilanRevision,
   SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
-import type { SilanListUnderstandingResult } from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import type { SilanWork, SilanWorkId, SilanWorkProgress } from "@t3tools/contracts/silan/work";
 import * as Option from "effect/Option";
@@ -417,15 +416,8 @@ export function projectSilanInboxView(input: {
     | ReadonlyArray<Pick<SilanConversation, "id" | "title" | "spaceId">>
     | undefined;
   readonly notes?: ReadonlyArray<Pick<SilanNotePage, "id" | "title" | "spaceId">> | undefined;
-  readonly memories?: ReadonlyArray<Pick<SilanMemory, "status">> | undefined;
-  readonly understandings?:
-    | ReadonlyArray<
-        Pick<
-          SilanListUnderstandingResult["entries"][number],
-          "understanding" | "blocked" | "expired"
-        >
-      >
-    | undefined;
+  readonly memoryEntries?: ReadonlyArray<Pick<SilanMemoryEntry, "status">> | undefined;
+  readonly waitingMemoryCount?: number | undefined;
   readonly spaceFilter: SilanInboxSpaceFilter;
 }): SilanInboxProjectedView {
   const nowMs = input.now.getTime();
@@ -1308,16 +1300,10 @@ export function projectSilanInboxView(input: {
       ? (spacesById.get(effectiveFilter.spaceId)?.title ?? null)
       : null;
 
-  // Unconfirmed guesses in "What she remembers" (candidate memories + candidate understandings)
-  let candidateGuessCount = 0;
-  for (const memory of input.memories ?? []) {
-    if (memory.status === "candidate") candidateGuessCount += 1;
-  }
-  for (const entry of input.understandings ?? []) {
-    if (entry.understanding.status === "candidate" && !entry.blocked && !entry.expired) {
-      candidateGuessCount += 1;
-    }
-  }
+  // Unconfirmed guesses in "What she remembers" (candidate unified memory entries)
+  const candidateGuessCount =
+    input.waitingMemoryCount ??
+    (input.memoryEntries ?? []).filter((entry) => entry.status === "candidate").length;
 
   return {
     allCards,

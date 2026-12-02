@@ -34,7 +34,6 @@ import {
 } from "@t3tools/contracts/silan/credentials";
 import {
   SilanConversationId,
-  SilanMemoryId,
   SilanMessageId,
   SilanPrincipalId,
   SilanRevision,
@@ -357,7 +356,6 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
       includeSpaces: true,
     };
     const emptyPage = { entries: [], nextCursor: null };
-    const references = { environmentId, ownerScope, revisions: [] };
     const rpcSession = (
       sequence: number,
       reset: boolean,
@@ -390,10 +388,8 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
             Effect.succeed({ conversations: [current], nextCursor: null, sequence }),
           [WS_METHODS.silanGetConversation]: () =>
             Effect.succeed({ conversation: current, messages: [], nextCursor: null, sequence }),
-          [WS_METHODS.silanListUnderstanding]: () => Effect.succeed(emptyPage),
-          [WS_METHODS.silanListMemories]: () => Effect.succeed(emptyPage),
+          [WS_METHODS.silanListMemoryEntries]: () => Effect.succeed(emptyPage),
           [WS_METHODS.silanListMatters]: () => Effect.succeed(emptyPage),
-          [WS_METHODS.silanInspectMemory]: () => Effect.succeed(references),
         },
       }) as unknown as RpcSession.RpcSession;
 
@@ -439,28 +435,17 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
     expect(
       yield* Effect.all(
         {
-          understanding: readEnvironmentQuery(
+          memoryEntries: readEnvironmentQuery(
             registry,
-            operations.understandingAtom(environmentId, conversationId, null),
+            operations.memoryEntriesAtom(environmentId, {}),
           ),
-          memory: readEnvironmentQuery(registry, operations.memoryAtom(environmentId, null)),
           matters: readEnvironmentQuery(registry, operations.mattersAtom(environmentId, null)),
-          references: readEnvironmentQuery(
-            registry,
-            operations.memoryReferencesAtom(
-              environmentId,
-              SilanMemoryId.make("memory"),
-              SilanRevision.make(1),
-            ),
-          ),
         },
         { mode: "result" },
       ),
     ).toEqual({
-      understanding: Result.succeed(emptyPage),
-      memory: Result.succeed(emptyPage),
+      memoryEntries: Result.succeed(emptyPage),
       matters: Result.succeed(emptyPage),
-      references: Result.succeed(references),
     });
 
     const replay = conversation(2, "Replayed");

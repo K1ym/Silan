@@ -4,10 +4,10 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   SilanConversation as Conversation,
   SilanConversationId,
-  SilanMemory,
   SilanObjectRef,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { useGT } from "gt-react";
 import { useContext, useState, type RefObject } from "react";
@@ -52,7 +52,7 @@ export function useComposerMentions({
   readonly openPopover: SilanComposerPopoverKind;
   readonly notes: ReadonlyArray<SilanNotePage>;
   readonly bots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
-  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
   readonly conversation: Conversation | null;
   readonly draftSpaceId: SilanSpaceId | null;
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;

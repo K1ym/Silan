@@ -38,7 +38,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useSilanBotWorkspace } from "../bots/botOperations";
 import { openFeedbackDialog } from "../feedback/feedbackDialogStore";
 import { SilanBotAvatar } from "../bots/SilanBotAvatar";
-import { silanOwnerUnderstandingQueryAtom } from "../her/silanHerQueries";
+import { resolveMemoryEntrySpaceId } from "../her/silanHer.logic";
+import { silanMemoryEntriesQueryAtom } from "../her/silanHerQueries";
 import { GlideMenu } from "../settings/GlideMenu";
 import { parseActiveSilanSpaceId } from "../shell/silanCompanionNavigation";
 import {
@@ -146,9 +147,6 @@ export function SilanCommandPaletteDialog(props: {
   const notesSupported = useAtomValue(
     environmentId === null ? noPermissionAtom : silan.notesCapability(environmentId),
   );
-  const understandingSupported = useAtomValue(
-    environmentId === null ? noPermissionAtom : silan.understandingCapability(environmentId),
-  );
 
   const mutateSpace = useAtomCommand(mutateSilanSpaceCommand, { reportFailure: false });
   const setConversationSpace = useAtomCommand(setSilanConversationSpaceCommand, {
@@ -179,11 +177,15 @@ export function SilanCommandPaletteDialog(props: {
   const bots = botWorkspace.roster?.bots ?? [];
   const botGroups = botWorkspace.roster?.groups ?? [];
 
-  const understandingsQuery = useEnvironmentQuery(
-    environmentId !== null && understandingSupported
-      ? silanOwnerUnderstandingQueryAtom({
+  const candidateMemoriesQuery = useEnvironmentQuery(
+    environmentId !== null && canViewMemory
+      ? silanMemoryEntriesQueryAtom({
           environmentId,
-          input: { environmentId },
+          input: {
+            environmentId,
+            filterKey: "palette:candidates",
+            params: { statuses: ["candidate"], limit: 100 },
+          },
         })
       : null,
   );
@@ -195,14 +197,9 @@ export function SilanCommandPaletteDialog(props: {
         counts.set(work.spaceId, (counts.get(work.spaceId) ?? 0) + 1);
       }
     }
-    for (const entry of understandingsQuery.data?.entries ?? []) {
-      if (
-        entry.understanding.spaceId &&
-        entry.understanding.status === "candidate" &&
-        !entry.blocked &&
-        !entry.expired
-      ) {
-        const sid = entry.understanding.spaceId;
+    for (const entry of candidateMemoriesQuery.data?.entries ?? []) {
+      const sid = resolveMemoryEntrySpaceId(entry);
+      if (sid && entry.status === "candidate") {
         counts.set(sid, (counts.get(sid) ?? 0) + 1);
       }
     }

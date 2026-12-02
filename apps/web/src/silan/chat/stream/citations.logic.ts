@@ -3,12 +3,10 @@ import {
   SilanRevision,
   type SilanConversationId,
   type SilanConversationMessage,
-  type SilanMemory,
   type SilanSpaceId,
-  type SilanUnderstanding,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanRunMemoryUse } from "@t3tools/contracts/silan/memory";
+import type { SilanMemoryEntry, SilanRunMemoryUse } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
@@ -17,6 +15,19 @@ import {
   shortenSilanMemoryLabel,
 } from "../../../components/silan/SilanConversation.logic";
 import { type SilanCitationEntity, type SilanCitationSpaceScope } from "../stream/SilanEntityChip";
+
+function resolveMemoryEntrySpaceId(entry: Pick<SilanMemoryEntry, "scope">): SilanSpaceId | null {
+  switch (entry.scope.kind) {
+    case "space":
+    case "botInSpace":
+      return entry.scope.spaceId;
+    case "conversation":
+      return entry.scope.spaceId ?? null;
+    case "global":
+    case "bot":
+      return null;
+  }
+}
 
 export function isHighSignalMemoryUse(use: SilanRunMemoryUse): boolean {
   return (
@@ -37,8 +48,7 @@ export function resolveTurnCitations(input: {
   readonly run: SilanRunSummary;
   readonly replyText: string;
   readonly notes: ReadonlyArray<SilanNotePage>;
-  readonly memories: ReadonlyArray<SilanMemory>;
-  readonly understandings: ReadonlyArray<SilanUnderstanding>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
   readonly bots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
   readonly turnWorks?: ReadonlyArray<Pick<SilanWork, "botId">> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
@@ -47,7 +57,6 @@ export function resolveTurnCitations(input: {
   readonly isLatest: boolean;
   readonly nextMessageCreatedAt?: string | undefined;
   readonly canPauseMemory: boolean;
-  readonly canPauseUnderstanding: boolean;
   readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
 }): ReadonlyArray<SilanCitationEntity> {
   const entities: SilanCitationEntity[] = [];
@@ -193,8 +202,8 @@ export function resolveTurnCitations(input: {
       const dateLabel = formatShortSilanMonthDay(
         liveMemory?.createdAt ?? use.createdAt ?? input.message.createdAt,
       );
-      const labelSource = use.summary ?? liveMemory?.text ?? use.quote ?? "";
-      const quote = use.quote ?? liveMemory?.text ?? use.summary ?? "";
+      const labelSource = use.summary ?? liveMemory?.body ?? use.quote ?? "";
+      const quote = use.quote ?? liveMemory?.body ?? use.summary ?? "";
       if (!labelSource && !quote) continue;
       seen.add(key);
       const fromConversationId = liveMemory?.conversationId ?? use.sourceConversationId ?? null;
@@ -202,8 +211,7 @@ export function resolveTurnCitations(input: {
         ? input.conversationTitles.get(fromConversationId)
         : undefined;
       const spaceId =
-        use.sourceSpaceId ??
-        (liveMemory?.reference?.kind === "space" ? liveMemory.reference.id : null);
+        use.sourceSpaceId ?? (liveMemory ? resolveMemoryEntrySpaceId(liveMemory) : null);
       const spaceTitle =
         use.sourceSpaceTitle ?? (spaceId ? input.spacesById.get(spaceId)?.title : undefined);
       const spaceScope: SilanCitationSpaceScope =
@@ -211,7 +219,7 @@ export function resolveTurnCitations(input: {
           ? { kind: "space", spaceId, title: spaceTitle }
           : { kind: "global" };
       const origin: "userStated" | "silanInferred" =
-        liveMemory?.origin ?? (use.origin === "userStated" ? "userStated" : "silanInferred");
+        (liveMemory?.origin ?? use.origin) === "userStated" ? "userStated" : "silanInferred";
       entities.push({
         kind: "memory",
         key,

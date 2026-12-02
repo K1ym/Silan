@@ -5,7 +5,6 @@ import {
   SilanRevision,
   SilanRunId,
   SilanSpaceId,
-  SilanUnderstandingId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import { describe, expect, it } from "vite-plus/test";
@@ -26,11 +25,9 @@ describe("SilanTurnTrace.logic", () => {
       combinedText: "",
       notes: [],
       memories: [],
-      understandings: [],
       bots: [],
       conversationTitles: new Map<SilanConversationId, string>(),
       canPauseMemory: true,
-      canPauseUnderstanding: true,
     };
     const makeRun = (status: "queued" | "running" | "completed") => ({
       id: SilanRunId.make("run-stage"),
@@ -465,7 +462,7 @@ describe("SilanTurnTrace.logic", () => {
     const convId = SilanConversationId.make("conv-trace-details");
     const spaceId = SilanSpaceId.make("space-release");
     const memId = SilanMemoryId.make("mem-1");
-    const undId = SilanUnderstandingId.make("und-1");
+    const undId = SilanMemoryId.make("u:und-1");
 
     const trace = projectSilanTurnTrace({
       conversationId: convId,
@@ -473,32 +470,30 @@ describe("SilanTurnTrace.logic", () => {
       hasVisibleText: true,
       bufferDraining: false,
       canPauseMemory: true,
-      canPauseUnderstanding: true,
       spacesById: new Map([[spaceId, { title: "Silan 1 公开发布" }]]),
       conversationTitles: new Map([[convId, "生产发布复盘"]]),
       memories: [
         {
           id: memId,
           revision: SilanRevision.make(1),
-          text: "线上表结构迁移必须先核对 down 回滚脚本。",
-          kind: "practical",
+          body: "线上表结构迁移必须先核对 down 回滚脚本。",
+          kind: "fact",
           origin: "userStated",
           status: "active",
           conversationId: convId,
-          reference: { kind: "space", id: spaceId, revision: SilanRevision.make(1) },
+          scope: { kind: "space", spaceId },
           createdAt: "2026-11-18T09:00:00.000Z",
           updatedAt: "2026-11-25T10:00:02.000Z",
         },
-      ],
-      understandings: [
         {
           id: undId,
           revision: SilanRevision.make(1),
-          text: "偏好简短直接的检查结论。",
-          scope: "owner",
+          body: "偏好简短直接的检查结论。",
+          kind: "preference",
           origin: "silanInferred",
           status: "active",
           conversationId: convId,
+          scope: { kind: "global" },
           createdAt: "2026-11-20T09:00:00.000Z",
           updatedAt: "2026-11-25T10:00:03.000Z",
         },
@@ -553,7 +548,7 @@ describe("SilanTurnTrace.logic", () => {
       pill: {
         kind: "understanding",
         source: {
-          understandingId: undId,
+          memoryId: undId,
           spaceScope: { kind: "global" },
           canPause: true,
         },

@@ -377,14 +377,7 @@ describe("silanInbox.logic", () => {
         { id: NOTE_ESP, title: "墨水屏局部刷新驱动", spaceId: SPACE_ESP },
         { id: NOTE_HW, title: "11 月第 4 周 AI 硬件竞品拆解", spaceId: SPACE_HW },
       ],
-      memories: [{ status: "candidate" }, { status: "active" }],
-      understandings: [
-        {
-          understanding: { status: "candidate" } as never,
-          blocked: false,
-          expired: false,
-        },
-      ],
+      memoryEntries: [{ status: "candidate" }, { status: "active" }, { status: "candidate" }],
       spaceFilter: { kind: "all" },
     });
 

@@ -44,7 +44,7 @@ import {
   useSilanBotWorkspace,
 } from "../bots/botOperations";
 import { SilanBotAvatar, SilanMonogramAvatar } from "../bots/SilanBotAvatar";
-import { silanOwnerUnderstandingQueryAtom, silanOwnerWorkQueryAtom } from "../her/silanHerQueries";
+import { silanMemoryEntriesQueryAtom, silanOwnerWorkQueryAtom } from "../her/silanHerQueries";
 import {
   rememberSilanRouteSelection,
   silanEnvironmentSelectionAtom,
@@ -185,7 +185,6 @@ function SilanInboxConnectedView({
   const delegatedUnderParentKeys = useDelegatedUnderParent();
 
   const memorySupported = useAtomValue(silan.memoryCapability(environmentId));
-  const understandingSupported = useAtomValue(silan.understandingCapability(environmentId));
   const notesSupported = useAtomValue(silan.notesCapability(environmentId));
 
   useEnvironmentQuery(silan.listAtom(environmentId));
@@ -195,12 +194,16 @@ function SilanInboxConnectedView({
   const ownerWorksQuery = useEnvironmentQuery(
     silanOwnerWorkQueryAtom({ environmentId, input: { environmentId } }),
   );
-  const memoriesQuery = useEnvironmentQuery(
-    memorySupported ? silan.memoryAtom(environmentId, null) : null,
-  );
-  const understandingsQuery = useEnvironmentQuery(
-    understandingSupported
-      ? silanOwnerUnderstandingQueryAtom({ environmentId, input: { environmentId } })
+  const memoryEntriesQuery = useEnvironmentQuery(
+    memorySupported
+      ? silanMemoryEntriesQueryAtom({
+          environmentId,
+          input: {
+            environmentId,
+            filterKey: "inbox:waiting",
+            params: { statuses: ["candidate"], limit: 1 },
+          },
+        })
       : null,
   );
   const notesQuery = useEnvironmentQuery(
@@ -264,8 +267,8 @@ function SilanInboxConnectedView({
     spaces,
     conversations: silanEnvState.conversations,
     notes: notesQuery.data?.pages,
-    memories: memoriesQuery.data?.entries,
-    understandings: understandingsQuery.data?.entries,
+    memoryEntries: memoryEntriesQuery.data?.entries,
+    waitingMemoryCount: memoryEntriesQuery.data?.stats?.waitingCount,
     spaceFilter,
   });
 

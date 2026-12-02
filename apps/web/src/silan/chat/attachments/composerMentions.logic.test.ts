@@ -31,11 +31,11 @@ function makeBot(index: number, name = `Bot ${index}`) {
   };
 }
 
-function makeMemory(index: number, text = `Memory fact ${index}`) {
+function makeMemory(index: number, body = `Memory fact ${index}`) {
   return {
     id: SilanMemoryId.make(`mem-${index}`),
     status: "active" as const,
-    text,
+    body,
     createdAt: IsoDateTime.make("2026-11-24T08:00:00.000Z"),
   };
 }

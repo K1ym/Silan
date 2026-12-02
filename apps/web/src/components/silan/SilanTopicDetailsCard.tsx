@@ -14,11 +14,11 @@ import {
   SilanRevision,
   type SilanConversationId,
   type SilanConversationMessage,
-  type SilanMemory,
   type SilanMessageId,
   type SilanSpaceId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
@@ -179,7 +179,7 @@ export function SilanTopicDetailsCard({
   readonly messages: ReadonlyArray<SilanConversationMessage>;
   readonly works: ReadonlyArray<SilanWork>;
   readonly notes: ReadonlyArray<SilanNotePage>;
-  readonly memories: ReadonlyArray<SilanMemory>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
   readonly pinnedNoteId: SilanWorkObjectId | null;
   readonly topicBots: ReadonlyArray<TopicBotSummary>;
   readonly allBots: ReadonlyArray<SilanBotRosterEntry>;
@@ -248,25 +248,27 @@ export function SilanTopicDetailsCard({
     ? (defaultMount.label ?? defaultMount.repoTitle ?? null)
     : null;
 
-  // Understanding query & inline editor
-  const understandingQuery = useEnvironmentQuery(
-    understandingSupported ? silan.understandingAtom(environmentId, conversationId, null) : null,
-  );
-  const canMutateUnderstanding = useAtomValue(
-    silan.mutateUnderstanding.permissionAtom(environmentId),
-  );
-  const canMutateMemory = useAtomValue(silan.mutateMemory.permissionAtom(environmentId));
-  const mutateUnderstanding = useAtomCommand(silan.mutateUnderstanding, { reportFailure: false });
-  const mutateMemory = useAtomCommand(silan.mutateMemory, { reportFailure: false });
+  // Understanding & memory mutations (unified memory entries)
+  const canMutateMemory = useAtomValue(silan.mutateMemoryEntry.permissionAtom(environmentId));
+  const mutateMemoryEntry = useAtomCommand(silan.mutateMemoryEntry, { reportFailure: false });
 
-  const activeUnderstandings = (understandingQuery.data?.entries ?? []).filter(
-    (entry) =>
-      !entry.blocked &&
-      !entry.expired &&
-      entry.understanding.status === "active" &&
-      !entry.understanding.ruleKey,
-  );
-  const primaryUnderstanding = activeUnderstandings[0]?.understanding ?? null;
+  const activeUnderstandings = memories.filter((entry) => {
+    if (entry.status !== "active" || entry.kind !== "preference" || entry.ruleKey) {
+      return false;
+    }
+    switch (entry.scope.kind) {
+      case "global":
+        return true;
+      case "space":
+        return conversationSpaceId !== null && entry.scope.spaceId === conversationSpaceId;
+      case "conversation":
+        return entry.scope.conversationId === conversationId;
+      case "bot":
+      case "botInSpace":
+        return false;
+    }
+  });
+  const primaryUnderstanding = activeUnderstandings[0] ?? null;
 
   const [editingUnderstanding, setEditingUnderstanding] = useState(false);
   const [understandingDraft, setUnderstandingDraft] = useState("");
@@ -275,35 +277,31 @@ export function SilanTopicDetailsCard({
   const [gitActionsOpen, setGitActionsOpen] = useState(false);
   const gitChanges = resolveChangesTotals(gitStatusQuery.data);
 
-  const latestActiveMessageId =
-    messages.findLast((message) => message.lifecycle === "active")?.id ?? null;
-
   const handleSaveUnderstanding = async () => {
     const trimmed = understandingDraft.trim();
-    if (!trimmed || savingUnderstanding || !latestActiveMessageId) return;
+    if (!trimmed || savingUnderstanding) return;
     setSavingUnderstanding(true);
     setUnderstandingError(null);
-    const result = await mutateUnderstanding({
+    const result = await mutateMemoryEntry({
       environmentId,
       input: {
-        conversationId,
         commandId: CommandId.make(randomUUID()),
         change: primaryUnderstanding
           ? {
               action: "revise",
-              understandingId: primaryUnderstanding.id,
+              memoryId: primaryUnderstanding.id,
               expectedRevision: primaryUnderstanding.revision,
-              text: trimmed,
-              scope: primaryUnderstanding.scope,
-              sourceMessageId: latestActiveMessageId,
-              origin: "userStated",
+              body: trimmed,
             }
           : {
               action: "record",
-              text: trimmed,
-              scope: "conversation",
-              sourceMessageId: latestActiveMessageId,
-              origin: "userStated",
+              scope: {
+                kind: "conversation",
+                conversationId,
+                ...(conversationSpaceId ? { spaceId: conversationSpaceId } : {}),
+              },
+              kind: "preference",
+              body: trimmed,
             },
       },
     });
@@ -313,7 +311,6 @@ export function SilanTopicDetailsCard({
       return;
     }
     setEditingUnderstanding(false);
-    understandingQuery.refresh();
   };
 
   // Memories & Notes used in this topic
@@ -325,7 +322,7 @@ export function SilanTopicDetailsCard({
 
   const [memoryPauseMap, setMemoryPauseMap] = useState<
     ReadonlyMap<
-      SilanMemory["id"],
+      SilanMemoryEntry["id"],
       { readonly paused: boolean; readonly pending: boolean; readonly revision: SilanRevision }
     >
   >(() => new Map());
@@ -369,7 +366,7 @@ export function SilanTopicDetailsCard({
     botNameById,
   });
 
-  const handlePauseMemory = async (memory: SilanMemory) => {
+  const handlePauseMemory = async (memory: SilanMemoryEntry) => {
     if (!canMutateMemory) return;
     const existing = memoryPauseMap.get(memory.id);
     if (existing?.pending) return;
@@ -383,10 +380,9 @@ export function SilanTopicDetailsCard({
         revision: expectedRevision,
       }),
     );
-    const result = await mutateMemory({
+    const result = await mutateMemoryEntry({
       environmentId,
       input: {
-        conversationId,
         commandId: CommandId.make(randomUUID()),
         change: {
           action,
@@ -400,7 +396,7 @@ export function SilanTopicDetailsCard({
         new Map(prev).set(memory.id, {
           paused: action === "pause",
           pending: false,
-          revision: result.value.revision,
+          revision: result.value.entry?.revision ?? SilanRevision.make(expectedRevision + 1),
         }),
       );
       return;
@@ -727,10 +723,7 @@ export function SilanTopicDetailsCard({
                         {gt("All")}
                       </button>
                     ) : null}
-                    {editable &&
-                    canMutateUnderstanding &&
-                    latestActiveMessageId &&
-                    !editingUnderstanding ? (
+                    {editable && canMutateMemory && !editingUnderstanding ? (
                       <Tooltip>
                         <TooltipTrigger
                           render={
@@ -739,7 +732,7 @@ export function SilanTopicDetailsCard({
                               variant="ghost"
                               aria-label={gt("Edit understanding")}
                               onClick={() => {
-                                setUnderstandingDraft(primaryUnderstanding?.text ?? "");
+                                setUnderstandingDraft(primaryUnderstanding?.body ?? "");
                                 setUnderstandingError(null);
                                 setEditingUnderstanding(true);
                               }}
@@ -791,7 +784,7 @@ export function SilanTopicDetailsCard({
                 ) : (
                   <p className="px-2.5 py-0.5 text-xs leading-5 text-foreground/90 wrap-anywhere">
                     {primaryUnderstanding ? (
-                      primaryUnderstanding.text
+                      primaryUnderstanding.body
                     ) : (
                       <span className="text-muted-foreground">
                         <T>No topic understanding recorded yet.</T>
