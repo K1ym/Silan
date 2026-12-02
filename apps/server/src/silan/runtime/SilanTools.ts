@@ -246,7 +246,7 @@ const workEvidenceProperty = { type: "string", maxLength: SILAN_WORK_MAX_EVIDENC
 export const proposeMcpWriteTool = {
   name: "proposeMcpWrite",
   description:
-    "Propose one enabled external MCP write listed under externalMcp.proposableWrites. Pass its server and tool names with exact arguments, and explain the intended effect in the goal. Pending writes surface in chat and Now (此刻). askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label.",
+    "Propose one enabled external MCP write listed under externalMcp.proposableWrites. Pass its server and tool names with exact arguments, and explain the intended effect in the goal. Pending writes surface in chat and Now (此刻). askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (an explicit current request naming the exact target/recipient and message already authorizes askUser false). Always give a one-line approvalReason and declare every matching actions label.",
   parameters: {
     type: "object",
     properties: {
@@ -2320,18 +2320,8 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         proposalTarget,
       );
     }
-    const {
-      id,
-      status,
-      revision,
-      title,
-      expiresAt,
-      approval,
-      botId,
-      spaceId,
-      mountId,
-      projectId,
-    } = result.success.work;
+    const { id, status, revision, title, expiresAt, approval, botId, spaceId, mountId, projectId } =
+      result.success.work;
     const memoryGrants = result.success.memoryGrants;
     const availableExecutors =
       status === "approved" && actions.listAvailableExecutors
@@ -2574,9 +2564,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     const availableExecutors =
       call.toolName === "checkWork" &&
       actions.listAvailableExecutors &&
-      result.success.some(
-        (work) => work.status === "approved" && work.delegation === undefined,
-      )
+      result.success.some((work) => work.status === "approved" && work.delegation === undefined)
         ? yield* actions.listAvailableExecutors()
         : [];
     const workTarget =
@@ -2645,12 +2633,32 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       return respond({ error: error._tag === "SilanWorkError" ? error.reason : error._tag });
     }
     const workTarget = summarizeSilanToolTarget(result.success.work.title);
-    return respond(workToolView(result.success.work), {
-      kind: "tool",
-      tool: call.toolName,
-      ...(workTarget === undefined ? {} : { target: workTarget }),
-      mutating: true,
-    });
+    const verifiedResult = result.success.work.delegation?.result;
+    const verifiedStatus = verifiedResult?.status;
+    const needsJudgement =
+      verifiedStatus === "executed" &&
+      verifiedResult?.verification?.criteria.some(({ status }) => status === "needsJudgement") ===
+        true;
+    const verifyMessage =
+      verifiedStatus === "verified"
+        ? "Machine checks passed (verified). The result still awaits the user's acceptance: tell them it is verified and ready for their acceptance, and do not claim the work is finished."
+        : verifiedStatus === "verificationFailed"
+          ? "Verification failed. Report the specific failed check evidence (including observed row counts or missing values) before starting any repair."
+          : needsJudgement
+            ? "Machine checks passed, and remaining criteria need judgement. Read the relevant output file with readWorkFile, then call recordJudgement with an exact quote to finish verification."
+            : undefined;
+    return respond(
+      {
+        ...workToolView(result.success.work),
+        ...(verifyMessage === undefined ? {} : { message: verifyMessage }),
+      },
+      {
+        kind: "tool",
+        tool: call.toolName,
+        ...(workTarget === undefined ? {} : { target: workTarget }),
+        mutating: true,
+      },
+    );
   }
   if (call.toolName === "readWorkFile") {
     const input = decodeReadWorkFile(call.arguments);
@@ -2920,7 +2928,9 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
                 a: result.success.nextCursor.activityAt,
                 c: result.success.nextCursor.conversationId,
               }),
-        ...(input.query && input.query.trim().length > 0 && result.success.conversations.length === 0
+        ...(input.query &&
+        input.query.trim().length > 0 &&
+        result.success.conversations.length === 0
           ? {
               hint: "No conversations matched this query. Omit query to list recent conversations (earlier turns may use different wording or language).",
             }
