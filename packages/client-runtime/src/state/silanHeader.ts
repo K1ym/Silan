@@ -1,6 +1,7 @@
 // @effect-diagnostics globalDate:off -- Header day periods and today bounds follow the user's local device calendar.
 import type { ThreadId } from "@t3tools/contracts";
 import type { SilanBot, SilanBotDecision } from "@t3tools/contracts/silan/bots";
+import type { SilanCredentialRequestRecord } from "@t3tools/contracts/silan/credentials";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -347,6 +348,7 @@ export function summarizeSilanEnvironmentFacts(input: {
   readonly botDecisions?: ReadonlyArray<
     Pick<SilanBotDecision, "id" | "verdict" | "threadId" | "workId">
   >;
+  readonly credentialRequests?: ReadonlyArray<SilanCredentialRequestRecord>;
   readonly threadAssignments?: ReadonlyArray<SilanAttentionThreadAssignmentInput>;
   readonly delegatedUnderParentKeys?: ReadonlySet<string>;
 }): SilanHeaderFacts {
@@ -365,6 +367,19 @@ export function summarizeSilanEnvironmentFacts(input: {
   let workingCount = 0;
   let selfApprovedTodayCount = 0;
   let completedTodayCount = 0;
+
+  for (const request of input.credentialRequests ?? []) {
+    if (request.status !== "pending") continue;
+    if (request.expiresAt !== null) {
+      const expiresMs = Date.parse(request.expiresAt);
+      if (Number.isFinite(expiresMs) && expiresMs <= nowMs) continue;
+    }
+    waitingCount += 1;
+    if (request.origin?.kind === "botThread") {
+      workThreadIds.add(request.origin.threadId);
+      if (request.origin.workId !== undefined) decisionWorkIds.add(request.origin.workId);
+    }
+  }
 
   for (const decision of input.botDecisions ?? []) {
     if (decision.verdict !== "pendingUser") continue;

@@ -606,19 +606,52 @@ describe("silanNow", () => {
       expiresAt: "2026-12-01T11:00:00.000Z",
     };
 
+    const bridgedConvThreadId = ThreadId.make("thread-bot-conv-secret");
+    const bridgedConvRequest: SilanCredentialRequestRecord = {
+      ...botRequest,
+      id: SilanCredentialRequestId.make("req-bot-conv"),
+      conversationId: convId,
+      origin: {
+        kind: "botThread",
+        threadId: bridgedConvThreadId,
+        turnItemId: TurnItemId.make("turn-item-secret-conv"),
+        botId,
+      },
+      createdAt: "2026-12-01T11:57:00.000Z",
+    };
+
+    const requests = [chatRequest, botRequest, bridgedConvRequest, expiredRequest];
+    const threads = [
+      makeThread({ id: botThreadId, hasPendingUserInput: true }),
+      makeThread({ id: bridgedConvThreadId, hasPendingUserInput: true }),
+    ];
+
     const state = resolveSilanNowState({
       now,
-      threads: [makeThread({ id: botThreadId, hasPendingUserInput: true })],
-      credentialRequests: [chatRequest, botRequest, expiredRequest],
+      threads,
+      credentialRequests: requests,
     });
 
     expect(state.kind).toBe("wait");
     if (state.kind !== "wait") return;
     expect(state.items.map((item) => item.key)).toEqual([
       "credential-request:req-bot",
+      "credential-request:req-bot-conv",
       "credential-request:req-chat",
     ]);
     expect(state.items[0]?.jumpTarget).toEqual({ kind: "thread", threadId: botThreadId });
-    expect(state.items[1]?.jumpTarget).toEqual({ kind: "conversation", conversationId: convId });
+    expect(state.items[1]?.jumpTarget).toEqual({
+      kind: "conversation",
+      conversationId: convId,
+      threadId: bridgedConvThreadId,
+    });
+    expect(state.items[2]?.jumpTarget).toEqual({ kind: "conversation", conversationId: convId });
+
+    const facts = summarizeSilanEnvironmentFacts({
+      now,
+      threads,
+      credentialRequests: requests,
+    });
+    expect(facts.waitingCount).toBe(3);
   });
 });

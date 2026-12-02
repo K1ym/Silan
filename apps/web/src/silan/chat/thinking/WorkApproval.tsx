@@ -3,7 +3,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SilanCompanionAvatarInput } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
-import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanCredentialSummary,
+  SilanListCredentialsResult,
+} from "@t3tools/contracts/silan/credentials";
+import type { SilanConversationId, SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import type { SilanDelegationAskRule } from "@t3tools/contracts/silan/delegation";
 import type {
   SilanWork,
@@ -12,7 +16,7 @@ import type {
   SilanWorkProgress,
 } from "@t3tools/contracts/silan/work";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
@@ -42,6 +46,8 @@ import { formatDayAwareTimestamp } from "../../../timestampFormat";
 import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
 import { InlineButton } from "../../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { SilanCredentialRefChip } from "../credentials/SilanCredentialRefChip";
+import { resolveWorkCredentialBindings } from "../credentials/silanChatCredentials.logic";
 import {
   classifySilanWork,
   extractWorkFileBasename,
@@ -105,6 +111,9 @@ export function useConversationWorks(
 }
 
 const emptyWorks: ReadonlyArray<SilanWork> = [];
+const emptyCredentialsList: ReadonlyArray<SilanCredentialSummary> = [];
+const noCredentialPermissionAtom = Atom.make(false);
+const emptyCredentialsResultAtom = Atom.make(AsyncResult.initial<SilanListCredentialsResult>());
 
 export function WorkListError({ onRetry }: { readonly onRetry: () => void }) {
   return (
@@ -123,6 +132,8 @@ export function WorkEntries({
   environmentId,
   explicitEnvironmentId,
   works,
+  credentials,
+  spacesById,
   refresh,
   isExpanded,
   onToggleExpanded,
@@ -132,6 +143,8 @@ export function WorkEntries({
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly works: ReadonlyArray<SilanWork>;
+  readonly credentials?: ReadonlyArray<SilanCredentialSummary> | undefined;
+  readonly spacesById?: ReadonlyMap<SilanSpaceId, { readonly title: string }> | undefined;
   readonly refresh: () => void;
   readonly isExpanded: (id: SilanWorkId) => boolean;
   readonly onToggleExpanded: (id: SilanWorkId) => void;
@@ -152,6 +165,8 @@ export function WorkEntries({
             environmentId={environmentId}
             explicitEnvironmentId={explicitEnvironmentId}
             works={item.works}
+            credentials={credentials}
+            spacesById={spacesById}
             refresh={refresh}
             onOpenWorkInPanel={onOpenWorkInPanel}
           />
@@ -161,6 +176,8 @@ export function WorkEntries({
             environmentId={environmentId}
             explicitEnvironmentId={explicitEnvironmentId}
             work={item.work}
+            credentials={credentials}
+            spacesById={spacesById}
             refresh={refresh}
             expanded={isExpanded(item.work.id)}
             onToggleExpanded={() => onToggleExpanded(item.work.id)}
@@ -179,12 +196,16 @@ function WorkAskGroup({
   environmentId,
   explicitEnvironmentId,
   works,
+  credentials,
+  spacesById,
   refresh,
   onOpenWorkInPanel,
 }: {
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly works: ReadonlyArray<SilanWork>;
+  readonly credentials?: ReadonlyArray<SilanCredentialSummary> | undefined;
+  readonly spacesById?: ReadonlyMap<SilanSpaceId, { readonly title: string }> | undefined;
   readonly refresh: () => void;
   readonly onOpenWorkInPanel?:
     | ((work: SilanWork, subtab?: "steps" | "diff" | "terminal") => void)
@@ -216,6 +237,8 @@ function WorkAskGroup({
       environmentId={environmentId}
       explicitEnvironmentId={explicitEnvironmentId}
       work={current}
+      credentials={credentials}
+      spacesById={spacesById}
       refresh={refresh}
       expanded={false}
       onToggleExpanded={() => {}}
@@ -250,6 +273,8 @@ function WorkEntry({
   environmentId,
   explicitEnvironmentId,
   work,
+  credentials,
+  spacesById,
   refresh,
   expanded,
   onToggleExpanded,
@@ -260,6 +285,8 @@ function WorkEntry({
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly work: SilanWork;
+  readonly credentials?: ReadonlyArray<SilanCredentialSummary> | undefined;
+  readonly spacesById?: ReadonlyMap<SilanSpaceId, { readonly title: string }> | undefined;
   readonly refresh: () => void;
   readonly expanded: boolean;
   readonly onToggleExpanded: () => void;
@@ -383,6 +410,8 @@ function WorkEntry({
         <WorkAskBlock
           environmentId={environmentId}
           work={work}
+          credentials={credentials}
+          spacesById={spacesById}
           askKind={surface.askKind}
           resultLabel={state.label}
           pending={pending}
@@ -461,6 +490,8 @@ function WorkEntry({
 export function WorkAskBlock({
   environmentId,
   work,
+  credentials,
+  spacesById,
   askKind,
   resultLabel,
   pending,
@@ -475,6 +506,8 @@ export function WorkAskBlock({
 }: {
   readonly environmentId: EnvironmentId;
   readonly work: SilanWork;
+  readonly credentials?: ReadonlyArray<SilanCredentialSummary> | undefined;
+  readonly spacesById?: ReadonlyMap<SilanSpaceId, { readonly title: string }> | undefined;
   readonly askKind: "proposal" | "review" | "boundary";
   readonly resultLabel: string;
   readonly pending: boolean;
@@ -493,6 +526,31 @@ export function WorkAskBlock({
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const [inspectOpen, setInspectOpen] = useState(false);
   const [focusScope, setFocusScope] = useState<"none" | "card" | "child">("none");
+
+  const hasCredentialData =
+    (work.credentialBindings?.length ?? 0) > 0 ||
+    (work.approval?.credentialDisclosures?.length ?? 0) > 0;
+  const canListCredentials = useAtomValue(
+    hasCredentialData &&
+      credentials === undefined &&
+      typeof silan.listCredentials?.permissionAtom === "function"
+      ? silan.listCredentials.permissionAtom(environmentId)
+      : noCredentialPermissionAtom,
+  );
+  const credentialsResult = useAtomValue(
+    hasCredentialData &&
+      credentials === undefined &&
+      canListCredentials &&
+      typeof silan.credentialsAtom === "function"
+      ? silan.credentialsAtom(environmentId)
+      : emptyCredentialsResultAtom,
+  );
+  const resolvedCredentials =
+    credentials ??
+    (AsyncResult.isSuccess(credentialsResult)
+      ? credentialsResult.value.credentials
+      : emptyCredentialsList);
+  const credentialBindings = resolveWorkCredentialBindings(work, resolvedCredentials);
 
   const recordedAt = work.approval?.boundary?.at ?? work.approval?.at ?? work.expiresAt;
   const formattedTime = formatDayAwareTimestamp(recordedAt, timestampFormat);
@@ -634,7 +692,8 @@ export function WorkAskBlock({
           <div className="text-sm leading-5.5 font-medium text-foreground wrap-anywhere">
             {work.title}
           </div>
-          {insetPrimary ? (
+          {insetPrimary &&
+          (fileCount > 0 || Boolean(work.mcpOperation) || credentialBindings.length === 0) ? (
             <div
               data-silan-card-inset=""
               className="mt-2.5 flex items-center gap-2 px-2.5 py-1.5 text-xs text-muted-foreground"
@@ -651,6 +710,51 @@ export function WorkAskBlock({
                   {insetSecondary}
                 </span>
               ) : null}
+            </div>
+          ) : null}
+          {credentialBindings.length > 0 ? (
+            <div
+              data-silan-work-credential-bindings=""
+              className="mt-2.5 flex flex-col gap-1.5 rounded-lg bg-silan-mist px-3.25 py-2.75 text-xs"
+            >
+              <div className="text-muted-foreground">
+                {actorName
+                  ? gt("This task will inject environment variables into “{actor}”:", {
+                      actor: actorName,
+                    })
+                  : gt("This task will inject environment variables:")}
+              </div>
+              <div className="flex flex-col gap-1">
+                {credentialBindings.map((binding) => (
+                  <div
+                    key={`${binding.envVar}:${binding.credentialId}`}
+                    className="flex flex-wrap items-baseline gap-2"
+                  >
+                    <span data-silan-mono="" className="text-foreground">
+                      {binding.envVar}
+                    </span>
+                    <span aria-hidden="true" className="text-muted-foreground">
+                      ←
+                    </span>
+                    <SilanCredentialRefChip
+                      credentialId={binding.credentialId}
+                      credential={binding.credential}
+                      slug={binding.slug}
+                      fallbackName={binding.name}
+                      fallbackDigest={binding.digest}
+                      fallbackEnvVar={binding.envVar}
+                      spacesById={spacesById}
+                    />
+                  </div>
+                ))}
+              </div>
+              <p className="leading-4.5 text-muted-foreground">
+                <T>
+                  Injected via an in-memory lease only, never written to task logs or prompts, and
+                  released when the task ends. Because the Bot has terminal access, scripts can read
+                  this variable while running; outputs are redacted before returning.
+                </T>
+              </p>
             </div>
           ) : null}
           <div

@@ -579,6 +579,15 @@ export function SilanNow({
         resolvedEnvironmentId: targetEnvId,
         conversationId: target.conversationId,
       });
+      if (onSilanRoute && activeConversationId === target.conversationId) {
+        const pendingCard = document.querySelector<HTMLElement>(
+          "[data-silan-credential-request-card='pending'], [data-silan-ask]",
+        );
+        if (pendingCard) {
+          pendingCard.scrollIntoView({ behavior: "smooth", block: "center" });
+          return;
+        }
+      }
       void navigate({
         to: "/silan",
         search: {

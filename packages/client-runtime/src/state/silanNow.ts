@@ -389,14 +389,14 @@ export function resolveSilanNowState(input: {
       primaryAction: null,
       secondaryAction: null,
       jumpTarget:
-        botOrigin !== undefined
+        conversationId !== undefined
           ? {
-              kind: "thread",
-              threadId: botOrigin.threadId,
-              ...(conversationId === undefined ? {} : { conversationId }),
+              kind: "conversation",
+              conversationId,
+              ...(botOrigin === undefined ? {} : { threadId: botOrigin.threadId }),
             }
-          : conversationId !== undefined
-            ? { kind: "conversation", conversationId }
+          : botOrigin !== undefined
+            ? { kind: "thread", threadId: botOrigin.threadId }
             : null,
     });
   }

@@ -18,8 +18,12 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { SilanCommandId, isSilanRunRetryable } from "@t3tools/contracts/silan/protocol";
+import {
+  detectHighConfidenceSecrets,
+  type DetectedSecretMatch,
+} from "@t3tools/shared/secretDetector";
 import { useRouter } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import { ArrowUpIcon, NotebookPenIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
@@ -71,6 +75,11 @@ import {
 import { useComposerAttachments } from "../attachments/useComposerAttachments";
 import { ComposerMentionPopover } from "../attachments/ComposerMentionPopover";
 import { useComposerMentions } from "../attachments/useComposerMentions";
+import { SilanComposerSecretBar } from "../credentials/SilanComposerSecretBar";
+import {
+  evaluateComposerSecretInterception,
+  stripDetectedSecretsFromDraft,
+} from "../credentials/silanChatCredentials.logic";
 import { noRun } from "../state";
 import type { SilanOptimisticUserMessage } from "../types";
 import {
@@ -82,6 +91,13 @@ import {
   writeComposerOverrideState,
 } from "./composerOverridesStore";
 import { useSilanComposerQueue } from "./useSilanComposerQueue";
+
+const noSecretPermissionAtom = Atom.make(false);
+const emptySpacesResultAtom = Atom.make(
+  AsyncResult.initial<{
+    readonly spaces: ReadonlyArray<{ readonly id: SilanSpaceId; readonly title: string }>;
+  }>(),
+);
 
 export function SilanComposer({
   environmentId,
@@ -218,6 +234,26 @@ export function SilanComposer({
   const canCreate = useAtomValue(silan.createConversation.permissionAtom(environmentId));
   const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
   const canStop = useAtomValue(silan.stopRun.permissionAtom(environmentId));
+  const canStoreSecret = useAtomValue(
+    typeof silan.storeDetectedSecret?.permissionAtom === "function"
+      ? silan.storeDetectedSecret.permissionAtom(environmentId)
+      : noSecretPermissionAtom,
+  );
+  const effectiveSpaceId = conversation?.spaceId ?? draftSpaceId ?? null;
+  const spacesSupported = useAtomValue(
+    effectiveSpaceId !== null && typeof silan.spacesCapability === "function"
+      ? silan.spacesCapability(environmentId)
+      : noSecretPermissionAtom,
+  );
+  const spacesResult = useAtomValue(
+    effectiveSpaceId !== null && spacesSupported && typeof silan.spacesAtom === "function"
+      ? silan.spacesAtom(environmentId)
+      : emptySpacesResultAtom,
+  );
+  const effectiveSpaceTitle =
+    effectiveSpaceId !== null && AsyncResult.isSuccess(spacesResult)
+      ? (spacesResult.value.spaces.find((space) => space.id === effectiveSpaceId)?.title ?? null)
+      : null;
   const activeRun = useAtomValue(
     conversationId ? silan.activeRun(environmentId)(conversationId) : noRun,
   );
@@ -232,8 +268,20 @@ export function SilanComposer({
   const createConversation = useAtomCommand(silan.createConversation, { reportFailure: false });
   const appendUserMessage = useAtomCommand(silan.appendUserMessage, { reportFailure: false });
   const mutateQueue = useAtomCommand(silan.mutateQueue, { reportFailure: false });
+  const storeDetectedSecret = useAtomCommand(silan.storeDetectedSecret, {
+    label: "silan-store-detected-secret",
+    // Keep detected secret values out of console errors and diagnostic reports.
+    reportFailure: false,
+    reportDefect: false,
+  });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [secretInterception, setSecretInterception] =
+    useState<ReadonlyArray<DetectedSecretMatch> | null>(null);
+  const [secretSaving, setSecretSaving] = useState(false);
+  const [secretError, setSecretError] = useState<string | null>(null);
+  const isComposingRef = useRef(false);
+  const acknowledgedSecretTextRef = useRef<string | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -390,9 +438,27 @@ export function SilanComposer({
     }
   }
 
-  async function save(continueFromRunId?: SilanRunId) {
-    if (!canSubmit || isSaving.current || hasBlockingAttachments) return;
+  async function save(
+    continueFromRunId?: SilanRunId,
+    options?: { readonly bypassSecretCheck?: boolean },
+  ) {
+    if (!canSubmit || isSaving.current || hasBlockingAttachments || isComposingRef.current) return;
     const current = registry.get(draftAtom);
+    if (!continueFromRunId && current.pending === null && !options?.bypassSecretCheck) {
+      const decision = evaluateComposerSecretInterception({
+        text: current.text,
+        isComposing: isComposingRef.current,
+        acknowledgedText: acknowledgedSecretTextRef.current,
+      });
+      if (decision.kind === "intercept") {
+        setSecretInterception(decision.matches);
+        setSecretError(null);
+        return;
+      }
+    }
+    setSecretInterception(null);
+    setSecretError(null);
+    acknowledgedSecretTextRef.current = null;
     if (
       (replying || queueState.items.length > 0) &&
       !continueFromRunId &&
@@ -645,6 +711,81 @@ export function SilanComposer({
     }
   }
 
+  async function handleSaveSecretAndReplace(options: {
+    readonly name: string;
+    readonly scope: "space" | "global";
+  }) {
+    if (!canStoreSecret || secretSaving || isSaving.current) return;
+    const current = registry.get(draftAtom);
+    const liveMatches = detectHighConfidenceSecrets(current.text);
+    const primary = liveMatches[0];
+    if (!primary) {
+      setSecretInterception(null);
+      setSecretError(null);
+      void save(undefined, { bypassSecretCheck: true });
+      return;
+    }
+    setSecretSaving(true);
+    setSecretError(null);
+    const result = await storeDetectedSecret({
+      environmentId,
+      input: {
+        draft: current.text,
+        match: primary,
+        name: options.name,
+        spaceId: options.scope === "space" ? effectiveSpaceId : null,
+      },
+    });
+    setSecretSaving(false);
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      if (isSilanAccessDenied(failure)) {
+        onDenied();
+        return;
+      }
+      setSecretError(gt("Could not save the credential to the vault. Try again."));
+      return;
+    }
+    const nextDraft = result.value.nextDraft;
+    silanDrafts.setText(registry, environmentId, conversationId, nextDraft);
+    syncMentionsWithText(nextDraft);
+    const remaining = detectHighConfidenceSecrets(nextDraft);
+    if (remaining.length > 0) {
+      setSecretInterception(remaining);
+      return;
+    }
+    setSecretInterception(null);
+    setSecretError(null);
+    void save(undefined, { bypassSecretCheck: true });
+  }
+
+  function handleStripSecretAndSend() {
+    if (secretSaving || isSaving.current) return;
+    const current = registry.get(draftAtom);
+    const liveMatches = detectHighConfidenceSecrets(current.text);
+    const cleaned = stripDetectedSecretsFromDraft(
+      current.text,
+      liveMatches,
+      gt("[removed secret]"),
+    ).trim();
+    silanDrafts.setText(registry, environmentId, conversationId, cleaned);
+    syncMentionsWithText(cleaned);
+    setSecretInterception(null);
+    setSecretError(null);
+    if (cleaned.length > 0 || readyChatAttachments.length > 0) {
+      void save(undefined, { bypassSecretCheck: true });
+    }
+  }
+
+  function handleSendSecretAnyway() {
+    if (secretSaving || isSaving.current) return;
+    const current = registry.get(draftAtom);
+    acknowledgedSecretTextRef.current = current.text;
+    setSecretInterception(null);
+    setSecretError(null);
+    void save(undefined, { bypassSecretCheck: true });
+  }
+
   function discardPending() {
     if (isSaving.current) return;
     silanDrafts.discardPending(registry, environmentId, conversationId);
@@ -779,12 +920,29 @@ export function SilanComposer({
       rows={1}
       spellCheck={false}
       className={SILAN_COMPOSER_TEXTAREA_CLASS}
+      onCompositionStart={() => {
+        isComposingRef.current = true;
+      }}
+      onCompositionEnd={() => {
+        isComposingRef.current = false;
+      }}
       onChange={(event) => {
         const nextValue = event.target.value;
         setCaretOffset(event.target.selectionStart ?? nextValue.length);
         setActiveOptionIndex(0);
         setDismissedTriggerKey(null);
         if (openPopover !== null) setOpenPopover(null);
+        if (
+          acknowledgedSecretTextRef.current !== null &&
+          acknowledgedSecretTextRef.current !== nextValue
+        ) {
+          acknowledgedSecretTextRef.current = null;
+        }
+        if (secretInterception !== null && !isComposingRef.current) {
+          const nextMatches = detectHighConfidenceSecrets(nextValue);
+          setSecretInterception(nextMatches.length > 0 ? nextMatches : null);
+          if (nextMatches.length === 0) setSecretError(null);
+        }
         silanDrafts.setText(registry, environmentId, conversationId, nextValue);
         syncMentionsWithText(nextValue);
         if (draft.text === "" && nextValue !== "") void pinEnvironment();
@@ -842,7 +1000,7 @@ export function SilanComposer({
             metaKey: event.metaKey,
             ctrlKey: event.ctrlKey,
             altKey: event.altKey,
-            isComposing: event.nativeEvent.isComposing,
+            isComposing: isComposingRef.current || event.nativeEvent.isComposing,
             keyCode: event.keyCode,
             sendShortcut,
             text: draft.text,
@@ -911,6 +1069,23 @@ export function SilanComposer({
           onReorder={(id, direction) => void handleReorderQueued(id, direction)}
           onMergeAll={() => void handleMergeQueued()}
           onUndoMerge={() => void handleUndoMergeQueued()}
+        />
+      ) : null}
+
+      {secretInterception && secretInterception.length > 0 ? (
+        <SilanComposerSecretBar
+          matches={secretInterception}
+          spaceTitle={effectiveSpaceId !== null ? (effectiveSpaceTitle ?? gt("This space")) : null}
+          canSaveToVault={canStoreSecret}
+          saving={secretSaving}
+          error={secretError}
+          onSaveAndReplace={(options) => void handleSaveSecretAndReplace(options)}
+          onStripAndSend={handleStripSecretAndSend}
+          onSendAnyway={handleSendSecretAnyway}
+          onDismiss={() => {
+            setSecretInterception(null);
+            setSecretError(null);
+          }}
         />
       ) : null}
 

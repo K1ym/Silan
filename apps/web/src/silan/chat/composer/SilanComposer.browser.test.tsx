@@ -5,6 +5,7 @@ import {
   NonNegativeInt,
   type ServerConfig,
 } from "@t3tools/contracts";
+import { SilanCredentialId } from "@t3tools/contracts/silan/credentials";
 import {
   type SilanConversation as Conversation,
   SilanConversationId,
@@ -15,6 +16,11 @@ import {
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import {
+  formatCredentialReference,
+  substituteDetectedSecret,
+  type DetectedSecretMatch,
+} from "@t3tools/shared/secretDetector";
 import { RegistryProvider } from "@effect/atom-react";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -56,6 +62,7 @@ const mocks = vi.hoisted(() => {
     emptyDraft,
     savedModel,
     appendCalls: [] as Array<unknown>,
+    storeSecretCalls: [] as Array<unknown>,
     draftAtoms: new Map<string, ReturnType<typeof Atom.make<DraftRecord>>>(),
   };
 });
@@ -102,6 +109,7 @@ vi.mock("../../../state/silan", () => {
       createConversation: { _tag: "createConversation", permissionAtom: () => allowAtom },
       appendUserMessage: { _tag: "appendUserMessage", permissionAtom: () => allowAtom },
       stopRun: { _tag: "stopRun", permissionAtom: () => allowAtom },
+      storeDetectedSecret: { _tag: "storeDetectedSecret", permissionAtom: () => allowAtom },
       mutateQueue: { _tag: "mutateQueue" },
       listQueue: { _tag: "listQueue" },
       activeRun: () => () => noRunAtom,
@@ -151,6 +159,28 @@ vi.mock("../../../state/use-atom-command", () => ({
       if (command._tag === "appendUserMessage") {
         mocks.appendCalls.push(payload.input);
       }
+      if (command._tag === "storeDetectedSecret") {
+        mocks.storeSecretCalls.push(payload.input);
+        const input = payload.input as {
+          readonly draft: string;
+          readonly match: DetectedSecretMatch;
+          readonly name?: string;
+        };
+        const credential = {
+          id: SilanCredentialId.make("cred-stored-1"),
+          slug: "github-release",
+          name: input.name ?? "GitHub Token",
+        };
+        const referenceText = formatCredentialReference(credential);
+        return {
+          _tag: "Success" as const,
+          value: {
+            credential,
+            referenceText,
+            nextDraft: substituteDetectedSecret(input.draft, input.match, referenceText),
+          },
+        };
+      }
       return { _tag: "Success" as const, value: {} };
     },
 }));
@@ -198,8 +228,13 @@ const sampleNote: SilanNotePage = {
   participants: [sampleAuthor],
 };
 
+function fakeSecret(prefix: string, body: string): string {
+  return [prefix, body].join("");
+}
+
 function setup() {
   mocks.appendCalls = [];
+  mocks.storeSecretCalls = [];
   mocks.draftAtoms.clear();
   deleteComposerOverrideState(SCOPE_KEY);
 }
@@ -308,4 +343,103 @@ it("ignores IME Enter (keyCode 229) when the @ mention popover is open", async (
 
   expect(imeEvent.defaultPrevented).toBe(false);
   expect(element.value).toBe("@Rel");
+});
+
+it("blocks plain send on a detected secret, then stores and replaces it with a reference", async () => {
+  setup();
+  await page.viewport(1280, 800);
+  const secretToken = fakeSecret("ghp_", "9Kp4mQ7rX2vN8wL3zT6cB1yF5hJ0dS8aE4uR");
+  const draftText = `Push release tag with ${secretToken}`;
+
+  await using screen = await render(
+    <RegistryProvider>
+      <SilanComposer
+        environmentId={ENV_ID}
+        conversationId={CONV_ID}
+        draftSpaceId={null}
+        conversation={sampleConversation}
+        modelConfigured
+        noteReference={null}
+        notes={[]}
+        memories={[]}
+        onOpenNotes={vi.fn()}
+        onNewTopic={vi.fn()}
+        canSave
+        onCreated={vi.fn(async () => {})}
+        onConflict={vi.fn()}
+        onDenied={vi.fn()}
+        pinEnvironment={vi.fn(async () => {})}
+      />
+    </RegistryProvider>,
+  );
+
+  const textarea = screen.getByLabelText("Message for Silan");
+  await userEvent.type(textarea, draftText);
+  await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  // Plain send is blocked; interception bar shows masked digest and never echoes raw secret.
+  const alert = screen.getByRole("alert");
+  await expect.element(alert).toBeVisible();
+  expect((await alert.element()).textContent).toContain("ghp_••••E4uR");
+  expect((await alert.element()).textContent).not.toContain(secretToken);
+  expect(mocks.appendCalls.length).toBe(0);
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Save to vault and replace with reference" }),
+  );
+
+  await vi.waitFor(() => {
+    expect(mocks.storeSecretCalls.length).toBe(1);
+    expect(mocks.appendCalls.length).toBe(1);
+  });
+
+  const sent = mocks.appendCalls[0] as { readonly content: string };
+  expect(sent.content).toBe("Push release tag with [cred:github-release]");
+  expect(sent.content).not.toContain(secretToken);
+});
+
+it("does not trigger secret interception while IME composition is active", async () => {
+  setup();
+  await page.viewport(1280, 800);
+  const secretToken = fakeSecret("ghp_", "9Kp4mQ7rX2vN8wL3zT6cB1yF5hJ0dS8aE4uR");
+
+  await using screen = await render(
+    <RegistryProvider>
+      <SilanComposer
+        environmentId={ENV_ID}
+        conversationId={CONV_ID}
+        draftSpaceId={null}
+        conversation={sampleConversation}
+        modelConfigured
+        noteReference={null}
+        notes={[]}
+        memories={[]}
+        onOpenNotes={vi.fn()}
+        onNewTopic={vi.fn()}
+        canSave
+        onCreated={vi.fn(async () => {})}
+        onConflict={vi.fn()}
+        onDenied={vi.fn()}
+        pinEnvironment={vi.fn(async () => {})}
+      />
+    </RegistryProvider>,
+  );
+
+  const textarea = screen.getByLabelText("Message for Silan");
+  await userEvent.type(textarea, `Use ${secretToken}`);
+
+  const element = textarea.element() as HTMLTextAreaElement;
+  element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  const enterDuringIme = new KeyboardEvent("keydown", {
+    key: "Enter",
+    bubbles: true,
+    cancelable: true,
+  });
+  element.dispatchEvent(enterDuringIme);
+
+  expect(enterDuringIme.defaultPrevented).toBe(false);
+  expect(screen.container.querySelector("[data-silan-composer-secret-bar]")).toBeNull();
+  expect(mocks.appendCalls.length).toBe(0);
+
+  element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
 });

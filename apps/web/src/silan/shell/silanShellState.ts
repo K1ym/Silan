@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/state/silan";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SilanGetBotRosterResult } from "@t3tools/contracts/silan/bots";
+import type { SilanCredentialRequestRecord } from "@t3tools/contracts/silan/credentials";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { useLocation } from "@tanstack/react-router";
@@ -127,6 +128,9 @@ const emptyWorksAtom = Atom.make(
 );
 const emptyEnvironmentWorksAtom = Atom.make<ReadonlyArray<SilanWork>>([]);
 const emptyBotRosterAtom = Atom.make(AsyncResult.initial<SilanGetBotRosterResult>());
+const emptyPendingCredentialRequestsAtom = Atom.make<ReadonlyArray<SilanCredentialRequestRecord>>(
+  [],
+);
 
 const dismissedNowDoneKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
@@ -213,6 +217,11 @@ export function useSilanShellEnvironmentState() {
   const botRosterResult = useAtomValue(
     environmentReady ? silan.botRosterAtom(environmentId) : emptyBotRosterAtom,
   );
+  const pendingCredentialRequests = useAtomValue(
+    environmentReady && typeof silan.pendingCredentialRequestsAtom === "function"
+      ? silan.pendingCredentialRequestsAtom(environmentId)
+      : emptyPendingCredentialRequestsAtom,
+  );
 
   const activeWorks: ReadonlyArray<SilanWork> = AsyncResult.isSuccess(activeWorkResult)
     ? activeWorkResult.value.works
@@ -251,6 +260,7 @@ export function useSilanShellEnvironmentState() {
     works,
     ...(bots === undefined ? {} : { bots }),
     ...(botDecisions === undefined ? {} : { botDecisions }),
+    credentialRequests: pendingCredentialRequests,
     ...(threadAssignments === undefined ? {} : { threadAssignments }),
     delegatedUnderParentKeys,
   });
@@ -263,6 +273,7 @@ export function useSilanShellEnvironmentState() {
     works,
     ...(bots === undefined ? {} : { bots }),
     ...(botDecisions === undefined ? {} : { botDecisions }),
+    credentialRequests: pendingCredentialRequests,
     ...(threadAssignments === undefined ? {} : { threadAssignments }),
     delegatedUnderParentKeys,
     dismissedDoneKeys,

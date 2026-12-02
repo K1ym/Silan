@@ -3,6 +3,7 @@ import { type ChatFileAttachment, type EnvironmentId } from "@t3tools/contracts"
 import { useAtomValue } from "@effect/atom-react";
 import { silanSteeringStatus } from "@t3tools/client-runtime/state/silan";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import type { SilanCredentialSummary } from "@t3tools/contracts/silan/credentials";
 import {
   type SilanCodingProviderSetupCard,
   type SilanConversation as Conversation,
@@ -53,6 +54,8 @@ import {
 import { SilanTurnTrace } from "../thinking/SilanTurnTrace";
 import { useSilanStreamBuffer } from "../stream/useSilanStreamBuffer";
 import { SilanRecoveryCard } from "../thinking/WorkApproval";
+import { SILAN_CREDENTIAL_REMARK_PLUGINS } from "../credentials/remarkCredentialReferences";
+import { SilanCredentialRefChip } from "../credentials/SilanCredentialRefChip";
 import { emptyActiveTools, emptyLiveReasoning, emptyRunText } from "../state";
 import { resolveTurnCitations } from "./citations.logic";
 import { CopyMessageButton } from "./CopyMessageButton";
@@ -71,6 +74,7 @@ export function SilanResponse({
   understandings,
   bots,
   anchoredWorks,
+  credentials,
   conversationTitles,
   spacesById,
   fileAttachments,
@@ -109,6 +113,7 @@ export function SilanResponse({
   readonly understandings: ReadonlyArray<SilanUnderstanding>;
   readonly bots: ReadonlyArray<import("@t3tools/contracts/silan/bots").SilanBotRosterEntry>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
+  readonly credentials?: ReadonlyArray<SilanCredentialSummary> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
   readonly spacesById: ReadonlyMap<SilanSpaceId, { readonly title: string }>;
   readonly fileAttachments?: ReadonlyArray<ChatFileAttachment> | undefined;
@@ -315,6 +320,8 @@ export function SilanResponse({
           text={displayedText}
           streaming={runActive || isDraining}
           interrupted={run.status === "interrupted"}
+          credentials={credentials}
+          spacesById={spacesById}
           onWriteReplyToNote={onWriteReplyToNote}
           modelBadge={
             run.model && savedDefaultModel && run.model !== savedDefaultModel
@@ -631,6 +638,8 @@ function SilanResponseText({
   text,
   streaming,
   interrupted = false,
+  credentials,
+  spacesById,
   onWriteReplyToNote,
   modelBadge,
   fork,
@@ -638,6 +647,8 @@ function SilanResponseText({
   readonly text: string;
   readonly streaming: boolean;
   readonly interrupted?: boolean | undefined;
+  readonly credentials?: ReadonlyArray<SilanCredentialSummary> | undefined;
+  readonly spacesById?: ReadonlyMap<SilanSpaceId, { readonly title: string }> | undefined;
   readonly onWriteReplyToNote?: ((markdown: string) => Promise<boolean>) | undefined;
   readonly modelBadge?: string | undefined;
   readonly fork?: ReactNode;
@@ -655,6 +666,18 @@ function SilanResponseText({
         parseRawHtml={false}
         embedMedia={false}
         headingLevelOffset={3}
+        extraRemarkPlugins={SILAN_CREDENTIAL_REMARK_PLUGINS}
+        renderContextReference={(reference) =>
+          reference.kind === "credential" ? (
+            <SilanCredentialRefChip
+              slug={reference.contextId}
+              credentials={credentials}
+              spacesById={spacesById}
+            />
+          ) : (
+            <span>{reference.label}</span>
+          )
+        }
       />
       {onWriteReplyToNote && !streaming && text.trim().length > 0 ? (
         <div className="mt-2 flex flex-wrap items-center gap-2">

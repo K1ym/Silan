@@ -4,6 +4,11 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { resolveSilanClientTimeZone } from "@t3tools/client-runtime/operations/silan";
 import { hasSilanErrorTag, isSilanAccessDenied } from "@t3tools/client-runtime/state/silan";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type {
+  SilanCredentialRequestRecord,
+  SilanCredentialSummary,
+  SilanListCredentialsResult,
+} from "@t3tools/contracts/silan/credentials";
 import {
   SilanRevision,
   type SilanCodingProviderSetupCard,
@@ -17,12 +22,14 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
+import { detectHighConfidenceSecrets } from "@t3tools/shared/secretDetector";
 import { useRouter } from "@tanstack/react-router";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import { ArrowDownIcon } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { isElectron } from "../../../env";
+import { useNowSecond } from "../../../hooks/useNowSecond";
 import { useClientSettings } from "../../../hooks/useSettings";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { observeResize } from "../../../lib/observeResize";
@@ -79,6 +86,18 @@ import { ForkMessage } from "./ForkMessage";
 import { shouldRetryAsResendWithModelOverride } from "./runRecovery.logic";
 import { SilanResponse } from "./SilanResponse";
 import { SilanUserBubble } from "./SilanUserBubble";
+import { SilanUserMessageText } from "../credentials/SilanCredentialRefChip";
+import { SilanCredentialRequestCard } from "../credentials/SilanCredentialRequestCard";
+import { SilanPostSendSecretNotice } from "../credentials/SilanPostSendSecretNotice";
+import {
+  partitionConversationCredentialRequests,
+  resolveCredentialRequestDisplayStatus,
+} from "../credentials/silanChatCredentials.logic";
+
+const emptyCredentialRequestsAtom = Atom.make<ReadonlyArray<SilanCredentialRequestRecord>>([]);
+const noCredentialListPermissionAtom = Atom.make(false);
+const emptyCredentialsResultAtom = Atom.make(AsyncResult.initial<SilanListCredentialsResult>());
+const emptyCredentialsList: ReadonlyArray<SilanCredentialSummary> = [];
 
 export function SilanTimeline({
   environmentId,
@@ -174,6 +193,28 @@ export function SilanTimeline({
   const { spacesById } = useSilanSpaces(environmentId);
   const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
   const bots = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value.bots : [];
+  const nowMs = useNowSecond();
+  const credentialRequests = useAtomValue(
+    conversationId && typeof silan.conversationCredentialRequestsAtom === "function"
+      ? silan.conversationCredentialRequestsAtom(environmentId, conversationId)
+      : emptyCredentialRequestsAtom,
+  );
+  const canListCredentials = useAtomValue(
+    typeof silan.listCredentials?.permissionAtom === "function"
+      ? silan.listCredentials.permissionAtom(environmentId)
+      : noCredentialListPermissionAtom,
+  );
+  const credentialsResult = useAtomValue(
+    canListCredentials && typeof silan.credentialsAtom === "function"
+      ? silan.credentialsAtom(environmentId)
+      : emptyCredentialsResultAtom,
+  );
+  const credentials = AsyncResult.isSuccess(credentialsResult)
+    ? credentialsResult.value.credentials
+    : emptyCredentialsList;
+  const [dismissedPostSendIds, setDismissedPostSendIds] = useState<ReadonlySet<SilanMessageId>>(
+    () => new Set(),
+  );
 
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const runs = useAtomValue(conversationId ? silan.runs(environmentId)(conversationId) : emptyRuns);
@@ -305,10 +346,33 @@ export function SilanTimeline({
     runIdByMessageId.set(messageId, summary.id);
   }
   const partitionedWorks = partitionConversationWorks(works, runIdByMessageId);
+  const partitionedCredentialRequests = partitionConversationCredentialRequests(
+    credentialRequests,
+    runs,
+  );
+  const botNameById = new Map(bots.map((bot) => [bot.id, bot.name] as const));
 
-  const waitingOnYouCount = works.filter(
-    (work) => classifySilanWork(work, false).surface.kind === "ask",
+  const prevCredentialReqRef = useRef<{
+    key: string | null;
+    newestId: string | undefined;
+  }>({ key: null, newestId: undefined });
+  const newestCredentialRequestId = credentialRequests[0]?.id;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls timeline to follow newly arriving credential request cards while pinned at bottom
+  useLayoutEffect(() => {
+    const prev = prevCredentialReqRef.current;
+    const isInitial = prev.key !== scrollKey;
+    prevCredentialReqRef.current = { key: scrollKey, newestId: newestCredentialRequestId };
+    if (!isInitial && newestCredentialRequestId && newestCredentialRequestId !== prev.newestId) {
+      followEnd(true);
+    }
+  }, [followEnd, newestCredentialRequestId, scrollKey]);
+
+  const pendingCredentialRequestCount = credentialRequests.filter(
+    (request) => resolveCredentialRequestDisplayStatus(request, nowMs) === "pending",
   ).length;
+  const waitingOnYouCount =
+    works.filter((work) => classifySilanWork(work, false).surface.kind === "ask").length +
+    pendingCredentialRequestCount;
   const runningUpdatesCount =
     works.filter((work) => classifySilanWork(work, false).state.running).length +
     Math.max(0, behindNewCount);
@@ -697,6 +761,13 @@ export function SilanTimeline({
               );
               return visibleMessages.map((message, index) => {
                 const anchoredWorks = partitionedWorks.byMessageId.get(message.id);
+                const anchoredCredentialRequests = partitionedCredentialRequests.byMessageId.get(
+                  message.id,
+                );
+                const detectedPostSendSecrets =
+                  message.content.trim().length > 0 && !dismissedPostSendIds.has(message.id)
+                    ? detectHighConfidenceSecrets(message.content)
+                    : [];
                 const isLatest = index === visibleMessages.length - 1;
                 const seenAttachmentIds = new Set<string>();
                 const availableFileAttachments: ChatFileAttachment[] = [];
@@ -756,8 +827,20 @@ export function SilanTimeline({
                               isLatest && lastLandedContent === message.content ? "true" : undefined
                             }
                           >
-                            {message.content}
+                            <SilanUserMessageText
+                              text={message.content}
+                              credentials={credentials}
+                              spacesById={spacesById}
+                            />
                           </SilanUserBubble>
+                        ) : null}
+                        {detectedPostSendSecrets.length > 0 ? (
+                          <SilanPostSendSecretNotice
+                            matches={detectedPostSendSecrets}
+                            onDismiss={() =>
+                              setDismissedPostSendIds((prev) => new Set(prev).add(message.id))
+                            }
+                          />
                         ) : null}
                       </div>
                     </article>
@@ -774,6 +857,7 @@ export function SilanTimeline({
                         understandings={understandings}
                         bots={bots}
                         anchoredWorks={anchoredWorks}
+                        credentials={credentials}
                         conversationTitles={conversationTitles}
                         spacesById={spacesById}
                         fileAttachments={availableFileAttachments}
@@ -807,11 +891,27 @@ export function SilanTimeline({
                         canFork={canFork}
                       />
                     ) : null}
+                    {anchoredCredentialRequests?.map((request) => (
+                      <SilanCredentialRequestCard
+                        key={request.id}
+                        environmentId={environmentId}
+                        request={request}
+                        credentials={credentials}
+                        spacesById={spacesById}
+                        botName={
+                          request.origin?.kind === "botThread" && request.origin.botId
+                            ? botNameById.get(request.origin.botId)
+                            : undefined
+                        }
+                      />
+                    ))}
                     {anchoredWorks ? (
                       <WorkEntries
                         environmentId={environmentId}
                         explicitEnvironmentId={explicitEnvironmentId}
                         works={anchoredWorks}
+                        credentials={credentials}
+                        spacesById={spacesById}
                         refresh={refreshWorks}
                         isExpanded={isExpanded}
                         onToggleExpanded={toggleExpanded}
@@ -849,7 +949,11 @@ export function SilanTimeline({
                             : undefined
                         }
                       >
-                        {visibleOptimisticMessage.content}
+                        <SilanUserMessageText
+                          text={visibleOptimisticMessage.content}
+                          credentials={credentials}
+                          spacesById={spacesById}
+                        />
                       </SilanUserBubble>
                     ) : null}
                   </div>
@@ -858,10 +962,26 @@ export function SilanTimeline({
             ) : null}
             {conversationId ? (
               <>
+                {partitionedCredentialRequests.trailing.map((request) => (
+                  <SilanCredentialRequestCard
+                    key={request.id}
+                    environmentId={environmentId}
+                    request={request}
+                    credentials={credentials}
+                    spacesById={spacesById}
+                    botName={
+                      request.origin?.kind === "botThread" && request.origin.botId
+                        ? botNameById.get(request.origin.botId)
+                        : undefined
+                    }
+                  />
+                ))}
                 <WorkEntries
                   environmentId={environmentId}
                   explicitEnvironmentId={explicitEnvironmentId}
                   works={partitionedWorks.trailing}
+                  credentials={credentials}
+                  spacesById={spacesById}
                   refresh={refreshWorks}
                   isExpanded={isExpanded}
                   onToggleExpanded={toggleExpanded}
