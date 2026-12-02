@@ -180,6 +180,7 @@ export interface SilanSharedPublicStore {
     now: string,
   ) => Effect.Effect<number, SqlError.SqlError>;
   readonly readEpoch: (owner: SilanOwner) => Effect.Effect<SilanScopeContextEpoch>;
+  readonly ensureScopeState: (owner: SilanOwner, now: string) => Effect.Effect<void>;
   readonly advanceEpoch: (owner: SilanOwner, now: string) => Effect.Effect<SilanScopeContextEpoch>;
   readonly readSnapshot: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   readonly readScopeStreamPosition: (caller: SilanCaller) => Effect.Effect<
@@ -628,6 +629,19 @@ export function makeSharedStore(deps: SilanStoreDeps) {
     Effect.catchTags({ SqlError: Effect.die }),
   );
 
+  // Inserts the owner's scope row without consuming an event sequence number.
+  const ensureScopeState = Effect.fn("SilanStore.ensureScopeState")(
+    function* (owner: SilanOwner, now: string) {
+      yield* sql`
+      INSERT INTO silan_scope_states (
+        environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
+      ) VALUES (${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 0, 0, ${now}, ${now})
+      ON CONFLICT (environment_id, owner_scope) DO NOTHING
+    `;
+    },
+    Effect.catchTags({ SqlError: Effect.die }),
+  );
+
   const bumpScopeContextEpoch = Effect.fn("SilanStore.bumpScopeContextEpoch")(function* (
     caller: SilanCaller,
   ) {
@@ -641,6 +655,7 @@ export function makeSharedStore(deps: SilanStoreDeps) {
     resolveRunOwner,
     nextScopeEventSequence,
     readEpoch,
+    ensureScopeState,
     advanceEpoch,
     readSnapshot,
     readScopeStreamPosition,

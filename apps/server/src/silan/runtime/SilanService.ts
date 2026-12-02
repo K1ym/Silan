@@ -1368,6 +1368,8 @@ const make = Effect.gen(function* () {
       const runMutation = Effect.gen(function* () {
         switch (change.action) {
           case "record": {
+            // The console can record before any conversation has created the owner's scope row.
+            yield* store.ensureScopeState(owner, DateTime.formatIso(yield* DateTime.now));
             const entry = yield* unifiedMemory.record(owner, {
               scope: change.scope,
               kind: change.kind,

@@ -1419,6 +1419,27 @@ it.effect(
 );
 
 it.effect(
+  "records a console memory for a fresh owner before any conversation or space exists",
+  () =>
+    Effect.gen(function* () {
+      const silan = yield* SilanService.SilanService;
+      yield* registerOwner;
+
+      const recorded = yield* silan.mutateMemoryEntry(owner, {
+        commandId: CommandId.make("her-mem-record-fresh"),
+        change: {
+          action: "record",
+          scope: { kind: "global" },
+          kind: "fact",
+          body: "Weekly reports default to three bullet points",
+        },
+      });
+      assert.ok(recorded.entry);
+      assert.strictEqual(recorded.entry.status, "active");
+    }).pipe(Effect.provide(makeTestLayer())),
+);
+
+it.effect(
   "records owner-level userStated memories without a conversation and moves them across spaces",
   () =>
     Effect.gen(function* () {
