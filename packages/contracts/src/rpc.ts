@@ -110,6 +110,8 @@ import {
   SilanRunMemoryConsolidationResult,
   SilanUndoConsolidationBatchInput,
   SilanUndoConsolidationBatchResult,
+  SilanAcknowledgeMemoryRestorationInput,
+  SilanAcknowledgeMemoryRestorationResult,
   SilanConsolidationMutationError,
   SilanListUnderstandingInput,
   SilanListUnderstandingResult,
@@ -2796,6 +2798,15 @@ const WsSilanUndoConsolidationBatchRpc = Rpc.make(WS_METHODS.silanUndoConsolidat
   error: SilanConsolidationMutationError,
 });
 
+const WsSilanAcknowledgeMemoryRestorationRpc = Rpc.make(
+  WS_METHODS.silanAcknowledgeMemoryRestoration,
+  {
+    payload: SilanAcknowledgeMemoryRestorationInput,
+    success: SilanAcknowledgeMemoryRestorationResult,
+    error: SilanReadError,
+  },
+);
+
 const WsSilanListUnderstandingRpc = Rpc.make(WS_METHODS.silanListUnderstanding, {
   payload: SilanListUnderstandingInput,
   success: SilanListUnderstandingResult,
@@ -2973,6 +2984,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanListConsolidationRunsRpc,
   WsSilanRunMemoryConsolidationRpc,
   WsSilanUndoConsolidationBatchRpc,
+  WsSilanAcknowledgeMemoryRestorationRpc,
   WsSilanListUnderstandingRpc,
   WsSilanMutateUnderstandingRpc,
   WsSilanGetBotRosterRpc,

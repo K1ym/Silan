@@ -2138,6 +2138,8 @@ export const layerWsRpc = (
           silan.runMemoryConsolidation(currentSession, input),
         [WS_METHODS.silanUndoConsolidationBatch]: (input) =>
           silan.undoConsolidationBatch(currentSession, input),
+        [WS_METHODS.silanAcknowledgeMemoryRestoration]: (input) =>
+          silan.acknowledgeMemoryRestoration(currentSession, input),
         [WS_METHODS.silanListUnderstanding]: (input) =>
           silan.listUnderstanding(currentSession, input),
         [WS_METHODS.silanMutateUnderstanding]: (input) =>

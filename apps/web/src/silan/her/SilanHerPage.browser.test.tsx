@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import { IsoDateTime, type EnvironmentId } from "@t3tools/contracts";
 import {
   type SilanBotId,
   type SilanConversationId,
@@ -9,19 +9,27 @@ import {
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import {
+  SilanMemoryConsolidationBatchId,
   SilanMemoryGrantId,
+  SilanMemoryRestorationId,
   type SilanMemoryAccessLogItem,
+  type SilanMemoryConsolidationBatch,
+  type SilanMemoryConsolidationDailyUsage,
   type SilanMemoryEntry,
   type SilanMemoryGrantItem,
+  type SilanMemoryRestorationRecord,
   type SilanMemorySuppression,
 } from "@t3tools/contracts/silan/memory";
+import { SilanMemoryConsolidationError } from "@t3tools/contracts/silan/protocol";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { SidebarProvider } from "../../components/ui/sidebar";
 import { ToastProvider } from "../../components/ui/toast";
+import "~/index.css";
 import { render } from "../../../test/render";
 
 const { ENV_ID, CONV_ID, SPACE_SILAN, SPACE_BILLING, BOT_ARCH, commandCalls, mockData } =
@@ -37,6 +45,19 @@ const { ENV_ID, CONV_ID, SPACE_SILAN, SPACE_BILLING, BOT_ARCH, commandCalls, moc
       suppressions: [] as SilanMemorySuppression[],
       accessLog: [] as SilanMemoryAccessLogItem[],
       grants: [] as SilanMemoryGrantItem[],
+      batches: [] as SilanMemoryConsolidationBatch[],
+      restorations: [] as SilanMemoryRestorationRecord[],
+      dailyUsage: {
+        usageDay: "2026-12-02",
+        calls: 0,
+        tokens: 0,
+        costUsd: 0,
+        maxCalls: 6,
+        maxTokens: 120_000,
+        maxCostUsd: 0.5,
+        budgetExceeded: false,
+      } as SilanMemoryConsolidationDailyUsage,
+      undoError: null as SilanMemoryConsolidationError | null,
       spaces: [] as SilanSpaceEntry[],
       isPending: false,
       error: null as Error | null,
@@ -93,6 +114,19 @@ function setup(overrides: Partial<typeof mockData> = {}) {
     suppressions: [],
     accessLog: [],
     grants: [],
+    batches: [],
+    restorations: [],
+    dailyUsage: {
+      usageDay: "2026-12-02",
+      calls: 0,
+      tokens: 0,
+      costUsd: 0,
+      maxCalls: 6,
+      maxTokens: 120_000,
+      maxCostUsd: 0.5,
+      budgetExceeded: false,
+    },
+    undoError: null,
     isPending: false,
     error: null,
     spaces: [
@@ -197,15 +231,21 @@ vi.mock("./silanHerQueries", () => {
   const entriesAtom = Object.assign(Atom.make(null), { tag: "memory-entries" });
   const accessLogAtom = Object.assign(Atom.make(null), { tag: "memory-access-log" });
   const grantsAtom = Object.assign(Atom.make(null), { tag: "memory-grants" });
+  const consolidationAtom = Object.assign(Atom.make(null), { tag: "consolidation-runs" });
   const worksAtom = Object.assign(Atom.make(null), { tag: "works" });
   return {
     listMemoryEntriesRpcCommand: makeCmd("listMemoryEntries"),
     searchMemoryEntriesRpcCommand: makeCmd("searchMemoryEntries"),
     mutateMemoryEntryRpcCommand: makeCmd("mutateMemoryEntry"),
     revokeMemoryGrantRpcCommand: makeCmd("revokeMemoryGrant"),
+    listConsolidationRunsRpcCommand: makeCmd("listConsolidationRuns"),
+    runMemoryConsolidationRpcCommand: makeCmd("runMemoryConsolidation"),
+    undoConsolidationBatchRpcCommand: makeCmd("undoConsolidationBatch"),
+    acknowledgeMemoryRestorationRpcCommand: makeCmd("acknowledgeMemoryRestoration"),
     silanMemoryEntriesQueryAtom: () => entriesAtom,
     silanMemoryAccessLogQueryAtom: () => accessLogAtom,
     silanMemoryGrantsQueryAtom: () => grantsAtom,
+    silanConsolidationRunsQueryAtom: () => consolidationAtom,
     silanOwnerWorkQueryAtom: () => worksAtom,
     silanOwnerUnderstandingQueryAtom: () => Object.assign(Atom.make(null), { tag: "und" }),
   };
@@ -250,6 +290,20 @@ vi.mock("../../state/query", () => ({
       case "memory-grants":
         return {
           data: { grants: mockData.grants },
+          error: null,
+          isPending: false,
+          isSuccess: true,
+          refresh,
+        };
+      case "consolidation-runs":
+        return {
+          data: {
+            batches: mockData.batches,
+            nextCursor: null,
+            restorations: mockData.restorations,
+            restorationsNextCursor: null,
+            dailyUsage: mockData.dailyUsage,
+          },
           error: null,
           isPending: false,
           isSuccess: true,
@@ -315,10 +369,39 @@ vi.mock("../../state/use-atom-command", () => ({
         },
       };
     }
+    if (cmd.label === "undoConsolidationBatch") {
+      if (mockData.undoError) {
+        return AsyncResult.failure(Cause.fail(mockData.undoError));
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          batch: mockData.batches[0],
+          restoredMemoryIds: [],
+          deletedMemoryIds: [],
+          scopeContextEpoch: 1,
+        },
+      };
+    }
+    if (cmd.label === "acknowledgeMemoryRestoration") {
+      return {
+        _tag: "Success" as const,
+        value: {
+          acknowledged: true,
+          restoration: mockData.restorations[0]
+            ? {
+                ...mockData.restorations[0],
+                acknowledgedAt: IsoDateTime.make("2026-12-02T03:00:00.000Z"),
+              }
+            : null,
+        },
+      };
+    }
     return { _tag: "Success" as const, value: { revoked: true } };
   },
 }));
 
+import type { SilanHerSearch } from "./silanHer.logic";
 import { silanHerForgetQueue } from "./silanHerForgetQueue";
 import { SilanHerPage } from "./SilanHerPage";
 
@@ -400,11 +483,11 @@ function setupConsoleFixture() {
   });
 }
 
-function renderHerPage() {
+function renderHerPage(search: SilanHerSearch = {}) {
   return render(
     <ToastProvider>
       <SidebarProvider>
-        <SilanHerPage search={{}} />
+        <SilanHerPage search={search} />
       </SidebarProvider>
     </ToastProvider>,
     { router: "/her" },
@@ -551,6 +634,140 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
       await expect
         .element(screen.getByRole("button", { name: "Remember first entry" }))
         .toBeVisible();
+    }
+  });
+
+  it("acknowledges the host-restore banner and confirms batch undo with honest undoConflict display", async () => {
+    const restId = SilanMemoryRestorationId.make("rest-auto-1");
+    const batchId = SilanMemoryConsolidationBatchId.make("batch-tidy-1");
+    setupConsoleFixture();
+    mockData.restorations = [
+      {
+        position: 1,
+        restorationId: restId,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        conversationId: CONV_ID,
+        runId: null,
+        memoryId: MEM_ONE_ID,
+        lineageId: MEM_ONE_ID,
+        restoredRevision: SilanRevision.make(2),
+        previousStatus: "active",
+        attemptedAction: "delete",
+        reason: "No explicit user forget instruction",
+        memorySummary: "Always use shadow tables on billing_ledger",
+        memoryBody: "Always use shadow tables on billing_ledger",
+        acknowledgedAt: null,
+        createdAt: IsoDateTime.make("2026-12-02T01:00:00.000Z"),
+      },
+    ];
+    mockData.batches = [
+      {
+        position: 10,
+        batchId,
+        environmentId: ENV_ID,
+        ownerScope: OWNER_SCOPE,
+        trigger: "manual",
+        mode: "llm",
+        status: "applied",
+        scope: null,
+        conversationId: null,
+        summary: "Merged 1 duplicate memory",
+        operations: [
+          {
+            op: "merge",
+            sourceIds: [MEM_ONE_ID, MEM_TWO_ID],
+            keepId: MEM_ONE_ID,
+            createdMemoryId: MEM_ONE_ID,
+            mergedBody: "Always use shadow tables on billing_ledger",
+            mergedSummary: "Always use shadow tables on billing_ledger",
+          },
+        ],
+        touchedMemoryIds: [MEM_ONE_ID, MEM_TWO_ID],
+        model: "claude-haiku",
+        usageDay: "2026-12-02",
+        inputTokens: 900,
+        outputTokens: 200,
+        costUsd: 0.001,
+        createdAt: IsoDateTime.make("2026-12-02T02:00:00.000Z"),
+        undoneAt: null,
+      },
+    ];
+
+    // 1. Host-restore banner on About you tab: View memory opens detail, Got it acknowledges.
+    {
+      await using screen = await renderHerPage({ tab: "about" });
+      const banner = screen.getByRole("status");
+      await expect
+        .element(banner.getByText("Host automatically blocked and restored 1 memory"))
+        .toBeVisible();
+      expect(document.querySelector("[data-silan-her-tab-dot]")).not.toBeNull();
+
+      await userEvent.click(banner.getByRole("button", { name: "View memory" }));
+      const detailPanel = page.getByRole("complementary", {
+        name: "Memory details & provenance",
+      });
+      await expect.element(detailPanel).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(detailPanel).not.toBeInTheDocument();
+
+      await userEvent.click(banner.getByRole("button", { name: "Got it" }));
+      await vi.waitFor(() => {
+        const ackCalls = commandCalls.filter((c) => c.label === "acknowledgeMemoryRestoration");
+        expect(ackCalls).toHaveLength(1);
+        expect(
+          (ackCalls[0]!.payload as { input: { restorationId: string } }).input.restorationId,
+        ).toBe(restId);
+      });
+      await expect
+        .element(screen.getByText("Host automatically blocked and restored 1 memory"))
+        .not.toBeInTheDocument();
+    }
+
+    // 2. Tidy history tab: Undo batch opens confirm dialog, Cancel aborts, Confirm surfaces undoConflict naming conflicting memory, then clean undo clears it.
+    commandCalls.length = 0;
+    mockData.undoError = new SilanMemoryConsolidationError({
+      reason: "undoConflict",
+      conflictingMemoryIds: [MEM_ONE_ID],
+    });
+    {
+      await using screen = await renderHerPage({ tab: "tidy" });
+      await expect.element(screen.getByText("Merged 1")).toBeVisible();
+
+      // Cancel does not send undo RPC.
+      await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+      const dialog = page.getByRole("dialog");
+      await expect.element(dialog.getByText("Undo this tidy batch?")).toBeVisible();
+      await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(0);
+
+      // Confirm with undoConflict shows honest conflict naming the conflicting memory.
+      await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+      await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Confirm undo" }));
+      await vi.waitFor(() => {
+        expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(1);
+      });
+      const conflictAlert = screen.getByRole("alert");
+      await expect
+        .element(
+          conflictAlert.getByText(
+            "Cannot undo automatically. These memories changed after this batch:",
+          ),
+        )
+        .toBeVisible();
+      await expect
+        .element(conflictAlert.getByText("Always use shadow tables on billing_ledger"))
+        .toBeVisible();
+
+      // Confirm when server succeeds clears the conflict alert.
+      mockData.undoError = null;
+      await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+      await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Confirm undo" }));
+      await vi.waitFor(() => {
+        expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(2);
+      });
+      await expect.element(conflictAlert).not.toBeInTheDocument();
     }
   });
 });

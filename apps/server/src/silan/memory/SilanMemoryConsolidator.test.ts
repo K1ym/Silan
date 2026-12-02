@@ -19,7 +19,7 @@ import {
   SilanScopeId,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
+import { SilanMemoryRestorationId, type SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import {
   type SilanModelRequest,
   type SilanModelStreamEvent,
@@ -930,11 +930,32 @@ it.effect(
         ].toSorted(),
       );
 
-      // Verify restoration records are listed by silan.listConsolidationRuns.
+      // Verify restoration records are listed by silan.listConsolidationRuns and can be acknowledged.
       const listed = yield* service.listConsolidationRuns(ownerSession, {
         includeRestorations: true,
       });
       assert.equal(listed.restorations.length, 2);
+      const firstRestoration = listed.restorations[0]!;
+      assert.isNull(firstRestoration.acknowledgedAt);
+
+      const acked = yield* service.acknowledgeMemoryRestoration(ownerSession, {
+        restorationId: firstRestoration.restorationId,
+      });
+      assert.equal(acked.acknowledged, true);
+      assert.isNotNull(acked.restoration?.acknowledgedAt);
+
+      // Idempotent repeat call keeps the same acknowledged timestamp.
+      const ackedAgain = yield* service.acknowledgeMemoryRestoration(ownerSession, {
+        restorationId: firstRestoration.restorationId,
+      });
+      assert.equal(ackedAgain.acknowledged, true);
+      assert.equal(ackedAgain.restoration?.acknowledgedAt, acked.restoration?.acknowledgedAt);
+
+      // Unknown restoration id returns acknowledged: false.
+      const missingAck = yield* service.acknowledgeMemoryRestoration(ownerSession, {
+        restorationId: SilanMemoryRestorationId.make("missing-restoration"),
+      });
+      assert.deepEqual(missingAck, { acknowledged: false, restoration: null });
 
       // Run 2: explicit user forget in conversation IS respected and NOT restored!
       const convAfterRun1 = yield* service.getConversation(ownerSession, {

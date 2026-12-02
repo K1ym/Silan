@@ -66,6 +66,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.silanListConsolidationRuns]: "silan",
   [WS_METHODS.silanRunMemoryConsolidation]: "silan",
   [WS_METHODS.silanUndoConsolidationBatch]: "silan",
+  [WS_METHODS.silanAcknowledgeMemoryRestoration]: "silan",
   [WS_METHODS.silanListUnderstanding]: "silan",
   [WS_METHODS.silanMutateUnderstanding]: "silan",
   [WS_METHODS.silanSubscribe]: "silan",

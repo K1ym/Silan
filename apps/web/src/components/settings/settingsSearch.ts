@@ -1064,6 +1064,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     silanModelSettingsOnly: true,
   },
   {
+    id: "silan-memory-consolidation",
+    title: msg("LLM memory consolidation", {
+      $context: "silan memory consolidation settings",
+    }),
+    to: "/settings/silan-model",
+    searchTerms: [
+      msg("memory consolidation tidy up merge rewrite retire conflict daily budget caps llm"),
+    ],
+    environmentOnly: true,
+    silanModelSettingsOnly: true,
+  },
+  {
     id: "silan-delegation",
     title: msg("Delegation & access"),
     to: "/settings/delegation",

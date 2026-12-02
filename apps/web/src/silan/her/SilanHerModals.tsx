@@ -6,6 +6,8 @@ import { GlobeIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import {
   Dialog,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogPanel,
   DialogPopup,
@@ -215,5 +217,74 @@ export function SilanHerBatchBar({
         <T context="silan her batch action">Clear</T>
       </Button>
     </div>
+  );
+}
+
+export function SilanHerUndoBatchDialog({
+  open,
+  batchSummary,
+  batchTimeLabel,
+  busy,
+  onOpenChange,
+  onConfirm,
+}: {
+  readonly open: boolean;
+  readonly batchSummary: string;
+  readonly batchTimeLabel: string;
+  readonly busy: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onConfirm: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogPopup className="max-w-105">
+        <DialogHeader>
+          <DialogTitle>
+            <T context="silan her undo batch dialog">Undo this tidy batch?</T>
+          </DialogTitle>
+          <DialogDescription>
+            <T context="silan her undo batch dialog">
+              Memories changed by this batch will return to their earlier versions, and merged or
+              rewritten copies created by it will be removed. If any touched memory changed since
+              then, nothing will be altered.
+            </T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel scrollFade={false}>
+          <div className="rounded-lg bg-silan-mist px-3 py-2.5">
+            <div className="text-sm font-medium text-foreground">{batchSummary}</div>
+            {batchTimeLabel ? (
+              <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                {batchTimeLabel}
+              </div>
+            ) : null}
+          </div>
+        </DialogPanel>
+        <DialogFooter variant="bare">
+          <Button
+            type="button"
+            variant="ghost-muted"
+            size="compact"
+            disabled={busy}
+            onClick={() => onOpenChange(false)}
+          >
+            <T>Cancel</T>
+          </Button>
+          <Button
+            type="button"
+            variant="default"
+            size="compact"
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {busy ? (
+              <T context="silan her undo batch dialog">Undoing…</T>
+            ) : (
+              <T context="silan her undo batch dialog">Confirm undo</T>
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
   );
 }

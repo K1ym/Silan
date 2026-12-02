@@ -12,6 +12,7 @@ import {
   type SilanMemoryConsolidationStatus,
   type SilanMemoryConsolidationTrigger,
   type SilanMemoryEntry,
+  type SilanMemoryRestorationId,
   type SilanMemoryRestorationRecord,
 } from "@t3tools/contracts/silan/memory";
 import {
@@ -1002,6 +1003,68 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const acknowledgeRestoration = Effect.fn("SilanMemoryConsolidator.acknowledgeRestoration")(
+    function* (
+      owner: SilanMemoryOwner,
+      input: {
+        readonly restorationId: SilanMemoryRestorationId;
+        readonly now?: string | undefined;
+      },
+    ) {
+      const now = yield* nowIsoString(input.now);
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const [existing] = yield* sql<RestorationRow>`
+              SELECT
+                position,
+                restoration_id AS restorationId,
+                environment_id AS environmentId,
+                owner_scope AS ownerScope,
+                conversation_id AS conversationId,
+                run_id AS runId,
+                memory_id AS memoryId,
+                lineage_id AS lineageId,
+                restored_revision AS restoredRevision,
+                previous_status AS previousStatus,
+                attempted_action AS attemptedAction,
+                reason,
+                memory_summary AS memorySummary,
+                memory_body AS memoryBody,
+                acknowledged_at AS acknowledgedAt,
+                created_at AS createdAt
+              FROM silan_memory_restorations
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND restoration_id = ${input.restorationId}
+              LIMIT 1
+            `;
+            if (!existing) {
+              return { acknowledged: false, newlyAcknowledged: false, restoration: null };
+            }
+            if (existing.acknowledgedAt !== null) {
+              return {
+                acknowledged: true,
+                newlyAcknowledged: false,
+                restoration: restorationFromRow(existing),
+              };
+            }
+            yield* sql`
+              UPDATE silan_memory_restorations
+              SET acknowledged_at = ${now}
+              WHERE position = ${existing.position}
+            `;
+            return {
+              acknowledged: true,
+              newlyAcknowledged: true,
+              restoration: restorationFromRow({ ...existing, acknowledgedAt: now }),
+            };
+          }),
+        )
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+    },
+  );
+
   const hasFtsEntry = Effect.fn("SilanMemoryConsolidator.hasFtsEntry")(function* (
     owner: SilanMemoryOwner,
     memoryId: SilanMemoryId,
@@ -1027,6 +1090,7 @@ const make = Effect.gen(function* () {
     runIdleConsolidation,
     undoConsolidationBatch: undoAndApply.undoConsolidationBatch,
     listConsolidationRuns,
+    acknowledgeRestoration,
     beginRunMemoryGuard: antiDelete.beginRunMemoryGuard,
     reconcilePostRun: antiDelete.reconcilePostRun,
     recordClientIntentionalRemoval: antiDelete.recordClientIntentionalRemoval,

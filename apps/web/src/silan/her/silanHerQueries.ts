@@ -14,6 +14,7 @@ import type {
 } from "@t3tools/contracts/silan/memory";
 import type {
   SilanAccessDeniedError,
+  SilanListConsolidationRunsResult,
   SilanListUnderstandingResult,
   SilanReadError,
 } from "@t3tools/contracts/silan/protocol";
@@ -63,6 +64,29 @@ export const revokeMemoryGrantRpcCommand = createEnvironmentRpcCommand(connectio
   label: "silan-revoke-memory-grant",
   tag: WS_METHODS.silanRevokeMemoryGrant,
 });
+
+export const listConsolidationRunsRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-list-consolidation-runs",
+  tag: WS_METHODS.silanListConsolidationRuns,
+});
+
+export const runMemoryConsolidationRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-run-memory-consolidation",
+  tag: WS_METHODS.silanRunMemoryConsolidation,
+});
+
+export const undoConsolidationBatchRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-undo-consolidation-batch",
+  tag: WS_METHODS.silanUndoConsolidationBatch,
+});
+
+export const acknowledgeMemoryRestorationRpcCommand = createEnvironmentRpcCommand(
+  connectionAtomRuntime,
+  {
+    label: "silan-acknowledge-memory-restoration",
+    tag: WS_METHODS.silanAcknowledgeMemoryRestoration,
+  },
+);
 
 export const silanOwnerUnderstandingQueryAtom = createEnvironmentQueryAtomFamily(
   connectionAtomRuntime,
@@ -228,3 +252,42 @@ export const silanMemoryGrantsQueryAtom = createEnvironmentQueryAtomFamily(conne
     return yield* Effect.failCause(res.cause);
   }),
 });
+
+export const silanConsolidationRunsQueryAtom = createEnvironmentQueryAtomFamily(
+  connectionAtomRuntime,
+  {
+    label: "environment-data:silan:consolidation-runs",
+    staleTimeMs: 10_000,
+    idleTtlMs: 5 * 60_000,
+    refreshTrigger: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
+      Atom.make((get) => get(silan.stateAtom(environmentId)).memorySequence),
+    execute: Effect.fn("SilanHerClient.listConsolidationRuns")(function* (input: {
+      readonly environmentId: EnvironmentId;
+      readonly limit?: number | undefined;
+    }): Effect.fn.Return<
+      SilanListConsolidationRunsResult,
+      SilanReadError | Error,
+      AtomRegistry.AtomRegistry
+    > {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      const res = yield* Effect.promise(() =>
+        runAtomCommand(
+          registry,
+          listConsolidationRunsRpcCommand,
+          {
+            environmentId: input.environmentId,
+            input: {
+              limit: input.limit ?? 40,
+              includeRestorations: true,
+            },
+          },
+          { reportFailure: false },
+        ),
+      );
+      if (AsyncResult.isSuccess(res)) {
+        return res.value;
+      }
+      return yield* Effect.failCause(res.cause);
+    }),
+  },
+);

@@ -182,6 +182,8 @@ import {
   type SilanRunMemoryConsolidationResult,
   type SilanUndoConsolidationBatchInput,
   type SilanUndoConsolidationBatchResult,
+  type SilanAcknowledgeMemoryRestorationInput,
+  type SilanAcknowledgeMemoryRestorationResult,
   type SilanConsolidationMutationError,
   type SilanListUnderstandingInput,
   type SilanListUnderstandingResult,
@@ -822,6 +824,10 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanUndoConsolidationBatchInput,
     ) => Effect.Effect<SilanUndoConsolidationBatchResult, SilanConsolidationMutationError>;
+    readonly acknowledgeMemoryRestoration: (
+      caller: SilanStore.SilanCaller,
+      input: SilanAcknowledgeMemoryRestorationInput,
+    ) => Effect.Effect<SilanAcknowledgeMemoryRestorationResult, SilanReadError>;
     readonly publishMemoryChanged: (owner: SilanStore.SilanOwner) => Effect.Effect<void>;
     readonly publishMemoryRestorations: (
       owner: SilanStore.SilanOwner,
@@ -1948,6 +1954,32 @@ const make = Effect.gen(function* () {
         sequence,
       });
       return result;
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const acknowledgeMemoryRestoration = Effect.fn("SilanService.acknowledgeMemoryRestoration")(
+    function* (caller: SilanStore.SilanCaller, input: SilanAcknowledgeMemoryRestorationInput) {
+      const owner = yield* store.resolveOwnerPrincipal(caller);
+      const result = yield* consolidator.acknowledgeRestoration(owner, {
+        restorationId: input.restorationId,
+      });
+      if (result.newlyAcknowledged) {
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const sequence = yield* store
+          .nextScopeEventSequence(owner, now)
+          .pipe(Effect.catchTags({ SqlError: Effect.die }));
+        yield* publishLiveEvent({
+          type: "memoryChanged",
+          environmentId: owner.environmentId,
+          ownerScope: owner.ownerScope,
+          sequence,
+        });
+      }
+      return {
+        acknowledged: result.acknowledged,
+        restoration: result.restoration,
+      };
     },
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
@@ -3192,6 +3224,7 @@ const make = Effect.gen(function* () {
     listConsolidationRuns,
     runMemoryConsolidation,
     undoConsolidationBatch,
+    acknowledgeMemoryRestoration,
     publishMemoryChanged,
     publishMemoryRestorations,
     listUnderstanding,

@@ -131,6 +131,7 @@ it.each([
   WS_METHODS.silanListConsolidationRuns,
   WS_METHODS.silanRunMemoryConsolidation,
   WS_METHODS.silanUndoConsolidationBatch,
+  WS_METHODS.silanAcknowledgeMemoryRestoration,
   WS_METHODS.silanMutateNotes,
   WS_METHODS.silanRewriteNoteSelection,
   WS_METHODS.silanApplyNoteRewrite,

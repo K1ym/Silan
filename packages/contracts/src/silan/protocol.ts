@@ -11,6 +11,7 @@ import {
   SilanMemoryConsolidationMode,
   SilanMemoryConsolidationScope,
   SilanMemoryEntryError,
+  SilanMemoryRestorationId,
   SilanMemoryRestorationRecord,
   SilanRunMemoryUse,
 } from "./memory.ts";
@@ -142,6 +143,7 @@ export const SILAN_WS_METHODS = {
   silanListConsolidationRuns: "silan.listConsolidationRuns",
   silanRunMemoryConsolidation: "silan.runMemoryConsolidation",
   silanUndoConsolidationBatch: "silan.undoConsolidationBatch",
+  silanAcknowledgeMemoryRestoration: "silan.acknowledgeMemoryRestoration",
   silanListWork: "silan.listWork",
   silanApproveWork: "silan.approveWork",
   silanRevokeWork: "silan.revokeWork",
@@ -1023,6 +1025,19 @@ export const SilanUndoConsolidationBatchResult = Schema.Struct({
   scopeContextEpoch: SilanScopeContextEpoch,
 });
 export type SilanUndoConsolidationBatchResult = typeof SilanUndoConsolidationBatchResult.Type;
+
+export const SilanAcknowledgeMemoryRestorationInput = Schema.Struct({
+  restorationId: SilanMemoryRestorationId,
+});
+export type SilanAcknowledgeMemoryRestorationInput =
+  typeof SilanAcknowledgeMemoryRestorationInput.Type;
+
+export const SilanAcknowledgeMemoryRestorationResult = Schema.Struct({
+  acknowledged: Schema.Boolean,
+  restoration: Schema.NullOr(SilanMemoryRestorationRecord),
+});
+export type SilanAcknowledgeMemoryRestorationResult =
+  typeof SilanAcknowledgeMemoryRestorationResult.Type;
 
 const mutationResultFields = {
   conversation: SilanConversation,

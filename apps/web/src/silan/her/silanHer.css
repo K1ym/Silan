@@ -3,10 +3,12 @@
 :root {
   --silan-her-cobalt-soft: color-mix(in srgb, var(--silan-cobalt-50) 88%, var(--background));
   --silan-her-brick-soft: color-mix(in srgb, var(--destructive) 10%, transparent);
+  --silan-her-ochre-soft: color-mix(in srgb, var(--color-silan-ochre) 11%, var(--silan-paper));
 
   @variant dark {
     --silan-her-cobalt-soft: var(--color-silan-accent-surface);
     --silan-her-brick-soft: color-mix(in srgb, var(--destructive) 16%, transparent);
+    --silan-her-ochre-soft: color-mix(in srgb, var(--color-silan-ochre) 15%, var(--silan-paper));
   }
 }
 
@@ -374,6 +376,88 @@
   height: 0.5625rem;
 }
 
+/* Consolidation tab ochre indicator dot */
+[data-silan-her-tab-dot] {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  background: var(--color-silan-ochre);
+  flex-shrink: 0;
+}
+
+/* Host anti-delete restoration banner (2px ochre left bar, zero ochre buttons) */
+[data-silan-her-host-note] {
+  position: relative;
+  background: var(--silan-her-ochre-soft);
+  border-radius: 0.625rem;
+  padding: 0.75rem 0.875rem 0.75rem 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.625rem 0.875rem;
+  animation: silan-her-pop-in var(--silan-dur-enter, 150ms)
+    var(--silan-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+[data-silan-her-host-note]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.625rem;
+  bottom: 0.625rem;
+  width: 2px;
+  border-radius: 9999px;
+  background: var(--color-silan-ochre);
+}
+
+/* Consolidation batch card (single mist layer over paper, 150ms smooth expand) */
+[data-silan-her-batch-item] {
+  background: var(--color-silan-mist);
+  border-radius: 0.625rem;
+  padding: 0.8125rem 1rem;
+}
+
+[data-silan-her-batch-collapse] {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--silan-dur-enter, 150ms)
+      var(--silan-ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity var(--silan-dur-enter, 150ms) var(--silan-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+[data-silan-her-batch-collapse][data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+[data-silan-her-batch-collapse] > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Honest undo-conflict callout inside a batch item (2px brick left bar, no nested box border) */
+[data-silan-her-undo-conflict] {
+  position: relative;
+  margin-top: 0.625rem;
+  padding: 0.5rem 0.75rem 0.5rem 0.875rem;
+  border-radius: 0.5rem;
+  background: var(--silan-her-brick-soft);
+}
+
+[data-silan-her-undo-conflict]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.5rem;
+  bottom: 0.5rem;
+  width: 2px;
+  border-radius: 9999px;
+  background: var(--destructive);
+}
+
 @keyframes silan-her-pop-in {
   from {
     opacity: 0;
@@ -434,6 +518,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   [data-silan-her-record-drawer],
+  [data-silan-her-batch-collapse],
   [data-silan-her-scope-btn],
   [data-silan-her-tab],
   [data-silan-her-check],
@@ -442,7 +527,8 @@
   }
 
   [data-silan-her-detail-paper],
-  [data-silan-her-batch-bar] {
+  [data-silan-her-batch-bar],
+  [data-silan-her-host-note] {
     animation: none;
   }
 

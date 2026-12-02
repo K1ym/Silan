@@ -11,10 +11,13 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import {
   SILAN_MEMORY_PINNED_LIMIT,
+  type SilanMemoryConsolidationBatch,
+  type SilanMemoryConsolidationBatchId,
   type SilanMemoryEntry,
   type SilanMemoryEntryChange,
   type SilanMemoryEntryKind,
   type SilanMemoryGrantItem,
+  type SilanMemoryRestorationId,
   type SilanMemoryScope,
   type SilanMemorySensitivity,
   type SilanMemorySuppression,
@@ -40,8 +43,10 @@ import { Button, InlineButton } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { SidebarInset, useSidebarInsetBackground } from "../../components/ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
 import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
@@ -53,12 +58,27 @@ import {
 } from "../shell/silanShellState";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
+import {
+  SilanHerConsolidationTab,
+  SilanHerRestoreBanner,
+  formatConsolidationBatchSummary,
+} from "./SilanHerConsolidationTab";
 import { SilanHerDetailPanel } from "./SilanHerDetailPanel";
 import {
   SilanHerBatchBar,
   SilanHerMoveScopeDialog,
   SilanHerShortcutsDialog,
+  SilanHerUndoBatchDialog,
 } from "./SilanHerModals";
+import {
+  extractSilanConsolidationError,
+  projectConsolidationBatches,
+  projectMemoryRestorations,
+  resolveManualConsolidationRequest,
+  resolveUndoConflictMemories,
+  type ProjectedConsolidationBatch,
+  type UndoConflictMemoryItem,
+} from "./silanHerConsolidation.logic";
 import {
   SILAN_HER_VIRTUALIZE_THRESHOLD,
   buildListMemoryEntriesParams,
@@ -87,12 +107,17 @@ import {
 } from "./silanHer.logic";
 import { silanHerForgetQueue, useSilanHerHiddenForgetKeys } from "./silanHerForgetQueue";
 import {
+  acknowledgeMemoryRestorationRpcCommand,
+  listConsolidationRunsRpcCommand,
   listMemoryEntriesRpcCommand,
   mutateMemoryEntryRpcCommand,
   revokeMemoryGrantRpcCommand,
+  runMemoryConsolidationRpcCommand,
   searchMemoryEntriesRpcCommand,
+  silanConsolidationRunsQueryAtom,
   silanMemoryEntriesQueryAtom,
   silanOwnerWorkQueryAtom,
+  undoConsolidationBatchRpcCommand,
 } from "./silanHerQueries";
 import "./silanHer.css";
 
@@ -173,6 +198,20 @@ function SilanHerConnectedView({
   const canMutateMemory = useAtomValue(mutateMemoryEntryRpcCommand.permissionAtom(environmentId));
   const canRevokeGrant = useAtomValue(revokeMemoryGrantRpcCommand.permissionAtom(environmentId));
   const canRevokeWork = useAtomValue(silan.revokeWork.permissionAtom(environmentId));
+  const canRunConsolidation = useAtomValue(
+    runMemoryConsolidationRpcCommand.permissionAtom(environmentId),
+  );
+  const canUndoConsolidation = useAtomValue(
+    undoConsolidationBatchRpcCommand.permissionAtom(environmentId),
+  );
+  const canAcknowledgeRestoration = useAtomValue(
+    acknowledgeMemoryRestorationRpcCommand.permissionAtom(environmentId),
+  );
+  const consolidationSettings = useEnvironmentSettings(
+    environmentId,
+    (settings) => settings.silanMemoryConsolidation,
+  );
+  const llmConsolidationEnabled = consolidationSettings.llmEnabled;
 
   // Mount conversation list so topic titles resolve and live stream updates flow.
   useEnvironmentQuery(silan.listAtom(environmentId));
@@ -184,6 +223,9 @@ function SilanHerConnectedView({
   const worksQuery = useEnvironmentQuery(
     workSupported ? silanOwnerWorkQueryAtom({ environmentId, input: { environmentId } }) : null,
   );
+  const consolidationQuery = useEnvironmentQuery(
+    silanConsolidationRunsQueryAtom({ environmentId, input: { environmentId } }),
+  );
   const { spaces, spacesById } = useSilanSpaces(environmentId);
 
   const listEntriesCmd = useAtomCommand(listMemoryEntriesRpcCommand, { reportFailure: false });
@@ -191,9 +233,25 @@ function SilanHerConnectedView({
   const mutateEntryCmd = useAtomCommand(mutateMemoryEntryRpcCommand, { reportFailure: false });
   const revokeGrantCmd = useAtomCommand(revokeMemoryGrantRpcCommand, { reportFailure: false });
   const revokeWork = useAtomCommand(silan.revokeWork, { reportFailure: false });
+  const listConsolidationCmd = useAtomCommand(listConsolidationRunsRpcCommand, {
+    reportFailure: false,
+  });
+  const runConsolidationCmd = useAtomCommand(runMemoryConsolidationRpcCommand, {
+    reportFailure: false,
+  });
+  const undoConsolidationCmd = useAtomCommand(undoConsolidationBatchRpcCommand, {
+    reportFailure: false,
+  });
+  const ackRestorationCmd = useAtomCommand(acknowledgeMemoryRestorationRpcCommand, {
+    reportFailure: false,
+  });
 
   const activeTab: SilanHerTab =
-    search.tab === "decided" || search.tab === "done" ? "decided" : "about";
+    search.tab === "tidy"
+      ? "tidy"
+      : search.tab === "decided" || search.tab === "done"
+        ? "decided"
+        : "about";
   const scopeFilter: SilanHerScopeFilter = parseSilanHerScopeFilter(search.space);
 
   const [kindFilter, setKindFilter] = useState<SilanHerKindFilter>("all");
@@ -235,6 +293,24 @@ function SilanHerConnectedView({
   );
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const [extraBatches, setExtraBatches] = useState<{
+    readonly batches: ReadonlyArray<SilanMemoryConsolidationBatch>;
+    readonly nextCursor: number | null;
+  } | null>(null);
+  const [loadingMoreBatches, setLoadingMoreBatches] = useState(false);
+  const [expandedBatchIds, setExpandedBatchIds] = useState<
+    ReadonlySet<SilanMemoryConsolidationBatchId>
+  >(() => new Set());
+  const [undoConfirmBatch, setUndoConfirmBatch] = useState<ProjectedConsolidationBatch | null>(
+    null,
+  );
+  const [undoConflictByBatch, setUndoConflictByBatch] = useState<
+    ReadonlyMap<SilanMemoryConsolidationBatchId, ReadonlyArray<UndoConflictMemoryItem>>
+  >(() => new Map());
+  const [ackedRestorationIds, setAckedRestorationIds] = useState<
+    ReadonlySet<SilanMemoryRestorationId>
+  >(() => new Set());
 
   const hiddenForgetKeys = useSilanHerHiddenForgetKeys(environmentId);
 
@@ -1066,6 +1142,239 @@ function SilanHerConnectedView({
     }
   };
 
+  const projectedBatches = projectConsolidationBatches({
+    batches: consolidationQuery.data?.batches ?? [],
+    extraBatches: extraBatches?.batches,
+  });
+  const restorationView = projectMemoryRestorations({
+    restorations: consolidationQuery.data?.restorations ?? [],
+    acknowledgedIds: ackedRestorationIds,
+  });
+  const dailyConsolidationUsage = consolidationQuery.data?.dailyUsage ?? null;
+  const batchesNextCursor = extraBatches
+    ? extraBatches.nextCursor
+    : (consolidationQuery.data?.nextCursor ?? null);
+
+  const toggleBatchExpanded = (batchId: SilanMemoryConsolidationBatchId) => {
+    setExpandedBatchIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(batchId)) next.delete(batchId);
+      else next.add(batchId);
+      return next;
+    });
+  };
+
+  const handleRunConsolidation = async () => {
+    if (!canRunConsolidation || busyKey !== null) return;
+    setBusyKey("consolidate");
+    setActionError(null);
+    const req = resolveManualConsolidationRequest({
+      llmEnabled: llmConsolidationEnabled,
+      scopeFilter,
+    });
+    const res = await runConsolidationCmd({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        ...req,
+      },
+    });
+    setBusyKey(null);
+    if (res._tag === "Success") {
+      setExtraBatches(null);
+      consolidationQuery.refresh();
+      refreshEntries();
+      if (res.value.batch.operations.length > 0) {
+        setExpandedBatchIds((prev) => new Set(prev).add(res.value.batch.batchId));
+      }
+      updateUrlSearch({ tab: "tidy" });
+      showSilanUndoToast({
+        message: !llmConsolidationEnabled
+          ? gt("Ran zero-cost local tidy only. Enable LLM consolidation in Settings for merges.", {
+              $context: "silan her consolidation toast",
+            })
+          : res.value.batch.status === "applied"
+            ? gt("Tidy pass complete. Undo anytime from Tidy history.", {
+                $context: "silan her consolidation toast",
+              })
+            : gt("Everything looks tidy already. No changes needed.", {
+                $context: "silan her consolidation toast",
+              }),
+        durationMs: 4_500,
+      });
+      return;
+    }
+
+    const parsed = extractSilanConsolidationError(res.cause);
+    if (parsed?.reason === "budgetExceeded") {
+      consolidationQuery.refresh();
+      updateUrlSearch({ tab: "tidy" });
+      setActionError(
+        dailyConsolidationUsage
+          ? gt(
+              "Daily LLM consolidation budget reached ({calls}/{maxCalls} calls · {tokens}/{maxTokens} tokens · ${cost}/${maxCost}). Try again tomorrow, or turn off LLM consolidation in Settings for zero-cost local checks.",
+              {
+                calls: dailyConsolidationUsage.calls,
+                maxCalls: dailyConsolidationUsage.maxCalls,
+                tokens: dailyConsolidationUsage.tokens.toLocaleString(),
+                maxTokens: dailyConsolidationUsage.maxTokens.toLocaleString(),
+                cost: dailyConsolidationUsage.costUsd.toFixed(3),
+                maxCost: dailyConsolidationUsage.maxCostUsd.toFixed(2),
+                $context: "silan her consolidation budget error",
+              },
+            )
+          : gt(
+              "Daily LLM consolidation budget reached. Try again tomorrow, or turn off LLM consolidation in Settings for zero-cost local checks.",
+              { $context: "silan her consolidation budget error" },
+            ),
+      );
+      return;
+    }
+    if (parsed?.reason === "modelUnavailable") {
+      setActionError(
+        gt("Her model is not ready for LLM consolidation. Check Her model in Settings.", {
+          $context: "silan her consolidation error",
+        }),
+      );
+      return;
+    }
+    setActionError(
+      gt("Could not run memory consolidation.", { $context: "silan her consolidation error" }),
+    );
+  };
+
+  const handleConfirmUndoBatch = async () => {
+    const target = undoConfirmBatch;
+    if (!target || !canUndoConsolidation || busyKey !== null) return;
+    setBusyKey("undo-batch");
+    setActionError(null);
+    const res = await undoConsolidationCmd({
+      environmentId,
+      input: {
+        commandId: CommandId.make(randomUUID()),
+        batchId: target.batch.batchId,
+      },
+    });
+    setBusyKey(null);
+    setUndoConfirmBatch(null);
+
+    if (res._tag === "Success") {
+      setUndoConflictByBatch((prev) => {
+        if (!prev.has(target.batch.batchId)) return prev;
+        const next = new Map(prev);
+        next.delete(target.batch.batchId);
+        return next;
+      });
+      setExtraBatches(null);
+      consolidationQuery.refresh();
+      refreshEntries();
+      showSilanUndoToast({
+        message: gt("Undid tidy batch; previous memories restored.", {
+          $context: "silan her consolidation toast",
+        }),
+        durationMs: 4_500,
+      });
+      return;
+    }
+
+    const parsed = extractSilanConsolidationError(res.cause);
+    if (parsed?.reason === "undoConflict") {
+      const conflicts = resolveUndoConflictMemories({
+        conflictingMemoryIds: parsed.conflictingMemoryIds,
+        entryById: view.entryById,
+        operations: target.batch.operations,
+      });
+      setUndoConflictByBatch((prev) => new Map(prev).set(target.batch.batchId, conflicts));
+      return;
+    }
+    if (parsed?.reason === "alreadyUndone") {
+      consolidationQuery.refresh();
+      setActionError(
+        gt("This tidy batch was already undone.", { $context: "silan her consolidation error" }),
+      );
+      return;
+    }
+    if (parsed?.reason === "notUndoable") {
+      setActionError(
+        gt("This tidy batch did not modify any memories that can be undone.", {
+          $context: "silan her consolidation error",
+        }),
+      );
+      return;
+    }
+    setActionError(
+      gt("Could not undo this tidy batch.", { $context: "silan her consolidation error" }),
+    );
+  };
+
+  const handleAcknowledgeRestoration = async (restorationId: SilanMemoryRestorationId) => {
+    if (!canAcknowledgeRestoration || busyKey !== null) return;
+    setBusyKey(`ack:${restorationId}`);
+    setActionError(null);
+    setAckedRestorationIds((prev) => new Set(prev).add(restorationId));
+    const res = await ackRestorationCmd({
+      environmentId,
+      input: { restorationId },
+    });
+    setBusyKey(null);
+    if (res._tag === "Success") {
+      consolidationQuery.refresh();
+      return;
+    }
+    setAckedRestorationIds((prev) => {
+      const next = new Set(prev);
+      next.delete(restorationId);
+      return next;
+    });
+    setActionError(
+      gt("Could not acknowledge restoration notice.", { $context: "silan her restore error" }),
+    );
+  };
+
+  const handleInspectRestoredMemory = (memoryId: SilanMemoryId) => {
+    setFocusedId(memoryId);
+    setDetailId(memoryId);
+    const notInCurrentEntries = !view.entryById.has(memoryId);
+    if (notInCurrentEntries) {
+      setKindFilter("all");
+      setSensFilter("all");
+      setStatusFilter("all");
+      setSearchQuery("");
+      setSearchState(null);
+    }
+    if (activeTab !== "about" || notInCurrentEntries) {
+      updateUrlSearch({
+        tab: "about",
+        ...(notInCurrentEntries ? { space: "all" } : {}),
+        focus: memoryEntryKey(memoryId),
+      });
+    }
+  };
+
+  const handleLoadMoreBatches = async () => {
+    if (batchesNextCursor === null || loadingMoreBatches) return;
+    setLoadingMoreBatches(true);
+    const res = await listConsolidationCmd({
+      environmentId,
+      input: {
+        before: batchesNextCursor,
+        limit: 40,
+        includeRestorations: false,
+      },
+    });
+    setLoadingMoreBatches(false);
+    if (res._tag === "Success") {
+      setExtraBatches((prev) => ({
+        batches: [...(prev?.batches ?? []), ...res.value.batches],
+        nextCursor: res.value.nextCursor,
+      }));
+    } else {
+      setActionError(
+        gt("Could not load more tidy history.", { $context: "silan her consolidation error" }),
+      );
+    }
+  };
+
   const clearAllFilters = () => {
     setKindFilter("all");
     setSensFilter("all");
@@ -1327,7 +1636,36 @@ function SilanHerConnectedView({
             <T context="silan her page title">What she remembers</T>
           </span>
           <div className="flex items-center gap-1.5">
-            {/* Slot: consolidation trigger (consolidation-batch slice) */}
+            {canRunConsolidation ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost-muted"
+                      size="compact"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleRunConsolidation()}
+                    />
+                  }
+                >
+                  {busyKey === "consolidate" ? (
+                    <T context="silan her consolidation trigger">Tidying…</T>
+                  ) : (
+                    <T context="silan her consolidation trigger">Tidy up</T>
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup>
+                  {llmConsolidationEnabled
+                    ? gt("Run reply-only LLM consolidation within daily budget", {
+                        $context: "silan her consolidation trigger tooltip",
+                      })
+                    : gt("Zero-cost local tidy only (LLM consolidation is off in Settings)", {
+                        $context: "silan her consolidation trigger tooltip",
+                      })}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
             <Button
               type="button"
               variant="ghost-muted"
@@ -1399,7 +1737,25 @@ function SilanHerConnectedView({
                     >
                       <T context="silan her tab">About you</T>
                     </button>
-                    {/* Slot: "整理记录" consolidation history tab (consolidation-batch slice) */}
+                    <button
+                      type="button"
+                      role="tab"
+                      data-silan-her-tab=""
+                      aria-selected={activeTab === "tidy"}
+                      onClick={() => updateUrlSearch({ tab: "tidy" })}
+                    >
+                      <span>
+                        <T context="silan her tab">Tidy history</T>
+                      </span>
+                      {restorationView.hasUnacknowledged ? (
+                        <span
+                          data-silan-her-tab-dot=""
+                          aria-label={gt("Host restored memories to review", {
+                            $context: "silan her tidy tab dot",
+                          })}
+                        />
+                      ) : null}
+                    </button>
                     <button
                       type="button"
                       role="tab"
@@ -1812,7 +2168,23 @@ function SilanHerConnectedView({
                         </div>
                       </div>
 
-                      {/* Slot: host-restore banner (memoryRestored slice) */}
+                      {restorationView.latestUnacknowledged !== null && !isSearchActive ? (
+                        <div className="mb-5">
+                          <SilanHerRestoreBanner
+                            restoration={restorationView.latestUnacknowledged}
+                            unacknowledgedCount={restorationView.unacknowledged.length}
+                            canAcknowledge={canAcknowledgeRestoration}
+                            acknowledging={
+                              busyKey ===
+                              `ack:${restorationView.latestUnacknowledged.restorationId}`
+                            }
+                            onInspectMemory={handleInspectRestoredMemory}
+                            onAcknowledge={(restorationId) =>
+                              void handleAcknowledgeRestoration(restorationId)
+                            }
+                          />
+                        </div>
+                      ) : null}
 
                       {searchError ? (
                         <div
@@ -2450,6 +2822,40 @@ function SilanHerConnectedView({
                       ) : null}
                     </>
                   )
+                ) : activeTab === "tidy" ? (
+                  <SilanHerConsolidationTab
+                    explicitEnvironmentId={explicitEnvironmentId}
+                    llmEnabled={llmConsolidationEnabled}
+                    dailyUsage={dailyConsolidationUsage}
+                    batches={projectedBatches}
+                    restorations={restorationView}
+                    spacesById={spacesById}
+                    globalLabel={globalLabel}
+                    isInitialLoading={
+                      consolidationQuery.isPending && consolidationQuery.data === null
+                    }
+                    isInitialError={
+                      consolidationQuery.error !== null && consolidationQuery.data === null
+                    }
+                    hasMore={batchesNextCursor !== null}
+                    loadingMore={loadingMoreBatches}
+                    canRun={canRunConsolidation}
+                    canUndo={canUndoConsolidation}
+                    canAcknowledge={canAcknowledgeRestoration}
+                    busyKey={busyKey}
+                    expandedBatchIds={expandedBatchIds}
+                    undoConflictByBatch={undoConflictByBatch}
+                    onToggleBatchExpanded={toggleBatchExpanded}
+                    onRunNow={() => void handleRunConsolidation()}
+                    onRequestUndo={(projected) => setUndoConfirmBatch(projected)}
+                    onInspectMemory={handleInspectRestoredMemory}
+                    onAcknowledgeRestoration={(restorationId) =>
+                      void handleAcknowledgeRestoration(restorationId)
+                    }
+                    onJumpToReview={() => updateUrlSearch({ tab: "about" })}
+                    onLoadMore={() => void handleLoadMoreBatches()}
+                    onRetry={() => consolidationQuery.refresh()}
+                  />
                 ) : (
                   <SilanHerDecidedWorksSection
                     works={decidedWorks}
@@ -2546,6 +2952,20 @@ function SilanHerConnectedView({
             void handleMoveScope(moveScopeTargets, spaceId);
           }
         }}
+      />
+
+      {/* Undo Consolidation Batch Confirm Dialog */}
+      <SilanHerUndoBatchDialog
+        open={undoConfirmBatch !== null}
+        batchSummary={undoConfirmBatch ? formatConsolidationBatchSummary(undoConfirmBatch, gt) : ""}
+        batchTimeLabel={
+          undoConfirmBatch ? formatShortSilanMonthDay(undoConfirmBatch.batch.createdAt) : ""
+        }
+        busy={busyKey === "undo-batch"}
+        onOpenChange={(open) => {
+          if (!open) setUndoConfirmBatch(null);
+        }}
+        onConfirm={() => void handleConfirmUndoBatch()}
       />
     </div>
   );

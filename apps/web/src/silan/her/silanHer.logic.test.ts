@@ -85,6 +85,7 @@ describe("silanHer.logic", () => {
       space: "global",
       focus: "memory:m1",
     });
+    expect(validateSilanHerSearch({ tab: "tidy" })).toEqual({ tab: "tidy" });
     expect(validateSilanHerSearch({ tab: "done" })).toEqual({ tab: "decided" });
     expect(validateSilanHerSearch({ tab: "matters" })).toEqual({});
   });

@@ -12,6 +12,7 @@ import {
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 import { SettingsEnvironmentScopePill } from "../components/settings/SettingsScopeSentence";
 import { useSearchableSetting } from "../components/settings/settingsSearch";
+import { SilanMemoryConsolidationSettings } from "../components/settings/SilanMemoryConsolidationSettings";
 import { SilanModelSettings } from "../components/settings/SilanModelSettings";
 import { TextGeneratorsSettings } from "../components/settings/TextGeneratorsSettings";
 import { useEnvironmentSettings } from "../hooks/useSettings";
@@ -88,6 +89,12 @@ function EnvironmentSilanModelRoute({
       </div>
 
       <SilanModelSettings environmentId={environmentId} model={settings.silanModel} />
+
+      <SilanMemoryConsolidationSettings
+        environmentId={environmentId}
+        settings={settings.silanMemoryConsolidation}
+        readOnly={!canWrite}
+      />
 
       {/* Title & commit text generation sources stay folded by default below her primary chat model. */}
       {managedPolicy?.limits?.providers?.allowedDrivers === undefined ? (
