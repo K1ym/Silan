@@ -130,6 +130,26 @@ vi.mock("./settings/useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => [],
 }));
 
+type AddProjectSource = "Local folder" | "Git URL" | "New project";
+
+async function openAddProjectSource(source: AddProjectSource) {
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText(source, { exact: true }).click();
+  const input = page.getByRole("combobox");
+  if (source === "Local folder") {
+    // Wait for async browse prefetch and CommandPaletteContent remount before typing.
+    await expect.element(input).toHaveValue("/workspace/");
+  } else if (source === "Git URL") {
+    await expect
+      .element(page.getByRole("button", { name: "Continue (Enter)" }))
+      .toBeInTheDocument();
+  } else {
+    await expect.element(page.getByPlaceholder("Project name")).toBeInTheDocument();
+  }
+  await expect.element(input).toHaveFocus();
+  return input;
+}
+
 // The real palette and Base UI input must agree that confirming composition is typing.
 describe.each(["repository", "folder", "destination"] as const)("add-project %s", (step) => {
   it.each([
@@ -138,12 +158,13 @@ describe.each(["repository", "folder", "destination"] as const)("add-project %s"
   ])("keeps Enter in the input during composition: %j", async (composition) => {
     setup();
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
-    await act(() => openCommandPalette({ open: "add-project" }));
-    await page.getByText(step === "folder" ? "Local folder" : "Git URL", { exact: true }).click();
+    await openAddProjectSource(step === "folder" ? "Local folder" : "Git URL");
     const input = () => page.getByRole("combobox");
     if (step === "destination") {
       await input().fill("https://example.com/team/project.git");
       await userEvent.keyboard("{Enter}");
+      await expect.element(input()).toHaveValue("/workspace/project");
+      await expect.element(input()).toHaveFocus();
     }
     const value = step === "repository" ? "https://example.com/team/計画.git" : "/workspace/計画";
     await input().fill(value);
@@ -167,25 +188,40 @@ describe.each(["repository", "folder", "destination"] as const)("add-project %s"
 });
 
 it.each([
-  { step: "folder", source: "Local folder", keys: "", description: /^(?!.*(Ctrl|⌘)).*Add.*Enter/ },
+  {
+    step: "folder",
+    source: "Local folder" as const,
+    keys: "",
+    description: /^(?!.*(Ctrl|⌘)).*Add.*Enter/,
+  },
   {
     step: "highlighted folder",
-    source: "Local folder",
+    source: "Local folder" as const,
     keys: "{ArrowDown}",
     description: /Add.*(Ctrl|⌘) Enter/,
   },
-  { step: "repository", source: "Git URL", keys: "", description: /Continue.*Enter/ },
-  { step: "new project", source: "New project", keys: "", description: /Create.*Enter/ },
+  {
+    step: "repository",
+    source: "Git URL" as const,
+    keys: "",
+    description: /Continue.*Enter/,
+  },
+  {
+    step: "new project",
+    source: "New project" as const,
+    keys: "",
+    description: /Create.*Enter/,
+  },
   {
     step: "permission-blocked folder",
-    source: "Local folder",
+    source: "Local folder" as const,
     keys: "",
     deniedScope: AuthOrchestrationOperateScope,
     description: "This connection cannot add projects.",
   },
   {
     step: "permission-blocked destination",
-    source: "Git URL",
+    source: "Git URL" as const,
     keys: "https://example.com/team/project.git{Enter}",
     deniedScope: AuthSourceControlWriteScope,
     description: "This connection needs permission to write source control and add projects.",
@@ -195,8 +231,7 @@ it.each([
   async ({ source, keys, deniedScope, description }) => {
     setup(deniedScope);
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
-    await act(() => openCommandPalette({ open: "add-project" }));
-    await page.getByText(source, { exact: true }).click();
+    await openAddProjectSource(source);
     if (keys) await userEvent.keyboard(keys);
     await expect.element(page.getByRole("combobox")).toHaveAccessibleDescription(description);
   },
@@ -205,26 +240,30 @@ it.each([
 it("keeps the caret in place when an edit briefly makes the folder path not a path", async () => {
   setup();
   await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
-  await act(() => openCommandPalette({ open: "add-project" }));
-  await page.getByText("Local folder", { exact: true }).click();
+  await openAddProjectSource("Local folder");
   const input = () => page.getByRole("combobox");
   await input().fill("/workspace/project");
   await userEvent.keyboard("{Home}{ArrowRight}{Backspace}");
   await expect.element(input()).toHaveValue("workspace/project");
+  await expect.element(input()).toHaveFocus();
   await userEvent.keyboard("/");
   await expect.element(input()).toHaveValue("/workspace/project");
+  await expect.element(input()).toHaveFocus();
   await userEvent.keyboard("w");
   await expect.element(input()).toHaveValue("/wworkspace/project");
 });
 
 it.each([
-  { flow: "Git URL", value: "https://github.com/pingdotgg/t3code.git", submit: "Continue (Enter)" },
-  { flow: "New project", value: "demo-tab-order", submit: /^Create \(/ },
+  {
+    flow: "Git URL" as const,
+    value: "https://github.com/pingdotgg/t3code.git",
+    submit: "Continue (Enter)",
+  },
+  { flow: "New project" as const, value: "demo-tab-order", submit: /^Create \(/ },
 ])("moves focus from the $flow input to its enabled submit button on Tab", async (step) => {
+  setup();
   await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
-  await act(() => openCommandPalette({ open: "add-project" }));
-  await page.getByText(step.flow, { exact: true }).click();
-  const input = page.getByRole("combobox");
+  const input = await openAddProjectSource(step.flow);
   await input.fill(step.value);
   const submit = page.getByRole("button", { name: step.submit });
   await expect.element(submit).toBeEnabled();
@@ -235,9 +274,8 @@ it.each([
 it("tells screen readers whether a new project will be published", async () => {
   setup(undefined, githubAvailable);
   await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
-  await act(() => openCommandPalette({ open: "add-project" }));
-  await page.getByText("New project", { exact: true }).click();
-  await page.getByRole("combobox").fill("demo-project");
+  const input = await openAddProjectSource("New project");
+  await input.fill("demo-project");
   const option = page.getByRole("option", { name: /Create private repository/ });
   await expect.element(option).toHaveAttribute("aria-checked", "false");
   await option.click();

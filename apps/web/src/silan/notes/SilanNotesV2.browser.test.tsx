@@ -627,13 +627,14 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
 
     await userEvent.click(authorshipCard.getByRole("button", { name: "Delete this section" }));
 
-    await expect.element(page.getByText("Deleted Silan's section")).toBeVisible();
+    const deleteSectionToast = page.getByRole("dialog", { name: "Deleted Silan's section" });
+    await expect.element(deleteSectionToast).toBeVisible();
     await vi.waitFor(() => {
       expect(screen.container.querySelector('.block[data-block-id="b-silan"]')).toBeNull();
     });
     await expect.element(reviewPill).not.toBeInTheDocument();
 
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await userEvent.click(deleteSectionToast.getByRole("button", { name: "Undo" }));
 
     await vi.waitFor(() => {
       const blocks = [...screen.container.querySelectorAll<HTMLElement>(".block[data-block-id]")];
@@ -674,12 +675,13 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
       sidebar.getByRole("button", { name: "More options for Weekend Hangzhou route" }),
     );
     await userEvent.click(page.getByRole("menuitem", { name: "Archive" }));
-    await expect.element(page.getByText('Archived "Weekend Hangzhou route"')).toBeVisible();
+    const archiveToast = page.getByRole("dialog", { name: 'Archived "Weekend Hangzhou route"' });
+    await expect.element(archiveToast).toBeVisible();
     await vi.waitFor(() => {
       expect(screen.container.querySelector('[data-silan-note-row="note-loose"]')).toBeNull();
     });
 
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await userEvent.click(archiveToast.getByRole("button", { name: "Undo" }));
     await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
 
     // Move to Recently deleted via row menu -> 5s undo toast -> Undo restores the note.
@@ -687,14 +689,15 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
       sidebar.getByRole("button", { name: "More options for Weekend Hangzhou route" }),
     );
     await userEvent.click(page.getByRole("menuitem", { name: "Delete" }));
-    await expect
-      .element(page.getByText('Moved "Weekend Hangzhou route" to Recently deleted'))
-      .toBeVisible();
+    const trashToast = page.getByRole("dialog", {
+      name: 'Moved "Weekend Hangzhou route" to Recently deleted',
+    });
+    await expect.element(trashToast).toBeVisible();
     await vi.waitFor(() => {
       expect(screen.container.querySelector('[data-silan-note-row="note-loose"]')).toBeNull();
     });
 
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await userEvent.click(trashToast.getByRole("button", { name: "Undo" }));
     await expect.element(sidebar.getByText("Weekend Hangzhou route")).toBeVisible();
 
     // Permanent delete from Recently deleted -> SilanConfirmDialog with neutral Cancel + brick-red confirm.
@@ -703,7 +706,7 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await expect.element(trashView.getByText("Discarded scratch")).toBeVisible();
     await userEvent.click(trashView.getByRole("button", { name: "Delete permanently" }));
 
-    const dialog = page.getByRole("dialog");
+    const dialog = page.getByRole("dialog", { name: 'Delete "Discarded scratch" permanently?' });
     await expect.element(dialog).toBeVisible();
     await expect.element(dialog.getByText('Delete "Discarded scratch" permanently?')).toBeVisible();
     await expect

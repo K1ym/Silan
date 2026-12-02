@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -11,6 +11,16 @@ import { Dialog, DialogPopup, DialogTitle, DialogTrigger } from "./dialog";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "./popover";
 import { SidebarInset, useSidebar } from "./sidebar";
+
+async function waitForSettledSlot(slot: string): Promise<HTMLElement> {
+  return vi.waitFor(() => {
+    const element = document.querySelector<HTMLElement>(`[data-slot="${slot}"]`);
+    expect(element).not.toBeNull();
+    // Base UI sets inline `transition: none` while `data-starting-style` is active on mount.
+    expect(element!.hasAttribute("data-starting-style")).toBe(false);
+    return element!;
+  });
+}
 
 function transitionDurationFor(element: HTMLElement, property: string): number {
   const style = getComputedStyle(element);
@@ -66,9 +76,8 @@ describe("motion foundation", () => {
     );
 
     await userEvent.click(page.getByRole("button", { name: "Open menu" }));
-    const menuPopup = document.querySelector<HTMLElement>('[data-slot="menu-popup"]');
-    expect(menuPopup).not.toBeNull();
-    const menuStyle = getComputedStyle(menuPopup!);
+    const menuPopup = await waitForSettledSlot("menu-popup");
+    const menuStyle = getComputedStyle(menuPopup);
     expect(menuStyle.transitionDuration).toBe("0.15s");
     expect(menuStyle.transitionProperty).toContain("opacity");
     expect(menuStyle.transitionProperty).toContain("scale");
@@ -77,9 +86,8 @@ describe("motion foundation", () => {
     await expect.element(page.getByRole("menuitem", { name: "Rename" })).not.toBeInTheDocument();
 
     await userEvent.click(page.getByRole("button", { name: "Open popover" }));
-    const popoverPopup = document.querySelector<HTMLElement>('[data-slot="popover-popup"]');
-    expect(popoverPopup).not.toBeNull();
-    const popoverStyle = getComputedStyle(popoverPopup!);
+    const popoverPopup = await waitForSettledSlot("popover-popup");
+    const popoverStyle = getComputedStyle(popoverPopup);
     expect(popoverStyle.transitionDuration).toBe("0.15s");
     expect(popoverStyle.transitionProperty).toContain("scale");
     expect(popoverStyle.transitionProperty).toContain("translate");
@@ -87,14 +95,12 @@ describe("motion foundation", () => {
     await expect.element(page.getByText("Popover body")).not.toBeInTheDocument();
 
     await userEvent.click(page.getByRole("button", { name: "Open dialog" }));
-    const dialogBackdrop = document.querySelector<HTMLElement>('[data-slot="dialog-backdrop"]');
-    const dialogPopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
-    expect(dialogBackdrop).not.toBeNull();
-    expect(dialogPopup).not.toBeNull();
-    expect(getComputedStyle(dialogBackdrop!).transitionProperty).toBe("opacity");
-    expect(getComputedStyle(dialogBackdrop!).transitionDuration).toBe("0.15s");
-    expect(getComputedStyle(dialogPopup!).transitionDuration).toBe("0.15s");
-    expect(getComputedStyle(dialogPopup!).transitionProperty).toContain("scale");
+    const dialogBackdrop = await waitForSettledSlot("dialog-backdrop");
+    const dialogPopup = await waitForSettledSlot("dialog-popup");
+    expect(getComputedStyle(dialogBackdrop).transitionProperty).toBe("opacity");
+    expect(getComputedStyle(dialogBackdrop).transitionDuration).toBe("0.15s");
+    expect(getComputedStyle(dialogPopup).transitionDuration).toBe("0.15s");
+    expect(getComputedStyle(dialogPopup).transitionProperty).toContain("scale");
     await userEvent.keyboard("{Escape}");
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   });
@@ -107,12 +113,10 @@ describe("motion foundation", () => {
       { router: false /* no routes involved */ },
     );
 
-    const backdrop = document.querySelector<HTMLElement>('[data-slot="command-dialog-backdrop"]');
-    const popup = document.querySelector<HTMLElement>('[data-slot="command-dialog-popup"]');
-    expect(backdrop).not.toBeNull();
-    expect(popup).not.toBeNull();
-    expect(getComputedStyle(backdrop!).transitionDuration).toBe("0s");
-    expect(getComputedStyle(popup!).transitionDuration).toBe("0s");
+    const backdrop = await waitForSettledSlot("command-dialog-backdrop");
+    const popup = await waitForSettledSlot("command-dialog-popup");
+    expect(getComputedStyle(backdrop).transitionDuration).toBe("0s");
+    expect(getComputedStyle(popup).transitionDuration).toBe("0s");
   });
 
   it("scales non-link buttons on press and keeps opacity/color feedback under prefers-reduced-motion", async () => {
@@ -215,7 +219,9 @@ describe("motion foundation", () => {
     // Toggling the sidebar keeps left fixed, FLIP-slides sidebar-inset via transform, and leaves no inline styles.
     const expandedLeft = getComputedStyle(sidebarContainer).left;
     await userEvent.click(screen.getByRole("button", { name: "Toggle rail sidebar" }));
-    expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed");
+    await expect
+      .element(page.elementLocator(wrapper))
+      .toHaveAttribute("data-sidebar-state", "collapsed");
     expect(getComputedStyle(sidebarContainer).left).toBe(expandedLeft);
     expect(sidebarInset.style.transform).toBe("");
     expect(sidebarInset.style.willChange).toBe("");

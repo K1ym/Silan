@@ -87,6 +87,10 @@ describe("FeedbackDialog", () => {
     const triggerButton = screen.getByRole("button", { name: "Open feedback" });
     await triggerButton.click();
 
+    const detailsInput = page.getByLabelText("Details");
+    await expect.element(detailsInput).toBeVisible();
+    await expect.element(detailsInput).toHaveFocus();
+
     // Send disabled while body is empty; diagnostics unchecked by default.
     const sendButton = page.getByRole("button", { name: "Send" });
     await expect.element(sendButton).toBeDisabled();
@@ -106,12 +110,19 @@ describe("FeedbackDialog", () => {
 
     // Fill details and check diagnostics, then submit.
     await diagCheckbox.click();
-    await page.getByRole("radio", { name: "Suggestion" }).click();
-    await userEvent.type(page.getByLabelText("Details"), "Please support keyboard navigation.");
-    await userEvent.type(page.getByLabelText("Contact (optional)"), "user@example.com");
+    await expect.element(diagCheckbox).toBeChecked();
+    const suggestionRadio = page.getByRole("radio", { name: "Suggestion" });
+    await suggestionRadio.click();
+    await expect.element(suggestionRadio).toBeChecked();
+    await userEvent.fill(detailsInput, "Please support keyboard navigation.");
+    await userEvent.fill(page.getByLabelText("Contact (optional)"), "user@example.com");
     await expect.element(sendButton).toBeEnabled();
 
     await sendButton.click();
+
+    // Submitting state locks form controls and shows Sending…
+    await expect.element(page.getByRole("button", { name: "Sending…" })).toBeDisabled();
+    await expect.element(detailsInput).toBeDisabled();
     expect(submit).toHaveBeenCalledTimes(1);
     expect(submit).toHaveBeenCalledWith({
       category: "suggestion",
@@ -119,10 +130,6 @@ describe("FeedbackDialog", () => {
       contact: "user@example.com",
       includeDiagnostics: true,
     });
-
-    // Submitting state locks form controls and shows Sending…
-    await expect.element(page.getByRole("button", { name: "Sending…" })).toBeDisabled();
-    await expect.element(page.getByLabelText("Details")).toBeDisabled();
 
     deferred.resolve({ ok: true });
     await expect.element(page.getByText("Feedback received")).toBeVisible();
@@ -156,18 +163,22 @@ describe("FeedbackDialog", () => {
     const triggerButton = screen.getByRole("button", { name: "Open feedback" });
     await triggerButton.click();
 
+    const detailsInput = page.getByLabelText("Details");
+    await expect.element(detailsInput).toBeVisible();
+    await expect.element(detailsInput).toHaveFocus();
+
     await page.getByRole("button", { name: "View details" }).click();
     await expect.element(page.getByText("No recent warnings or errors")).toBeVisible();
 
-    await userEvent.type(page.getByLabelText("Details"), "Dark mode flickers on Windows.");
-    await page.getByRole("button", { name: "Send" }).click();
+    await userEvent.fill(detailsInput, "Dark mode flickers on Windows.");
+    const sendButton = page.getByRole("button", { name: "Send" });
+    await expect.element(sendButton).toBeEnabled();
+    await sendButton.click();
 
     await expect
       .element(page.getByText("Could not send right now (network timeout). Your draft is kept."))
       .toBeVisible();
-    await expect
-      .element(page.getByLabelText("Details"))
-      .toHaveValue("Dark mode flickers on Windows.");
+    await expect.element(detailsInput).toHaveValue("Dark mode flickers on Windows.");
     const ghLink = page.getByRole("link", { name: "Open a GitHub issue" });
     await expect.element(ghLink).toHaveAttribute("href", FEEDBACK_GITHUB_ISSUES_URL);
 
