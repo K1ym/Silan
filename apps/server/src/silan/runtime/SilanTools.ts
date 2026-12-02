@@ -692,7 +692,8 @@ const toolInventory = [
   {
     name: "checkWork",
     access: "readOnly",
-    description: "Read Work status, events and evidence. Omit workId for recent Work.",
+    description:
+      "Read Work status, goal, acceptance, events and evidence. Omit workId for recent Work; pass workId for full acceptance criteria, files and events.",
     parameters: {
       type: "object",
       properties: { workId: { type: "string" } },
@@ -1365,6 +1366,9 @@ function workToolView(
     id,
     status,
     title,
+    goal,
+    categories,
+    resource,
     revision,
     botId,
     spaceId,
@@ -1378,10 +1382,14 @@ function workToolView(
   summary = false,
 ) {
   const result = delegation?.result;
+  const target = resource.kind === "sandboxDirectory" ? "sandbox" : "mountedRepo";
   return {
     workId: id,
     status,
     title,
+    goal: summary ? goal.slice(0, 300) : goal,
+    target,
+    ...(!summary ? { categories } : {}),
     revision,
     ...(botId ? { botId } : {}),
     ...(spaceId ? { spaceId } : {}),
@@ -2110,10 +2118,13 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
   if (call.toolName === "proposeWork") {
     const input = decodeWorkProposal(call.arguments);
     if (Result.isFailure(input) || !input.success.acceptance) {
+      const hasAcceptance =
+        Array.isArray(call.arguments.acceptance) && call.arguments.acceptance.length > 0;
       return respond({
         error: "invalidArguments",
-        message:
-          "acceptance is required; each item needs a description and a check object ({kind, path} plus columns, min/max or text).",
+        message: hasAcceptance
+          ? "Invalid proposeWork arguments; omit empty optional IDs (spaceId, mountId, projectId, botId) and ensure acceptance items have a description and check object."
+          : "acceptance is required; each item needs a description and a check object ({kind, path} plus columns, min/max or text).",
       });
     }
     const proposalTarget = summarizeSilanToolTarget(input.success.title);

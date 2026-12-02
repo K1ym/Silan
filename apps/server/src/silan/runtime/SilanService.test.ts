@@ -11589,6 +11589,27 @@ it.effect(
           });
         case 3:
           return callTool("checkWork", {});
+        case 4: {
+          const listed = toolResults.find((entry) => entry.tool === "checkWork")?.body as
+            | { works?: ReadonlyArray<{ workId?: string }> }
+            | undefined;
+          return callTool("checkWork", { workId: listed?.works?.[0]?.workId ?? "" });
+        }
+        case 5:
+          return callTool("proposeWork", {
+            title: "Bad mount ids",
+            goal: "Produce totals.csv",
+            target: "mountedRepo",
+            spaceId: "",
+            mountId: "",
+            projectId: "",
+            askUser: false,
+            approvalReason: "Testing empty optional ids",
+            categories: ["read", "write"],
+            budget: 1,
+            expiresInMinutes: 15,
+            acceptance: [{ description: "totals.csv exists" }],
+          });
         default:
           return reply("All checked.");
       }
@@ -11636,10 +11657,32 @@ it.effect(
         availableExecutors: [expect.objectContaining({ instanceId: "codex", driver: "codex" })],
       });
 
-      const checked = toolResults.find((entry) => entry.tool === "checkWork")?.body;
-      expect(checked).toMatchObject({
+      const checkResults = toolResults
+        .filter((entry) => entry.tool === "checkWork")
+        .map((entry) => entry.body);
+      expect(checkResults[0]).toMatchObject({
         availableExecutors: [expect.objectContaining({ instanceId: "codex", driver: "codex" })],
+        works: [
+          expect.objectContaining({
+            goal: "Produce totals.csv",
+            target: "sandbox",
+          }),
+        ],
       });
+      expect(checkResults[1]).toMatchObject({
+        works: [
+          expect.objectContaining({
+            goal: "Produce totals.csv",
+            target: "sandbox",
+            categories: ["read", "write"],
+          }),
+        ],
+      });
+      const invalidProposal = toolResults
+        .filter((entry) => entry.tool === "proposeWork")
+        .at(1)?.body;
+      expect(invalidProposal).toMatchObject({ error: "invalidArguments" });
+      assert.include(String(invalidProposal?.message).toLowerCase(), "empty optional");
     }).pipe(
       Effect.provide(
         driver.pipe(
