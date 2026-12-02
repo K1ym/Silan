@@ -137,28 +137,43 @@ it("clears the write-only secret input on tab switch, submit, and decline withou
   // Q5: 1Password / externalRef option must remain hidden.
   expect(screen.container.textContent).not.toContain("1Password");
 
-  const secretInput = () =>
-    screen.container.querySelector<HTMLInputElement>("input[type='password']");
-  expect(secretInput()).not.toBeNull();
-  expect(secretInput()?.getAttribute("autocomplete")).toBe("off");
-  expect(secretInput()?.getAttribute("data-1p-ignore")).toBe("true");
+  const secretInput = screen.getByLabelText(request.label);
+  const useExistingButton = screen.getByRole("button", { name: "Use existing credential" });
+  const enterNewButton = screen.getByRole("button", { name: "Enter new secret" });
+  const saveButton = screen.getByRole("button", { name: "Save securely and continue" });
+  const declineButton = screen.getByRole("button", { name: "Not now" });
+
+  await expect.element(secretInput).toBeVisible();
+  await expect.element(secretInput).toHaveAttribute("type", "password");
+  await expect.element(secretInput).toHaveAttribute("autocomplete", "off");
+  await expect.element(secretInput).toHaveAttribute("data-1p-ignore", "true");
 
   // 1. Switching away from "Enter new secret" clears the write-only input.
-  await userEvent.fill(secretInput()!, secretToken);
-  expect(secretInput()?.value).toBe(secretToken);
+  await userEvent.fill(secretInput, secretToken);
+  await expect.element(secretInput).toHaveValue(secretToken);
 
-  await userEvent.click(screen.getByRole("button", { name: "Use existing credential" }));
-  await userEvent.click(screen.getByRole("button", { name: "Enter new secret" }));
-  expect(secretInput()?.value).toBe("");
+  await userEvent.click(useExistingButton);
+  await expect.element(useExistingButton).toHaveAttribute("aria-pressed", "true");
+  await expect.element(secretInput).not.toBeInTheDocument();
+
+  await userEvent.click(enterNewButton);
+  await expect.element(enterNewButton).toHaveAttribute("aria-pressed", "true");
+  await expect.element(secretInput).toBeVisible();
+  await expect.element(secretInput).toBeEnabled();
+  await expect.element(secretInput).toHaveValue("");
 
   // 2. Submitting clears the write-only input and never echoes the raw secret in the DOM.
-  await userEvent.fill(secretInput()!, secretToken);
-  await userEvent.click(screen.getByRole("button", { name: "Save securely and continue" }));
+  await userEvent.fill(secretInput, secretToken);
+  await expect.element(secretInput).toHaveValue(secretToken);
+  await expect.element(saveButton).toBeEnabled();
+  await userEvent.click(saveButton);
 
   await vi.waitFor(() => {
     expect(mocks.answerCalls.length).toBe(1);
   });
-  expect(secretInput()?.value).toBe("");
+  await expect.element(secretInput).toHaveValue("");
+  await expect.element(secretInput).toBeEnabled();
+  await expect.element(declineButton).toBeEnabled();
   expect(screen.container.textContent).not.toContain(secretToken);
   const firstCall = mocks.answerCalls[0] as {
     readonly reply: { readonly action: string; readonly secret: string };
@@ -167,14 +182,15 @@ it("clears the write-only secret input on tab switch, submit, and decline withou
   expect(firstCall.reply.secret).toBe(secretToken);
 
   // 3. Declining clears any typed secret before sending decline.
-  await userEvent.fill(secretInput()!, secretToken);
-  expect(secretInput()?.value).toBe(secretToken);
-  await userEvent.click(screen.getByRole("button", { name: "Not now" }));
+  await userEvent.fill(secretInput, secretToken);
+  await expect.element(secretInput).toHaveValue(secretToken);
+  await userEvent.click(declineButton);
 
   await vi.waitFor(() => {
     expect(mocks.answerCalls.length).toBe(2);
   });
-  expect(secretInput()?.value).toBe("");
+  await expect.element(secretInput).toHaveValue("");
+  await expect.element(declineButton).toBeEnabled();
   const secondCall = mocks.answerCalls[1] as { readonly reply: { readonly action: string } };
   expect(secondCall.reply.action).toBe("decline");
 });

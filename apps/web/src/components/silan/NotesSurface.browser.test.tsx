@@ -283,17 +283,24 @@ async function composingKey(
   return event.defaultPrevented;
 }
 
-it("keeps nested controls interactive, guards IME keys, and restores focus one layer at a time", async () => {
-  const onCommit = vi.fn();
-  await using screen = await render(<DialogFixture onCommit={onCommit} />);
+async function openNoteDialog(screen: Awaited<ReturnType<typeof render>>) {
   const trigger = screen.getByRole("button", { name: "Open note" });
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "Note" });
+  await expect.element(dialog).toBeVisible();
   const styles = dialog.getByRole("button", { name: "Styles" });
   await expect.element(styles).toHaveFocus();
+  return { trigger, dialog, styles };
+}
+
+it("keeps nested popover options interactive with roving focus, IME guards, and return focus", async () => {
+  const onCommit = vi.fn();
+  await using screen = await render(<DialogFixture onCommit={onCommit} />);
+  const { dialog, styles } = await openNoteDialog(screen);
 
   await styles.click();
   const menu = dialog.getByRole("listbox", { name: "Note styles" });
+  await expect.element(menu).toBeVisible();
   const first = menu.getByRole("option", { name: "First" });
   const second = menu.getByRole("option", { name: "Second" });
   await expect.element(first).toHaveFocus();
@@ -301,14 +308,21 @@ it("keeps nested controls interactive, guards IME keys, and restores focus one l
   expect(menu.element().getAttribute("data-theme")).toBe(
     dialog.element().getAttribute("data-theme"),
   );
-  await second.element().focus();
-  expect(first.element().tabIndex).toBe(-1);
-  expect(second.element().tabIndex).toBe(0);
+  await act(() => {
+    second.element().focus();
+  });
+  await expect.element(second).toHaveFocus();
+  await vi.waitFor(() => {
+    expect(first.element().tabIndex).toBe(-1);
+    expect(second.element().tabIndex).toBe(0);
+  });
   await second.click();
-  expect(onCommit).toHaveBeenLastCalledWith("Second");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("Second"));
+  await expect.element(menu).not.toBeInTheDocument();
   await expect.element(styles).toHaveFocus();
 
   await styles.click();
+  await expect.element(menu).toBeVisible();
   await expect.element(first).toHaveFocus();
   await userEvent.keyboard("{ArrowDown}");
   await expect.element(second).toHaveFocus();
@@ -317,11 +331,19 @@ it("keeps nested controls interactive, guards IME keys, and restores focus one l
   await expect.element(second).toHaveFocus();
   expect(onCommit).toHaveBeenCalledTimes(1);
   await userEvent.keyboard("{Enter}");
-  expect(onCommit).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(onCommit).toHaveBeenCalledTimes(2));
+  await expect.element(menu).not.toBeInTheDocument();
   await expect.element(styles).toHaveFocus();
+});
+
+it("guards IME keys in a modal caret listbox and commits on Enter", async () => {
+  const onCommit = vi.fn();
+  await using screen = await render(<DialogFixture onCommit={onCommit} />);
+  const { dialog } = await openNoteDialog(screen);
 
   const editor = dialog.getByRole("textbox", { name: "Note text" });
   await editor.click();
+  await expect.element(editor).toHaveFocus();
   await userEvent.keyboard("@");
   const references = dialog.getByRole("listbox", { name: "References" });
   await expect.element(references).toBeVisible();
@@ -330,21 +352,32 @@ it("keeps nested controls interactive, guards IME keys, and restores focus one l
   await expect.element(editor).toHaveAttribute("aria-activedescendant", "caret-option");
   expect(await composingKey(editor.element(), "Enter", { isComposing: true })).toBe(false);
   expect(await composingKey(editor.element(), "Escape", { keyCode: 229 })).toBe(true);
-  expect(onCommit).toHaveBeenCalledTimes(2);
+  expect(onCommit).not.toHaveBeenCalled();
   await expect.element(references).toBeVisible();
   await userEvent.keyboard("{Enter}");
-  expect(onCommit).toHaveBeenLastCalledWith("研究");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("研究"));
+  await expect.element(references).not.toBeInTheDocument();
   await expect.element(editor).not.toHaveAttribute("aria-activedescendant");
+});
+
+it("keeps parent popovers open on submenu clicks and restores focus one layer at a time on Escape", async () => {
+  await using screen = await render(<DialogFixture onCommit={vi.fn()} />);
+  const { trigger, dialog, styles } = await openNoteDialog(screen);
 
   await styles.click();
+  const menu = dialog.getByRole("listbox", { name: "Note styles" });
+  await expect.element(menu).toBeVisible();
+  const first = menu.getByRole("option", { name: "First" });
   await expect.element(first).toHaveFocus();
   const more = menu.getByRole("option", { name: "More styles" });
   await more.click();
   const submenu = dialog.getByRole("menu", { name: "More styles" });
+  await expect.element(submenu).toBeVisible();
   const compact = submenu.getByRole("menuitem", { name: "Compact" });
   await expect.element(compact).toHaveFocus();
   await compact.click();
   await expect.element(menu).toBeVisible();
+  await expect.element(compact).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   await expect.element(submenu).not.toBeInTheDocument();
   await expect.element(more).toHaveFocus();

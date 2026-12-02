@@ -117,6 +117,13 @@ import { SilanOnboardingPage } from "./SilanOnboardingPage";
 
 const primaryId = EnvironmentId.make("primary");
 
+function fakeSecret(prefix: string, body: string): string {
+  return [prefix, body].join("");
+}
+
+const ANTHROPIC_KEY = fakeSecret("sk-ant-", "secret-9999");
+const LEAK_KEY = fakeSecret("sk-leak-", "token-42");
+
 const readyCodex: ServerProvider = {
   instanceId: ProviderInstanceId.make("codex"),
   driver: ProviderDriverKind.make("codex"),
@@ -184,7 +191,21 @@ async function mountOnboarding(
   );
 }
 
-it("walks from cover to setup, connects & auto-saves default model, expands Layer 2 to import more, and finishes on Enter chat", async () => {
+async function connectAnthropicInSetup(screen: Awaited<ReturnType<typeof render>>, apiKey: string) {
+  const anthropicButton = screen.getByRole("button", { name: "Anthropic" });
+  const apiKeyInput = screen.getByLabelText("API key");
+  const connectButton = screen.getByRole("button", { name: "Connect & fetch models" });
+
+  await userEvent.click(anthropicButton);
+  await expect.element(anthropicButton).toHaveAttribute("aria-pressed", "true");
+  await userEvent.fill(apiKeyInput, apiKey);
+  await expect.element(apiKeyInput).toHaveValue(apiKey);
+  await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeEnabled();
+  await expect.element(connectButton).toBeEnabled();
+  await userEvent.click(connectButton);
+}
+
+it("walks from cover to setup, enforces initial state, and connects & auto-saves default model", async () => {
   setup();
   await using screen = await mountOnboarding("cover");
 
@@ -208,11 +229,7 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
   // Coding tools are collapsed by default on first-run setup.
   await expect.element(screen.getByText("Claude Code")).not.toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
-  await userEvent.type(screen.getByLabelText("API key"), "sk-ant-secret-9999");
-  await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeEnabled();
-
-  await userEvent.click(screen.getByRole("button", { name: "Connect & fetch models" }));
+  await connectAnthropicInSetup(screen, ANTHROPIC_KEY);
   await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledOnce());
   // Connecting automatically picks the default model and auto-saves immediately.
   await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledOnce());
@@ -223,34 +240,54 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
         protocol: "chatCompletions",
         baseUrl: "https://api.anthropic.com/v1",
         model: "claude-sonnet-5-5",
-        apiKey: "sk-ant-secret-9999",
+        apiKey: ANTHROPIC_KEY,
       },
     },
   });
   await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Edit connection or import more models" }))
+    .toBeEnabled();
+});
 
-  // Expand Layer 2 to import an additional model.
-  await userEvent.click(
-    screen.getByRole("button", { name: "Edit connection or import more models" }),
-  );
-  await userEvent.click(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }));
+it("expands Layer 2 to import more models, tests connection, and finishes on Enter chat", async () => {
+  setup();
+  await using screen = await mountOnboarding("setup");
+
+  await connectAnthropicInSetup(screen, ANTHROPIC_KEY);
+  await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledOnce());
+  await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
+
+  // Expand Layer 2 once auto-save releases the busy state.
+  const editButton = screen.getByRole("button", { name: "Edit connection or import more models" });
+  await expect.element(editButton).toBeEnabled();
+  await userEvent.click(editButton);
+  const haikuCheckbox = screen.getByRole("checkbox", { name: "claude-haiku-5-5" });
+  await expect.element(haikuCheckbox).toBeEnabled();
+  await userEvent.click(haikuCheckbox);
   await expect.element(screen.getByText("(2 imported)")).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  const testButton = screen.getByRole("button", { name: "Test connection" });
+  await expect.element(testButton).toBeEnabled();
+  await userEvent.click(testButton);
   await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledTimes(2));
+  await expect.element(testButton).toBeEnabled();
   expect(state.listSilanModels).toHaveBeenLastCalledWith(
     expect.objectContaining({
       environmentId: primaryId,
       input: {
         protocol: "chatCompletions",
         baseUrl: "https://api.anthropic.com/v1",
-        apiKey: "sk-ant-secret-9999",
+        apiKey: ANTHROPIC_KEY,
         testModel: "claude-sonnet-5-5",
       },
     }),
   );
 
-  await userEvent.click(screen.getByRole("button", { name: "Enter chat" }));
+  const enterChatButton = screen.getByRole("button", { name: "Enter chat" });
+  await expect.element(enterChatButton).toBeEnabled();
+  await userEvent.click(enterChatButton);
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
   expect(state.updateSilanModel).toHaveBeenLastCalledWith({
     environmentId: primaryId,
@@ -260,7 +297,7 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
         baseUrl: "https://api.anthropic.com/v1",
         model: "claude-sonnet-5-5",
         models: ["claude-sonnet-5-5", "claude-haiku-5-5"],
-        apiKey: "sk-ant-secret-9999",
+        apiKey: ANTHROPIC_KEY,
       },
     },
   });
@@ -270,27 +307,30 @@ it("walks from cover to setup, connects & auto-saves default model, expands Laye
 it("redacts echoed secrets on failed model fetch, offers manual fallback, and preserves Browse first exit door", async () => {
   setup();
   state.listSilanModels.mockResolvedValueOnce(
-    AsyncResult.fail(new Error("401 Invalid key sk-leak-token-42")),
+    AsyncResult.fail(new Error(`401 Invalid key ${LEAK_KEY}`)),
   );
   await using screen = await mountOnboarding("setup");
 
-  await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
-  await userEvent.type(screen.getByLabelText("API key"), "sk-leak-token-42");
-  await userEvent.click(screen.getByRole("button", { name: "Connect & fetch models" }));
+  await connectAnthropicInSetup(screen, LEAK_KEY);
 
   await expect.element(screen.getByText("401 Invalid key ••••")).toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Verify & use" })).toBeInTheDocument();
-  expect(screen.container.textContent).not.toContain("sk-leak-token-42");
+  expect(screen.container.textContent).not.toContain(LEAK_KEY);
 
   // Expand Base URL, enter an invalid URL, verify primary CTA stays disabled, and verify "Browse first" exits cleanly.
-  await userEvent.click(screen.getByRole("button", { name: "Change URL ▸" }));
+  const changeUrlButton = screen.getByRole("button", { name: "Change URL ▸" });
+  await expect.element(changeUrlButton).toBeEnabled();
+  await userEvent.click(changeUrlButton);
   const urlInput = screen.getByLabelText("Base URL");
-  await userEvent.clear(urlInput);
-  await userEvent.type(urlInput, "not-a-valid-url");
+  await expect.element(urlInput).toBeEnabled();
+  await userEvent.fill(urlInput, "not-a-valid-url");
+  await expect.element(urlInput).toHaveValue("not-a-valid-url");
   await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeDisabled();
   await expect.element(screen.getByText("Enter an HTTP or HTTPS base URL.")).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Browse first" }));
+  const browseFirstButton = screen.getByRole("button", { name: "Browse first" });
+  await expect.element(browseFirstButton).toBeEnabled();
+  await userEvent.click(browseFirstButton);
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
   expect(state.updateSilanModel).not.toHaveBeenCalled();
   expect(state.completeOnboarding).toHaveBeenCalledOnce();
@@ -323,31 +363,28 @@ it("keeps fetched models and Layer 2 open when auto-save updates serverConfig.se
 
   await using screen = await mountOnboarding("setup");
 
-  await userEvent.click(screen.getByRole("button", { name: "Anthropic" }));
-  await userEvent.type(screen.getByLabelText("API key"), "sk-ant-secret-9999");
-  await userEvent.click(screen.getByRole("button", { name: "Connect & fetch models" }));
+  await connectAnthropicInSetup(screen, ANTHROPIC_KEY);
 
   await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledOnce());
   await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Edit connection or import more models" }),
-  );
-  await expect
-    .element(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }))
-    .toBeInTheDocument();
+  const editButton = screen.getByRole("button", { name: "Edit connection or import more models" });
+  await expect.element(editButton).toBeEnabled();
+  await userEvent.click(editButton);
+  const haikuCheckbox = screen.getByRole("checkbox", { name: "claude-haiku-5-5" });
+  await expect.element(haikuCheckbox).toBeInTheDocument();
 
   // Refreshing the list triggers another auto-save; Layer 2 must remain open with the fetched list intact.
-  await userEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+  const refreshButton = screen.getByRole("button", { name: "Refresh list" });
+  await expect.element(refreshButton).toBeEnabled();
+  await userEvent.click(refreshButton);
   await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledTimes(2));
   await expect
     .element(screen.getByRole("button", { name: "Hide connection & model list" }))
     .toBeInTheDocument();
-  await expect
-    .element(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }))
-    .toBeInTheDocument();
+  await expect.element(haikuCheckbox).toBeEnabled();
 
-  await userEvent.click(screen.getByRole("checkbox", { name: "claude-haiku-5-5" }));
+  await userEvent.click(haikuCheckbox);
   await expect.element(screen.getByText("(2 imported)")).toBeInTheDocument();
 });
 
@@ -361,28 +398,41 @@ it("shows Back to Settings on a configured cover reopened from Settings and retu
   const backButton = screen.getByRole("button", { name: "Back to Settings" });
   await expect.element(backButton).toBeVisible();
   await userEvent.click(backButton);
-  expect(state.onExit).toHaveBeenCalledWith("/settings/about?machine=remote-1");
+  await vi.waitFor(() =>
+    expect(state.onExit).toHaveBeenCalledWith("/settings/about?machine=remote-1"),
+  );
   expect(state.onDone).not.toHaveBeenCalled();
 
   await userEvent.keyboard("{Escape}");
-  expect(state.onExit).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(state.onExit).toHaveBeenCalledTimes(2));
   expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
 
   // Setup step also exposes Back to Settings and returns to Settings on Browse first.
   await userEvent.click(screen.getByRole("button", { name: "Get started" }));
+  await expect
+    .element(screen.getByRole("heading", { name: "Set up her model" }))
+    .toBeInTheDocument();
   const setupBackButton = screen.getByRole("button", { name: "Back to Settings" });
   await expect.element(setupBackButton).toBeVisible();
   await userEvent.click(setupBackButton);
-  expect(state.onExit).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(state.onExit).toHaveBeenCalledTimes(3));
   expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
 
-  await userEvent.click(screen.getByRole("button", { name: "Browse first" }));
+  const browseFirstButton = screen.getByRole("button", { name: "Browse first" });
+  await expect.element(browseFirstButton).toBeEnabled();
+  await userEvent.click(browseFirstButton);
   await vi.waitFor(() => expect(state.onExit).toHaveBeenCalledTimes(4));
   expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
   expect(state.onDone).not.toHaveBeenCalled();
 
-  await userEvent.click(screen.getByRole("button", { name: "Ollama" }));
-  await userEvent.click(screen.getByRole("button", { name: "Enter chat" }));
+  // Wait for completeAndExit() to release saving/finishingRef before choosing Ollama and finishing.
+  const ollamaButton = screen.getByRole("button", { name: "Ollama" });
+  await expect.element(ollamaButton).toBeEnabled();
+  await userEvent.click(ollamaButton);
+  await expect.element(ollamaButton).toHaveAttribute("aria-pressed", "true");
+  const enterChatButton = screen.getByRole("button", { name: "Enter chat" });
+  await expect.element(enterChatButton).toBeEnabled();
+  await userEvent.click(enterChatButton);
   await vi.waitFor(() => expect(state.onExit).toHaveBeenCalledTimes(5));
   expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
   expect(state.onDone).not.toHaveBeenCalled();
