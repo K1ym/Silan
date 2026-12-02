@@ -324,6 +324,23 @@ export interface NoteIndexRow {
   readonly byteLength: number;
 }
 
+export type SilanMemoryPreRemovalEvent =
+  | {
+      readonly kind: "entry";
+      readonly owner: SilanMemoryOwner;
+      readonly action: "retract" | "delete" | "supersede";
+      readonly row: EntryRow;
+    }
+  | {
+      readonly kind: "blockSuppression";
+      readonly owner: SilanMemoryOwner;
+      readonly scopeKind: SilanMemorySuppressionScopeKind;
+      readonly scopeId: string;
+      readonly ruleKey: string;
+    };
+
+export type SilanMemoryPreRemovalListener = (event: SilanMemoryPreRemovalEvent) => void;
+
 export interface SilanMemoryStoreDeps {
   readonly sql: SqlClient.SqlClient;
   readonly random: SecureRandom.SecureRandom["Service"];

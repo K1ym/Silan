@@ -17,6 +17,7 @@ import {
   SilanMemoryStoreError,
   entrySpaceId,
   formatMemoryScopeLabel,
+  type SilanMemoryPreRemovalListener,
   type SilanMemoryStoreDeps,
 } from "./store/types.ts";
 
@@ -74,13 +75,26 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const deps: SilanMemoryStoreDeps = { sql, random };
 
+  const preRemovalListeners = new Set<SilanMemoryPreRemovalListener>();
   const shared = makeMemoryStoreShared(deps);
   const queries = makeMemoryStoreQueries(deps, shared);
   const disclosure = makeMemoryStoreDisclosure(deps, shared, {
     searchDetailed: queries.searchDetailed,
     touchUsed: queries.touchUsed,
   });
-  const mutations = makeMemoryStoreMutations(deps, shared);
+  const mutations = makeMemoryStoreMutations(deps, shared, {
+    onPreRemoval: (event) => {
+      for (const listener of preRemovalListeners) {
+        listener(event);
+      }
+    },
+  });
+  const observePreRemovals = (listener: SilanMemoryPreRemovalListener) => {
+    preRemovalListeners.add(listener);
+    return () => {
+      preRemovalListeners.delete(listener);
+    };
+  };
   const audit = makeMemoryStoreAudit(deps, shared);
   const grants = makeMemoryStoreGrants(deps, shared);
   const botRead = makeMemoryStoreBotRead(deps, shared, {
@@ -102,6 +116,7 @@ const make = Effect.gen(function* () {
     ...grants,
     ...botRead,
     ...legacySync,
+    observePreRemovals,
   };
 });
 

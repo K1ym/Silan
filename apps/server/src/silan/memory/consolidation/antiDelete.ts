@@ -15,12 +15,17 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { SilanOwner, SilanStore } from "../../foundation/SilanStore.ts";
 import type { SilanMemoryStoreShared } from "../store/shared.ts";
-import { entryFromRow, type EntryRow, type SilanMemoryOwner } from "../store/types.ts";
+import {
+  entryFromRow,
+  type EntryRow,
+  type SilanMemoryOwner,
+  type SilanMemoryPreRemovalEvent,
+} from "../store/types.ts";
 import {
   ownerBucketKey,
   restorationFromRow,
   suppressionKey,
-  type PreRunMemorySnapshot,
+  type RunMemoryGuard,
 } from "./shared.ts";
 
 export function makeMemoryAntiDelete(deps: {
@@ -30,48 +35,64 @@ export function makeMemoryAntiDelete(deps: {
   readonly shared: SilanMemoryStoreShared;
 }) {
   const { sql, random, store, shared } = deps;
-  const clientIntentionalRemovals = new Map<string, Set<string>>();
+  const activeGuardsByOwner = new Map<string, Set<RunMemoryGuard>>();
 
-  const recordClientIntentionalRemoval = (owner: SilanMemoryOwner, id: string) => {
-    const key = ownerBucketKey(owner);
-    let bucket = clientIntentionalRemovals.get(key);
-    if (!bucket) {
-      bucket = new Set();
-      clientIntentionalRemovals.set(key, bucket);
+  const handlePreRemovalEvent = (event: SilanMemoryPreRemovalEvent) => {
+    const bucket = activeGuardsByOwner.get(ownerBucketKey(event.owner));
+    if (!bucket || bucket.size === 0) return;
+    if (event.kind === "entry") {
+      const id = SilanMemoryId.make(event.row.id);
+      for (const guard of bucket) {
+        if (!guard.capturedBeforeRows.has(id)) {
+          guard.capturedBeforeRows.set(id, event.row);
+        }
+      }
+      return;
     }
-    bucket.add(id);
+    const key = suppressionKey(event.scopeKind, event.scopeId, event.ruleKey);
+    for (const guard of bucket) {
+      guard.capturedBlockSuppressions.add(key);
+    }
   };
 
-  const capturePreRunSnapshot = Effect.fn("SilanMemoryConsolidator.capturePreRunSnapshot")(
-    function* (owner: SilanMemoryOwner) {
-      const rows = yield* sql<EntryRow>`
-        SELECT ${shared.columns}
-        FROM silan_memory_entries e
-        WHERE e.environment_id = ${owner.environmentId}
-          AND e.owner_scope = ${owner.ownerScope}
-          AND e.status IN ('active', 'paused', 'candidate')
-      `;
-      const supRows = yield* sql<{
-        readonly scopeKind: string;
-        readonly scopeId: string;
-        readonly ruleKey: string;
-      }>`
-        SELECT scope_kind AS scopeKind, scope_id AS scopeId, rule_key AS ruleKey
-        FROM silan_memory_suppressions
-        WHERE environment_id = ${owner.environmentId}
-          AND owner_scope = ${owner.ownerScope}
-          AND mode = 'block'
-      `;
-      const snapshot: PreRunMemorySnapshot = {
-        entriesById: new Map(rows.map((row) => [SilanMemoryId.make(row.id), row])),
-        blockSuppressionKeys: new Set(
-          supRows.map((row) => suppressionKey(row.scopeKind, row.scopeId, row.ruleKey)),
-        ),
-      };
-      return snapshot;
-    },
-    Effect.orDie,
-  );
+  const recordClientIntentionalRemoval = (owner: SilanMemoryOwner, id: string) => {
+    const bucket = activeGuardsByOwner.get(ownerBucketKey(owner));
+    if (!bucket || bucket.size === 0) return;
+    for (const guard of bucket) {
+      guard.clientIntentionalRemovals.add(id);
+    }
+  };
+
+  // O(1) run start: records only the window timestamp and registers an in-memory watcher.
+  // Never scans untouched memories before a run.
+  const beginRunMemoryGuard = Effect.fn("SilanMemoryConsolidator.beginRunMemoryGuard")(function* (
+    owner: SilanMemoryOwner,
+  ) {
+    const startedAt = DateTime.formatIso(yield* DateTime.now);
+    const key = ownerBucketKey(owner);
+    let released = false;
+    const guard: RunMemoryGuard = {
+      startedAt,
+      capturedBeforeRows: new Map(),
+      capturedBlockSuppressions: new Set(),
+      clientIntentionalRemovals: new Set(),
+      release: () => {
+        if (released) return;
+        released = true;
+        const bucket = activeGuardsByOwner.get(key);
+        if (!bucket) return;
+        bucket.delete(guard);
+        if (bucket.size === 0) activeGuardsByOwner.delete(key);
+      },
+    };
+    let bucket = activeGuardsByOwner.get(key);
+    if (!bucket) {
+      bucket = new Set();
+      activeGuardsByOwner.set(key, bucket);
+    }
+    bucket.add(guard);
+    return guard;
+  });
 
   // Shares the enclosing reconcile transaction span.
   const insertRestorationRecord = Effect.fnUntraced(function* (
@@ -121,190 +142,289 @@ export function makeMemoryAntiDelete(deps: {
     });
   });
 
-  const reconcilePostRunSnapshot = Effect.fn("SilanMemoryConsolidator.reconcilePostRunSnapshot")(
-    function* (
-      owner: SilanOwner,
-      input: {
-        readonly runId: SilanRunId;
-        readonly conversationId: SilanConversationId;
-        readonly snapshot: PreRunMemorySnapshot;
-        readonly authorizedRetractIds: ReadonlySet<SilanMemoryId>;
-        readonly now?: string | undefined;
-      },
-    ) {
-      if (input.snapshot.entriesById.size === 0) {
-        return [] as ReadonlyArray<SilanMemoryRestorationRecord>;
-      }
-      const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
-      const clientBucket = clientIntentionalRemovals.get(ownerBucketKey(owner));
-      const restorations: SilanMemoryRestorationRecord[] = [];
-
-      for (const [memoryId, beforeRow] of input.snapshot.entriesById) {
-        if (input.authorizedRetractIds.has(memoryId)) continue;
-        if (clientBucket && (clientBucket.has(memoryId) || clientBucket.has(beforeRow.lineageId))) {
-          continue;
-        }
-
-        const current = yield* shared.loadCurrentRow(owner, memoryId);
-        if (!current) {
-          const [livingSuccessor] = yield* sql<{ readonly present: number }>`
-            SELECT 1 AS present
-            FROM silan_memory_entries
-            WHERE environment_id = ${owner.environmentId}
-              AND owner_scope = ${owner.ownerScope}
-              AND lineage_id = ${beforeRow.lineageId}
-              AND status IN ('active', 'paused', 'candidate')
-            LIMIT 1
-          `.pipe(Effect.orDie);
-          if (livingSuccessor) continue;
-
-          const restoredRevision = beforeRow.revision + 1;
-          yield* shared.insertEntryRow(
-            entryFromRow({ ...beforeRow, revision: restoredRevision, updatedAt: now }),
-          );
-          restorations.push(
-            yield* insertRestorationRecord(owner, {
-              conversationId: input.conversationId,
-              runId: input.runId,
-              beforeRow,
-              restoredRevision,
-              attemptedAction: "delete",
-              reason:
-                "Host restored memory deleted during run without explicit user forget intent.",
-              now,
-            }),
-          );
-          continue;
-        }
-
-        if (current.status === "retracted") {
-          let attemptedAction: SilanMemoryRestorationAttemptedAction = "retract";
-          const candidateRuleKeys = [
-            beforeRow.ruleKey,
-            beforeRow.inferenceCategory ? `inference:${beforeRow.inferenceCategory}` : null,
-            `memory:${beforeRow.lineageId}`,
-          ].filter((key): key is string => key !== null);
-          for (const ruleKey of candidateRuleKeys) {
-            const key = suppressionKey("global", "global", ruleKey);
-            if (!input.snapshot.blockSuppressionKeys.has(key)) {
-              const removed = yield* sql<{ readonly ruleKey: string }>`
-                DELETE FROM silan_memory_suppressions
-                WHERE environment_id = ${owner.environmentId}
-                  AND owner_scope = ${owner.ownerScope}
-                  AND scope_kind = 'global'
-                  AND scope_id = 'global'
-                  AND rule_key = ${ruleKey}
-                  AND mode = 'block'
-                RETURNING rule_key AS ruleKey
-              `.pipe(Effect.orDie);
-              if (removed.length > 0) attemptedAction = "block";
-            }
-          }
-
-          const restoredRevision = current.revision + 1;
-          yield* sql`
-            UPDATE silan_memory_entries
-            SET status = ${beforeRow.status},
-                pinned = ${beforeRow.pinned},
-                valid_until = ${beforeRow.validUntil},
-                revision = ${restoredRevision},
-                updated_at = ${now}
-            WHERE position = ${current.position}
-          `.pipe(Effect.orDie);
-          yield* shared.upsertFts(
-            current.position,
-            entryFromRow({
-              ...current,
-              status: beforeRow.status,
-              pinned: beforeRow.pinned,
-              validUntil: beforeRow.validUntil,
-              revision: restoredRevision,
-              updatedAt: now,
-            }),
-          );
-          restorations.push(
-            yield* insertRestorationRecord(owner, {
-              conversationId: input.conversationId,
-              runId: input.runId,
-              beforeRow,
-              restoredRevision,
-              attemptedAction,
-              reason:
-                attemptedAction === "block"
-                  ? "Host restored memory blocked during run without explicit user intent."
-                  : "Host restored memory retracted during run without explicit user forget intent.",
-              now,
-            }),
-          );
-          continue;
-        }
-
-        if (current.status === "superseded") {
-          const [livingSuccessor] = yield* sql<{ readonly present: number }>`
-            SELECT 1 AS present
-            FROM silan_memory_entries
-            WHERE environment_id = ${owner.environmentId}
-              AND owner_scope = ${owner.ownerScope}
-              AND lineage_id = ${beforeRow.lineageId}
-              AND status IN ('active', 'paused', 'candidate')
-            LIMIT 1
-          `.pipe(Effect.orDie);
-          if (livingSuccessor) continue;
-          if (
-            current.supersededBy !== null &&
-            input.authorizedRetractIds.has(SilanMemoryId.make(current.supersededBy))
-          ) {
-            continue;
-          }
-
-          const restoredRevision = current.revision + 1;
-          yield* sql`
-            UPDATE silan_memory_entries
-            SET status = ${beforeRow.status},
-                pinned = ${beforeRow.pinned},
-                superseded_by = NULL,
-                valid_until = ${beforeRow.validUntil},
-                revision = ${restoredRevision},
-                updated_at = ${now}
-            WHERE position = ${current.position}
-          `.pipe(Effect.orDie);
-          yield* shared.upsertFts(
-            current.position,
-            entryFromRow({
-              ...current,
-              status: beforeRow.status,
-              pinned: beforeRow.pinned,
-              supersededBy: null,
-              validUntil: beforeRow.validUntil,
-              revision: restoredRevision,
-              updatedAt: now,
-            }),
-          );
-          restorations.push(
-            yield* insertRestorationRecord(owner, {
-              conversationId: input.conversationId,
-              runId: input.runId,
-              beforeRow,
-              restoredRevision,
-              attemptedAction: "retract",
-              reason:
-                "Host restored memory whose revision head disappeared without explicit user forget intent.",
-              now,
-            }),
-          );
-        }
-      }
-
-      if (restorations.length > 0) {
-        yield* store.advanceEpoch(owner, now);
-      }
-      return restorations;
+  // O(rows changed by this run): queries only retracted/superseded rows in the run window via
+  // silan_memory_entries_retracted_updated_idx plus any pre-removal captures from this run.
+  const reconcilePostRun = Effect.fn("SilanMemoryConsolidator.reconcilePostRun")(function* (
+    owner: SilanOwner,
+    input: {
+      readonly runId: SilanRunId;
+      readonly conversationId: SilanConversationId;
+      readonly guard: RunMemoryGuard;
+      readonly authorizedRetractIds: ReadonlySet<SilanMemoryId>;
+      readonly now?: string | undefined;
     },
-  );
+  ) {
+    const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
+    const { guard } = input;
+
+    const changedRows = yield* sql<EntryRow>`
+      SELECT ${shared.columns}
+      FROM silan_memory_entries e
+      WHERE e.environment_id = ${owner.environmentId}
+        AND e.owner_scope = ${owner.ownerScope}
+        AND e.status IN ('retracted', 'superseded')
+        AND e.updated_at >= ${guard.startedAt}
+    `.pipe(Effect.orDie);
+
+    const changedById = new Map<SilanMemoryId, EntryRow>();
+    for (const row of changedRows) {
+      const id = SilanMemoryId.make(row.id);
+      if (guard.capturedBeforeRows.has(id) || row.updatedAt > guard.startedAt) {
+        changedById.set(id, row);
+      }
+    }
+
+    const candidateIds = new Set<SilanMemoryId>(changedById.keys());
+    for (const id of guard.capturedBeforeRows.keys()) {
+      candidateIds.add(id);
+    }
+
+    if (candidateIds.size === 0) {
+      return [] as ReadonlyArray<SilanMemoryRestorationRecord>;
+    }
+
+    const windowSupRows = yield* sql<{
+      readonly scopeKind: string;
+      readonly scopeId: string;
+      readonly ruleKey: string;
+      readonly updatedAt: string;
+    }>`
+      SELECT
+        scope_kind AS scopeKind,
+        scope_id AS scopeId,
+        rule_key AS ruleKey,
+        updated_at AS updatedAt
+      FROM silan_memory_suppressions
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND mode = 'block'
+        AND updated_at >= ${guard.startedAt}
+    `.pipe(Effect.orDie);
+
+    const windowBlockSuppressions = new Set<string>(guard.capturedBlockSuppressions);
+    for (const sup of windowSupRows) {
+      if (sup.updatedAt > guard.startedAt) {
+        windowBlockSuppressions.add(suppressionKey(sup.scopeKind, sup.scopeId, sup.ruleKey));
+      }
+    }
+
+    // Reconcile retractions and deletes before superseded rows so a restored successor prevents
+    // unnecessarily reviving an older superseded revision in the same lineage.
+    const orderedIds = [...candidateIds].toSorted((left, right) => {
+      const leftSuperseded = changedById.get(left)?.status === "superseded" ? 1 : 0;
+      const rightSuperseded = changedById.get(right)?.status === "superseded" ? 1 : 0;
+      return leftSuperseded - rightSuperseded;
+    });
+
+    const restorations: SilanMemoryRestorationRecord[] = [];
+    for (const memoryId of orderedIds) {
+      const beforeRow = guard.capturedBeforeRows.get(memoryId);
+      const currentFromWindow = changedById.get(memoryId);
+      const lineageId = beforeRow?.lineageId ?? currentFromWindow?.lineageId ?? memoryId;
+
+      if (input.authorizedRetractIds.has(memoryId)) continue;
+      if (
+        guard.clientIntentionalRemovals.has(memoryId) ||
+        guard.clientIntentionalRemovals.has(lineageId)
+      ) {
+        continue;
+      }
+
+      const current =
+        currentFromWindow !== undefined
+          ? currentFromWindow
+          : yield* shared.loadCurrentRow(owner, memoryId);
+
+      if (!current) {
+        if (!beforeRow) continue;
+        const [livingSuccessor] = yield* sql<{ readonly present: number }>`
+          SELECT 1 AS present
+          FROM silan_memory_entries
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND lineage_id = ${beforeRow.lineageId}
+            AND status IN ('active', 'paused', 'candidate')
+          LIMIT 1
+        `.pipe(Effect.orDie);
+        if (livingSuccessor) continue;
+
+        const restoredRevision = beforeRow.revision + 1;
+        yield* shared.insertEntryRow(
+          entryFromRow({ ...beforeRow, revision: restoredRevision, updatedAt: now }),
+        );
+        restorations.push(
+          yield* insertRestorationRecord(owner, {
+            conversationId: input.conversationId,
+            runId: input.runId,
+            beforeRow,
+            restoredRevision,
+            attemptedAction: "delete",
+            reason: "Host restored memory deleted during run without explicit user forget intent.",
+            now,
+          }),
+        );
+        continue;
+      }
+
+      if (current.status === "retracted") {
+        const priorStatus = beforeRow?.status ?? "active";
+        const priorPinned = beforeRow?.pinned ?? 0;
+        const priorValidUntil = beforeRow?.validUntil ?? null;
+        const restoreSourceRow = beforeRow ?? {
+          ...current,
+          status: priorStatus,
+          pinned: priorPinned,
+          validUntil: priorValidUntil,
+        };
+
+        let attemptedAction: SilanMemoryRestorationAttemptedAction = "retract";
+        const candidateRuleKeys = [
+          restoreSourceRow.ruleKey,
+          restoreSourceRow.inferenceCategory
+            ? `inference:${restoreSourceRow.inferenceCategory}`
+            : null,
+          `memory:${restoreSourceRow.lineageId}`,
+        ].filter((key): key is string => key !== null);
+        for (const ruleKey of candidateRuleKeys) {
+          const scopeVariants: ReadonlyArray<readonly [string, string]> = [
+            ["global", "global"],
+            ["global", ""],
+            ...(restoreSourceRow.spaceId ? ([["space", restoreSourceRow.spaceId]] as const) : []),
+            ...(restoreSourceRow.conversationId
+              ? ([["conversation", restoreSourceRow.conversationId]] as const)
+              : []),
+          ];
+          for (const [scopeKind, scopeId] of scopeVariants) {
+            const key = suppressionKey(scopeKind, scopeId, ruleKey);
+            if (!windowBlockSuppressions.has(key)) continue;
+            const removed = yield* sql<{ readonly ruleKey: string }>`
+              DELETE FROM silan_memory_suppressions
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND scope_kind = ${scopeKind}
+                AND scope_id = ${scopeId}
+                AND rule_key = ${ruleKey}
+                AND mode = 'block'
+              RETURNING rule_key AS ruleKey
+            `.pipe(Effect.orDie);
+            if (removed.length > 0) attemptedAction = "block";
+          }
+        }
+
+        const restoredRevision = current.revision + 1;
+        yield* sql`
+          UPDATE silan_memory_entries
+          SET status = ${priorStatus},
+              pinned = ${priorPinned},
+              valid_until = ${priorValidUntil},
+              revision = ${restoredRevision},
+              updated_at = ${now}
+          WHERE position = ${current.position}
+        `.pipe(Effect.orDie);
+        yield* shared.upsertFts(
+          current.position,
+          entryFromRow({
+            ...current,
+            status: priorStatus,
+            pinned: priorPinned,
+            validUntil: priorValidUntil,
+            revision: restoredRevision,
+            updatedAt: now,
+          }),
+        );
+        restorations.push(
+          yield* insertRestorationRecord(owner, {
+            conversationId: input.conversationId,
+            runId: input.runId,
+            beforeRow: restoreSourceRow,
+            restoredRevision,
+            attemptedAction,
+            reason:
+              attemptedAction === "block"
+                ? "Host restored memory blocked during run without explicit user intent."
+                : "Host restored memory retracted during run without explicit user forget intent.",
+            now,
+          }),
+        );
+        continue;
+      }
+
+      if (current.status === "superseded") {
+        if (current.consolidationBatchId !== null) continue;
+        const [livingSuccessor] = yield* sql<{ readonly present: number }>`
+          SELECT 1 AS present
+          FROM silan_memory_entries
+          WHERE environment_id = ${owner.environmentId}
+            AND owner_scope = ${owner.ownerScope}
+            AND lineage_id = ${current.lineageId}
+            AND status IN ('active', 'paused', 'candidate')
+          LIMIT 1
+        `.pipe(Effect.orDie);
+        if (livingSuccessor) continue;
+        if (
+          current.supersededBy !== null &&
+          input.authorizedRetractIds.has(SilanMemoryId.make(current.supersededBy))
+        ) {
+          continue;
+        }
+
+        const priorStatus = beforeRow?.status ?? "active";
+        const priorPinned = beforeRow?.pinned ?? 0;
+        const priorValidUntil = beforeRow?.validUntil ?? null;
+        const restoreSourceRow = beforeRow ?? {
+          ...current,
+          status: priorStatus,
+          pinned: priorPinned,
+          validUntil: priorValidUntil,
+        };
+        const restoredRevision = current.revision + 1;
+        yield* sql`
+          UPDATE silan_memory_entries
+          SET status = ${priorStatus},
+              pinned = ${priorPinned},
+              superseded_by = NULL,
+              valid_until = ${priorValidUntil},
+              revision = ${restoredRevision},
+              updated_at = ${now}
+          WHERE position = ${current.position}
+        `.pipe(Effect.orDie);
+        yield* shared.upsertFts(
+          current.position,
+          entryFromRow({
+            ...current,
+            status: priorStatus,
+            pinned: priorPinned,
+            supersededBy: null,
+            validUntil: priorValidUntil,
+            revision: restoredRevision,
+            updatedAt: now,
+          }),
+        );
+        restorations.push(
+          yield* insertRestorationRecord(owner, {
+            conversationId: input.conversationId,
+            runId: input.runId,
+            beforeRow: restoreSourceRow,
+            restoredRevision,
+            attemptedAction: "retract",
+            reason:
+              "Host restored memory whose revision head disappeared without explicit user forget intent.",
+            now,
+          }),
+        );
+      }
+    }
+
+    if (restorations.length > 0) {
+      yield* store.advanceEpoch(owner, now);
+    }
+    return restorations;
+  });
 
   return {
+    handlePreRemovalEvent,
     recordClientIntentionalRemoval,
-    capturePreRunSnapshot,
-    reconcilePostRunSnapshot,
+    beginRunMemoryGuard,
+    reconcilePostRun,
   };
 }

@@ -638,6 +638,22 @@ it.effect(
         ],
       );
 
+      const indexes = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'index' AND name IN (
+          'silan_memory_entries_retracted_updated_idx',
+          'silan_memory_suppressions_block_updated_idx'
+        )
+        ORDER BY name
+      `;
+      assert.deepEqual(
+        indexes.map((idx) => idx.name),
+        [
+          "silan_memory_entries_retracted_updated_idx",
+          "silan_memory_suppressions_block_updated_idx",
+        ],
+      );
+
       // Reject a space-scoped consolidation batch missing space_id.
       const invalidBatchScope = yield* Effect.exit(
         sql`

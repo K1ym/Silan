@@ -77,10 +77,7 @@ import {
 import { SilanPrompts } from "../context/SilanPrompts.ts";
 import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
-import {
-  SilanMemoryConsolidator,
-  type PreRunMemorySnapshot,
-} from "../memory/SilanMemoryConsolidator.ts";
+import { SilanMemoryConsolidator, type RunMemoryGuard } from "../memory/SilanMemoryConsolidator.ts";
 import { verifyUserRetractGuard } from "../memory/SilanMemoryGuard.ts";
 import * as UnifiedMemoryStore from "../memory/SilanMemoryStore.ts";
 import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
@@ -365,11 +362,11 @@ const make = Effect.gen(function* () {
   const usageByRun = new Map<SilanRunId, RunUsage>();
   // In-memory per-run memory access buffer flushed atomically inside commitTerminal.
   const memoryAccessesByRun = new Map<SilanRunId, UnifiedMemoryStore.SilanMemoryAccessLogInput[]>();
-  // Pre-run memory snapshot & explicitly authorized retract IDs for Orca ① anti-accidental-delete.
+  // Per-run memory guard & explicitly authorized retract IDs for Orca ① anti-accidental-delete.
   const memoryGuardByRun = new Map<
     SilanRunId,
     {
-      readonly snapshot: PreRunMemorySnapshot;
+      readonly guard: RunMemoryGuard;
       readonly authorizedRetractIds: Set<SilanMemoryId>;
     }
   >();
@@ -693,9 +690,9 @@ const make = Effect.gen(function* () {
     usageByRun.set(initial.id, usage);
     const runMemoryAccesses: UnifiedMemoryStore.SilanMemoryAccessLogInput[] = [];
     memoryAccessesByRun.set(initial.id, runMemoryAccesses);
-    const preRunSnapshot = yield* consolidator.capturePreRunSnapshot(initial);
+    const runGuard = yield* consolidator.beginRunMemoryGuard(initial);
     const authorizedRetractIds = new Set<SilanMemoryId>();
-    memoryGuardByRun.set(initial.id, { snapshot: preRunSnapshot, authorizedRetractIds });
+    memoryGuardByRun.set(initial.id, { guard: runGuard, authorizedRetractIds });
     const trackMemoryAccess = (entry: UnifiedMemoryStore.SilanMemoryAccessLogInput) => {
       runMemoryAccesses.push(entry);
     };
@@ -2672,10 +2669,10 @@ const make = Effect.gen(function* () {
               yield* runs.mergeUsage(run.id, settleUsage(usage, endedAt));
             }
             if (authorizedOwner && memoryGuard) {
-              restorations = yield* consolidator.reconcilePostRunSnapshot(authorizedOwner, {
+              restorations = yield* consolidator.reconcilePostRun(authorizedOwner, {
                 runId: run.id,
                 conversationId: run.conversationId,
-                snapshot: memoryGuard.snapshot,
+                guard: memoryGuard.guard,
                 authorizedRetractIds: memoryGuard.authorizedRetractIds,
               });
             }
@@ -2712,6 +2709,7 @@ const make = Effect.gen(function* () {
         // a failed commit is retried from the pending map, so both stay until then.
         usageByRun.delete(run.id);
         memoryAccessesByRun.delete(run.id);
+        memoryGuard?.guard.release();
         memoryGuardByRun.delete(run.id);
         control.closeText(text);
         pending.delete(job.lease);

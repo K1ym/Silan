@@ -68,6 +68,18 @@ export default Effect.gen(function* () {
   `;
 
   yield* sql`
+    CREATE INDEX silan_memory_entries_retracted_updated_idx
+      ON silan_memory_entries (environment_id, owner_scope, updated_at)
+      WHERE status IN ('retracted', 'superseded')
+  `;
+
+  yield* sql`
+    CREATE INDEX silan_memory_suppressions_block_updated_idx
+      ON silan_memory_suppressions (environment_id, owner_scope, updated_at)
+      WHERE mode = 'block'
+  `;
+
+  yield* sql`
     CREATE TABLE silan_memory_restorations (
       position INTEGER PRIMARY KEY AUTOINCREMENT,
       restoration_id TEXT NOT NULL,

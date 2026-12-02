@@ -47,8 +47,8 @@ import {
   type BatchRow,
   type ConsolidationSnapshot,
   type IdleConsolidationEligibility,
-  type PreRunMemorySnapshot,
   type RestorationRow,
+  type RunMemoryGuard,
 } from "./consolidation/shared.ts";
 import { makeConsolidationUndoAndApply } from "./consolidation/undoAndApply.ts";
 import {
@@ -60,6 +60,7 @@ import {
   protectedMemoryReasonForConsolidation,
   validateConsolidationDraft,
 } from "./SilanMemoryGuard.ts";
+import { SilanMemoryStore } from "./SilanMemoryStore.ts";
 import { makeMemoryStoreShared } from "./store/shared.ts";
 import {
   entryFromRow,
@@ -68,7 +69,7 @@ import {
   type SilanMemoryOwner,
 } from "./store/types.ts";
 
-export type { PreRunMemorySnapshot };
+export type { RunMemoryGuard };
 
 const SILAN_CONSOLIDATION_IDLE_DELAY_MS = 10 * 60_000;
 const SILAN_CONSOLIDATION_MAX_OUTPUT_TOKENS = 1_024;
@@ -86,8 +87,15 @@ const make = Effect.gen(function* () {
   const settingsService = Option.getOrUndefined(
     yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
   );
+  const memoryStore = Option.getOrUndefined(yield* Effect.serviceOption(SilanMemoryStore));
   const shared = makeMemoryStoreShared({ sql, random });
   const antiDelete = makeMemoryAntiDelete({ sql, random, store, shared });
+  if (memoryStore) {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => memoryStore.observePreRemovals(antiDelete.handlePreRemovalEvent)),
+      (unsubscribe) => Effect.sync(unsubscribe),
+    );
+  }
   const undoAndApply = makeConsolidationUndoAndApply({ sql, random, store, shared });
 
   const readConsolidationSettings = Effect.fn("SilanMemoryConsolidator.readSettings")(function* () {
@@ -1019,8 +1027,8 @@ const make = Effect.gen(function* () {
     runIdleConsolidation,
     undoConsolidationBatch: undoAndApply.undoConsolidationBatch,
     listConsolidationRuns,
-    capturePreRunSnapshot: antiDelete.capturePreRunSnapshot,
-    reconcilePostRunSnapshot: antiDelete.reconcilePostRunSnapshot,
+    beginRunMemoryGuard: antiDelete.beginRunMemoryGuard,
+    reconcilePostRun: antiDelete.reconcilePostRun,
     recordClientIntentionalRemoval: antiDelete.recordClientIntentionalRemoval,
     hasFtsEntry,
   };

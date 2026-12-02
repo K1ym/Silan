@@ -140,9 +140,12 @@ export interface RestorationRow {
   readonly createdAt: string;
 }
 
-export interface PreRunMemorySnapshot {
-  readonly entriesById: ReadonlyMap<SilanMemoryId, EntryRow>;
-  readonly blockSuppressionKeys: ReadonlySet<string>;
+export interface RunMemoryGuard {
+  readonly startedAt: string;
+  readonly capturedBeforeRows: Map<SilanMemoryId, EntryRow>;
+  readonly capturedBlockSuppressions: Set<string>;
+  readonly clientIntentionalRemovals: Set<string>;
+  readonly release: () => void;
 }
 
 export type IdleConsolidationEligibility =

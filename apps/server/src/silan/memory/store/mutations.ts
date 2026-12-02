@@ -24,6 +24,7 @@ import {
   scopeFromRow,
   validateKindAndRule,
   type SilanMemoryOwner,
+  type SilanMemoryPreRemovalListener,
   type SilanMemoryStoreDeps,
   type SilanRecordMemoryEntryInput,
   type SilanReviseMemoryEntryInput,
@@ -34,7 +35,11 @@ import {
 export function makeMemoryStoreMutations(
   { sql, random }: SilanMemoryStoreDeps,
   shared: SilanMemoryStoreShared,
+  hooks: { readonly onPreRemoval?: SilanMemoryPreRemovalListener } = {},
 ) {
+  const { onPreRemoval } = hooks;
+  const isLivingStatus = (status: SilanMemoryStatus) =>
+    status === "active" || status === "paused" || status === "candidate";
   const {
     scoped,
     upsertFts,
@@ -258,6 +263,9 @@ export function makeMemoryStoreMutations(
         updatedAt: IsoDateTime.make(now),
       });
 
+      if (isLivingStatus(previousRow.status)) {
+        onPreRemoval?.({ kind: "entry", owner, action: "supersede", row: previousRow });
+      }
       yield* insertEntryRow(nextEntry);
       yield* sql`
         UPDATE silan_memory_entries
@@ -380,6 +388,9 @@ export function makeMemoryStoreMutations(
       const row = yield* requireMutableRow(owner, input.memoryId, input.expectedRevision);
       if (row.status === "retracted") {
         return yield* new SilanMemoryStoreError({ reason: "invalidChange" });
+      }
+      if (isLivingStatus(row.status)) {
+        onPreRemoval?.({ kind: "entry", owner, action: "retract", row });
       }
       const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
       const nextRevision = SilanRevision.make(row.revision + 1);
@@ -512,6 +523,9 @@ export function makeMemoryStoreMutations(
           ? yield* requireMutableRow(owner, input.memoryId, input.expectedRevision)
           : yield* loadCurrentRow(owner, input.memoryId);
       if (!row) return yield* new SilanMemoryStoreError({ reason: "notFound" });
+      if (isLivingStatus(row.status)) {
+        onPreRemoval?.({ kind: "entry", owner, action: "delete", row });
+      }
       const lineageId = SilanMemoryId.make(row.lineageId);
       const [pragma] = yield* sql<{ secure_delete: number }>`PRAGMA secure_delete`.pipe(
         Effect.orDie,
@@ -537,6 +551,15 @@ export function makeMemoryStoreMutations(
     input: SilanUpsertSuppressionInput,
   ) {
     const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
+    if (input.mode === "block") {
+      onPreRemoval?.({
+        kind: "blockSuppression",
+        owner,
+        scopeKind: input.scopeKind,
+        scopeId: input.scopeId,
+        ruleKey: input.ruleKey,
+      });
+    }
     yield* sql`
       INSERT INTO silan_memory_suppressions (
         environment_id, owner_scope, scope_kind, scope_id, rule_key,

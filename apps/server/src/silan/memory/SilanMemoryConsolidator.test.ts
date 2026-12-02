@@ -15,6 +15,7 @@ import {
   SilanConversationId,
   SilanMemoryId,
   SilanRevision,
+  SilanRunId,
   SilanScopeId,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
@@ -956,5 +957,196 @@ it.effect(
 
       yield* Fiber.interrupt(subFiber);
     }).pipe(Effect.scoped, Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "anti-delete guard does O(rows changed by this run) work and never reads untouched memories row-by-row",
+  () => {
+    const recordedSql: string[] = [];
+    const recording = { active: false };
+    const tracedSqliteLayer = Layer.effect(
+      SqlClient.SqlClient,
+      Effect.gen(function* () {
+        const inner = yield* SqlClient.SqlClient;
+        return new Proxy(inner, {
+          apply(target, thisArg, argArray) {
+            if (recording.active && Array.isArray(argArray[0])) {
+              recordedSql.push(
+                (argArray[0] as ReadonlyArray<string>).join("?").replace(/\s+/g, " ").trim(),
+              );
+            }
+            return Reflect.apply(target, thisArg, argArray);
+          },
+        });
+      }),
+    ).pipe(Layer.provide(SqlitePersistence.layerMemory));
+
+    const modelLayer = Layer.succeed(SilanModelDriver, {
+      binding: Effect.succeed({ selection, stream: () => textReply("ok") }),
+    });
+    const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+      getSettings: Effect.succeed({
+        ...DEFAULT_SERVER_SETTINGS,
+        silanMemoryConsolidation: DEFAULT_SILAN_MEMORY_CONSOLIDATION_SETTINGS,
+      }),
+    });
+    const layer = Silan.layerServices.pipe(
+      Layer.provide(modelLayer),
+      Layer.provide(settingsLayer),
+      Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
+      Layer.provideMerge(tracedSqliteLayer),
+    );
+
+    return Effect.gen(function* () {
+      const service = yield* SilanService.SilanService;
+      const memoryStore = yield* SilanMemoryStore;
+      const consolidator = yield* SilanMemoryConsolidator;
+      const sql = yield* SqlClient.SqlClient;
+      yield* registerOwner();
+
+      const convId = SilanConversationId.make("conv-o-changed");
+      const created = yield* service.createConversation(ownerSession, {
+        commandId: CommandId.make("create-o-changed"),
+        conversationId: convId,
+      });
+      const owner = {
+        environmentId: created.conversation.environmentId,
+        ownerScope: created.conversation.ownerScope,
+        principalId: created.conversation.createdByPrincipalId,
+      };
+
+      // Verify SQLite query plans use the Migration 130 partial indexes for post-run window queries.
+      const entryPlan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT memory_id
+        FROM silan_memory_entries
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND status IN ('retracted', 'superseded')
+          AND updated_at >= '2026-12-02T00:00:00.000Z'
+      `;
+      assert.isTrue(
+        entryPlan.some((row) => row.detail.includes("silan_memory_entries_retracted_updated_idx")),
+        `Expected partial index in query plan, got: ${entryPlan.map((r) => r.detail).join(" | ")}`,
+      );
+      const supPlan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT rule_key
+        FROM silan_memory_suppressions
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND mode = 'block'
+          AND updated_at >= '2026-12-02T00:00:00.000Z'
+      `;
+      assert.isTrue(
+        supPlan.some((row) => row.detail.includes("silan_memory_suppressions_block_updated_idx")),
+        `Expected suppression index in query plan, got: ${supPlan.map((r) => r.detail).join(" | ")}`,
+      );
+
+      const seedUntouched = (startIndex: number, count: number) =>
+        Effect.forEach(
+          Array.from({ length: count }, (_, idx) => startIndex + idx),
+          (index) =>
+            memoryStore.record(owner, {
+              scope: { kind: "global" },
+              kind: "fact",
+              origin: "userStated",
+              author: { kind: "user", principalId: owner.principalId },
+              status: index % 5 === 0 ? "paused" : index % 7 === 0 ? "candidate" : "active",
+              body: `Untouched background memory #${index}`,
+              confirmed: index % 7 !== 0,
+            }),
+        );
+
+      yield* seedUntouched(0, 30);
+      const target1 = yield* memoryStore.record(owner, {
+        scope: { kind: "global" },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "user", principalId: owner.principalId },
+        body: "Target memory one for O(changed) anti-delete check.",
+        confirmed: true,
+      });
+
+      // 1. Clean run with 31 memories: 0 queries on begin, 1 indexed window query on reconcile.
+      recordedSql.length = 0;
+      recording.active = true;
+      const cleanGuard = yield* consolidator.beginRunMemoryGuard(owner);
+      assert.equal(recordedSql.length, 0);
+      const cleanRestorations = yield* consolidator.reconcilePostRun(owner, {
+        runId: SilanRunId.make("run-clean-o1"),
+        conversationId: convId,
+        guard: cleanGuard,
+        authorizedRetractIds: new Set(),
+      });
+      cleanGuard.release();
+      recording.active = false;
+      assert.equal(cleanRestorations.length, 0);
+      assert.equal(recordedSql.length, 1);
+
+      // 2. Single unauthorized retract among 31 memories: only that 1 ID is captured & reconciled.
+      recordedSql.length = 0;
+      recording.active = true;
+      const guard30 = yield* consolidator.beginRunMemoryGuard(owner);
+      assert.equal(recordedSql.length, 0);
+      recording.active = false;
+      yield* memoryStore.retract(owner, {
+        memoryId: target1.id,
+        expectedRevision: target1.revision,
+      });
+      assert.deepEqual([...guard30.capturedBeforeRows.keys()], [target1.id]);
+
+      recording.active = true;
+      const restored30 = yield* consolidator.reconcilePostRun(owner, {
+        runId: SilanRunId.make("run-tamper-30"),
+        conversationId: convId,
+        guard: guard30,
+        authorizedRetractIds: new Set(),
+      });
+      guard30.release();
+      recording.active = false;
+      const queriesAt30 = recordedSql.length;
+      assert.equal(restored30.length, 1);
+      assert.equal(restored30[0]?.memoryId, target1.id);
+      assert.isFalse(
+        recordedSql.some((stmt) => stmt.includes("status IN ('active', 'paused', 'candidate')")),
+      );
+
+      // 3. Grow untouched memories to 70+ and repeat: query count is identical (O(1) in untouched N).
+      yield* seedUntouched(30, 40);
+      const target2 = yield* memoryStore.record(owner, {
+        scope: { kind: "global" },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "user", principalId: owner.principalId },
+        body: "Target memory two for O(changed) anti-delete check.",
+        confirmed: true,
+      });
+
+      recordedSql.length = 0;
+      recording.active = true;
+      const guard70 = yield* consolidator.beginRunMemoryGuard(owner);
+      assert.equal(recordedSql.length, 0);
+      recording.active = false;
+      yield* memoryStore.retract(owner, {
+        memoryId: target2.id,
+        expectedRevision: target2.revision,
+      });
+      assert.deepEqual([...guard70.capturedBeforeRows.keys()], [target2.id]);
+
+      recording.active = true;
+      const restored70 = yield* consolidator.reconcilePostRun(owner, {
+        runId: SilanRunId.make("run-tamper-70"),
+        conversationId: convId,
+        guard: guard70,
+        authorizedRetractIds: new Set(),
+      });
+      guard70.release();
+      recording.active = false;
+      assert.equal(restored70.length, 1);
+      assert.equal(restored70[0]?.memoryId, target2.id);
+      assert.equal(recordedSql.length, queriesAt30);
+    }).pipe(Effect.provide(layer));
   },
 );
