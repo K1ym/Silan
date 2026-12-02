@@ -52,6 +52,7 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.serverSubmitFeedback, AuthOrchestrationOperateScope],
     [WS_METHODS.silanConfigureMcp, AuthSettingsWriteScope],
     [WS_METHODS.silanListCredentials, AuthSettingsWriteScope],
+    [WS_METHODS.silanListCredentialAudit, AuthSettingsWriteScope],
     [WS_METHODS.silanCreateCredential, AuthSettingsWriteScope],
     [WS_METHODS.silanRotateCredential, AuthSettingsWriteScope],
     [WS_METHODS.silanUpdateCredentialScope, AuthSettingsWriteScope],
@@ -775,6 +776,7 @@ it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
   Effect.gen(function* () {
     const credentialMethods = [
       WS_METHODS.silanListCredentials,
+      WS_METHODS.silanListCredentialAudit,
       WS_METHODS.silanCreateCredential,
       WS_METHODS.silanRotateCredential,
       WS_METHODS.silanUpdateCredentialScope,
@@ -795,6 +797,11 @@ it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
           handled += 1;
           return { credentials: [] };
         }),
+      [WS_METHODS.silanListCredentialAudit]: () =>
+        Effect.sync(() => {
+          handled += 1;
+          return { entries: [] };
+        }),
       [WS_METHODS.silanCreateCredential]: () => Effect.die("unused"),
       [WS_METHODS.silanRotateCredential]: () => Effect.die("unused"),
       [WS_METHODS.silanUpdateCredentialScope]: () => Effect.die("unused"),
@@ -805,12 +812,15 @@ it.effect("requires full Silan owner scopes for Silan credential RPCs", () =>
     );
     const rejected = yield* narrow[WS_METHODS.silanListCredentials]({}).pipe(Effect.flip);
     expect(rejected).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
+    const auditRejected = yield* narrow[WS_METHODS.silanListCredentialAudit]({}).pipe(Effect.flip);
+    expect(auditRejected).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
     expect(handled).toBe(0);
 
     const owner = yield* RpcTest.makeClient(group).pipe(
       Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(SILAN_OWNER_CLIENT_SCOPES))),
     );
     expect(yield* owner[WS_METHODS.silanListCredentials]({})).toEqual({ credentials: [] });
-    expect(handled).toBe(1);
+    expect(yield* owner[WS_METHODS.silanListCredentialAudit]({})).toEqual({ entries: [] });
+    expect(handled).toBe(2);
   }).pipe(Effect.scoped),
 );

@@ -497,8 +497,20 @@ describe("SilanCredentials", () => {
             ('req-expired', ${owner.environmentId}, ${owner.ownerScope}, 'conv-2', NULL,
              'pending', 'Temp', 'need', 'global', 'oneTime', NULL, 1, '2026-11-30T00:00:00.000Z', ${now}),
             ('req-conv-only', ${owner.environmentId}, ${owner.ownerScope}, ${convId}, NULL,
-             'pending', 'Conv', 'need', 'global', 'vault', NULL, 1, '2026-12-05T00:00:00.000Z', ${now})
+             'pending', 'Conv', 'need', 'global', 'vault', NULL, 1, '2026-12-05T00:00:00.000Z', ${now}),
+            ('req-temp-global', ${owner.environmentId}, ${owner.ownerScope}, ${convId}, NULL,
+             'saved', 'Temp Global', 'need', 'global', 'oneTime', ${cGlobal.credential.id}, 1, '2026-12-02T00:00:00.000Z', ${now})
         `;
+
+        // Temporary oneTime credential exposes its linked expiresAt in list().
+        const listedBeforePurge = yield* creds.list(owner, {});
+        assert.strictEqual(
+          listedBeforePurge.credentials.find((c) => c.id === cGlobal.credential.id)?.expiresAt,
+          "2026-12-02T00:00:00.000Z",
+        );
+        assert.isUndefined(
+          listedBeforePurge.credentials.find((c) => c.id === c1.credential.id)?.expiresAt,
+        );
 
         // 1. revoke with purge: true removes .bin + credential + audit + linked request.
         const purged = yield* creds.revoke(owner, {
@@ -546,7 +558,7 @@ describe("SilanCredentials", () => {
 
         // 4. purgeConversationRequests cleans up conversation requests.
         const convDeleted = yield* creds.purgeConversationRequests(owner, convId);
-        assert.strictEqual(convDeleted, 1);
+        assert.strictEqual(convDeleted, 2);
         assert.deepStrictEqual(yield* sql`SELECT request_id FROM silan_credential_requests`, []);
       }).pipe(Effect.provide(makeTestLayer())),
   );
@@ -554,6 +566,10 @@ describe("SilanCredentials", () => {
   it("masks preview hints safely and redacts plaintext, URL-encoded, and Base64 variants", () => {
     assert.strictEqual(
       SilanCredentials.buildCredentialPreviewHint({ kind: "local", value: "short123" }),
+      "••••",
+    );
+    assert.strictEqual(
+      SilanCredentials.buildCredentialPreviewHint({ kind: "local", value: "ghp_12345678901" }),
       "••••",
     );
     assert.strictEqual(
@@ -569,6 +585,20 @@ describe("SilanCredentials", () => {
         value: "ghp_1234567890abcdef9f2a",
       }),
       "ghp_••••9f2a",
+    );
+    assert.strictEqual(
+      SilanCredentials.buildCredentialPreviewHint({
+        kind: "local",
+        value: "AKIAIOSFODNN7EXAMPLE",
+      }),
+      "AKIA••••MPLE",
+    );
+    assert.strictEqual(
+      SilanCredentials.buildCredentialPreviewHint({
+        kind: "local",
+        value: "cfut_1234567890abcdef1d40",
+      }),
+      "cfut_••••1d40",
     );
     assert.strictEqual(
       SilanCredentials.buildCredentialPreviewHint({

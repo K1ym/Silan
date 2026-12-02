@@ -206,6 +206,7 @@ export const SilanCredentialSummary = Schema.Struct({
   lastUsedAt: Schema.NullOr(IsoDateTime),
   rotatedAt: Schema.NullOr(IsoDateTime),
   revokedAt: Schema.NullOr(IsoDateTime),
+  expiresAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });

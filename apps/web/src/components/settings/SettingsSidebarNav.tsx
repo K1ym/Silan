@@ -153,7 +153,6 @@ const SETTINGS_DETAIL_PAGE_PARENTS: Readonly<Record<string, SettingsPath>> = {
   "/settings/worktrees": "/settings/projects",
   "/settings/devices": "/settings/projects",
   "/settings/access": "/settings/connections",
-  "/settings/secrets": "/settings/connections",
   "/settings/diagnostics": "/settings/maintenance",
   "/settings/labs": "/settings/maintenance",
   "/settings/open-source-licenses": "/settings/about",
@@ -271,6 +270,32 @@ function McpCountBadge() {
   const environmentId = useSettingsSidebarEnvironmentId();
   if (!environmentId) return null;
   return <EnvironmentMcpCountBadge environmentId={environmentId} />;
+}
+
+function CredentialsCountBadge() {
+  const environmentId = useSettingsSidebarEnvironmentId();
+  if (!environmentId) return null;
+  return <EnvironmentCredentialsCountBadge environmentId={environmentId} />;
+}
+
+function EnvironmentCredentialsCountBadge({
+  environmentId,
+}: {
+  readonly environmentId: NonNullable<ReturnType<typeof usePrimaryEnvironmentId>>;
+}) {
+  const catalog = useAtomValue(silan.credentialsAtom(environmentId));
+  if (!AsyncResult.isSuccess(catalog)) return null;
+  const activeCount = catalog.value.credentials.filter((cred) => cred.revokedAt === null).length;
+  if (activeCount <= 0) return null;
+  return (
+    <span
+      data-silan-settings-mono=""
+      aria-hidden="true"
+      className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-2xs text-sidebar-muted-foreground tabular-nums"
+    >
+      {activeCount}
+    </span>
+  );
 }
 
 function EnvironmentMcpCountBadge({
@@ -474,6 +499,9 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     }
     if (to === "/settings/delegation") {
       return <McpCountBadge />;
+    }
+    if (to === "/settings/secrets") {
+      return <CredentialsCountBadge />;
     }
     const count = to === "/settings/connections" ? machineCount : 0;
     if (count <= 0) return null;

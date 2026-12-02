@@ -8,6 +8,8 @@ import type {
   SilanCreateCredentialInput,
   SilanCreateCredentialResult,
   SilanCredentialRpcError,
+  SilanListCredentialAuditInput,
+  SilanListCredentialAuditResult,
   SilanListCredentialsInput,
   SilanListCredentialsResult,
   SilanRevokeCredentialInput,
@@ -530,6 +532,10 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanListCredentialsInput,
     ) => Effect.Effect<SilanListCredentialsResult, SilanCredentialRpcError>;
+    readonly listCredentialAudit: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListCredentialAuditInput,
+    ) => Effect.Effect<SilanListCredentialAuditResult, SilanCredentialRpcError>;
     readonly createCredential: (
       caller: SilanStore.SilanCaller,
       input: SilanCreateCredentialInput,
@@ -1950,6 +1956,11 @@ const make = Effect.gen(function* () {
     listCredentials: Effect.fn("SilanService.listCredentials")(function* (caller, input) {
       const owner = yield* actions.authorizeClient(caller);
       return yield* credentials.list(owner, input);
+    }),
+    listCredentialAudit: Effect.fn("SilanService.listCredentialAudit")(function* (caller, input) {
+      const owner = yield* actions.authorizeClient(caller);
+      const entries = yield* credentials.listAudit(owner, input);
+      return { entries };
     }),
     createCredential: Effect.fn("SilanService.createCredential")(function* (caller, input) {
       const owner = yield* actions.authorizeClient(caller);

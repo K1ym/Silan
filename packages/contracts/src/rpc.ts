@@ -3,6 +3,8 @@ import {
   SilanCreateCredentialInput,
   SilanCreateCredentialResult,
   SilanCredentialRpcError,
+  SilanListCredentialAuditInput,
+  SilanListCredentialAuditResult,
   SilanListCredentialsInput,
   SilanListCredentialsResult,
   SilanRevokeCredentialInput,
@@ -2486,6 +2488,12 @@ const WsSilanListCredentialsRpc = Rpc.make(WS_METHODS.silanListCredentials, {
   error: SilanCredentialRpcError,
 });
 
+const WsSilanListCredentialAuditRpc = Rpc.make(WS_METHODS.silanListCredentialAudit, {
+  payload: SilanListCredentialAuditInput,
+  success: SilanListCredentialAuditResult,
+  error: SilanCredentialRpcError,
+});
+
 const WsSilanCreateCredentialRpc = Rpc.make(WS_METHODS.silanCreateCredential, {
   payload: SilanCreateCredentialInput,
   success: SilanCreateCredentialResult,
@@ -2833,6 +2841,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanForkConversationRpc,
   WsSilanConfigureMcpRpc,
   WsSilanListCredentialsRpc,
+  WsSilanListCredentialAuditRpc,
   WsSilanCreateCredentialRpc,
   WsSilanRotateCredentialRpc,
   WsSilanUpdateCredentialScopeRpc,

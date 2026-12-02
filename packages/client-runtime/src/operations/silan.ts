@@ -18,6 +18,7 @@ import {
   type SilanSpaceId,
   type SilanSpaceMountId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanCredentialId } from "@t3tools/contracts/silan/credentials";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import {
   SILAN_OWNER_CLIENT_SCOPES,
@@ -418,6 +419,98 @@ export function createSilanOperations<R, E>(
     onSuccess: (target, registry) =>
       Effect.sync(() => {
         if (target.input.action !== "list") registry.refresh(mcpSettingsAtom(target.environmentId));
+      }),
+  });
+
+  const listCredentials = createEnvironmentRpcCommand(runtime, {
+    label: "silan-list-credentials",
+    tag: WS_METHODS.silanListCredentials,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanListCredentials, input),
+  });
+
+  const listCredentialAudit = createEnvironmentRpcCommand(runtime, {
+    label: "silan-list-credential-audit",
+    tag: WS_METHODS.silanListCredentialAudit,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanListCredentialAudit, input),
+  });
+
+  const credentialsAtom = Atom.family((id: EnvironmentId) =>
+    runtime.atom((get) => {
+      if (
+        get(options.configAtom(id))?.silanConversations !== true ||
+        !get(listCredentials.permissionAtom(id))
+      ) {
+        return Effect.never;
+      }
+      get(sessions.sessionStateValueAtom(id));
+      return runPanelQuery(get.registry, id, WS_METHODS.silanListCredentials, {
+        scopeMode: "all",
+        includeRevoked: true,
+      });
+    }),
+  );
+
+  const credentialAuditFamily = Atom.family((key: string) => {
+    const [id, credentialId] = JSON.parse(key) as [EnvironmentId, SilanCredentialId];
+    return runtime.atom((get) => {
+      if (
+        get(options.configAtom(id))?.silanConversations !== true ||
+        !get(listCredentialAudit.permissionAtom(id))
+      ) {
+        return Effect.never;
+      }
+      get(sessions.sessionStateValueAtom(id));
+      return runPanelQuery(get.registry, id, WS_METHODS.silanListCredentialAudit, {
+        credentialId,
+        limit: 50,
+      });
+    });
+  });
+
+  const credentialAuditAtom = (id: EnvironmentId, credentialId: SilanCredentialId) =>
+    credentialAuditFamily(JSON.stringify([id, credentialId]));
+
+  const createCredential = createEnvironmentRpcCommand(runtime, {
+    label: "silan-create-credential",
+    tag: WS_METHODS.silanCreateCredential,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanCreateCredential, input),
+    onSuccess: (target, registry) =>
+      Effect.sync(() => {
+        registry.refresh(credentialsAtom(target.environmentId));
+      }),
+  });
+
+  const rotateCredential = createEnvironmentRpcCommand(runtime, {
+    label: "silan-rotate-credential",
+    tag: WS_METHODS.silanRotateCredential,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanRotateCredential, input),
+    onSuccess: (target, registry) =>
+      Effect.sync(() => {
+        registry.refresh(credentialsAtom(target.environmentId));
+        registry.refresh(credentialAuditAtom(target.environmentId, target.input.credentialId));
+      }),
+  });
+
+  const updateCredentialScope = createEnvironmentRpcCommand(runtime, {
+    label: "silan-update-credential-scope",
+    tag: WS_METHODS.silanUpdateCredentialScope,
+    execute: (input, _registry, id) =>
+      requestSilan(id, WS_METHODS.silanUpdateCredentialScope, input),
+    onSuccess: (target, registry) =>
+      Effect.sync(() => {
+        registry.refresh(credentialsAtom(target.environmentId));
+        registry.refresh(credentialAuditAtom(target.environmentId, target.input.credentialId));
+      }),
+  });
+
+  const revokeCredential = createEnvironmentRpcCommand(runtime, {
+    label: "silan-revoke-credential",
+    tag: WS_METHODS.silanRevokeCredential,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanRevokeCredential, input),
+    onSuccess: (target, registry) =>
+      Effect.sync(() => {
+        registry.refresh(credentialsAtom(target.environmentId));
+        registry.refresh(credentialAuditAtom(target.environmentId, target.input.credentialId));
       }),
   });
 
@@ -1219,6 +1312,14 @@ export function createSilanOperations<R, E>(
     forkConversation,
     configureMcp,
     mcpSettingsAtom,
+    credentialsAtom,
+    credentialAuditAtom,
+    listCredentials,
+    listCredentialAudit,
+    createCredential,
+    rotateCredential,
+    updateCredentialScope,
+    revokeCredential,
     canFork,
     queueCapability,
     queuedMessages,

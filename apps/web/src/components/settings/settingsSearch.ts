@@ -121,7 +121,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/worktrees": msg("Code & Git"),
   "/settings/connections": msg("Machines, remote & secrets"),
   "/settings/access": msg("Sharing & access"),
-  "/settings/secrets": msg("Secrets", { $context: "silan settings navigation" }),
+  "/settings/secrets": msg("Credentials", { $context: "silan settings navigation" }),
   "/settings/maintenance": msg("Maintenance & diagnostics"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About Silan"),
@@ -164,7 +164,12 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   },
   {
     heading: msg("Machines & system"),
-    paths: ["/settings/connections", "/settings/maintenance", "/settings/archived"],
+    paths: [
+      "/settings/connections",
+      "/settings/secrets",
+      "/settings/maintenance",
+      "/settings/archived",
+    ],
   },
 ];
 
@@ -1495,6 +1500,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "silan-credentials",
+    title: msg("Credentials", { $context: "silan settings navigation" }),
+    to: "/settings/secrets",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [
+      msg(
+        "credentials vault token api key secret github cloudflare aws openai anthropic npm rotate revoke",
+      ),
+    ],
+  },
+  {
     id: "secret-providers",
     title: msg("Secret providers"),
     to: "/settings/connections",
@@ -1543,7 +1560,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/worktrees": "project-defaults",
   "/settings/connections": "connections",
   "/settings/access": "connections",
-  "/settings/secrets": null,
+  "/settings/secrets": "environment",
   "/settings/scheduled-tasks": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
@@ -1565,7 +1582,6 @@ const HIDDEN_SILAN_SETTINGS_PATHS: ReadonlySet<SettingsPath> = new Set([
   "/settings/labs",
   "/settings/mcp",
   "/settings/access",
-  "/settings/secrets",
 ]);
 
 const HIDDEN_SILAN_SEARCH_ITEM_IDS: ReadonlySet<string> = new Set([
@@ -1627,7 +1643,6 @@ const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
   "/settings/worktrees": "/settings/projects",
   "/settings/mcp": "/settings/delegation",
   "/settings/access": "/settings/connections",
-  "/settings/secrets": "/settings/connections",
   "/settings/storage": "/settings/maintenance",
   "/settings/labs": "/settings/maintenance",
   "/settings/beta": "/settings/maintenance",

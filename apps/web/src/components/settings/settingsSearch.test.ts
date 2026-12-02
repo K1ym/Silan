@@ -73,7 +73,7 @@ describe("searchSettings", () => {
     });
   });
 
-  it("hides the Secrets page from nav and search while the secrets feature is disabled", () => {
+  it("exposes the standalone Credentials page while keeping external 1Password providers hidden when secrets feature is disabled", () => {
     expect(SETTINGS_NAV_GROUPS.flatMap((group) => group.paths)).toEqual([
       "/settings/silan-model",
       "/settings/providers",
@@ -84,9 +84,14 @@ describe("searchSettings", () => {
       "/settings/keybindings",
       "/settings/projects",
       "/settings/connections",
+      "/settings/secrets",
       "/settings/maintenance",
       "/settings/archived",
     ]);
+    expect(searchSettings("credentials")[0]).toMatchObject({
+      id: "silan-credentials",
+      to: "/settings/secrets",
+    });
     expect(searchSettings("1password")).toEqual([]);
   });
 

@@ -71,6 +71,8 @@ const KNOWN_TOKEN_PREFIXES = [
   "sk-ant-",
   "sk-live-",
   "rk_live-",
+  "cfut_",
+  "AKIA",
   "ghp_",
   "gho_",
   "ghu_",
@@ -152,6 +154,7 @@ interface CredentialRow {
   readonly lastUsedAt: string | null;
   readonly rotatedAt: string | null;
   readonly revokedAt: string | null;
+  readonly expiresAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -186,6 +189,7 @@ function rowToSummary(row: CredentialRow): SilanCredentialSummary {
     lastUsedAt: row.lastUsedAt,
     rotatedAt: row.rotatedAt,
     revokedAt: row.revokedAt,
+    ...(row.expiresAt === null ? {} : { expiresAt: row.expiresAt }),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   });
@@ -344,6 +348,15 @@ const make = Effect.gen(function* () {
     last_used_at AS lastUsedAt,
     rotated_at AS rotatedAt,
     revoked_at AS revokedAt,
+    (
+      SELECT MAX(r.expires_at)
+      FROM silan_credential_requests r
+      WHERE r.environment_id = silan_credentials.environment_id
+        AND r.owner_scope = silan_credentials.owner_scope
+        AND r.credential_id = silan_credentials.credential_id
+        AND r.save_mode = 'oneTime'
+        AND r.expires_at IS NOT NULL
+    ) AS expiresAt,
     created_at AS createdAt,
     updated_at AS updatedAt
   `;

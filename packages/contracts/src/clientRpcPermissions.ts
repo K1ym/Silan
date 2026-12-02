@@ -20,6 +20,7 @@ import { WS_METHODS } from "./rpc.ts";
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanConfigureMcp]: AuthSettingsWriteScope,
   [WS_METHODS.silanListCredentials]: AuthSettingsWriteScope,
+  [WS_METHODS.silanListCredentialAudit]: AuthSettingsWriteScope,
   [WS_METHODS.silanCreateCredential]: AuthSettingsWriteScope,
   [WS_METHODS.silanRotateCredential]: AuthSettingsWriteScope,
   [WS_METHODS.silanUpdateCredentialScope]: AuthSettingsWriteScope,
@@ -159,6 +160,7 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanForkConversation ||
     method === WS_METHODS.silanConfigureMcp ||
     method === WS_METHODS.silanListCredentials ||
+    method === WS_METHODS.silanListCredentialAudit ||
     method === WS_METHODS.silanCreateCredential ||
     method === WS_METHODS.silanRotateCredential ||
     method === WS_METHODS.silanUpdateCredentialScope ||

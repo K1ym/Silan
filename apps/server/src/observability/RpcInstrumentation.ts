@@ -14,6 +14,7 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 const RPC_AGGREGATES = {
   [WS_METHODS.silanConfigureMcp]: "silan",
   [WS_METHODS.silanListCredentials]: "silan",
+  [WS_METHODS.silanListCredentialAudit]: "silan",
   [WS_METHODS.silanCreateCredential]: "silan",
   [WS_METHODS.silanRotateCredential]: "silan",
   [WS_METHODS.silanUpdateCredentialScope]: "silan",

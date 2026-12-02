@@ -135,6 +135,17 @@ export const SilanRevokeCredentialResult = Schema.Struct({
 });
 export type SilanRevokeCredentialResult = typeof SilanRevokeCredentialResult.Type;
 
+export const SilanListCredentialAuditInput = Schema.Struct({
+  credentialId: Schema.optionalKey(SilanCredentialId),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
+});
+export type SilanListCredentialAuditInput = typeof SilanListCredentialAuditInput.Type;
+
+export const SilanListCredentialAuditResult = Schema.Struct({
+  entries: Schema.Array(SilanCredentialAuditEntry),
+});
+export type SilanListCredentialAuditResult = typeof SilanListCredentialAuditResult.Type;
+
 export class SilanCredentialError extends Schema.TaggedError<SilanCredentialError>()(
   "SilanCredentialError",
   {

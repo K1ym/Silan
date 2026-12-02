@@ -88,6 +88,7 @@ export const SILAN_WS_METHODS = {
   silanForkConversation: "silan.forkConversation",
   silanConfigureMcp: "silan.configureMcp",
   silanListCredentials: "silan.listCredentials",
+  silanListCredentialAudit: "silan.listCredentialAudit",
   silanCreateCredential: "silan.createCredential",
   silanRotateCredential: "silan.rotateCredential",
   silanUpdateCredentialScope: "silan.updateCredentialScope",

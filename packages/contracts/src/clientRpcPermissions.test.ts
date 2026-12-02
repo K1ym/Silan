@@ -96,6 +96,7 @@ it.each([
   WS_METHODS.silanForkConversation,
   WS_METHODS.silanConfigureMcp,
   WS_METHODS.silanListCredentials,
+  WS_METHODS.silanListCredentialAudit,
   WS_METHODS.silanCreateCredential,
   WS_METHODS.silanRotateCredential,
   WS_METHODS.silanUpdateCredentialScope,

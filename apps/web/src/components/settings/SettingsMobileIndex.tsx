@@ -58,7 +58,6 @@ const SETTINGS_DETAIL_TITLE_PARENTS: Readonly<Record<string, SettingsPath>> = {
   "/settings/worktrees": "/settings/projects",
   "/settings/devices": "/settings/projects",
   "/settings/access": "/settings/connections",
-  "/settings/secrets": "/settings/connections",
   "/settings/diagnostics": "/settings/maintenance",
   "/settings/labs": "/settings/maintenance",
   "/settings/open-source-licenses": "/settings/about",
@@ -145,6 +144,22 @@ function DelegationSummary({
   return (
     <span data-silan-settings-mono="" className="text-xs text-muted-foreground tabular-nums">
       {`MCP ${catalog.value.servers.length}`}
+    </span>
+  );
+}
+
+function CredentialsSummary({
+  environmentId,
+}: {
+  readonly environmentId: NonNullable<ReturnType<typeof usePrimaryEnvironmentId>>;
+}) {
+  const catalog = useAtomValue(silan.credentialsAtom(environmentId));
+  if (!AsyncResult.isSuccess(catalog)) return null;
+  const activeCount = catalog.value.credentials.filter((cred) => cred.revokedAt === null).length;
+  if (activeCount <= 0) return null;
+  return (
+    <span data-silan-settings-mono="" className="text-xs text-muted-foreground tabular-nums">
+      {activeCount}
     </span>
   );
 }
@@ -243,6 +258,9 @@ function MobileRowSummary({
   }
   if (to === "/settings/delegation") {
     return <DelegationSummary environmentId={environmentId} />;
+  }
+  if (to === "/settings/secrets") {
+    return <CredentialsSummary environmentId={environmentId} />;
   }
   return null;
 }
