@@ -23,7 +23,7 @@ import {
   type RuntimeCredentialLeaseEntry,
 } from "../../../secrets/RuntimeCredentialLease.ts";
 import type { SilanOwner } from "../../foundation/SilanStore.ts";
-import type { ApprovedBotLaunchPlan, BotLaunchCaller } from "../SilanBotGovernance.ts";
+import type { ApprovedBotLaunchPlan } from "../SilanBotGovernance.ts";
 import { evaluateBotCredentialApproval } from "../SilanDelegationScope.ts";
 import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
 import { fail, type PublishBotEvent, type SilanBotDeps, type SilanBotShared } from "./botShared.ts";
@@ -47,7 +47,7 @@ export const validateBotLaunchCredentials = Effect.fn(
     readonly spaceId: SilanSpaceId | null;
     readonly projectId: ProjectId | null;
     readonly runner: SilanBotRunner;
-    readonly callerKind: BotLaunchCaller["kind"];
+    readonly callerKind: "owner" | "parentBot";
     readonly credentialBindings: SilanLaunchBotThreadInput["credentialBindings"];
     readonly credentialApproval: SilanLaunchBotThreadInput["credentialApproval"];
   },
@@ -116,7 +116,7 @@ export const validateBotLaunchCredentials = Effect.fn(
   };
 });
 
-export const resolveBotLaunchCredentials = Effect.fn("SilanBotService.resolveBotLaunchCredentials")(
+const resolveBotLaunchCredentials = Effect.fn("SilanBotService.resolveBotLaunchCredentials")(
   function* (
     credentials: SilanBotDeps["credentials"],
     input: {
