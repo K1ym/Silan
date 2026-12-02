@@ -17,6 +17,7 @@ import {
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import type { SilanListSpacesResult } from "@t3tools/contracts/silan/spaces";
 import { SilanCommandId, isSilanRunRetryable } from "@t3tools/contracts/silan/protocol";
 import {
   detectHighConfidenceSecrets,
@@ -93,11 +94,7 @@ import {
 import { useSilanComposerQueue } from "./useSilanComposerQueue";
 
 const noSecretPermissionAtom = Atom.make(false);
-const emptySpacesResultAtom = Atom.make(
-  AsyncResult.initial<{
-    readonly spaces: ReadonlyArray<{ readonly id: SilanSpaceId; readonly title: string }>;
-  }>(),
-);
+const emptySpacesResultAtom = Atom.make(AsyncResult.initial<SilanListSpacesResult>());
 
 export function SilanComposer({
   environmentId,
@@ -252,7 +249,7 @@ export function SilanComposer({
   );
   const effectiveSpaceTitle =
     effectiveSpaceId !== null && AsyncResult.isSuccess(spacesResult)
-      ? (spacesResult.value.spaces.find((space) => space.id === effectiveSpaceId)?.title ?? null)
+      ? (spacesResult.value.entries.find((space) => space.id === effectiveSpaceId)?.title ?? null)
       : null;
   const activeRun = useAtomValue(
     conversationId ? silan.activeRun(environmentId)(conversationId) : noRun,

@@ -14,7 +14,7 @@ import {
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
-import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
+import { SilanWorkId } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -146,20 +146,14 @@ describe("silanChatCredentials.logic", () => {
       createdAt: IsoDateTime.make("2026-12-02T12:03:00.000Z"),
     });
 
-    const runs = new Map<SilanMessageId, SilanRunSummary>([
-      [
-        msg1,
-        { id: run1, inputMessageId: msg1, status: "completed", failure: null } as SilanRunSummary,
-      ],
+    const runs = new Map<SilanMessageId, Pick<SilanRunSummary, "id" | "activity">>([
+      [msg1, { id: run1 }],
       [
         msg2,
         {
           id: run2,
-          inputMessageId: msg2,
-          status: "completed",
-          failure: null,
           activity: [{ kind: "credentialRequest", requestId: reqByActivity.id, label: "Token" }],
-        } as SilanRunSummary,
+        },
       ],
     ]);
 
@@ -356,7 +350,7 @@ describe("silanChatCredentials.logic", () => {
           },
         ],
       },
-    } as Pick<SilanWork, "credentialBindings" | "approval">;
+    };
 
     expect(resolveWorkCredentialBindings(work, [activeCred])).toEqual([
       {

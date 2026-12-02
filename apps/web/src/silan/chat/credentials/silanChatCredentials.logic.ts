@@ -55,7 +55,7 @@ export function resolveCredentialRequestDisplayStatus(
 
 export function partitionConversationCredentialRequests(
   requests: ReadonlyArray<SilanCredentialRequestRecord>,
-  runsByMessageId: ReadonlyMap<SilanMessageId, SilanRunSummary>,
+  runsByMessageId: ReadonlyMap<SilanMessageId, Pick<SilanRunSummary, "id" | "activity">>,
 ): {
   readonly byMessageId: ReadonlyMap<SilanMessageId, ReadonlyArray<SilanCredentialRequestRecord>>;
   readonly trailing: ReadonlyArray<SilanCredentialRequestRecord>;
@@ -288,7 +288,12 @@ interface ResolvedWorkCredentialBinding {
 }
 
 export function resolveWorkCredentialBindings(
-  work: Pick<SilanWork, "credentialBindings" | "approval">,
+  work: {
+    readonly credentialBindings?: SilanWork["credentialBindings"];
+    readonly approval?: {
+      readonly credentialDisclosures?: NonNullable<SilanWork["approval"]>["credentialDisclosures"];
+    };
+  },
   credentials: ReadonlyArray<SilanCredentialSummary>,
 ): ReadonlyArray<ResolvedWorkCredentialBinding> {
   const disclosures = work.approval?.credentialDisclosures ?? [];
