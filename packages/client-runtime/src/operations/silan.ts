@@ -1066,13 +1066,22 @@ export function createSilanOperations<R, E>(
     }),
   );
 
+  // Separate from `detailsFamily` so generation resets do not unmount and remount `runUpdatesFamily`.
+  const runUpdatesSyncFamily = Atom.family((key: string) => {
+    const [id] = JSON.parse(key) as [EnvironmentId, SilanConversationId];
+    return Atom.make((get): boolean => {
+      if (!get(runCapability(id))) return false;
+      get.mount(runUpdatesFamily(key));
+      return true;
+    });
+  });
+
   const detailsFamily = Atom.family((key: string) => {
     const [id, conversationId] = JSON.parse(key) as [EnvironmentId, SilanConversationId];
     return runtime.atom((get) => {
       const generation = get(generationAtom(id));
-      const includeRuns = get(runCapability(id));
+      const includeRuns = get(runUpdatesSyncFamily(key));
       const includeQueue = get(queueCapability(id));
-      if (includeRuns) get.mount(runUpdatesFamily(key));
       const runAtom = runsFor(id)(conversationId);
       const runGen = get(runGeneration(id)(conversationId));
       if (generation === 0 || get(accessAtom(id)) !== "ready") return Effect.never;
@@ -1185,11 +1194,20 @@ export function createSilanOperations<R, E>(
     }),
   );
 
-  const environmentWorksAtom = Atom.family((id: EnvironmentId) =>
-    Atom.make((get): ReadonlyArray<SilanWork> => {
-      if (!get(workCapability(id)) || get(accessAtom(id)) !== "ready") return [];
+  // Separate from `stateAtom` readers so state updates cannot unmount `streamAtom`
+  // or re-enter `listAtom` while its build settles synchronously.
+  const environmentWorksSyncAtom = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): boolean => {
+      if (!get(workCapability(id)) || get(accessAtom(id)) !== "ready") return false;
       get.mount(streamAtom(id));
       get.mount(listAtom(id));
+      return true;
+    }),
+  );
+
+  const environmentWorksAtom = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): ReadonlyArray<SilanWork> => {
+      if (!get(environmentWorksSyncAtom(id))) return [];
       const conversations = get(stateAtom(id)).conversations;
       const works: SilanWork[] = [];
       let inspected = 0;

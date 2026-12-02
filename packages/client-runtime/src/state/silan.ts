@@ -214,11 +214,16 @@ export function mergeSilanConversationPage(
   page: SilanListConversationsResult,
   first: boolean,
 ): SilanState {
+  const conversations = mergeByRevision(state.conversations, page.conversations, conversationOrder);
+  const conversationCursor =
+    first && state.conversationCursor !== undefined ? state.conversationCursor : page.nextCursor;
+  if (conversations === state.conversations && conversationCursor === state.conversationCursor) {
+    return state;
+  }
   return {
     ...state,
-    conversations: mergeByRevision(state.conversations, page.conversations, conversationOrder),
-    conversationCursor:
-      first && state.conversationCursor !== undefined ? state.conversationCursor : page.nextCursor,
+    conversations,
+    conversationCursor,
   };
 }
 

@@ -188,6 +188,13 @@ describe("Silan state", () => {
       { conversations: [conversation()], sequence: 9, nextCursor: null },
       true,
     );
+    expect(
+      mergeSilanConversationPage(
+        state,
+        { conversations: [conversation()], sequence: 9, nextCursor: null },
+        true,
+      ),
+    ).toBe(state);
     const reset = applySilanEvent(state, { ...snapshot, reset: true, sequence: 2 });
     expect(reset).toMatchObject({ afterSequence: 2, generation: 2, conversations: [] });
     expect(reset.details.size).toBe(0);

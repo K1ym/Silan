@@ -51,6 +51,7 @@ import {
   type SilanSubscribeInput,
   type SilanSubscribeRunsInput,
 } from "@t3tools/contracts/silan/protocol";
+import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
 import { detectHighConfidenceSecrets } from "@t3tools/shared/secretDetector";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -696,6 +697,170 @@ it.effect(
 );
 
 it.effect(
+  "loads environment works without re-entering listAtom or remounting streams on reset",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = QUERY_ENVIRONMENT.environmentId;
+      const ownerScope = SilanScopeId.make("local-owner");
+      const conversationId = SilanConversationId.make("conv-env-works");
+      const workId = SilanWorkId.make("a".repeat(32));
+      const nowIso = DateTime.formatIso(v2Now);
+      const conversation: SilanConversation = {
+        id: conversationId,
+        environmentId,
+        ownerScope,
+        title: "Work conversation",
+        lifecycle: "active",
+        revision: SilanRevision.make(1),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        messageCount: 1,
+        lastMessageAt: nowIso,
+        createdByPrincipalId: SilanPrincipalId.make("local-owner"),
+      };
+      const work = {
+        id: workId,
+        conversationId,
+        environmentId,
+        ownerScope,
+      } as unknown as SilanWork;
+
+      const config = {
+        silanConversations: true,
+        silanWork: true,
+        settings: DEFAULT_SERVER_SETTINGS,
+        providers: [],
+      } as unknown as ServerConfig;
+      const access = {
+        authenticated: true,
+        scopes: SILAN_OWNER_CLIENT_SCOPES,
+        auth: {
+          policy: "remote-reachable",
+          bootstrapMethods: [],
+          sessionMethods: [],
+          sessionCookieName: "t3_session",
+        },
+      } satisfies AuthSessionState;
+
+      const subscribeOpened = yield* Queue.unbounded<void>();
+      const snapshotGate = yield* Deferred.make<void>();
+      const liveEvents = yield* Queue.unbounded<SilanStreamEvent>();
+      let listCalls = 0;
+      let workCalls = 0;
+      const rpcSession = {
+        initialConfig: Effect.succeed(config),
+        client: {
+          [WS_METHODS.silanSubscribe]: () =>
+            Stream.fromEffect(
+              Queue.offer(subscribeOpened, undefined).pipe(
+                Effect.andThen(Deferred.await(snapshotGate)),
+              ),
+            ).pipe(
+              Stream.drain,
+              Stream.concat(
+                Stream.fromIterable<SilanStreamEvent>([
+                  { type: "snapshot", environmentId, ownerScope, sequence: 1, reset: true },
+                ]),
+              ),
+              Stream.concat(Stream.fromQueue(liveEvents)),
+            ),
+          [WS_METHODS.silanListConversations]: () =>
+            Effect.sync(() => {
+              listCalls += 1;
+              return { conversations: [conversation], nextCursor: null, sequence: 1 };
+            }),
+          [WS_METHODS.silanListWork]: () =>
+            Effect.sync(() => {
+              workCalls += 1;
+              return { works: [work] };
+            }),
+        },
+      } as unknown as RpcSession.RpcSession;
+
+      const { runtime } = yield* makeEnvironmentQueryHarness(Effect.void, {
+        rpcSession,
+        sessionReply: access,
+        prepared: {
+          target: QUERY_ENVIRONMENT,
+          environmentId,
+          label: QUERY_ENVIRONMENT.label,
+          httpBaseUrl: QUERY_ENVIRONMENT.httpBaseUrl,
+          socketUrl: QUERY_ENVIRONMENT.wsBaseUrl,
+          httpAuthorization: { _tag: "Bearer", token: "owner-session" },
+        },
+      });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const operations = createSilanOperations(runtime, {
+        configAtom: () => Atom.make(config),
+        phaseAtom: () => Atom.make<"connected">("connected"),
+      });
+
+      using mountSpy = vi.spyOn(registry, "mount");
+      const worksAtom = operations.environmentWorksAtom(environmentId);
+      const listAtom = operations.listAtom(environmentId);
+      registry.mount(worksAtom);
+      const worksStream = AtomRegistry.toStream(registry, worksAtom);
+      const stateStream = AtomRegistry.toStream(registry, operations.stateAtom(environmentId));
+
+      yield* Queue.take(subscribeOpened);
+      expect(listCalls).toBe(0);
+      expect(workCalls).toBe(0);
+
+      const listMountIndex = mountSpy.mock.calls.findIndex(([atom]) => atom === listAtom);
+      expect(listMountIndex).toBeGreaterThan(0);
+      const streamAtom = mountSpy.mock.calls[listMountIndex - 1]?.[0];
+      expect(streamAtom).toBeDefined();
+      const listMounts = () => mountSpy.mock.calls.filter(([atom]) => atom === listAtom).length;
+      const streamMounts = () => mountSpy.mock.calls.filter(([atom]) => atom === streamAtom).length;
+      expect(listMounts()).toBe(1);
+      expect(streamMounts()).toBe(1);
+
+      yield* Deferred.succeed(snapshotGate, undefined);
+      yield* worksStream.pipe(
+        Stream.filter((items) => items.length === 1),
+        Stream.runHead,
+      );
+      expect(listCalls).toBe(1);
+      expect(workCalls).toBe(1);
+      expect(listMounts()).toBe(1);
+      expect(streamMounts()).toBe(1);
+      expect(registry.get(worksAtom)[0]?.id).toBe(workId);
+
+      yield* Queue.offer(liveEvents, {
+        type: "snapshot",
+        environmentId,
+        ownerScope,
+        sequence: 2,
+        reset: true,
+      });
+      yield* stateStream.pipe(
+        Stream.filter((state) => state.generation === 2 && state.conversations.length === 1),
+        Stream.runHead,
+      );
+      expect(listCalls).toBe(2);
+      expect(listMounts()).toBe(1);
+      expect(streamMounts()).toBe(1);
+      expect(registry.get(worksAtom)[0]?.id).toBe(workId);
+
+      yield* Queue.offer(liveEvents, {
+        type: "workChanged",
+        environmentId,
+        ownerScope,
+        conversationId,
+        sequence: 3,
+      });
+      yield* stateStream.pipe(
+        Stream.filter((state) => state.workSequence === 3),
+        Stream.runHead,
+      );
+      expect(listCalls).toBe(2);
+      expect(listMounts()).toBe(1);
+      expect(streamMounts()).toBe(1);
+    }),
+);
+
+it.effect(
   "streams full Silan replies across GC and keeps older pages coherent across run resets",
   () =>
     Effect.gen(function* () {
@@ -755,6 +920,7 @@ it.effect(
       const detailGate = yield* Deferred.make<void>();
       const olderPageStarted = yield* Deferred.make<void>();
       const releaseOlderPage = yield* Deferred.make<void>();
+      const liveMainEvents = yield* Queue.unbounded<SilanStreamEvent>();
       const runSubInputs = yield* Queue.unbounded<SilanSubscribeRunsInput>();
       const liveRunEvents = yield* Queue.unbounded<SilanRunEvent>();
 
@@ -768,7 +934,7 @@ it.effect(
               ownerScope,
               sequence: 2,
               reset: true,
-            }).pipe(Stream.concat(Stream.never)),
+            }).pipe(Stream.concat(Stream.fromQueue(liveMainEvents))),
           [WS_METHODS.silanGetConversation]: () =>
             Deferred.await(detailGate).pipe(
               Effect.as({
@@ -854,7 +1020,14 @@ it.effect(
       registry.mount(operations.runSummary(environmentId)(conversationId)(newestMessageId));
       registry.mount(operations.runText(environmentId)(conversationId)(newestRunId));
       yield* collect;
-      registry.mount(operations.detailAtom(environmentId, conversationId));
+      using detailMountSpy = vi.spyOn(registry, "mount");
+      const detailAtom = operations.detailAtom(environmentId, conversationId);
+      registry.mount(detailAtom);
+      const runUpdatesAtom = detailMountSpy.mock.calls.find(([atom]) => atom !== detailAtom)?.[0];
+      expect(runUpdatesAtom).toBeDefined();
+      const runUpdatesMounts = () =>
+        detailMountSpy.mock.calls.filter(([atom]) => atom === runUpdatesAtom).length;
+      expect(runUpdatesMounts()).toBe(1);
       yield* collect;
       yield* Deferred.succeed(detailGate, undefined);
 
@@ -921,6 +1094,25 @@ it.effect(
         ordinal: 2,
         messageId: newestMessageId,
       });
+      expect(runUpdatesMounts()).toBe(1);
+
+      const stateStream = AtomRegistry.toStream(registry, operations.stateAtom(environmentId));
+      yield* Queue.offer(liveMainEvents, {
+        type: "snapshot",
+        environmentId,
+        ownerScope,
+        sequence: 3,
+        reset: true,
+      });
+      yield* stateStream.pipe(
+        Stream.filter(
+          (state) =>
+            state.generation === 2 &&
+            state.details.get(conversationId)?.conversation?.id === conversationId,
+        ),
+        Stream.runHead,
+      );
+      expect(runUpdatesMounts()).toBe(1);
     }),
 );
 
