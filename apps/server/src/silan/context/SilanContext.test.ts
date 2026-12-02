@@ -41,9 +41,11 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     text: "reply",
   });
   const prefix = Math.ceil(estimateSilanInput([defaultSilanPrompts.system], SILAN_TOOLS));
-  const older = turn(1, Math.max(6_000, 4 * prefix));
-  const recent = turn(2, 240);
   const window = 4 * prefix + 1_000;
+  const base = silanBaseBudget(window);
+  // Size the older turn relative to base budget so compaction stays above 75% as tool schemas grow.
+  const older = turn(1, Math.max(6_000, Math.ceil((base * 0.85 - prefix) * 4)));
+  const recent = turn(2, 240);
   const first = compileSilanContext({
     input: "What did we decide?",
     materials: [],
