@@ -95,12 +95,40 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
       SELECT 1 FROM silan_memory_suppressions sup
       WHERE sup.environment_id = e.environment_id
         AND sup.owner_scope = e.owner_scope
-        AND sup.mode = 'block'
         AND sup.rule_key = coalesce(e.rule_key, 'inference:' || e.inference_category)
         AND (
           sup.scope_kind = 'global'
           ${spaceId != null ? sql`OR (sup.scope_kind = 'space' AND sup.scope_id = ${spaceId})` : sql``}
           ${conversationId != null ? sql`OR (sup.scope_kind = 'conversation' AND sup.scope_id = ${conversationId})` : sql``}
+        )
+        AND (
+          sup.mode = 'block'
+          OR (
+            e.kind = 'workingRule'
+            AND e.origin = 'silanInferred'
+            AND e.confirmed = 0
+            AND e.source_kind = 'userMessage'
+            AND EXISTS (
+              SELECT 1 FROM silan_experiences exp
+              JOIN silan_conversation_messages msg
+                USING (environment_id, owner_scope, conversation_id, message_id)
+              WHERE exp.environment_id = e.environment_id
+                AND exp.owner_scope = e.owner_scope
+                AND (
+                  (exp.experience_id = e.source_id AND exp.revision = e.source_revision)
+                  OR (
+                    e.supporting_source_json IS NOT NULL
+                    AND EXISTS (
+                      SELECT 1 FROM json_each(e.supporting_source_json) j
+                      WHERE json_extract(j.value, '$.kind') = 'userMessage'
+                        AND json_extract(j.value, '$.id') = exp.experience_id
+                        AND json_extract(j.value, '$.revision') = exp.revision
+                    )
+                  )
+                )
+                AND msg.sequence <= sup.evidence_cutoff_sequence
+            )
+          )
         )
     ))
   `;
@@ -121,13 +149,6 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
             AND fm.owner_scope = e.owner_scope
             AND fm.conversation_id = ${conversationId}
             AND fm.memory_id = e.memory_id
-        )`,
-        sql`EXISTS (
-          SELECT 1 FROM silan_fork_understandings fu
-          WHERE fu.environment_id = e.environment_id
-            AND fu.owner_scope = e.owner_scope
-            AND fu.conversation_id = ${conversationId}
-            AND fu.understanding_id = e.memory_id
         )`,
       );
     }
@@ -310,10 +331,6 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
       SELECT memory_id AS memoryId
       FROM silan_fork_memories
       WHERE ${scoped(owner)} AND conversation_id = ${conversationId}
-      UNION
-      SELECT understanding_id AS memoryId
-      FROM silan_fork_understandings
-      WHERE ${scoped(owner)} AND conversation_id = ${conversationId}
     `.pipe(Effect.orDie);
     return new Set(rows.map((row) => SilanMemoryId.make(row.memoryId)));
   });
@@ -406,10 +423,6 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
         SELECT DISTINCT conversation_id AS conversationId
         FROM silan_fork_memories
         WHERE ${scoped(owner)} AND memory_id IN ${sql.in(memoryIds)}
-        UNION
-        SELECT DISTINCT conversation_id AS conversationId
-        FROM silan_fork_understandings
-        WHERE ${scoped(owner)} AND understanding_id IN ${sql.in(memoryIds)}
       `;
       for (const row of forkRows) affectedConversations.add(row.conversationId);
       if (experienceIds.size > 0) {

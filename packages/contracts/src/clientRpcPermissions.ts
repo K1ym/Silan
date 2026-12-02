@@ -66,9 +66,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanMutateNotes]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanRewriteNoteSelection]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanApplyNoteRewrite]: AuthOrchestrationOperateScope,
-  [WS_METHODS.silanListMemories]: AuthOrchestrationReadScope,
-  [WS_METHODS.silanInspectMemory]: AuthOrchestrationReadScope,
-  [WS_METHODS.silanMutateMemory]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanListMemoryEntries]: AuthOrchestrationReadScope,
   [WS_METHODS.silanSearchMemoryEntries]: AuthOrchestrationReadScope,
   [WS_METHODS.silanMutateMemoryEntry]: AuthOrchestrationOperateScope,
@@ -79,8 +76,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanRunMemoryConsolidation]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanUndoConsolidationBatch]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanAcknowledgeMemoryRestoration]: AuthOrchestrationOperateScope,
-  [WS_METHODS.silanListUnderstanding]: AuthOrchestrationReadScope,
-  [WS_METHODS.silanMutateUnderstanding]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanSubscribeRuns]: AuthOrchestrationReadScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
@@ -203,9 +198,6 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanMutateNotes ||
     method === WS_METHODS.silanRewriteNoteSelection ||
     method === WS_METHODS.silanApplyNoteRewrite ||
-    method === WS_METHODS.silanListMemories ||
-    method === WS_METHODS.silanInspectMemory ||
-    method === WS_METHODS.silanMutateMemory ||
     method === WS_METHODS.silanListMemoryEntries ||
     method === WS_METHODS.silanSearchMemoryEntries ||
     method === WS_METHODS.silanMutateMemoryEntry ||
@@ -216,8 +208,6 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanRunMemoryConsolidation ||
     method === WS_METHODS.silanUndoConsolidationBatch ||
     method === WS_METHODS.silanAcknowledgeMemoryRestoration ||
-    method === WS_METHODS.silanListUnderstanding ||
-    method === WS_METHODS.silanMutateUnderstanding ||
     method === WS_METHODS.silanGetBotRoster ||
     method === WS_METHODS.silanListBotTemplates ||
     method === WS_METHODS.silanCreateBotFromTemplate ||

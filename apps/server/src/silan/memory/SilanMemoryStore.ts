@@ -9,10 +9,10 @@ import { makeMemoryStoreAudit } from "./store/audit.ts";
 import { makeMemoryStoreBotRead } from "./store/botMemoryRead.ts";
 import { makeMemoryStoreDisclosure } from "./store/disclosure.ts";
 import { makeMemoryStoreGrants } from "./store/grants.ts";
-import { makeMemoryStoreLegacySync } from "./store/legacySync.ts";
 import { makeMemoryStoreMutations } from "./store/mutations.ts";
 import { makeMemoryStoreQueries } from "./store/queries.ts";
 import { makeMemoryStoreShared } from "./store/shared.ts";
+import { makeMemoryStoreWorkingRules } from "./store/workingRules.ts";
 import {
   SilanMemoryStoreError,
   entrySpaceId,
@@ -55,6 +55,10 @@ export type {
   MemoryRetrieverChannelHit,
   SilanMemoryRetrieverChannel,
 } from "./store/scoring.ts";
+export type {
+  SilanProposeWorkingRuleInput,
+  SilanProposeWorkingRuleResult,
+} from "./store/workingRules.ts";
 export type {
   SilanListMemoryEntriesInput,
   SilanMemoryDisclosureNoteSection,
@@ -103,10 +107,7 @@ const make = Effect.gen(function* () {
     touchUsed: queries.touchUsed,
     recordAccesses: audit.recordAccesses,
   });
-  const legacySync = makeMemoryStoreLegacySync(deps, shared, {
-    upsertSuppression: mutations.upsertSuppression,
-    unblockSuppression: mutations.unblockSuppression,
-  });
+  const workingRules = makeMemoryStoreWorkingRules(deps, shared);
 
   return {
     ...queries,
@@ -115,7 +116,7 @@ const make = Effect.gen(function* () {
     ...audit,
     ...grants,
     ...botRead,
-    ...legacySync,
+    ...workingRules,
     observePreRemovals,
   };
 });

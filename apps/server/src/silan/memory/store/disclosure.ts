@@ -420,10 +420,49 @@ export function makeMemoryStoreDisclosure(
               AND e.rule_value IS NOT NULL
               AND (e.scope_kind = 'conversation' OR e.context_use = 'privateDefault')
               AND (e.expires_at IS NULL OR e.expires_at > ${now})
+              AND (
+                e.source_kind IS NULL
+                OR e.source_kind <> 'userMessage'
+                OR EXISTS (
+                  SELECT 1 FROM silan_experiences exp
+                  JOIN silan_conversation_messages msg
+                    ON msg.environment_id = exp.environment_id
+                   AND msg.owner_scope = exp.owner_scope
+                   AND msg.conversation_id = exp.conversation_id
+                   AND msg.message_id = exp.message_id
+                   AND msg.revision = exp.message_revision
+                   AND msg.lifecycle = 'active'
+                  WHERE exp.environment_id = e.environment_id
+                    AND exp.owner_scope = e.owner_scope
+                    AND exp.experience_id = e.source_id
+                    AND exp.revision = e.source_revision
+                )
+              )
+              AND (
+                e.supporting_source_json IS NULL
+                OR NOT EXISTS (
+                  SELECT 1 FROM json_each(e.supporting_source_json) j
+                  WHERE json_extract(j.value, '$.kind') = 'userMessage'
+                    AND NOT EXISTS (
+                      SELECT 1 FROM silan_experiences exp
+                      JOIN silan_conversation_messages msg
+                        ON msg.environment_id = exp.environment_id
+                       AND msg.owner_scope = exp.owner_scope
+                       AND msg.conversation_id = exp.conversation_id
+                       AND msg.message_id = exp.message_id
+                       AND msg.revision = exp.message_revision
+                       AND msg.lifecycle = 'active'
+                      WHERE exp.environment_id = e.environment_id
+                        AND exp.owner_scope = e.owner_scope
+                        AND exp.experience_id = json_extract(j.value, '$.id')
+                        AND exp.revision = json_extract(j.value, '$.revision')
+                    )
+                )
+              )
               ${scopeClause}
               ${spaceGuard}
               ${suppressGuard}
-            ORDER BY (e.scope_kind = 'conversation') DESC, (e.origin = 'userStated') DESC, e.updated_at DESC, e.position DESC
+            ORDER BY (e.origin = 'userStated') DESC, e.confirmed DESC, (e.scope_kind = 'conversation') DESC, e.position DESC
             LIMIT ${WORKING_RULES_L0_LIMIT * 2}
           `.pipe(Effect.orDie);
     const workingDefaults: SilanWorkingDefault[] = [];

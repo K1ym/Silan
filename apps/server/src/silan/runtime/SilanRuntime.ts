@@ -9,7 +9,6 @@ import {
   type SilanRunId,
   type SilanSpaceId,
   type SilanWorkObjectId,
-  type SilanWorkingDefault,
 } from "@t3tools/contracts/silan/domain";
 import type {
   SilanMemoryRestorationRecord,
@@ -81,7 +80,6 @@ import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryConsolidator, type RunMemoryGuard } from "../memory/SilanMemoryConsolidator.ts";
 import { verifyUserRetractGuard } from "../memory/SilanMemoryGuard.ts";
 import * as UnifiedMemoryStore from "../memory/SilanMemoryStore.ts";
-import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
 import {
   SILAN_IMAGE_MAX_SINGLE_BYTES,
   captureSilanAttachmentServices,
@@ -262,12 +260,9 @@ const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObjec
 
 function isPrivateToolCall(call: SilanModelToolCall) {
   return (
-    (call.toolName === "changeUnderstanding" &&
-      (call.arguments.origin === "silanInferred" || call.arguments.origin === "thirdPartyClaim")) ||
     (call.toolName === "changeMatter" &&
       call.arguments.action === "create" &&
       call.arguments.origin === "silanInferred") ||
-    (call.toolName === "changeMemory" && call.arguments.origin === "silanInferred") ||
     (call.toolName === "saveMemory" &&
       (call.arguments.origin === "silanInferred" ||
         call.arguments.origin === "thirdPartyClaim" ||
@@ -287,21 +282,6 @@ function summarizeCompactedToolCall(call: SilanModelToolCall): string | undefine
     return summarizeSilanToolTarget(`query: ${call.arguments.query}`);
   }
   return undefined;
-}
-
-function mergeWorkingDefaults(
-  primary: ReadonlyArray<SilanWorkingDefault>,
-  fallback: ReadonlyArray<SilanWorkingDefault>,
-): ReadonlyArray<SilanWorkingDefault> {
-  const merged: SilanWorkingDefault[] = [];
-  const seen = new Set<string>();
-  for (const item of [...primary, ...fallback]) {
-    const key = `${item.artifact}:${item.dimension}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(item);
-  }
-  return merged;
 }
 
 function attachActivityDuration(
@@ -330,7 +310,6 @@ const make = Effect.gen(function* () {
   const experiences = yield* SilanExperiences;
   const unifiedMemory = yield* UnifiedMemoryStore.SilanMemoryStore;
   const consolidator = yield* SilanMemoryConsolidator;
-  const understanding = yield* SilanUnderstandingStore;
   const runs = yield* SilanRunStore;
   const store = yield* SilanStore;
   const model = yield* SilanModelDriver;
@@ -578,7 +557,7 @@ const make = Effect.gen(function* () {
       after: checkpoint?.through ?? 0,
       before: runInput.ordinal,
       limit: recentLimit,
-      minEpoch: yield* understanding.inferenceEpoch(run),
+      minEpoch: yield* unifiedMemory.inferenceEpoch(run),
     });
     const materials = (yield* runs.materials(run.id)).map(materialMetadata);
     const noteReference = yield* loadNoteReference(owner, runInput.noteReference);
@@ -968,7 +947,7 @@ const make = Effect.gen(function* () {
       } = yield* outbox.transaction(
         Effect.gen(function* () {
           const owner = yield* fenceRunning(job, initial);
-          const currentEpoch = yield* understanding.expireRules(owner);
+          const currentEpoch = yield* unifiedMemory.expireRules(owner);
           if (
             epoch !== currentEpoch &&
             !(yield* runs.advanceContextEpoch(initial, job.lease, currentEpoch))
@@ -988,7 +967,6 @@ const make = Effect.gen(function* () {
             conversationId: initial.conversationId,
             query: contextBasis.input,
           });
-          const legacyWorkingDefaults = yield* understanding.workingDefaults(initial);
           const [toolFlags] = yield* sql<{
             readonly hasWork: number;
             readonly hasNote: number;
@@ -1034,10 +1012,7 @@ const make = Effect.gen(function* () {
             disclosure,
             activeMatters,
             ownerMatters: yield* matters.activeForContext(initial, OWNER_CONTEXT_CANDIDATE_LIMIT),
-            workingDefaults: mergeWorkingDefaults(
-              disclosure.workingDefaults,
-              legacyWorkingDefaults,
-            ),
+            workingDefaults: disclosure.workingDefaults,
             hasConversationWork: (toolFlags?.hasWork ?? 0) === 1,
             hasConversationNote: (toolFlags?.hasNote ?? 0) === 1,
             hasPersistedFoundMaterials: (toolFlags?.hasFound ?? 0) === 1,
@@ -1644,12 +1619,7 @@ const make = Effect.gen(function* () {
         const toolStartedAt = yield* Clock.currentTimeMillis;
         const externalTarget = summarizeSilanToolTarget(external?.label);
         const toolStartTarget = (() => {
-          if (
-            call.toolName === "changeUnderstanding" ||
-            call.toolName === "changeMatter" ||
-            call.toolName === "changeMemory" ||
-            call.toolName === "saveMemory"
-          ) {
+          if (call.toolName === "changeMatter" || call.toolName === "saveMemory") {
             return undefined;
           }
           if (call.toolName === "inspectMaterial") {
@@ -1909,34 +1879,11 @@ const make = Effect.gen(function* () {
                 namedNotes.has(input.objectId),
               ),
           },
-          listUnderstanding: (before) =>
-            outbox
-              .transaction(
-                Effect.gen(function* () {
-                  const owner = yield* control.fenceRunning(job, run);
-                  return yield* understanding.listForRun(owner, {
-                    conversationId: run.conversationId,
-                    ...(before === undefined ? {} : { before }),
-                  });
-                }),
-              )
-              .pipe(Effect.catchTags({ SqlError: Effect.die })),
-          changeUnderstanding: (change) =>
-            service.mutateRunUnderstanding(job, run, { commandId, change }).pipe(
+          proposeWorkingRule: (proposal) =>
+            service.proposeRunWorkingRule(job, run, { proposal }).pipe(
               Effect.tap((result) =>
                 Effect.sync(() => {
                   nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);
-                  if (
-                    (change.action === "retract" || change.action === "block") &&
-                    typeof call.arguments.quote === "string" &&
-                    verifyUserRetractGuard({
-                      action: change.action,
-                      quote: call.arguments.quote,
-                      userEvidenceText: steered.length ? steered.at(-1)!.input : contextBasis.input,
-                    })
-                  ) {
-                    authorizedRetractIds.add(SilanMemoryId.make(`u:${change.understandingId}`));
-                  }
                 }),
               ),
             ),
@@ -1969,14 +1916,6 @@ const make = Effect.gen(function* () {
               .pipe(Effect.catchTags({ SqlError: Effect.die })),
           changeMatter: (change) =>
             service.mutateRunMatter(job, run, { commandId, change }).pipe(
-              Effect.tap((result) =>
-                Effect.sync(() => {
-                  nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);
-                }),
-              ),
-            ),
-          changeMemory: (change) =>
-            service.mutateRunMemory(job, run, { commandId, change }).pipe(
               Effect.tap((result) =>
                 Effect.sync(() => {
                   nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);
@@ -2145,7 +2084,7 @@ const make = Effect.gen(function* () {
                           }) as const,
                       ),
                       Effect.catchTags({
-                        SilanUnderstandingError: () =>
+                        SilanExperienceSourceNotFoundError: () =>
                           Effect.fail(
                             new UnifiedMemoryStore.SilanMemoryStoreError({
                               reason: "invalidChange",
@@ -2317,10 +2256,14 @@ const make = Effect.gen(function* () {
                     result = { blocked: true, category };
                   }
                   yield* markJournalCommitted;
-                  return result;
+                  return { owner, result };
                 }),
               )
-              .pipe(Effect.catchTags({ SqlError: Effect.die })),
+              .pipe(
+                Effect.catchTags({ SqlError: Effect.die }),
+                Effect.tap(({ owner }) => service.publishMemoryChanged(owner)),
+                Effect.map(({ result }) => result),
+              ),
           setConversationTitle: (input) =>
             service.setRunConversationTitle(job, run, {
               ...input,
@@ -2603,11 +2546,11 @@ const make = Effect.gen(function* () {
     const { plan, epoch, minEpoch } = yield* outbox.transaction(
       Effect.gen(function* () {
         const owner = yield* fence(job, run);
-        const epoch = yield* understanding.expireRules(owner);
+        const epoch = yield* unifiedMemory.expireRules(owner);
         const runInput = yield* store.readRunInput(run, run.inputMessageId);
         if (!runInput) return yield* Effect.fail("accessChanged" as const);
         const checkpoint = yield* runs.checkpoint(run, epoch);
-        const minEpoch = yield* understanding.inferenceEpoch(run);
+        const minEpoch = yield* unifiedMemory.inferenceEpoch(run);
         const candidates = yield* store.recentContextTurns(run, {
           after: checkpoint?.through ?? 0,
           before: runInput.ordinal,
@@ -2625,7 +2568,7 @@ const make = Effect.gen(function* () {
             prompts.compaction,
             yield* matters.forContext(run, runInput.input, checkpoint?.matters),
             summaryWindow.maxOutputTokens,
-            yield* understanding.policyEvidenceMessages(run, [
+            yield* unifiedMemory.policyEvidenceMessages(run, [
               ...candidates.map(({ messageId }) => messageId),
               ...(checkpoint?.anchors.flatMap(({ sources }) =>
                 sources.map(({ messageId }) => messageId),
@@ -2704,7 +2647,7 @@ const make = Effect.gen(function* () {
     const saved = yield* outbox.transaction(
       Effect.gen(function* () {
         const owner = yield* fence(job, run);
-        if ((yield* understanding.expireRules(owner)) !== epoch) return false;
+        if ((yield* unifiedMemory.expireRules(owner)) !== epoch) return false;
         return yield* store.saveContextCheckpoint(
           run,
           epoch,

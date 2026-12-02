@@ -143,7 +143,6 @@ export function makeConversationEditStore(
       {
         readonly sideEffects: SilanReplacedTurnSideEffects;
         readonly retractedMemory: boolean;
-        readonly retractedUnderstanding: boolean;
       },
       SqlError.SqlError
     > {
@@ -167,7 +166,6 @@ export function makeConversationEditStore(
         { readonly memoryId: SilanMemoryId; readonly summary: string }
       >();
       let retractedMemory = false;
-      let retractedUnderstanding = false;
 
       if (expIds.length > 0) {
         const entryRows = yield* sql<{
@@ -231,35 +229,6 @@ export function makeConversationEditStore(
             yield* sql`DELETE FROM silan_memory_entry_fts WHERE rowid = ${row.position}`;
             retractedCandidateMemoryIds.push(memoryId);
             retractedMemory = true;
-            if (row.id.startsWith("u:")) {
-              const understandingId = row.id.slice(2);
-              const updatedUnderstanding = yield* sql`
-                UPDATE silan_understandings
-                SET status = 'retracted', revision = revision + 1, updated_at = ${now}
-                WHERE environment_id = ${owner.environmentId}
-                  AND owner_scope = ${owner.ownerScope}
-                  AND understanding_id = ${understandingId}
-                  AND status = 'candidate'
-                  AND confirmed = 0
-                RETURNING position
-              `;
-              if (updatedUnderstanding.length > 0) retractedUnderstanding = true;
-            } else {
-              yield* sql`
-                DELETE FROM silan_memories
-                WHERE environment_id = ${owner.environmentId}
-                  AND owner_scope = ${owner.ownerScope}
-                  AND memory_id = ${row.id}
-                  AND status = 'candidate'
-                  AND superseded_by IS NULL
-                  AND NOT EXISTS (
-                    SELECT 1 FROM silan_memories other
-                    WHERE other.environment_id = silan_memories.environment_id
-                      AND other.owner_scope = silan_memories.owner_scope
-                      AND other.superseded_by = silan_memories.memory_id
-                  )
-              `;
-            }
           } else if (row.status === "active" || row.status === "paused") {
             confirmedMemoriesById.set(memoryId, { memoryId, summary: row.summary });
           }
@@ -486,7 +455,6 @@ export function makeConversationEditStore(
           approvalsGiven,
         },
         retractedMemory,
-        retractedUnderstanding,
       };
     },
   );
@@ -523,7 +491,6 @@ export function makeConversationEditStore(
       };
 
       let memorySequence = 0;
-      let understandingSequence = 0;
 
       const committed = yield* shared.withReceipt(
         owner,
@@ -548,7 +515,6 @@ export function makeConversationEditStore(
         (now, eventSequence, prepared) =>
           Effect.gen(function* () {
             memorySequence = 0;
-            understandingSequence = 0;
             const sequence = yield* eventSequence;
             const current = yield* shared.readConversation(owner, input.conversationId);
             if (current.revision !== input.expectedRevision) {
@@ -632,14 +598,13 @@ export function makeConversationEditStore(
                 AND through_ordinal >= ${targetRow.ordinal}
             `;
 
-            const { sideEffects, retractedMemory, retractedUnderstanding } =
-              yield* processReplacedTurnSideEffects(
-                owner,
-                current.id,
-                targetRow.id,
-                oldRunRow,
-                updatedAt,
-              );
+            const { sideEffects, retractedMemory } = yield* processReplacedTurnSideEffects(
+              owner,
+              current.id,
+              targetRow.id,
+              oldRunRow,
+              updatedAt,
+            );
 
             // Archive the replaced message rather than deleting it so its run, work foreign keys,
             // and memory access audit trail stay durable while context/history reads exclude it.
@@ -689,9 +654,6 @@ export function makeConversationEditStore(
             if (retractedMemory) {
               memorySequence = yield* shared.nextScopeEventSequence(owner, updatedAt);
             }
-            if (retractedUnderstanding) {
-              understandingSequence = yield* shared.nextScopeEventSequence(owner, updatedAt);
-            }
 
             return {
               conversation,
@@ -712,7 +674,6 @@ export function makeConversationEditStore(
       return {
         ...committed,
         memorySequence: committed.replayed ? 0 : memorySequence,
-        understandingSequence: committed.replayed ? 0 : understandingSequence,
       };
     },
     Effect.catchTags({ SqlError: Effect.die }),

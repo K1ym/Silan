@@ -81,8 +81,6 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.silanUndoConsolidationBatch, AuthOrchestrationOperateScope],
     [WS_METHODS.silanAcknowledgeMemoryRestoration, AuthOrchestrationOperateScope],
     [WS_METHODS.silanListMessages, AuthOrchestrationReadScope],
-    [WS_METHODS.silanListUnderstanding, AuthOrchestrationReadScope],
-    [WS_METHODS.silanMutateUnderstanding, AuthOrchestrationOperateScope],
     [WS_METHODS.silanListMemoryEntries, AuthOrchestrationReadScope],
     [WS_METHODS.silanSearchMemoryEntries, AuthOrchestrationReadScope],
     [WS_METHODS.silanMutateMemoryEntry, AuthOrchestrationOperateScope],

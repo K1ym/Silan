@@ -23,6 +23,7 @@ import {
   sameScope,
   scopeFromRow,
   validateKindAndRule,
+  type EntryRow,
   type SilanMemoryOwner,
   type SilanMemoryPreRemovalListener,
   type SilanMemoryStoreDeps,
@@ -41,6 +42,7 @@ export function makeMemoryStoreMutations(
   const isLivingStatus = (status: SilanMemoryStatus) =>
     status === "active" || status === "paused" || status === "candidate";
   const {
+    columns,
     scoped,
     upsertFts,
     removeFts,
@@ -62,10 +64,12 @@ export function makeMemoryStoreMutations(
       }
       const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
       const id = input.id ?? SilanMemoryId.make(yield* random.uuidV4());
+      const effectiveInferenceCategory =
+        input.inferenceCategory ?? (input.origin === "thirdPartyClaim" ? "thirdParty" : undefined);
       const sensitivity = deriveSilanMemorySensitivity({
         kind: input.kind,
         origin: input.origin,
-        inferenceCategory: input.inferenceCategory,
+        inferenceCategory: effectiveInferenceCategory,
         sensitivity: input.sensitivity,
       });
 
@@ -79,7 +83,7 @@ export function makeMemoryStoreMutations(
           current.sensitivity === sensitivity &&
           current.ruleKey === input.ruleKey &&
           current.ruleValue === input.ruleValue &&
-          current.inferenceCategory === input.inferenceCategory &&
+          current.inferenceCategory === effectiveInferenceCategory &&
           sameScope(current.scope, input.scope);
         if (matches) return current;
         return yield* new SilanMemoryStoreError({ reason: "conflict" });
@@ -88,6 +92,34 @@ export function makeMemoryStoreMutations(
       const status: SilanMemoryStatus =
         input.status ??
         (input.origin === "userStated" || input.origin === "consolidated" ? "active" : "candidate");
+      const conversationId =
+        input.scope.kind === "conversation"
+          ? input.scope.conversationId
+          : (input.conversationId ?? null);
+      if (
+        status === "candidate" &&
+        effectiveInferenceCategory !== undefined &&
+        conversationId !== null &&
+        input.source?.kind === "userMessage"
+      ) {
+        const [duplicateCandidate] = yield* sql<EntryRow>`
+          SELECT ${columns}
+          FROM silan_memory_entries AS e
+          WHERE e.environment_id = ${owner.environmentId}
+            AND e.owner_scope = ${owner.ownerScope}
+            AND e.conversation_id = ${conversationId}
+            AND e.status = 'candidate'
+            AND e.inference_category = ${effectiveInferenceCategory}
+            AND e.source_kind = 'userMessage'
+            AND e.source_id = ${input.source.id}
+            AND e.source_revision = ${input.source.revision}
+          ORDER BY e.position ASC
+          LIMIT 1
+        `.pipe(Effect.orDie);
+        if (duplicateCandidate) {
+          return entryFromRow(duplicateCandidate);
+        }
+      }
       const pinned = Boolean(input.pinned);
       if (pinned) {
         if (status !== "active") {
@@ -107,10 +139,7 @@ export function makeMemoryStoreMutations(
         ownerScope: owner.ownerScope,
         revision: SilanRevision.make(1),
         scope: input.scope,
-        conversationId:
-          input.scope.kind === "conversation"
-            ? input.scope.conversationId
-            : (input.conversationId ?? null),
+        conversationId,
         kind: input.kind,
         origin: input.origin,
         author: input.author,
@@ -124,8 +153,8 @@ export function makeMemoryStoreMutations(
         ...(input.ruleKey !== undefined ? { ruleKey: input.ruleKey } : {}),
         ...(input.ruleValue !== undefined ? { ruleValue: input.ruleValue } : {}),
         ...(input.contextUse !== undefined ? { contextUse: input.contextUse } : {}),
-        ...(input.inferenceCategory !== undefined
-          ? { inferenceCategory: input.inferenceCategory }
+        ...(effectiveInferenceCategory !== undefined
+          ? { inferenceCategory: effectiveInferenceCategory }
           : {}),
         source: input.source ?? null,
         ...(input.supportingSources && input.supportingSources.length > 0
@@ -290,20 +319,31 @@ export function makeMemoryStoreMutations(
       },
     ) {
       const row = yield* requireMutableRow(owner, input.memoryId, input.expectedRevision);
-      if (row.status !== "candidate") {
+      const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
+      const confirmableWorkingRule =
+        row.kind === "workingRule" &&
+        row.status === "active" &&
+        row.origin === "silanInferred" &&
+        row.confirmed === 0 &&
+        (row.expiresAt === null || row.expiresAt > now);
+      if (row.status !== "candidate" && !confirmableWorkingRule) {
         return yield* new SilanMemoryStoreError({ reason: "invalidChange" });
       }
-      const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
       const nextRevision = SilanRevision.make(row.revision + 1);
+      const nextContextUse = confirmableWorkingRule ? "privateDefault" : row.contextUse;
+      const nextExpiresAt = confirmableWorkingRule ? null : row.expiresAt;
       yield* sql`
         UPDATE silan_memory_entries
-        SET status = 'active', confirmed = 1, revision = ${nextRevision}, updated_at = ${now}
+        SET status = 'active', confirmed = 1, context_use = ${nextContextUse},
+          expires_at = ${nextExpiresAt}, revision = ${nextRevision}, updated_at = ${now}
         WHERE position = ${row.position}
       `.pipe(Effect.orDie);
       const updated = entryFromRow({
         ...row,
         status: "active",
         confirmed: 1,
+        contextUse: nextContextUse,
+        expiresAt: nextExpiresAt,
         revision: nextRevision,
         updatedAt: now,
       });

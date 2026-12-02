@@ -96,14 +96,6 @@ import {
   SilanMatterMutationError,
   SilanMutateMatterInput,
   SilanMutateMatterResult,
-  SilanListMemoriesInput,
-  SilanListMemoriesResult,
-  SilanInspectMemoryError,
-  SilanInspectMemoryInput,
-  SilanInspectMemoryResult,
-  SilanMemoryMutationError,
-  SilanMutateMemoryInput,
-  SilanMutateMemoryResult,
   SilanListConsolidationRunsInput,
   SilanListConsolidationRunsResult,
   SilanRunMemoryConsolidationInput,
@@ -113,11 +105,6 @@ import {
   SilanAcknowledgeMemoryRestorationInput,
   SilanAcknowledgeMemoryRestorationResult,
   SilanConsolidationMutationError,
-  SilanListUnderstandingInput,
-  SilanListUnderstandingResult,
-  SilanMutateUnderstandingInput,
-  SilanMutateUnderstandingResult,
-  SilanUnderstandingMutationError,
   SilanSubscribeInput,
   SilanSubscribeRunsInput,
   SilanRunEvent,
@@ -2726,24 +2713,6 @@ const WsSilanApplyNoteRewriteRpc = Rpc.make(WS_METHODS.silanApplyNoteRewrite, {
   error: SilanNoteMutationError,
 });
 
-const WsSilanListMemoriesRpc = Rpc.make(WS_METHODS.silanListMemories, {
-  payload: SilanListMemoriesInput,
-  success: SilanListMemoriesResult,
-  error: SilanAccessDeniedError,
-});
-
-const WsSilanInspectMemoryRpc = Rpc.make(WS_METHODS.silanInspectMemory, {
-  payload: SilanInspectMemoryInput,
-  success: SilanInspectMemoryResult,
-  error: SilanInspectMemoryError,
-});
-
-const WsSilanMutateMemoryRpc = Rpc.make(WS_METHODS.silanMutateMemory, {
-  payload: SilanMutateMemoryInput,
-  success: SilanMutateMemoryResult,
-  error: SilanMemoryMutationError,
-});
-
 const WsSilanListMemoryEntriesRpc = Rpc.make(WS_METHODS.silanListMemoryEntries, {
   payload: SilanListMemoryEntriesInput,
   success: SilanListMemoryEntriesResult,
@@ -2806,18 +2775,6 @@ const WsSilanAcknowledgeMemoryRestorationRpc = Rpc.make(
     error: SilanReadError,
   },
 );
-
-const WsSilanListUnderstandingRpc = Rpc.make(WS_METHODS.silanListUnderstanding, {
-  payload: SilanListUnderstandingInput,
-  success: SilanListUnderstandingResult,
-  error: SilanReadError,
-});
-
-const WsSilanMutateUnderstandingRpc = Rpc.make(WS_METHODS.silanMutateUnderstanding, {
-  payload: SilanMutateUnderstandingInput,
-  success: SilanMutateUnderstandingResult,
-  error: SilanUnderstandingMutationError,
-});
 
 const WsSilanGetConversationRpc = Rpc.make(WS_METHODS.silanGetConversation, {
   payload: SilanGetConversationInput,
@@ -2972,9 +2929,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanMutateSpaceMountRpc,
   WsSilanListMattersRpc,
   WsSilanMutateMatterRpc,
-  WsSilanListMemoriesRpc,
-  WsSilanInspectMemoryRpc,
-  WsSilanMutateMemoryRpc,
   WsSilanListMemoryEntriesRpc,
   WsSilanSearchMemoryEntriesRpc,
   WsSilanMutateMemoryEntryRpc,
@@ -2985,8 +2939,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanRunMemoryConsolidationRpc,
   WsSilanUndoConsolidationBatchRpc,
   WsSilanAcknowledgeMemoryRestorationRpc,
-  WsSilanListUnderstandingRpc,
-  WsSilanMutateUnderstandingRpc,
   WsSilanGetBotRosterRpc,
   WsSilanListBotTemplatesRpc,
   WsSilanCreateBotFromTemplateRpc,

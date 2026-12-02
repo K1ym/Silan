@@ -124,7 +124,6 @@ export type CommittedQueueMutation = Committed<SilanMutateQueueResult> & {
 
 export type CommittedEditAndResend = Committed<SilanEditAndResendLastMessageResult> & {
   readonly memorySequence: number;
-  readonly understandingSequence: number;
 };
 
 export interface DispatchedQueuedMessage {
@@ -517,7 +516,6 @@ export function makeSharedStore(deps: SilanStoreDeps) {
         });
         // Notes can be written before a conversation creates the scope state.
         if (
-          operation !== "mutateUnderstanding" &&
           operation !== "mutateMatter" &&
           operation !== "mutateSpace" &&
           operation !== "mutateQueue"

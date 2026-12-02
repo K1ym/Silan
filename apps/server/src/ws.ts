@@ -2117,9 +2117,6 @@ export const layerWsRpc = (
         [WS_METHODS.silanMutateSpaceMount]: (input) =>
           silan.mutateSpaceMount(currentSession, input),
         ...silanNotesRpcHandlers(silan, currentSession, noteRewrite),
-        [WS_METHODS.silanListMemories]: (input) => silan.listMemories(currentSession, input),
-        [WS_METHODS.silanInspectMemory]: (input) => silan.inspectMemory(currentSession, input),
-        [WS_METHODS.silanMutateMemory]: (input) => silan.mutateMemory(currentSession, input),
         [WS_METHODS.silanListMemoryEntries]: (input) =>
           silan.listMemoryEntries(currentSession, input),
         [WS_METHODS.silanSearchMemoryEntries]: (input) =>
@@ -2140,10 +2137,6 @@ export const layerWsRpc = (
           silan.undoConsolidationBatch(currentSession, input),
         [WS_METHODS.silanAcknowledgeMemoryRestoration]: (input) =>
           silan.acknowledgeMemoryRestoration(currentSession, input),
-        [WS_METHODS.silanListUnderstanding]: (input) =>
-          silan.listUnderstanding(currentSession, input),
-        [WS_METHODS.silanMutateUnderstanding]: (input) =>
-          silan.mutateUnderstanding(currentSession, input),
         [WS_METHODS.silanGetConversation]: (input) => silan.getConversation(currentSession, input),
         [WS_METHODS.silanListConversations]: (input) =>
           silan.listConversations(currentSession, input),

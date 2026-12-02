@@ -22,9 +22,7 @@ import * as SilanService from "./runtime/SilanService.ts";
 
 import * as SilanPrompts from "./context/SilanPrompts.ts";
 import * as SilanExperiences from "./memory/SilanExperiences.ts";
-import * as SilanUnderstanding from "./memory/SilanUnderstanding.ts";
 import * as SilanMatters from "./memory/SilanMatters.ts";
-import * as SilanMemory from "./memory/SilanMemory.ts";
 import * as SilanMemoryConsolidator from "./memory/SilanMemoryConsolidator.ts";
 import * as SilanMemoryIndex from "./memory/SilanMemoryIndex.ts";
 import * as SilanMemoryStore from "./memory/SilanMemoryStore.ts";
@@ -56,9 +54,7 @@ const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     Layer.provideMerge(SilanBots.layer),
     Layer.provide(SilanWorkerScheduler.layer),
     Layer.provideMerge(layerWorkspace),
-    Layer.provideMerge(
-      Layer.mergeAll(SilanUnderstanding.layer, SilanMemory.layer, SilanMatters.layer),
-    ),
+    Layer.provideMerge(SilanMatters.layer),
     Layer.provideMerge(SilanMemoryStore.layer),
     Layer.provideMerge(Layer.merge(SilanExperiences.layer, SilanMemoryIndex.layer)),
     Layer.provide(SilanPrompts.layer),

@@ -10,7 +10,6 @@ import {
   SilanWorkVerificationRecord,
   type SilanWork,
 } from "@t3tools/contracts/silan/work";
-import { SilanUnderstandingError } from "@t3tools/contracts/silan/protocol";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -19,6 +18,15 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SilanRunScope } from "../foundation/SilanRunStore.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
+
+export class SilanExperienceSourceNotFoundError extends Schema.TaggedError<SilanExperienceSourceNotFoundError>()(
+  "SilanExperienceSourceNotFoundError",
+  {},
+) {
+  override get message(): string {
+    return "Source message was not found.";
+  }
+}
 
 const encodeWorkResult = Schema.encodeSync(Schema.fromJsonString(SilanWorkResult));
 const encodeVerification = Schema.encodeSync(Schema.fromJsonString(SilanWorkVerificationRecord));
@@ -35,7 +43,7 @@ const make = Effect.gen(function* () {
     now: string,
   ) {
     const message = yield* store.readMessageEvidence(scope, messageId);
-    if (!message) return yield* new SilanUnderstandingError({ reason: "sourceNotFound" });
+    if (!message) return yield* new SilanExperienceSourceNotFoundError({});
     const [row] = yield* sql<SilanExperienceRef>`
       SELECT experience_id AS experienceId, revision AS experienceRevision FROM silan_experiences
       WHERE environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}

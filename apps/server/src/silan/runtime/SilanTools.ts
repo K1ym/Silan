@@ -34,7 +34,6 @@ import {
   isWellFormedUnicode,
   type SilanInferenceCategory,
   type SilanMessageId,
-  type SilanUnderstanding,
 } from "@t3tools/contracts/silan/domain";
 import {
   SILAN_MEMORY_BODY_MAX_LENGTH,
@@ -56,20 +55,13 @@ import {
   SILAN_PLAN_MAX_STEP_LENGTH,
   SilanRunPlan,
   SilanMaterialInput,
-  SilanListUnderstandingInput,
-  SilanUnderstandingChange,
-  SilanUnderstandingRevision,
   SilanWorkingRuleProposal,
-  SilanMemoryChange,
   SilanMatterChange,
   SilanListMattersInput,
   type SilanListMattersResult,
   type SilanMatterMutationError,
   type SilanMutateMatterResult,
-  type SilanMemoryMutationError,
-  type SilanMutateMemoryResult,
-  type SilanMutateUnderstandingResult,
-  type SilanUnderstandingMutationError,
+  type SilanMemoryEntryMutationError,
   type SilanReadError,
   type SilanRunActivity,
   SilanSetConversationTitleInput,
@@ -132,7 +124,6 @@ import type {
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as SchemaIssue from "effect/SchemaIssue";
 
 import {
   bytes,
@@ -157,36 +148,13 @@ import {
   type SilanMemorySearchScopeFilter,
   type SilanMemoryStoreError,
   type SilanOpenMemoriesResult,
+  type SilanProposeWorkingRuleResult,
   type SilanReadMemoryEvidenceOutcome,
 } from "../memory/SilanMemoryStore.ts";
 
 const MAX_PAGE_BYTES = 4_096;
 const RECALL_PAGE_BYTES = 512;
 const MAX_RESULT_TOKENS = 24_576;
-const rememberDirective =
-  /(?:remember|commemorate)\b|(?:请\s*|請\s*)?(?:记住|記住)|覚えて|기억해|recuerd[ae]\b|garde\b|merk\b|lembre\b|запомни\b/u;
-const memoryDirective = {
-  record: new RegExp(
-    /(?:save|record|keep|preserve)\b[^.!?。！？\n]*\b(?:memor(?:y|ies)|remembrance|memento|keepsake|moment|witness|for later)\b/u
-      .source +
-      "|" +
-      rememberDirective.source,
-    "u",
-  ),
-  revise:
-    /(?:revise|update|correct|replace|edit)\b[^.!?。！？\n]*\b(?:memor(?:y|ies)|remembrance|memento|keepsake|witness)\b/u,
-};
-const understandingDirective = {
-  record: new RegExp(
-    /(?:save|record|note|keep)\b[^.!?。！？\n]*\b(?:understanding|preference|in mind|for (?:this|future) conversations?)\b|(?:(?:going forward|from now on)[,\s]+|always\s+)(?:address|answer|ask|call|format|give|keep|refer|reply|respond|show|use|write)\b|(?:en adelante|a partir de ahora|désormais|künftig|daqui em diante)\b|以后|以後|从今|從今|今後|앞으로|впредь/u
-      .source +
-      "|" +
-      rememberDirective.source,
-    "u",
-  ),
-  revise:
-    /(?:revise|update|correct|replace|edit)\b[^.!?。！？\n]*\b(?:understanding|preference)\b/u,
-};
 const matterDirective = {
   create: /(?:create|leave|keep|save|record|start|open|add|track)\b[^.!?。！？\n]*\bmatter\b/u,
   revise: /(?:revise|update|correct|rename|edit)\b/u,
@@ -1109,15 +1077,12 @@ const toolInventory = [
 export const SILAN_TOOLS: ReadonlyArray<SilanModelToolDefinition> = toolInventory.map(
   ({ access: _access, ...definition }) => definition,
 );
-// Keep legacy tool access classification so existing runtime/eval callers still journal safely.
+// Keep legacy matters tool access classification so existing runtime/eval callers still journal safely.
 const toolAccess = new Map<string, "readOnly" | "write" | "serial">([
   ...toolInventory.map(({ name, access }): readonly [string, "readOnly" | "write" | "serial"] => [
     name,
     access,
   ]),
-  ["listUnderstanding", "readOnly"],
-  ["changeUnderstanding", "write"],
-  ["changeMemory", "write"],
   ["listMatters", "readOnly"],
   ["changeMatter", "write"],
 ]);
@@ -1266,24 +1231,6 @@ const TitleArguments = Schema.Struct({
   expectedRevision: SilanSetConversationTitleInput.fields.expectedRevision,
 });
 const decodeTitle = Schema.decodeUnknownResult(TitleArguments, { onExcessProperty: "error" });
-const decodeList = Schema.decodeUnknownResult(
-  Schema.Struct({ before: SilanListUnderstandingInput.fields.before }),
-  { onExcessProperty: "error" },
-);
-const decodeChange = Schema.decodeUnknownResult(SilanUnderstandingChange, {
-  onExcessProperty: "error",
-});
-const decodeRevision = Schema.decodeUnknownResult(SilanUnderstandingRevision, {
-  onExcessProperty: "error",
-});
-const formatChangeIssue = SchemaIssue.makeFormatterStandardSchemaV1({
-  leafHook: (issue) => {
-    if (issue._tag === "MissingKey") return "is required";
-    if (issue._tag === "UnexpectedKey") return "is not supported";
-    return "has an invalid value";
-  },
-  checkHook: () => "has an invalid value",
-});
 const CreateBotFromTemplateArguments = Schema.Struct({
   templateId: SilanBotTemplateId,
   locale: Schema.optionalKey(Schema.Literals(["en", "zh"])),
@@ -1492,9 +1439,6 @@ function workToolView(
 }
 
 const decodeWorkingRule = Schema.decodeUnknownResult(SilanWorkingRuleProposal, {
-  onExcessProperty: "error",
-});
-const decodeMemoryChange = Schema.decodeUnknownResult(SilanMemoryChange, {
   onExcessProperty: "error",
 });
 const SearchMemoryArguments = Schema.Struct({
@@ -1750,17 +1694,6 @@ function privateMatterCall({ toolName, arguments: args }: SilanModelToolCall) {
 export function writeCallTarget(call: SilanModelToolCall) {
   const { toolName, arguments: args } = call;
   switch (toolName) {
-    case "changeUnderstanding":
-      if (args.action === "record") {
-        if (args.origin === "userStated")
-          return [args.action, args.origin, args.scope, args.matterId];
-        const category = args.origin === "thirdPartyClaim" ? "thirdParty" : args.inferenceCategory;
-        return [args.action, category ?? "personal"];
-      }
-      if (args.action === "revise") return [args.action, args.understandingId, args.scope];
-      return [args.action, args.understandingId];
-    case "changeMemory":
-      return [args.action, args.action === "record" ? args.kind : args.memoryId];
     case "saveMemory":
       if (args.action === "record") {
         if (args.origin === "silanInferred" || args.origin === "thirdPartyClaim") {
@@ -1821,13 +1754,6 @@ export function writeCallFingerprint(
   ]);
 }
 
-function privateUnderstandingCall(call: SilanModelToolCall) {
-  return (
-    call.toolName === "changeUnderstanding" &&
-    (call.arguments.origin === "silanInferred" || call.arguments.origin === "thirdPartyClaim")
-  );
-}
-
 function privateSaveMemoryCall(call: SilanModelToolCall) {
   return (
     call.toolName === "saveMemory" &&
@@ -1883,10 +1809,8 @@ export function silanToolTimeout(call: SilanModelToolCall) {
     call,
     { error: "toolTimeout", message: "This tool did not finish within its time limit." },
     undefined,
-    privateUnderstandingCall(call) ||
-      privateSaveMemoryCall(call) ||
+    privateSaveMemoryCall(call) ||
       call.toolName === "saveMemory" ||
-      call.toolName === "changeMemory" ||
       call.toolName === "changeMatter",
   );
 }
@@ -1902,10 +1826,8 @@ export function silanRecoveredTool(call: SilanModelToolCall, recovery: "committe
           : "This external action may have taken effect. It was not repeated. Check Work and tell the user what still needs verification.",
     },
     undefined,
-    privateUnderstandingCall(call) ||
-      privateSaveMemoryCall(call) ||
+    privateSaveMemoryCall(call) ||
       call.toolName === "saveMemory" ||
-      call.toolName === "changeMemory" ||
       call.toolName === "changeMatter",
   );
 }
@@ -1971,19 +1893,9 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       input: SilanRecordWorkJudgement,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
     readonly userEvidence: { readonly id: SilanMessageId; readonly text: string };
-    readonly listUnderstanding: (before: number | undefined) => Effect.Effect<
-      {
-        readonly understandings: ReadonlyArray<SilanUnderstanding>;
-        readonly nextCursor: number | null;
-      },
-      SilanReadError
-    >;
-    readonly changeUnderstanding: (
-      change: Exclude<
-        SilanUnderstandingChange,
-        { readonly action: "pause" | "resume" | "setSpace" }
-      >,
-    ) => Effect.Effect<SilanMutateUnderstandingResult, SilanUnderstandingMutationError>;
+    readonly proposeWorkingRule: (
+      proposal: SilanWorkingRuleProposal,
+    ) => Effect.Effect<SilanProposeWorkingRuleResult, SilanMemoryEntryMutationError>;
     readonly findConversations: (
       input: typeof FindConversationsArguments.Type & {
         readonly cursor?: SilanConversationSearchCursor;
@@ -1995,9 +1907,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     readonly changeMatter: (
       change: SilanMatterChange,
     ) => Effect.Effect<SilanMutateMatterResult, SilanMatterMutationError>;
-    readonly changeMemory: (
-      change: Extract<SilanMemoryChange, { kind: string }>,
-    ) => Effect.Effect<SilanMutateMemoryResult, SilanMemoryMutationError>;
     readonly searchMemory: (input: {
       readonly query: string;
       readonly scopeFilter?: SilanMemorySearchScopeFilter | undefined;
@@ -2050,7 +1959,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     redactCall = false,
     target?: string,
   ) => toolResult(call, body, activity, redactCall, target);
-  const privateUnderstanding = privateUnderstandingCall(call);
   const privateMatter = privateMatterCall(call);
   const privateSave = privateSaveMemoryCall(call);
   if (actions.repeated) {
@@ -2060,7 +1968,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         message: "Stop repeating this call and answer or try something different.",
       },
       undefined,
-      privateUnderstanding || privateMatter || privateSave,
+      privateMatter || privateSave,
     );
   }
   if (call.toolName === "updatePlan") {
@@ -2741,142 +2649,22 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     const { title, revision } = result.success.conversation;
     return respond({ title, revision });
   }
-  if (call.toolName === "listUnderstanding") {
-    const decoded = decodeList(call.arguments);
-    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
-    const result = yield* Effect.result(actions.listUnderstanding(decoded.success.before));
-    if (Result.isFailure(result)) return respond({ error: result.failure._tag });
-    return respond(
-      {
-        entries: result.success.understandings.map(
-          ({ id, revision, text, scope, origin, status }) => ({
-            id,
-            revision,
-            text: utf8Prefix(text, 240),
-            scope,
-            origin,
-            status,
-          }),
-        ),
-        nextCursor: result.success.nextCursor,
-      },
-      { kind: "tool", tool: call.toolName },
-    );
-  }
   if (call.toolName === "proposeWorkingRule") {
     const decoded = decodeWorkingRule(call.arguments);
     if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
-    const result = yield* Effect.result(
-      actions.changeUnderstanding({ action: "proposeRule", ...decoded.success }),
-    );
+    const result = yield* Effect.result(actions.proposeWorkingRule(decoded.success));
     if (Result.isFailure(result)) {
       const { failure } = result;
       return respond({
-        error: failure._tag === "SilanUnderstandingError" ? failure.reason : failure._tag,
+        error:
+          failure._tag === "SilanMemoryEntryError"
+            ? failure.reason === "notFound"
+              ? "sourceNotFound"
+              : failure.reason
+            : failure._tag,
       });
     }
     return respond({ saved: true });
-  }
-  if (call.toolName === "changeUnderstanding") {
-    const { quote, ...args } = call.arguments;
-    const invalid = (message: string) =>
-      respond({ error: "invalidArguments", message }, undefined, privateUnderstanding);
-    if (
-      typeof quote !== "string" ||
-      quote.trim().length === 0 ||
-      quote.length > 240 ||
-      !actions.userEvidence.text.includes(quote)
-    ) {
-      return invalid(
-        "quote must be an exact excerpt of 1 to 240 characters from the current user message.",
-      );
-    }
-    if ("confirm" in args) return invalid("confirm is only available in the Understanding panel.");
-    if ("sourceMessageId" in args)
-      return invalid("sourceMessageId is set automatically for this tool.");
-    if (
-      args.action === "unblock" ||
-      args.action === "proposeRule" ||
-      args.action === "pause" ||
-      args.action === "resume" ||
-      args.action === "setSpace"
-    )
-      return invalid("action must be record, revise, retract or block.");
-    const correction =
-      args.action === "retract" || args.action === "block" ? args.action : undefined;
-    if (correction && !correctionRequest[correction].test(quote.toLowerCase())) {
-      return invalid(`quote must include the user's explicit request to ${correction}.`);
-    }
-    const decoded = (args.action === "revise" ? decodeRevision : decodeChange)(
-      correction
-        ? args
-        : {
-            ...args,
-            quote,
-            sourceMessageId: actions.userEvidence.id,
-          },
-    );
-    if (Result.isFailure(decoded)) {
-      if (args.action === "revise") {
-        const [issue] = formatChangeIssue(decoded.failure.issue).issues;
-        const field = issue?.path?.[0];
-        return invalid(
-          issue &&
-            typeof field === "string" &&
-            Object.hasOwn(SilanUnderstandingRevision.fields, field)
-            ? `${field} ${issue.message}.`
-            : "revise accepts understandingId, expectedRevision, scope, origin, text and quote.",
-        );
-      }
-      return respond({ error: "invalidArguments" }, undefined, privateUnderstanding);
-    }
-    const change = decoded.success;
-    if (change.action === "pause" || change.action === "resume" || change.action === "setSpace") {
-      return invalid("action must be record, revise, retract or block.");
-    }
-    if (args.origin === "userStated") {
-      const directive =
-        args.action === "revise" ? understandingDirective.revise : understandingDirective.record;
-      if (!hasUserDirective(actions.userEvidence.text, directive))
-        return invalid(
-          "origin userStated requires an explicit request to save or revise the understanding.",
-        );
-      if (
-        typeof args.text !== "string" ||
-        !actions.userEvidence.text
-          .toLowerCase()
-          .includes(args.text.toLowerCase().replace(/[.!?。！？]$/u, ""))
-      )
-        return invalid("text must use the user's exact wording from the current message.");
-    }
-    const result = yield* Effect.result(actions.changeUnderstanding(change));
-    if (Result.isFailure(result)) {
-      const { failure } = result;
-      return respond(
-        {
-          error: failure._tag === "SilanUnderstandingError" ? failure.reason : failure._tag,
-        },
-        undefined,
-        privateUnderstanding,
-      );
-    }
-    const { id, revision, status, inferenceCategory } = result.success.understanding;
-    if (status === "candidate" || (privateUnderstanding && args.action === "record")) {
-      return respond(
-        {
-          saved: true,
-          ...(inferenceCategory && inferenceCategory !== "personal"
-            ? {
-                message:
-                  "Saved privately for the user's review. It will not appear in listUnderstanding. Do not save it again in this conversation.",
-              }
-            : {}),
-        },
-        undefined,
-        true,
-      );
-    }
-    return respond({ id, revision, status });
   }
   if (call.toolName === "findConversations") {
     const decoded = decodeFindConversations(call.arguments);
@@ -3390,46 +3178,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       scope: formatMemoryScopeLabel(saved.entry.scope),
       ...(saved.entry.scope.kind === "space" ? { spaceId: saved.entry.scope.spaceId } : {}),
     });
-  }
-  if (call.toolName === "changeMemory") {
-    const { quote, ...args } = call.arguments;
-    const hasDisallowedSpaceId =
-      "spaceId" in args &&
-      (args.action !== "record" ||
-        actions.currentSpace === undefined ||
-        args.spaceId !== actions.currentSpace.spaceId);
-    if (
-      typeof quote !== "string" ||
-      quote.trim().length === 0 ||
-      quote.length > 240 ||
-      !actions.userEvidence.text.includes(quote) ||
-      "sourceMessageId" in args ||
-      "reference" in args ||
-      hasDisallowedSpaceId ||
-      (args.action !== "record" && args.action !== "revise")
-    ) {
-      return respond({ error: "invalidArguments" });
-    }
-    const decoded = decodeMemoryChange({ ...args, sourceMessageId: actions.userEvidence.id });
-    if (Result.isFailure(decoded) || !("kind" in decoded.success))
-      return respond({ error: "invalidArguments" });
-    if (!hasUserDirective(actions.userEvidence.text, memoryDirective[args.action], quote)) {
-      return respond({
-        error: "invalidArguments",
-        message: "Quote the current user's request to save or revise a memory.",
-      });
-    }
-    const result = yield* Effect.result(actions.changeMemory(decoded.success));
-    if (Result.isFailure(result)) {
-      const { failure } = result;
-      return respond({
-        error: failure._tag === "SilanMemoryError" ? failure.reason : failure._tag,
-      });
-    }
-    const { memoryId, revision } = result.success;
-    return decoded.success.action === "record" && decoded.success.origin === "silanInferred"
-      ? respond({ saved: true }, undefined, true)
-      : respond({ memoryId, revision });
   }
   if (call.toolName !== "inspectMaterial") return respond({ error: "unknownTool" });
   const decoded = decode(call.arguments);

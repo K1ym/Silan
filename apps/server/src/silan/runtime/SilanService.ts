@@ -162,20 +162,12 @@ import {
 } from "@t3tools/contracts/silan/notes";
 import {
   SilanAccessDeniedError,
-  type SilanInspectMemoryInput,
-  type SilanInspectMemoryResult,
-  type SilanListMemoriesInput,
-  type SilanListMemoriesResult,
-  type SilanMemoryError,
   type SilanListMattersInput,
   type SilanListMattersResult,
   type SilanMatterMutationError,
   type SilanMutateMatterInput,
   type SilanMutateMatterResult,
-  type SilanMemoryMutationError,
   type SilanMemoryEntryMutationError,
-  type SilanMutateMemoryInput,
-  type SilanMutateMemoryResult,
   type SilanListConsolidationRunsInput,
   type SilanListConsolidationRunsResult,
   type SilanRunMemoryConsolidationInput,
@@ -185,11 +177,6 @@ import {
   type SilanAcknowledgeMemoryRestorationInput,
   type SilanAcknowledgeMemoryRestorationResult,
   type SilanConsolidationMutationError,
-  type SilanListUnderstandingInput,
-  type SilanListUnderstandingResult,
-  type SilanMutateUnderstandingInput,
-  type SilanMutateUnderstandingResult,
-  type SilanUnderstandingMutationError,
   type SilanStopRunInput,
   type SilanStopRunResult,
   type SilanSetConversationSpaceInput,
@@ -200,8 +187,6 @@ import {
   type SilanReadError,
   type SilanRunEvent,
   type SilanRunActivity,
-  type SilanMemoryChange,
-  type SilanUnderstandingChange,
   type SilanSubscribeRunsInput,
   type SilanAppendUserMessageInput,
   type SilanAppendUserMessageResult,
@@ -222,6 +207,7 @@ import {
   type SilanStreamEvent,
   type SilanSubscribeInput,
   type SilanRunProjection,
+  type SilanWorkingRuleProposal,
 } from "@t3tools/contracts/silan/protocol";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Digest from "effect/crypto/Digest";
@@ -246,14 +232,14 @@ import { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
 import { SilanMemoryConsolidator } from "../memory/SilanMemoryConsolidator.ts";
-import { SilanMemoryStore } from "../memory/SilanMemory.ts";
 import {
   SilanMemoryStore as UnifiedMemoryStore,
+  SilanMemoryStoreError,
   type SilanBotMemoryOpenResult,
   type SilanBotMemorySearchResult,
   type SilanGrantMemoriesToBotResult,
+  type SilanProposeWorkingRuleResult,
 } from "../memory/SilanMemoryStore.ts";
-import { SilanUnderstandingStore } from "../memory/SilanUnderstanding.ts";
 import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.ts";
 import * as ServerConfig from "../../config.ts";
 import {
@@ -278,17 +264,6 @@ import * as SilanStore from "../foundation/SilanStore.ts";
 import * as SilanNotes from "../workspace/SilanNotes.ts";
 
 const REPLAY_BUFFER_CAPACITY = 256;
-type RunMemoryChange = Extract<SilanMemoryChange, { kind: string }>;
-type RunMemoryInput = Omit<SilanMutateMemoryInput, "conversationId" | "change"> & {
-  readonly change: RunMemoryChange;
-};
-type RunUnderstandingChange = Exclude<
-  SilanUnderstandingChange,
-  { readonly action: "pause" | "resume" | "setSpace" }
->;
-type RunUnderstandingInput = Omit<SilanMutateUnderstandingInput, "conversationId" | "change"> & {
-  readonly change: RunUnderstandingChange;
-};
 
 type NoteRun = SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] };
 type NoteRunRead<Input, A> = (
@@ -758,10 +733,6 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanMutateSpaceMountInput,
     ) => Effect.Effect<SilanMutateSpaceMountResult, SilanSpaceMutationError>;
-    readonly listMemories: (
-      caller: SilanStore.SilanCaller,
-      input: SilanListMemoriesInput,
-    ) => Effect.Effect<SilanListMemoriesResult, SilanAccessDeniedError>;
     readonly listMemoryEntries: (
       caller: SilanStore.SilanCaller,
       input: SilanListMemoryEntriesInput,
@@ -799,19 +770,6 @@ export class SilanService extends Context.Service<
       run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
       input: Omit<SilanMutateMatterInput, "conversationId">,
     ) => Effect.Effect<SilanMutateMatterResult, SilanMatterMutationError>;
-    readonly inspectMemory: (
-      caller: SilanStore.SilanCaller,
-      input: SilanInspectMemoryInput,
-    ) => Effect.Effect<SilanInspectMemoryResult, SilanAccessDeniedError | SilanMemoryError>;
-    readonly mutateMemory: (
-      caller: SilanStore.SilanCaller,
-      input: SilanMutateMemoryInput,
-    ) => Effect.Effect<SilanMutateMemoryResult, SilanMemoryMutationError>;
-    readonly mutateRunMemory: (
-      job: SilanJob,
-      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
-      input: RunMemoryInput,
-    ) => Effect.Effect<SilanMutateMemoryResult, SilanMemoryMutationError>;
     readonly listConsolidationRuns: (
       caller: SilanStore.SilanCaller,
       input: SilanListConsolidationRunsInput,
@@ -833,19 +791,11 @@ export class SilanService extends Context.Service<
       owner: SilanStore.SilanOwner,
       restorations: ReadonlyArray<SilanMemoryRestorationRecord>,
     ) => Effect.Effect<void>;
-    readonly listUnderstanding: (
-      caller: SilanStore.SilanCaller,
-      input: SilanListUnderstandingInput,
-    ) => Effect.Effect<SilanListUnderstandingResult, SilanReadError>;
-    readonly mutateUnderstanding: (
-      caller: SilanStore.SilanCaller,
-      input: SilanMutateUnderstandingInput,
-    ) => Effect.Effect<SilanMutateUnderstandingResult, SilanUnderstandingMutationError>;
-    readonly mutateRunUnderstanding: (
+    readonly proposeRunWorkingRule: (
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id" | "inputMessageId">,
-      input: RunUnderstandingInput,
-    ) => Effect.Effect<SilanMutateUnderstandingResult, SilanUnderstandingMutationError>;
+      input: { readonly proposal: SilanWorkingRuleProposal },
+    ) => Effect.Effect<SilanProposeWorkingRuleResult, SilanMemoryEntryMutationError>;
     readonly mergeRunWorkingRule: (
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id">,
@@ -883,11 +833,9 @@ const make = Effect.gen(function* () {
   const execution = Option.getOrUndefined(yield* Effect.serviceOption(SilanExecutionPort));
   const experiences = yield* SilanExperiences;
   const matters = yield* SilanMatters;
-  const memory = yield* SilanMemoryStore;
   const consolidator = yield* SilanMemoryConsolidator;
   const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(UnifiedMemoryStore));
   const memoryIndex = yield* SilanMemoryIndex;
-  const understanding = yield* SilanUnderstandingStore;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const attachmentServices = yield* captureSilanAttachmentServices;
   const random = yield* SecureRandom.SecureRandom;
@@ -939,7 +887,7 @@ const make = Effect.gen(function* () {
       const { result, replayed, sequence } = yield* store.forkConversation(
         caller,
         input,
-        memoryIndex.copyForkUnderstanding,
+        memoryIndex.copyForkMemories,
       );
       if (!replayed) {
         yield* publishLiveEvent({
@@ -1014,14 +962,13 @@ const make = Effect.gen(function* () {
 
   const editAndResendLastMessage = Effect.fn("SilanService.editAndResendLastMessage")(
     function* (caller: SilanStore.SilanCaller, input: SilanEditAndResendLastMessageInput) {
-      const { result, replayed, sequence, memorySequence, understandingSequence } =
-        yield* store.editAndResendLastMessage(
-          caller,
-          input,
-          prepareRun,
-          notes.pinReference,
-          (commit) => control.synchronizeAppend(input.conversationId, commit),
-        );
+      const { result, replayed, sequence, memorySequence } = yield* store.editAndResendLastMessage(
+        caller,
+        input,
+        prepareRun,
+        notes.pinReference,
+        (commit) => control.synchronizeAppend(input.conversationId, commit),
+      );
       if (!replayed) {
         yield* publishLiveEvent({
           type: "messageReplaced",
@@ -1038,14 +985,6 @@ const make = Effect.gen(function* () {
             environmentId: result.conversation.environmentId,
             ownerScope: result.conversation.ownerScope,
             sequence: memorySequence,
-          });
-        }
-        if (understandingSequence > 0) {
-          yield* publishLiveEvent({
-            type: "understandingChanged",
-            environmentId: result.conversation.environmentId,
-            ownerScope: result.conversation.ownerScope,
-            sequence: understandingSequence,
           });
         }
         yield* runs.publish(result.conversation.id);
@@ -1277,21 +1216,6 @@ const make = Effect.gen(function* () {
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
-  const listUnderstanding = Effect.fn("SilanService.listUnderstanding")(function* (
-    caller: SilanStore.SilanCaller,
-    input: SilanListUnderstandingInput,
-  ) {
-    const owner = yield* store.resolveOwnerPrincipal(caller);
-    return yield* understanding.list(owner, input);
-  });
-
-  const listMemories = Effect.fn("SilanService.listMemories")(function* (
-    caller: SilanStore.SilanCaller,
-    input: SilanListMemoriesInput,
-  ) {
-    return yield* memory.list(yield* actions.authorizeClient(caller), input);
-  });
-
   const listMemoryEntries = Effect.fn("SilanService.listMemoryEntries")(function* (
     caller: SilanStore.SilanCaller,
     input: SilanListMemoryEntriesInput,
@@ -1350,9 +1274,7 @@ const make = Effect.gen(function* () {
   const publishUnifiedMemoryChange = Effect.fn("SilanService.publishUnifiedMemoryChange")(
     function* (owner: SilanStore.SilanOwner, advanceContextEpoch: boolean) {
       const now = DateTime.formatIso(yield* DateTime.now);
-      if (advanceContextEpoch) {
-        yield* store.advanceEpoch(owner, now);
-      }
+      const epoch = advanceContextEpoch ? yield* store.advanceEpoch(owner, now) : undefined;
       const sequence = yield* store.nextScopeEventSequence(owner, now);
       if (sequence > 0) {
         yield* publishLiveEvent({
@@ -1362,6 +1284,7 @@ const make = Effect.gen(function* () {
           sequence,
         });
       }
+      return { epoch, sequence, now };
     },
     Effect.orDie,
   );
@@ -1398,6 +1321,50 @@ const make = Effect.gen(function* () {
         return yield* new SilanMemoryEntryError({ reason: "invalidChange" });
       }
       const { change } = input;
+      const existingBefore =
+        "memoryId" in change ? yield* unifiedMemory.get(owner, change.memoryId) : null;
+      if (
+        change.action === "forget" ||
+        change.action === "retract" ||
+        change.action === "block" ||
+        (change.action === "resolveConflict" && change.resolution === "keepExisting")
+      ) {
+        consolidator.recordClientIntentionalRemoval(owner, change.memoryId);
+        if (existingBefore) {
+          consolidator.recordClientIntentionalRemoval(owner, existingBefore.lineageId);
+        }
+      }
+      let invalidatePolicyScopeId: string | undefined;
+      const resolvePolicyScopeId = (entry: NonNullable<typeof existingBefore>) =>
+        entry.scope.kind === "conversation" ? entry.scope.conversationId : "";
+      const resolveSuppressionTarget = (entry: NonNullable<typeof existingBefore>) => {
+        const ruleKey =
+          entry.ruleKey ??
+          (entry.inferenceCategory
+            ? `inference:${entry.inferenceCategory}`
+            : entry.origin === "userStated"
+              ? null
+              : "inference:personal");
+        if (ruleKey === null) return null;
+        const scopeKind =
+          entry.scope.kind === "conversation"
+            ? ("conversation" as const)
+            : entry.scope.kind === "space"
+              ? ("space" as const)
+              : ("global" as const);
+        const scopeId =
+          entry.scope.kind === "conversation"
+            ? entry.scope.conversationId
+            : entry.scope.kind === "space"
+              ? entry.scope.spaceId
+              : "";
+        return { ruleKey, scopeKind, scopeId };
+      };
+      const nextCutoffSequence = () =>
+        DateTime.now.pipe(
+          Effect.flatMap((now) => store.nextScopeEventSequence(owner, DateTime.formatIso(now))),
+          Effect.orDie,
+        );
       const runMutation = Effect.gen(function* () {
         switch (change.action) {
           case "record": {
@@ -1423,6 +1390,9 @@ const make = Effect.gen(function* () {
               author: { kind: "user", principalId: owner.principalId },
               confirmed: true,
             });
+            if (existingBefore && (existingBefore.ruleKey || existingBefore.inferenceCategory)) {
+              invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
+            }
             return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
           case "confirm": {
@@ -1430,6 +1400,9 @@ const make = Effect.gen(function* () {
               memoryId: change.memoryId,
               expectedRevision: change.expectedRevision,
             });
+            if (existingBefore && (existingBefore.ruleKey || existingBefore.inferenceCategory)) {
+              invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
+            }
             return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
           case "pause": {
@@ -1437,6 +1410,9 @@ const make = Effect.gen(function* () {
               memoryId: change.memoryId,
               expectedRevision: change.expectedRevision,
             });
+            if (existingBefore && (existingBefore.ruleKey || existingBefore.inferenceCategory)) {
+              invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
+            }
             return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
           case "resume": {
@@ -1444,6 +1420,9 @@ const make = Effect.gen(function* () {
               memoryId: change.memoryId,
               expectedRevision: change.expectedRevision,
             });
+            if (existingBefore && (existingBefore.ruleKey || existingBefore.inferenceCategory)) {
+              invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
+            }
             return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
           case "retract": {
@@ -1451,6 +1430,17 @@ const make = Effect.gen(function* () {
               memoryId: change.memoryId,
               expectedRevision: change.expectedRevision,
             });
+            if (existingBefore) {
+              const target = resolveSuppressionTarget(existingBefore);
+              if (target) {
+                yield* unifiedMemory.upsertSuppression(owner, {
+                  ...target,
+                  mode: "ignoreEarlier",
+                  evidenceCutoffSequence: yield* nextCutoffSequence(),
+                });
+                invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
+              }
+            }
             return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
           case "setPinned": {
@@ -1467,6 +1457,9 @@ const make = Effect.gen(function* () {
               expectedRevision: change.expectedRevision,
               scope: change.scope,
             });
+            if (existingBefore && (existingBefore.ruleKey || existingBefore.inferenceCategory)) {
+              invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
+            }
             return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
           case "forget": {
@@ -1474,40 +1467,27 @@ const make = Effect.gen(function* () {
               memoryId: change.memoryId,
               expectedRevision: change.expectedRevision,
             });
+            if (existingBefore && (existingBefore.ruleKey || existingBefore.inferenceCategory)) {
+              invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
+            }
             return { deleted: true } satisfies SilanMutateMemoryEntryResult;
           }
           case "block": {
-            const existing = yield* unifiedMemory.get(owner, change.memoryId);
-            if (!existing) {
+            if (!existingBefore) {
               return yield* new SilanMemoryEntryError({ reason: "notFound" });
             }
             const entry = yield* unifiedMemory.retract(owner, {
               memoryId: change.memoryId,
               expectedRevision: change.expectedRevision,
             });
-            const ruleKey =
-              existing.ruleKey ??
-              (existing.inferenceCategory ? `inference:${existing.inferenceCategory}` : null);
-            if (ruleKey !== null) {
-              const scopeKind =
-                existing.scope.kind === "conversation"
-                  ? "conversation"
-                  : existing.scope.kind === "space"
-                    ? "space"
-                    : "global";
-              const scopeId =
-                existing.scope.kind === "conversation"
-                  ? existing.scope.conversationId
-                  : existing.scope.kind === "space"
-                    ? existing.scope.spaceId
-                    : "";
+            const target = resolveSuppressionTarget(existingBefore);
+            if (target !== null) {
               yield* unifiedMemory.upsertSuppression(owner, {
-                scopeKind,
-                scopeId,
-                ruleKey,
+                ...target,
                 mode: "block",
-                evidenceCutoffSequence: 0,
+                evidenceCutoffSequence: yield* nextCutoffSequence(),
               });
+              invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
             }
             return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
@@ -1516,8 +1496,9 @@ const make = Effect.gen(function* () {
               scopeKind: change.scopeKind,
               scopeId: change.scopeId,
               ruleKey: change.ruleKey,
-              evidenceCutoffSequence: 0,
+              evidenceCutoffSequence: yield* nextCutoffSequence(),
             });
+            invalidatePolicyScopeId = change.scopeKind === "conversation" ? change.scopeId : "";
             return { deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
           case "blockSuppression": {
@@ -1526,8 +1507,9 @@ const make = Effect.gen(function* () {
               scopeId: change.scopeId,
               ruleKey: change.ruleKey,
               mode: "block",
-              evidenceCutoffSequence: 0,
+              evidenceCutoffSequence: yield* nextCutoffSequence(),
             });
+            invalidatePolicyScopeId = change.scopeKind === "conversation" ? change.scopeId : "";
             return { deleted: false } satisfies SilanMutateMemoryEntryResult;
           }
           case "resolveConflict": {
@@ -1564,33 +1546,18 @@ const make = Effect.gen(function* () {
       );
 
       const result = yield* runMutation;
-      if (
-        change.action === "forget" ||
-        change.action === "retract" ||
-        change.action === "block" ||
-        (change.action === "resolveConflict" && change.resolution === "keepExisting")
-      ) {
-        consolidator.recordClientIntentionalRemoval(owner, change.memoryId);
+      const published = yield* publishUnifiedMemoryChange(owner, true);
+      if (invalidatePolicyScopeId !== undefined && published.epoch !== undefined) {
+        yield* unifiedMemory.invalidateInference(owner, invalidatePolicyScopeId, published.epoch);
       }
-      yield* publishUnifiedMemoryChange(owner, true);
       return result;
     },
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
-  const inspectMemory = Effect.fn("SilanService.inspectMemory")(function* (
-    caller: SilanStore.SilanCaller,
-    input: SilanInspectMemoryInput,
-  ) {
-    return yield* memory.inspect(yield* actions.authorizeClient(caller), input);
-  });
-
   const publishContextChange = Effect.fn("SilanService.publishContextChange")(function* <
-    A extends Pick<SilanMutateMemoryResult, "receipt">,
-  >(
-    type: "understandingChanged" | "memoryChanged" | "matterChanged",
-    { result, sequence }: SilanStore.Committed<A>,
-  ) {
+    A extends Pick<SilanMutateMatterResult, "receipt">,
+  >(type: "matterChanged", { result, sequence }: SilanStore.Committed<A>) {
     if (sequence > 0) {
       yield* publishLiveEvent({
         type,
@@ -1603,7 +1570,7 @@ const make = Effect.gen(function* () {
   });
 
   const commitRunContextChange = Effect.fn("SilanService.commitRunContextChange")(
-    <C extends SilanStore.Committed<Pick<SilanMutateMemoryResult, "scopeContextEpoch">>, E>(
+    <C extends SilanStore.Committed<Pick<SilanMutateMatterResult, "scopeContextEpoch">>, E>(
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
       mutate: (
@@ -1806,66 +1773,6 @@ const make = Effect.gen(function* () {
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
-  const mutateMemory = Effect.fn("SilanService.mutateMemory")(
-    function* (caller: SilanStore.SilanCaller, input: SilanMutateMemoryInput) {
-      if (input.change.action === "forget") {
-        const owner = yield* store.resolveOwnerPrincipal(caller);
-        consolidator.recordClientIntentionalRemoval(owner, input.change.memoryId);
-        if (unifiedMemory) {
-          const entry = yield* unifiedMemory.get(owner, input.change.memoryId);
-          if (entry) {
-            consolidator.recordClientIntentionalRemoval(owner, entry.lineageId);
-          }
-        }
-      }
-      const committed = yield* memory.mutate(actions.authorizeClient(caller), input, "client");
-      return yield* publishContextChange("memoryChanged", committed);
-    },
-    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
-  );
-
-  const mutateRunMemory = Effect.fn("SilanService.mutateRunMemory")(
-    (
-      job: SilanJob,
-      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
-      input: RunMemoryInput,
-    ) =>
-      commitRunContextChange(
-        job,
-        run,
-        (authorize) =>
-          memory.mutate(authorize, { ...input, conversationId: run.conversationId }, "silan"),
-        () => ({ kind: "memory", action: input.change.action, memoryKind: input.change.kind }),
-      ).pipe(
-        Effect.catchTags({ SqlError: Effect.die }),
-        Effect.flatMap((committed) => publishContextChange("memoryChanged", committed)),
-      ),
-    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
-  );
-
-  const mutateUnderstanding = Effect.fn("SilanService.mutateUnderstanding")(
-    function* (caller: SilanStore.SilanCaller, input: SilanMutateUnderstandingInput) {
-      if (input.change.action === "retract" || input.change.action === "block") {
-        const owner = yield* store.resolveOwnerPrincipal(caller);
-        const unifiedId = SilanMemoryId.make(`u:${input.change.understandingId}`);
-        consolidator.recordClientIntentionalRemoval(owner, unifiedId);
-        if (unifiedMemory) {
-          const entry = yield* unifiedMemory.get(owner, unifiedId);
-          if (entry) {
-            consolidator.recordClientIntentionalRemoval(owner, entry.lineageId);
-          }
-        }
-      }
-      const committed = yield* understanding.mutate(
-        actions.authorizeClient(caller),
-        input,
-        "client",
-      );
-      return yield* publishContextChange("understandingChanged", committed);
-    },
-    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
-  );
-
   const listConsolidationRuns = Effect.fn("SilanService.listConsolidationRuns")(function* (
     caller: SilanStore.SilanCaller,
     input: SilanListConsolidationRunsInput,
@@ -1984,46 +1891,91 @@ const make = Effect.gen(function* () {
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
-  const mutateRunUnderstanding = Effect.fn("SilanService.mutateRunUnderstanding")(
-    (
+  const proposeRunWorkingRule = Effect.fn("SilanService.proposeRunWorkingRule")(
+    function* (
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id" | "inputMessageId">,
-      input: RunUnderstandingInput,
-    ) =>
-      commitRunContextChange(
-        job,
-        run,
-        (authorize) =>
-          understanding
-            .mutate(
-              authorize,
-              { ...input, conversationId: run.conversationId },
-              "silan",
-              run.inputMessageId,
-            )
-            .pipe(
-              Effect.tap(({ result, replayed }) =>
-                !replayed &&
-                input.change.action === "proposeRule" &&
-                input.change.origin === "silanInferred"
-                  ? outbox.enqueue(
-                      "summary",
-                      WORKING_RULE_JOB_PREFIX + result.understanding.id,
-                      run.id,
-                    )
-                  : Effect.void,
-              ),
-            ),
-        () => ({ kind: "understanding", action: input.change.action }),
-      ).pipe(
-        Effect.catchTags({ SqlError: Effect.die }),
-        Effect.flatMap((committed) => publishContextChange("understandingChanged", committed)),
-        Effect.tap(() =>
-          input.change.action === "proposeRule" && input.change.origin === "silanInferred"
-            ? outbox.wake("summary")
-            : Effect.void,
-        ),
-      ),
+      input: { readonly proposal: SilanWorkingRuleProposal },
+    ): Effect.fn.Return<SilanProposeWorkingRuleResult, SilanMemoryEntryMutationError> {
+      if (!unifiedMemory) {
+        return yield* new SilanMemoryEntryError({ reason: "invalidChange" });
+      }
+      const { result, owner, sequence } = yield* outbox
+        .transaction(
+          Effect.gen(function* () {
+            const owner = yield* control.fenceRunning(job, run);
+            const conversation = yield* store.readConversation(owner, run.conversationId);
+            if (conversation.lifecycle !== "active") {
+              return yield* new SilanMemoryEntryError({ reason: "invalidChange" });
+            }
+            const proposed = yield* unifiedMemory
+              .proposeWorkingRule(owner, {
+                conversationId: run.conversationId,
+                runInputId: run.inputMessageId,
+                ruleKey: input.proposal.ruleKey,
+                ruleValue: input.proposal.ruleValue,
+                origin: input.proposal.origin,
+                sourceMessageId: input.proposal.sourceMessageId,
+                quote: input.proposal.quote,
+                captureMessage: (scope, messageId, now) =>
+                  experiences
+                    .captureMessage(scope, messageId, now)
+                    .pipe(Effect.mapError(() => new SilanMemoryStoreError({ reason: "notFound" }))),
+              })
+              .pipe(
+                Effect.catchTags({
+                  SilanMemoryStoreError: (err) => Effect.fail(mapMemoryStoreError(err)),
+                }),
+              );
+            let sequence = 0;
+            if (!proposed.reused) {
+              if (
+                proposed.scopeContextEpoch !== run.epoch &&
+                !(yield* runs.advanceContextEpoch(run, job.lease, proposed.scopeContextEpoch))
+              ) {
+                return yield* new SilanAccessDeniedError({});
+              }
+              if (
+                !(yield* runs.recordActivity(run.id, job.lease, {
+                  kind: "understanding",
+                  action: "proposeRule",
+                }))
+              ) {
+                return yield* new SilanAccessDeniedError({});
+              }
+              if (input.proposal.origin === "silanInferred") {
+                yield* outbox.enqueue(
+                  "summary",
+                  WORKING_RULE_JOB_PREFIX + proposed.entry.id,
+                  run.id,
+                );
+              }
+              sequence = yield* store.nextScopeEventSequence(owner, proposed.entry.updatedAt);
+            }
+            return { result: proposed, owner, sequence };
+          }),
+        )
+        .pipe(
+          Effect.catchTags({
+            SqlError: Effect.die,
+            SilanConversationNotFoundError: () =>
+              Effect.fail(new SilanMemoryEntryError({ reason: "notFound" })),
+          }),
+        );
+      if (sequence > 0) {
+        yield* publishLiveEvent({
+          type: "memoryChanged",
+          environmentId: owner.environmentId,
+          ownerScope: owner.ownerScope,
+          sequence,
+        });
+        yield* runs.publish(run.conversationId);
+        if (input.proposal.origin === "silanInferred") {
+          yield* outbox.wake("summary");
+        }
+      }
+      return result;
+    },
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
@@ -2032,6 +1984,10 @@ const make = Effect.gen(function* () {
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & Pick<SilanRunProjection, "id">,
     ) {
+      if (!unifiedMemory) {
+        yield* outbox.transaction(outbox.finish(job)).pipe(Effect.orDie);
+        return;
+      }
       const event = yield* outbox
         .transaction(
           Effect.gen(function* () {
@@ -2043,7 +1999,7 @@ const make = Effect.gen(function* () {
             }
             const owner = authorized.success;
             const now = DateTime.formatIso(yield* DateTime.now);
-            const changed = yield* understanding.mergeWorkingRule(
+            const changed = yield* unifiedMemory.mergeWorkingRule(
               owner,
               run,
               job.key.slice(WORKING_RULE_JOB_PREFIX.length),
@@ -2051,7 +2007,7 @@ const make = Effect.gen(function* () {
             yield* outbox.finish(job);
             if (!changed) return;
             return {
-              type: "understandingChanged" as const,
+              type: "memoryChanged" as const,
               environmentId: owner.environmentId,
               ownerScope: owner.ownerScope,
               sequence: yield* store.nextScopeEventSequence(owner, now),
@@ -3202,7 +3158,6 @@ const make = Effect.gen(function* () {
     setConversationSpace,
     setRunConversationTitle,
     setAutoConversationTitle,
-    listMemories,
     listMemoryEntries,
     searchMemoryEntries,
     mutateMemoryEntry,
@@ -3218,18 +3173,13 @@ const make = Effect.gen(function* () {
     listMatters,
     mutateMatter,
     mutateRunMatter,
-    inspectMemory,
-    mutateMemory,
-    mutateRunMemory,
     listConsolidationRuns,
     runMemoryConsolidation,
     undoConsolidationBatch,
     acknowledgeMemoryRestoration,
     publishMemoryChanged,
     publishMemoryRestorations,
-    listUnderstanding,
-    mutateUnderstanding,
-    mutateRunUnderstanding,
+    proposeRunWorkingRule,
     mergeRunWorkingRule,
     getConversation,
     listConversations: Effect.fn("SilanService.listConversations")(store.listConversations),

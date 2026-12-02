@@ -3,7 +3,7 @@ import {
   SilanCredentialRequestRecord,
   SilanCredentialServiceKind,
 } from "./credentialSchemas.ts";
-import { SilanInferenceCategory, SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
+import { SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
 import {
   SilanMemoryConsolidationBatch,
   SilanMemoryConsolidationBatchId,
@@ -57,24 +57,14 @@ import {
   SilanBotProposalDraft,
   SilanCodingProviderSetupCard,
   SilanConversation,
-  SilanExperience,
-  SilanExperienceRef,
   SilanMatter,
   SilanMatterFields,
   SilanMatterId,
-  SilanMemory,
   SilanMemoryId,
   SilanMemoryKind,
   SilanMemoryOrigin,
-  SilanMemoryReference,
-  SilanMemoryText,
   SilanNoteChange,
   SilanScopeContextEpoch,
-  SilanUnderstanding,
-  SilanUnderstandingId,
-  SilanUnderstandingOrigin,
-  SilanUnderstandingScope,
-  SilanUnderstandingText,
   SilanConversationId,
   SilanConversationMessage,
   SilanConversationTitle,
@@ -131,9 +121,6 @@ export const SILAN_WS_METHODS = {
   silanMutateNotes: "silan.mutateNotes",
   silanRewriteNoteSelection: "silan.rewriteNoteSelection",
   silanApplyNoteRewrite: "silan.applyNoteRewrite",
-  silanListMemories: "silan.listMemories",
-  silanInspectMemory: "silan.inspectMemory",
-  silanMutateMemory: "silan.mutateMemory",
   silanListMemoryEntries: "silan.listMemoryEntries",
   silanSearchMemoryEntries: "silan.searchMemoryEntries",
   silanMutateMemoryEntry: "silan.mutateMemoryEntry",
@@ -153,8 +140,6 @@ export const SILAN_WS_METHODS = {
   silanRejectWork: "silan.rejectWork",
   silanListMatters: "silan.listMatters",
   silanMutateMatter: "silan.mutateMatter",
-  silanListUnderstanding: "silan.listUnderstanding",
-  silanMutateUnderstanding: "silan.mutateUnderstanding",
   silanGetBotRoster: "silan.getBotRoster",
   silanListBotTemplates: "silan.listBotTemplates",
   silanCreateBotFromTemplate: "silan.createBotFromTemplate",
@@ -720,8 +705,6 @@ export const SilanOperation = Schema.Literals([
   "stopRun",
   "setConversationTitle",
   "setConversationSpace",
-  "mutateUnderstanding",
-  "mutateMemory",
   "runMemoryConsolidation",
   "undoConsolidationBatch",
   "mutateSpace",
@@ -762,21 +745,6 @@ export const SilanReceipt = Schema.Struct({
   revision: SilanRevision,
 });
 
-const understandingFields = {
-  sourceMessageId: SilanMessageId,
-  text: SilanUnderstandingText,
-  scope: SilanUnderstandingScope,
-  origin: SilanUnderstandingOrigin,
-  quote: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
-  inferenceCategory: Schema.optionalKey(SilanInferenceCategory),
-  spaceId: Schema.optionalKey(SilanSpaceId),
-  matterId: Schema.optionalKey(SilanMatterId),
-};
-const understandingTarget = {
-  understandingId: SilanUnderstandingId,
-  expectedRevision: SilanRevision,
-};
-
 export const SilanWorkingRuleProposal = Schema.Struct({
   ruleKey: SilanWorkingRuleKey,
   ruleValue: SilanWorkingRuleValue,
@@ -784,102 +752,7 @@ export const SilanWorkingRuleProposal = Schema.Struct({
   quote: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
   origin: Schema.Literals(["silanInferred", "userStated"]),
 });
-
-export const SilanUnderstandingRevision = Schema.Struct({
-  action: Schema.Literal("revise"),
-  ...understandingTarget,
-  ...understandingFields,
-});
-
-export const SilanUnderstandingChange = Schema.Union([
-  Schema.Struct({ action: Schema.Literal("proposeRule"), ...SilanWorkingRuleProposal.fields }),
-  Schema.Struct({ action: Schema.Literal("record"), ...understandingFields }),
-  SilanUnderstandingRevision,
-  Schema.Struct({
-    action: Schema.Literal("revise"),
-    confirm: Schema.Literal(true),
-    ...understandingTarget,
-  }),
-  Schema.Struct({
-    action: Schema.Literals(["retract", "block", "unblock"]),
-    ...understandingTarget,
-  }),
-  Schema.Struct({ action: Schema.Literal("pause"), ...understandingTarget }),
-  Schema.Struct({ action: Schema.Literal("resume"), ...understandingTarget }),
-  Schema.Struct({
-    action: Schema.Literal("setSpace"),
-    ...understandingTarget,
-    spaceId: Schema.NullOr(SilanSpaceId),
-  }),
-]);
-export type SilanUnderstandingChange = typeof SilanUnderstandingChange.Type;
-
-export const SilanMutateUnderstandingInput = Schema.Struct({
-  conversationId: Schema.optionalKey(SilanConversationId),
-  commandId: SilanCommandId,
-  change: SilanUnderstandingChange,
-});
-export type SilanMutateUnderstandingInput = typeof SilanMutateUnderstandingInput.Type;
-
-export const SilanMutateUnderstandingResult = Schema.Struct({
-  understanding: SilanUnderstanding,
-  receipt: SilanReceipt,
-  scopeContextEpoch: SilanScopeContextEpoch,
-});
-export type SilanMutateUnderstandingResult = typeof SilanMutateUnderstandingResult.Type;
-
-export const SilanListUnderstandingInput = Schema.Struct({
-  conversationId: Schema.optionalKey(SilanConversationId),
-  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
-  before: Schema.optionalKey(PositiveInt),
-});
-export type SilanListUnderstandingInput = typeof SilanListUnderstandingInput.Type;
-
-export const SilanListUnderstandingResult = Schema.Struct({
-  entries: Schema.Array(
-    Schema.Struct({
-      understanding: SilanUnderstanding,
-      experience: SilanExperience,
-      supportingExperience: Schema.optionalKey(SilanExperience),
-      blocked: Schema.optionalKey(Schema.Boolean),
-      expired: Schema.optionalKey(Schema.Boolean),
-    }),
-  ),
-  nextCursor: Schema.NullOr(PositiveInt),
-});
-export type SilanListUnderstandingResult = typeof SilanListUnderstandingResult.Type;
-
-const memoryTarget = {
-  memoryId: SilanMemoryId,
-  expectedRevision: SilanRevision,
-};
-const memoryDetails = {
-  text: SilanMemoryText,
-  kind: SilanMemoryKind,
-};
-export const SilanMemoryChange = Schema.Union([
-  Schema.Struct({
-    action: Schema.Literal("record"),
-    ...memoryDetails,
-    origin: SilanMemoryOrigin,
-    sourceMessageId: Schema.optionalKey(SilanMessageId),
-    reference: Schema.optionalKey(Schema.NullOr(SilanMemoryReference)),
-    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
-  }),
-  Schema.Struct({
-    action: Schema.Literal("revise"),
-    ...memoryTarget,
-    ...memoryDetails,
-    sourceMessageId: Schema.optionalKey(SilanMessageId),
-    reference: Schema.optionalKey(Schema.NullOr(SilanMemoryReference)),
-    spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
-  }),
-  Schema.Struct({
-    action: Schema.Literals(["confirm", "pause", "resume", "forget"]),
-    ...memoryTarget,
-  }),
-]);
-export type SilanMemoryChange = typeof SilanMemoryChange.Type;
+export type SilanWorkingRuleProposal = typeof SilanWorkingRuleProposal.Type;
 
 const matterTarget = {
   matterId: SilanMatterId,
@@ -934,51 +807,6 @@ export const SilanMutateMatterResult = Schema.Struct({
   receipt: SilanReceipt,
 });
 export type SilanMutateMatterResult = typeof SilanMutateMatterResult.Type;
-
-export const SilanListMemoriesInput = Schema.Struct({
-  before: Schema.optionalKey(PositiveInt),
-});
-export type SilanListMemoriesInput = typeof SilanListMemoriesInput.Type;
-
-export const SilanListMemoriesResult = Schema.Struct({
-  entries: Schema.Array(SilanMemory),
-  nextCursor: Schema.NullOr(PositiveInt),
-});
-export type SilanListMemoriesResult = typeof SilanListMemoriesResult.Type;
-
-export const SilanInspectMemoryInput = Schema.Struct(memoryTarget);
-export type SilanInspectMemoryInput = typeof SilanInspectMemoryInput.Type;
-
-export const SilanInspectMemoryResult = Schema.Struct({
-  environmentId: EnvironmentId,
-  ownerScope: SilanScopeId,
-  revisions: Schema.Array(
-    Schema.Struct({
-      memoryId: SilanMemoryId,
-      revision: SilanRevision,
-      conversationId: Schema.NullOr(SilanConversationId),
-      source: Schema.NullOr(SilanExperienceRef),
-      reference: Schema.NullOr(SilanMemoryReference),
-    }),
-  ),
-});
-export type SilanInspectMemoryResult = typeof SilanInspectMemoryResult.Type;
-
-export const SilanMutateMemoryInput = Schema.Struct({
-  conversationId: Schema.optionalKey(SilanConversationId),
-  commandId: SilanCommandId,
-  change: SilanMemoryChange,
-});
-export type SilanMutateMemoryInput = typeof SilanMutateMemoryInput.Type;
-
-export const SilanMutateMemoryResult = Schema.Struct({
-  memoryId: SilanMemoryId,
-  revision: SilanRevision,
-  deleted: Schema.Boolean,
-  receipt: SilanReceipt,
-  scopeContextEpoch: SilanScopeContextEpoch,
-});
-export type SilanMutateMemoryResult = typeof SilanMutateMemoryResult.Type;
 
 export const SilanListConsolidationRunsInput = Schema.Struct({
   before: Schema.optionalKey(PositiveInt),
@@ -1470,24 +1298,6 @@ export const SilanReadError = Schema.Union([
 ]);
 export type SilanReadError = typeof SilanReadError.Type;
 
-export class SilanUnderstandingError extends Schema.TaggedError<SilanUnderstandingError>()(
-  "SilanUnderstandingError",
-  { reason: Schema.Literals(["sourceNotFound", "notFound", "revisionConflict", "invalidChange"]) },
-) {}
-
-export const SilanUnderstandingMutationError = Schema.Union([
-  ...SilanReadError.members,
-  SilanUnderstandingError,
-  SilanCommandConflictError,
-]);
-export type SilanUnderstandingMutationError = typeof SilanUnderstandingMutationError.Type;
-
-export class SilanMemoryError extends Schema.TaggedError<SilanMemoryError>()("SilanMemoryError", {
-  reason: Schema.Literals(["sourceNotFound", "notFound", "revisionConflict", "invalidChange"]),
-}) {}
-
-export const SilanInspectMemoryError = Schema.Union([SilanAccessDeniedError, SilanMemoryError]);
-
 export class SilanMatterError extends Schema.TaggedError<SilanMatterError>()("SilanMatterError", {
   reason: Schema.Literals(["sourceNotFound", "notFound", "revisionConflict", "invalidChange"]),
 }) {}
@@ -1498,13 +1308,6 @@ export const SilanMatterMutationError = Schema.Union([
   SilanCommandConflictError,
 ]);
 export type SilanMatterMutationError = typeof SilanMatterMutationError.Type;
-
-export const SilanMemoryMutationError = Schema.Union([
-  ...SilanReadError.members,
-  SilanMemoryError,
-  SilanCommandConflictError,
-]);
-export type SilanMemoryMutationError = typeof SilanMemoryMutationError.Type;
 
 export const SilanMemoryEntryMutationError = Schema.Union([
   SilanAccessDeniedError,
