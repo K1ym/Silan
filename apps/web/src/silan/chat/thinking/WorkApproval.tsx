@@ -902,7 +902,7 @@ function WorkFailureCard({
 
   return (
     <SilanRecoveryCard
-      ariaLabel={`${gt("Didn’t work")} · ${work.title}`}
+      ariaLabel={`${gt("Failed", { $context: "silan status label" })} · ${work.title}`}
       headerLead={
         <>
           <SilanCompanionAvatar avatar={companionAvatar} state="err" diameterPx={18} />
@@ -933,7 +933,7 @@ function WorkFailureCard({
           </span>
         </>
       }
-      headline={gt("Didn’t work")}
+      headline={gt("Failed", { $context: "silan status label" })}
       timestampLabel={timeLabel}
       reason={reason}
       errorDetail={errorDetail}

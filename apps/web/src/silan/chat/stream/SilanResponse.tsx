@@ -549,7 +549,7 @@ function SilanRunFailureNotice({
 
   return (
     <SilanRecoveryCard
-      ariaLabel={`${gt("Didn’t work")} · ${headline}`}
+      ariaLabel={`${gt("Failed", { $context: "silan status label" })} · ${headline}`}
       headerLead={
         <>
           <span className="font-medium text-foreground">Silan</span>
@@ -558,7 +558,7 @@ function SilanRunFailureNotice({
           </span>
         </>
       }
-      headline={`${gt("Didn’t work")} · ${headline}`}
+      headline={`${gt("Failed", { $context: "silan status label" })} · ${headline}`}
       reason={reason}
       leftLinks={
         linkActions.length > 0 ? (
