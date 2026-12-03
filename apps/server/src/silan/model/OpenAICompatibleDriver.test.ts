@@ -956,44 +956,111 @@ it.effect(
 );
 
 it.effect(
-  "folds leading and mid-conversation system messages into one leading system message while preserving prefix order",
+  "folds only leading system messages and keeps mid-conversation system context in-place without breaking prefix cache or user/assistant alternation",
   () =>
     Effect.gen(function* () {
-      let sentBody: Record<string, unknown> | undefined;
+      const sentBodies: Array<Record<string, unknown>> = [];
       const upstream: typeof fetch = async (url, init) => {
-        sentBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
         return reply(chunk({ content: "Noted." }) + chunk({}, "stop") + done)(url, init);
       };
       const service = yield* driver();
-      const events = yield* service
+      const baseHistory = [
+        { role: "system" as const, content: "STABLE-PREFIX" },
+        { role: "system" as const, content: '{"workingDefaults":[{"artifact":"reply"}]}' },
+        { role: "system" as const, content: '{"conversationAnchors":[{"text":"A1"}]}' },
+        { role: "user" as const, content: "Turn 1" },
+        { role: "assistant" as const, content: "Reply 1" },
+      ];
+
+      // Turn A: mid-conversation turn context before text user turn + compacted tool results after user turn
+      const eventsA = yield* service
         .stream({
           selection: request.selection,
           messages: [
-            { role: "system", content: "STABLE-PREFIX" },
-            { role: "system", content: '{"conversation":{"title":"T1"}}' },
-            { role: "system", content: '{"conversationAnchors":[{"text":"A1"}]}' },
-            { role: "user", content: "Turn 1" },
-            { role: "assistant", content: "Reply 1" },
-            { role: "system", content: '{"compactedToolResults":[{"id":"r1"}]}' },
+            ...baseHistory,
+            { role: "system", content: '{"nowSurface":{"localTimeOfDay":"09:30"}}' },
             { role: "user", content: "Turn 2" },
+            { role: "system", content: '{"compactedToolResults":[{"id":"r1"}]}' },
+            {
+              role: "assistant",
+              content: null,
+              toolCalls: [{ index: 0, toolCallId: "c1", toolName: "read", arguments: {} }],
+            },
+            { role: "tool", toolCallId: "c1", content: "ok" },
+            { role: "system", content: '{"extraNote":"after-tool"}' },
           ],
         })
         .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
-      expect(events.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
-      expect(sentBody?.messages).toEqual([
+      expect(eventsA.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+
+      // Turn B: different mid-conversation turn context before a multipart (image) user turn
+      const eventsB = yield* service
+        .stream({
+          selection: request.selection,
+          messages: [
+            ...baseHistory,
+            { role: "system", content: '{"nowSurface":{"localTimeOfDay":"09:35"}}' },
+            {
+              role: "user",
+              content: "Look at this",
+              images: [{ url: "data:image/png;base64,AA==", mimeType: "image/png" }],
+            },
+          ],
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(eventsB.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+
+      const messagesA = sentBodies[0]?.messages as ReadonlyArray<Record<string, unknown>>;
+      const messagesB = sentBodies[1]?.messages as ReadonlyArray<Record<string, unknown>>;
+
+      expect(messagesA).toEqual([
         {
           role: "system",
           content: [
             "STABLE-PREFIX",
-            '{"conversation":{"title":"T1"}}',
+            '{"workingDefaults":[{"artifact":"reply"}]}',
             '{"conversationAnchors":[{"text":"A1"}]}',
-            '{"compactedToolResults":[{"id":"r1"}]}',
           ].join("\n\n"),
         },
         { role: "user", content: "Turn 1" },
         { role: "assistant", content: "Reply 1" },
-        { role: "user", content: "Turn 2" },
+        {
+          role: "user",
+          content:
+            '<system_context>\n{"nowSurface":{"localTimeOfDay":"09:30"}}\n</system_context>\n\nTurn 2\n\n<system_context>\n{"compactedToolResults":[{"id":"r1"}]}\n</system_context>',
+        },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }],
+        },
+        { role: "tool", tool_call_id: "c1", content: "ok" },
+        {
+          role: "user",
+          content: '<system_context>\n{"extraNote":"after-tool"}\n</system_context>',
+        },
       ]);
+
+      expect(messagesB).toEqual([
+        messagesA[0],
+        messagesA[1],
+        messagesA[2],
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: '<system_context>\n{"nowSurface":{"localTimeOfDay":"09:35"}}\n</system_context>',
+            },
+            { type: "text", text: "Look at this" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+          ],
+        },
+      ]);
+
+      // Prefix through history tail is byte-identical across turns.
+      expect(JSON.stringify(messagesB.slice(0, 3))).toBe(JSON.stringify(messagesA.slice(0, 3)));
     }),
 );
 

@@ -452,9 +452,18 @@ function formatL1Hint(truncatedCount: number): string {
     : "Use openMemory(ids) for full details, readMemoryEvidence(id) for exact quotes, or searchMemory(query) to search (pass crossSpace: true with reason for other spaces).";
 }
 
-// Order keys from owner-stable to conversation-stable to turn-volatile so provider
-// prefix caches survive turn and minute changes as far into the context as possible.
-function dynamicMessage(context: {
+function jsonSystemMessage(payload: Record<string, unknown>): SilanModelMessage | undefined {
+  for (const value of Object.values(payload)) {
+    if (value !== undefined) {
+      return { role: "system", content: JSON.stringify(payload) };
+    }
+  }
+  return undefined;
+}
+
+// Keep owner-stable and conversation-stable fields before history so provider
+// prefix caches stay intact across turns.
+function stableContextMessage(context: {
   readonly workingDefaults?: ReadonlyArray<SilanWorkingDefault> | undefined;
   readonly memoryL0?: SerializedMemoryL0 | undefined;
   readonly availableBots?: ReadonlyArray<AvailableBotContext> | undefined;
@@ -466,14 +475,21 @@ function dynamicMessage(context: {
         readonly proposableWrites?: ReadonlyArray<ExternalMcpWriteTool>;
       }
     | undefined;
-  readonly recalledUnderstanding?: ReadonlyArray<SerializedUnderstanding> | undefined;
-  readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
-  readonly ownerContextTruncated?: true | undefined;
   readonly currentSpace?: CurrentSpaceContext | undefined;
   readonly currentGroup?: CurrentGroupContext | undefined;
+}) {
+  return jsonSystemMessage(context);
+}
+
+// Turn-volatile fields sit after history, immediately before the current turn,
+// so per-turn and per-minute changes never invalidate cached history.
+function turnContextMessage(context: {
   readonly conversation: ConversationContext | undefined;
   readonly memoryL1?: SerializedMemoryL1 | undefined;
+  readonly recalledUnderstanding?: ReadonlyArray<SerializedUnderstanding> | undefined;
   readonly recalledMemories?: ReadonlyArray<SerializedMemory> | undefined;
+  readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
+  readonly ownerContextTruncated?: true | undefined;
   readonly attachedTextSnapshots?: ReadonlyArray<MaterialMetadata> | undefined;
   readonly noteReference?: NoteReferenceContext | undefined;
   readonly steeringNotes?:
@@ -486,10 +502,7 @@ function dynamicMessage(context: {
   readonly continuingPartialReply?: true | undefined;
   readonly recoveredActions?: (SilanRunRecovery & { readonly guidance: string }) | undefined;
 }) {
-  return {
-    role: "system",
-    content: JSON.stringify(context),
-  } as const;
+  return jsonSystemMessage(context);
 }
 
 export function estimateSilanExchange(exchange: ReadonlyArray<SilanModelMessage>) {
@@ -607,11 +620,8 @@ export function compileSilanContext(options: {
     };
   };
 
-  const dynamic = (
-    recalled?: ReadonlyArray<SerializedUnderstanding>,
-    memories?: ReadonlyArray<SerializedMemory>,
-  ) =>
-    dynamicMessage({
+  const stableDynamic = () =>
+    stableContextMessage({
       workingDefaults: l0WorkingDefaults.length ? l0WorkingDefaults : undefined,
       memoryL0: buildMemoryL0(),
       availableBots: options.availableBots?.length ? options.availableBots : undefined,
@@ -629,14 +639,21 @@ export function compileSilanContext(options: {
                 : {}),
             }
           : undefined,
-      recalledUnderstanding: recalled,
-      activeMatters: matters.length ? matters : undefined,
-      ownerContextTruncated,
       currentSpace: options.currentSpace,
       currentGroup: options.currentGroup,
+    });
+
+  const turnDynamic = (
+    recalled?: ReadonlyArray<SerializedUnderstanding>,
+    memories?: ReadonlyArray<SerializedMemory>,
+  ) =>
+    turnContextMessage({
       conversation: options.conversation,
       memoryL1: buildMemoryL1(),
+      recalledUnderstanding: recalled,
       recalledMemories: memories,
+      activeMatters: matters.length ? matters : undefined,
+      ownerContextTruncated,
       attachedTextSnapshots: options.materials.length ? options.materials : undefined,
       noteReference: options.noteReference,
       steeringNotes: options.steeringNotes,
@@ -666,15 +683,30 @@ export function compileSilanContext(options: {
   const continuationRoom = options.partialReply ? output : 0;
   const budget = Math.min(window - output, base + exchangeSize + continuationRoom);
 
-  const prefix: SilanModelMessage[] = [options.system ?? defaultSilanPrompts.system, dynamic()];
+  const systemMessage = options.system ?? defaultSilanPrompts.system;
+  let stableMessage = stableDynamic();
+  let turnMessage = turnDynamic();
+  let anchorMsg: SilanModelMessage | undefined;
   let active: ReadonlyArray<SilanModelMessage> = tail;
+  const assemble = (
+    history: ReadonlyArray<SilanModelMessage>,
+    activeOverride: ReadonlyArray<SilanModelMessage> = active,
+    anchorOverride: SilanModelMessage | undefined = anchorMsg,
+  ): SilanModelMessage[] => [
+    systemMessage,
+    ...(stableMessage ? [stableMessage] : []),
+    ...(anchorOverride ? [anchorOverride] : []),
+    ...history,
+    ...(turnMessage ? [turnMessage] : []),
+    ...activeOverride,
+  ];
   const estimate = (history: ReadonlyArray<SilanModelMessage>) =>
-    estimateSilanInput([...prefix, ...history, ...active], options.tools);
+    estimateSilanInput(assemble(history), options.tools);
   if (estimate([]) > budget) return undefined;
 
   if (options.partialReply) {
     continuingPartialReply = true;
-    prefix[1] = dynamic();
+    turnMessage = turnDynamic();
     const withReply = (content: string) =>
       [tail[0], { role: "assistant", content }, ...options.exchange] as const;
     active = withReply(options.partialReply);
@@ -682,13 +714,13 @@ export function compileSilanContext(options: {
       const excerpt = fitSuffix(
         options.partialReply,
         budget,
-        (messages) => estimateSilanInput([...prefix, ...messages], options.tools),
+        (messages) => estimateSilanInput(assemble([], messages), options.tools),
         withReply,
       );
       if (excerpt.length > 0) active = excerpt;
       else {
         continuingPartialReply = undefined;
-        prefix[1] = dynamic();
+        turnMessage = turnDynamic();
         active = tail;
       }
     }
@@ -696,13 +728,24 @@ export function compileSilanContext(options: {
 
   const recalled: SerializedUnderstanding[] = [];
   const memories: SerializedMemory[] = [];
-  const refreshRecall = () =>
-    dynamic(recalled.length ? recalled : undefined, memories.length ? memories : undefined);
+  const refreshRecall = () => {
+    const stable = stableDynamic();
+    const turn = turnDynamic(
+      recalled.length ? recalled : undefined,
+      memories.length ? memories : undefined,
+    );
+    return {
+      stable,
+      turn,
+      messages: [...(stable ? [stable] : []), ...(turn ? [turn] : [])],
+    };
+  };
   const available = budget - estimate([]);
-  const dynamicSize = estimateSilanInput([refreshRecall()]);
+  const baseDynamicCost = estimateSilanExchange(refreshRecall().messages);
+  const dynamicDelta = () => estimateSilanExchange(refreshRecall().messages) - baseDynamicCost;
   const add = <Entry>(entries: Entry[], entry: Entry, limit: number) => {
     entries.push(entry);
-    if (estimateSilanInput([refreshRecall()]) - dynamicSize <= limit) return true;
+    if (dynamicDelta() <= limit) return true;
     entries.pop();
     return false;
   };
@@ -725,7 +768,7 @@ export function compileSilanContext(options: {
       ...(disclosure.spaceCard.nextStep ? { nextStep: disclosure.spaceCard.nextStep } : {}),
     };
     l0SpaceCard = candidateCard;
-    if (estimateSilanInput([refreshRecall()]) - dynamicSize > l0Budget) {
+    if (dynamicDelta() > l0Budget) {
       l0SpaceCard = undefined;
     }
   }
@@ -733,7 +776,7 @@ export function compileSilanContext(options: {
     if (!add(l0Pinned, pinnedItem, l0Budget)) break;
   }
 
-  const l0Used = estimateSilanInput([refreshRecall()]) - dynamicSize;
+  const l0Used = dynamicDelta();
   const l1Budget = Math.min(Math.max(0, available - l0Used), silanMemoryL1Budget(window));
   const l1Ceiling = l0Used + l1Budget;
 
@@ -749,7 +792,7 @@ export function compileSilanContext(options: {
       l1Entries.push(line);
       l1CatalogIds.push(entry.id);
       l1TruncatedCount = nextTruncated;
-      if (estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling) {
+      if (dynamicDelta() > l1Ceiling) {
         l1Entries.pop();
         l1CatalogIds.pop();
         l1TruncatedCount = prevTruncated;
@@ -773,7 +816,7 @@ export function compileSilanContext(options: {
       };
       if (existingGroup) {
         existingGroup.sections.push(entrySection);
-        if (estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling) {
+        if (dynamicDelta() > l1Ceiling) {
           existingGroup.sections.pop();
           droppedSections += 1;
         }
@@ -787,7 +830,7 @@ export function compileSilanContext(options: {
           sections: [entrySection],
         };
         l1NotesCatalog.push(nextGroup);
-        if (estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling) {
+        if (dynamicDelta() > l1Ceiling) {
           l1NotesCatalog.pop();
           droppedSections += 1;
         }
@@ -799,10 +842,7 @@ export function compileSilanContext(options: {
     }
 
     l1TruncatedCount = Math.max(0, totalCatalog - l1Entries.length) + droppedSections;
-    while (
-      l1Entries.length > 0 &&
-      estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling
-    ) {
+    while (l1Entries.length > 0 && dynamicDelta() > l1Ceiling) {
       l1Entries.pop();
       l1CatalogIds.pop();
       l1TruncatedCount = Math.max(0, totalCatalog - l1Entries.length) + droppedSections;
@@ -811,7 +851,7 @@ export function compileSilanContext(options: {
       l1Entries.length === 0 &&
       l1NotesCatalog.length === 0 &&
       l1BotCounts.length === 0 &&
-      estimateSilanInput([refreshRecall()]) - dynamicSize > l1Ceiling
+      dynamicDelta() > l1Ceiling
     ) {
       l1TruncatedCount = 0;
     }
@@ -838,10 +878,7 @@ export function compileSilanContext(options: {
       ownerContextTruncated = undefined;
     }
   }
-  const recallBudget = Math.min(
-    available,
-    estimateSilanInput([refreshRecall()]) - dynamicSize + silanMemoryL1Budget(window),
-  );
+  const recallBudget = Math.min(available, dynamicDelta() + silanMemoryL1Budget(window));
   const recalledIds = new Set(recalled.map(({ id }) => id));
   const matterIds = new Set(matters.map(({ matterId }) => matterId));
   for (const matter of options.matters ?? []) {
@@ -861,7 +898,9 @@ export function compileSilanContext(options: {
     const memory = memoryCandidates[i];
     if (memory) add(memories, memoryContext(memory), recallBudget);
   }
-  prefix[1] = refreshRecall();
+  const finalized = refreshRecall();
+  stableMessage = finalized.stable;
+  turnMessage = finalized.turn;
 
   const anchorBudget = silanAnchorBudget(window);
   const anchors: SilanAnchor[] = [];
@@ -872,14 +911,15 @@ export function compileSilanContext(options: {
     }) as const;
   for (const anchor of options.checkpoint?.anchors ?? []) {
     const candidate = [...anchors, anchor];
+    const candidateMsg = anchorMessage(candidate);
     if (
       estimateSilanText(JSON.stringify(candidate)) <= anchorBudget &&
-      estimate([anchorMessage(candidate)]) <= budget
+      estimateSilanInput(assemble([], active, candidateMsg), options.tools) <= budget
     ) {
       anchors.push(anchor);
+      anchorMsg = candidateMsg;
     }
   }
-  if (anchors.length > 0) prefix.push(anchorMessage(anchors));
 
   const history: SilanModelMessage[] = [];
   const baseSize = estimate([]);
@@ -909,7 +949,7 @@ export function compileSilanContext(options: {
   }
 
   return {
-    messages: [...prefix, ...history, ...active],
+    messages: assemble(history),
     estimatedInput,
     compact,
     includedMemory: {

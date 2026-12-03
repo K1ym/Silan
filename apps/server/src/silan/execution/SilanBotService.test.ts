@@ -2289,10 +2289,19 @@ it.effect(
         });
         yield* runtime.drain("foreground");
 
-        const dyn1 = JSON.parse(seenRequests[0]?.messages[1]?.content ?? "{}") as Record<
-          string,
-          unknown
-        >;
+        const readSystemContext = (messages: ReadonlyArray<{ role: string; content: string | null }> | undefined) => {
+          const parts = (messages ?? [])
+            .slice(1)
+            .filter((m) => m.role === "system" && typeof m.content === "string")
+            .map((m) => m.content as string);
+          const merged: Record<string, unknown> = {};
+          for (const part of parts) {
+            Object.assign(merged, JSON.parse(part) as Record<string, unknown>);
+          }
+          return { text: parts.join("\n"), data: merged };
+        };
+
+        const dyn1 = readSystemContext(seenRequests[0]?.messages).data;
         expect(dyn1).not.toHaveProperty("nowSurface");
 
         // Add 3 extra proposed Bots so pending attention items (> 4 total) exercise the 4-item cap.
@@ -2325,8 +2334,8 @@ it.effect(
         yield* runtime.drain("foreground");
 
         const req2 = seenRequests.at(-1)!;
-        const dyn2Text = req2.messages[1]?.content ?? "";
-        const dyn2 = JSON.parse(dyn2Text) as {
+        const { text: dyn2Text, data: dyn2Data } = readSystemContext(req2.messages);
+        const dyn2 = dyn2Data as {
           nowSurface?: {
             attention?: ReadonlyArray<Record<string, unknown>>;
             recentUserDecisions?: ReadonlyArray<Record<string, unknown>>;
@@ -2403,7 +2412,7 @@ it.effect(
         });
         yield* runtime.drain("foreground");
 
-        const dyn3 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+        const dyn3 = readSystemContext(seenRequests.at(-1)?.messages).data as {
           nowSurface?: {
             attention?: ReadonlyArray<Record<string, unknown>>;
             recentUserDecisions?: ReadonlyArray<{
@@ -2443,7 +2452,7 @@ it.effect(
         });
         yield* runtime.drain("foreground");
 
-        const dyn4 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+        const dyn4 = readSystemContext(seenRequests.at(-1)?.messages).data as {
           nowSurface?: { recentUserDecisions?: unknown };
         };
         expect(dyn4.nowSurface?.recentUserDecisions).toBeUndefined();
@@ -2469,7 +2478,7 @@ it.effect(
         });
         yield* runtime.drain("foreground");
 
-        const dyn5 = JSON.parse(seenRequests.at(-1)?.messages[1]?.content ?? "{}") as {
+        const dyn5 = readSystemContext(seenRequests.at(-1)?.messages).data as {
           nowSurface?: { recentUserDecisions?: unknown };
         };
         expect(dyn5.nowSurface?.recentUserDecisions).toBeUndefined();

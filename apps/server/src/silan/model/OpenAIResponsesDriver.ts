@@ -456,12 +456,19 @@ function readEvents(
 function toInput(messages: ReadonlyArray<SilanModelMessage>) {
   const instructions: string[] = [];
   const input: Array<object> = [];
+  let seenNonSystem = false;
   for (const message of messages) {
     switch (message.role) {
       case "system":
-        instructions.push(message.content);
+        if (!seenNonSystem) {
+          instructions.push(message.content);
+        } else {
+          // Keep mid-conversation system messages in-place so instructions + history caches survive.
+          input.push({ role: "developer" as const, content: message.content });
+        }
         break;
       case "user":
+        seenNonSystem = true;
         if (!message.images?.length) {
           input.push(message);
         } else {
@@ -480,6 +487,7 @@ function toInput(messages: ReadonlyArray<SilanModelMessage>) {
         }
         break;
       case "assistant": {
+        seenNonSystem = true;
         if (message.content) input.push({ role: message.role, content: message.content });
         const items = [
           ...(message.reasoning ?? []),
@@ -497,6 +505,7 @@ function toInput(messages: ReadonlyArray<SilanModelMessage>) {
         break;
       }
       case "tool":
+        seenNonSystem = true;
         input.push({
           type: "function_call_output",
           call_id: message.toolCallId,

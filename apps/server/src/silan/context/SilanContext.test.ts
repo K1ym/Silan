@@ -424,7 +424,7 @@ it("formats local time of day safely, emits nowSurface only when present, and ap
     },
   });
 
-  // Owner-stable context precedes conversation-level context, which precedes turn-volatile fields (nowSurface, userEvidence).
+  // Owner-stable context stays in the leading prefix message; turn-volatile fields sit in a separate message right before the current turn.
   const ordered = compileSilanContext({
     input: "你好",
     inputMessageId: SilanMessageId.make("msg-1"),
@@ -450,10 +450,11 @@ it("formats local time of day safely, emits nowSurface only when present, and ap
     recent: [],
     exchange: [],
   });
-  const orderedKeys = Object.keys(JSON.parse(ordered?.messages[1]?.content ?? "{}"));
-  expect(orderedKeys.indexOf("workingDefaults")).toBeLessThan(orderedKeys.indexOf("conversation"));
-  expect(orderedKeys.indexOf("conversation")).toBeLessThan(orderedKeys.indexOf("nowSurface"));
-  expect(orderedKeys.indexOf("nowSurface")).toBeLessThan(orderedKeys.indexOf("userEvidence"));
+  const stableKeys = Object.keys(JSON.parse(ordered?.messages[1]?.content ?? "{}"));
+  const turnKeys = Object.keys(JSON.parse(ordered?.messages[2]?.content ?? "{}"));
+  expect(stableKeys).toEqual(["workingDefaults"]);
+  expect(turnKeys.indexOf("conversation")).toBeLessThan(turnKeys.indexOf("nowSurface"));
+  expect(turnKeys.indexOf("nowSurface")).toBeLessThan(turnKeys.indexOf("userEvidence"));
 });
 
 it("scales L0, L1, anchor, and exchange budgets across model windows with hard bounds", () => {
@@ -567,9 +568,11 @@ it("packs L0 pinned/rules/spaceCard and L1 compact catalog with note sections an
     window: 200_000,
   });
 
-  const smallDynamic = JSON.parse(small?.messages[1]?.content ?? "{}") as {
+  const smallStable = JSON.parse(small?.messages[1]?.content ?? "{}") as {
     workingDefaults?: ReadonlyArray<unknown>;
     memoryL0?: { pinned?: ReadonlyArray<unknown>; spaceCard?: { title: string } };
+  };
+  const smallTurn = JSON.parse(small?.messages[2]?.content ?? "{}") as {
     memoryL1?: {
       entries?: ReadonlyArray<string>;
       notesCatalog?: ReadonlyArray<{ role: string; sections: ReadonlyArray<{ heading: string }> }>;
@@ -578,28 +581,29 @@ it("packs L0 pinned/rules/spaceCard and L1 compact catalog with note sections an
       hint?: string;
     };
   };
-  const largeDynamic = JSON.parse(large?.messages[1]?.content ?? "{}") as typeof smallDynamic;
+  const largeStable = JSON.parse(large?.messages[1]?.content ?? "{}") as typeof smallStable;
+  const largeTurn = JSON.parse(large?.messages[2]?.content ?? "{}") as typeof smallTurn;
 
-  expect((smallDynamic.workingDefaults ?? []).length).toBeLessThanOrEqual(12);
-  expect((largeDynamic.workingDefaults ?? []).length).toBe(12);
-  expect((largeDynamic.memoryL0?.pinned ?? []).length).toBe(8);
-  expect(largeDynamic.memoryL0?.spaceCard?.title).toBe("Payments");
-  expect((largeDynamic.memoryL1?.entries ?? []).length).toBeGreaterThan(
-    (smallDynamic.memoryL1?.entries ?? []).length,
+  expect((smallStable.workingDefaults ?? []).length).toBeLessThanOrEqual(12);
+  expect((largeStable.workingDefaults ?? []).length).toBe(12);
+  expect((largeStable.memoryL0?.pinned ?? []).length).toBe(8);
+  expect(largeStable.memoryL0?.spaceCard?.title).toBe("Payments");
+  expect((largeTurn.memoryL1?.entries ?? []).length).toBeGreaterThan(
+    (smallTurn.memoryL1?.entries ?? []).length,
   );
-  expect(largeDynamic.memoryL1?.entries?.[0]).toMatch(
+  expect(largeTurn.memoryL1?.entries?.[0]).toMatch(
     /^\[m-0 \| space:space-pay \| fact \| 11-24\] /u,
   );
-  expect(largeDynamic.memoryL1?.notesCatalog?.map((group) => group.role)).toEqual([
+  expect(largeTurn.memoryL1?.notesCatalog?.map((group) => group.role)).toEqual([
     "spaceRules",
     "botSkill",
   ]);
-  expect(largeDynamic.memoryL1?.botMemoryCounts).toEqual([{ botId, count: 4 }]);
-  expect(largeDynamic.memoryL1?.truncatedCount).toBe(
-    45 - (largeDynamic.memoryL1?.entries?.length ?? 0),
+  expect(largeTurn.memoryL1?.botMemoryCounts).toEqual([{ botId, count: 4 }]);
+  expect(largeTurn.memoryL1?.truncatedCount).toBe(
+    45 - (largeTurn.memoryL1?.entries?.length ?? 0),
   );
-  expect(largeDynamic.memoryL1?.hint).toContain("openMemory");
-  expect(largeDynamic.memoryL1?.hint).toContain("searchMemory");
+  expect(largeTurn.memoryL1?.hint).toContain("openMemory");
+  expect(largeTurn.memoryL1?.hint).toContain("searchMemory");
 });
 
 it("includes enabled proposable MCP write tools in dynamic context even when no read tools are active", () => {
@@ -631,4 +635,216 @@ it("includes enabled proposable MCP write tools in dynamic context even when no 
     },
   ]);
   expect(dynamic.externalMcp?.guidance).toContain("proposeMcpWrite");
+});
+
+it("keeps prefix through history byte-identical across turns and places turn-volatile fields after history", () => {
+  const spaceId = SilanSpaceId.make("space-cache");
+  const conversationId = SilanConversationId.make("conv-cache");
+  const workingDefaults: ReadonlyArray<SilanWorkingDefault> = [
+    { artifact: "reply", dimension: "length", value: "brief", basis: "stated" },
+  ];
+  const pinned = [
+    { id: "pin-1", scope: "global", kind: "preference" as const, text: "Prefer concise summaries" },
+  ];
+  const spaceCard = {
+    spaceId,
+    title: "Release Ops",
+    goal: "Ship v1.1.1 cleanly",
+  };
+  const currentSpace = {
+    spaceId,
+    revision: SilanRevision.make(1),
+    title: "Release Ops",
+    goal: "Ship v1.1.1 cleanly",
+    status: "active" as const,
+    progressSummary: null,
+    blocker: null,
+    nextStep: null,
+    mounts: [],
+  };
+  const checkpoint = {
+    through: 1,
+    anchors: [
+      {
+        kind: "decision" as const,
+        text: "Ship on Thursday",
+        sources: [{ messageId: SilanMessageId.make("m-1"), revision: 1 }],
+      },
+    ],
+  };
+  const historyTurn = {
+    messageId: SilanMessageId.make("m-2"),
+    revision: 1,
+    ordinal: 2,
+    input: "First question after checkpoint",
+    text: "First answer after checkpoint",
+  };
+
+  const turnA = compileSilanContext({
+    input: "Turn A input",
+    inputMessageId: SilanMessageId.make("m-3"),
+    conversation: {
+      conversationId,
+      title: null,
+      revision: SilanRevision.make(3),
+      spaceId,
+    },
+    currentSpace,
+    workingDefaults,
+    memoryDisclosure: {
+      pinned,
+      spaceCard,
+      catalog: [
+        {
+          id: "mem-a",
+          scope: "global",
+          kind: "fact",
+          updatedAt: "2026-12-01T10:00:00.000Z",
+          summary: "Alpha recall entry",
+        },
+      ],
+      totalCatalogCount: 1,
+    },
+    nowSurface: {
+      selfState: { localTimeOfDay: "上午 09:30", uiLocale: "zh-CN" },
+    },
+    materials: [],
+    tools: [],
+    checkpoint,
+    recent: [historyTurn],
+    exchange: [],
+  });
+
+  const turnB = compileSilanContext({
+    input: "Turn B input",
+    inputMessageId: SilanMessageId.make("m-4"),
+    conversation: {
+      conversationId,
+      title: "Release planning",
+      revision: SilanRevision.make(4),
+      spaceId,
+    },
+    currentSpace,
+    workingDefaults,
+    memoryDisclosure: {
+      pinned,
+      spaceCard,
+      catalog: [
+        {
+          id: "mem-b",
+          scope: "global",
+          kind: "fact",
+          updatedAt: "2026-12-02T10:00:00.000Z",
+          summary: "Beta recall entry",
+        },
+      ],
+      totalCatalogCount: 1,
+    },
+    nowSurface: {
+      selfState: { localTimeOfDay: "上午 09:35", uiLocale: "zh-CN" },
+    },
+    materials: [
+      { name: "spec.md", materialId: "mat-1", revision: 1, digest: "d1", sizeBytes: 120 },
+    ],
+    noteReference: {
+      kind: "note",
+      objectId: SilanWorkObjectId.make("note-1"),
+      revision: SilanRevision.make(2),
+      title: "Checklist",
+      excerpt: "Verify cache",
+    },
+    steeringNotes: [
+      {
+        inputMessageId: SilanMessageId.make("m-4-steer"),
+        kind: "note",
+        objectId: SilanWorkObjectId.make("note-2"),
+        revision: SilanRevision.make(1),
+        title: "Steer",
+      },
+    ],
+    partialReply: "Already started",
+    recovered: {
+      completed: [],
+      uncertain: [],
+    },
+    tools: [],
+    checkpoint,
+    recent: [
+      {
+        messageId: SilanMessageId.make("m-3"),
+        revision: 1,
+        ordinal: 3,
+        input: "Turn A input",
+        text: "Turn A reply",
+      },
+      historyTurn,
+    ],
+    exchange: [],
+  });
+
+  expect(turnA).toBeDefined();
+  expect(turnB).toBeDefined();
+  const messagesA = turnA!.messages;
+  const messagesB = turnB!.messages;
+
+  const historyEndA = messagesA.findIndex(
+    (m) => m.role === "assistant" && m.content === historyTurn.text,
+  );
+  const historyEndB = messagesB.findIndex(
+    (m) => m.role === "assistant" && m.content === historyTurn.text,
+  );
+  expect(historyEndA).toBeGreaterThan(0);
+  expect(historyEndB).toBe(historyEndA);
+
+  // Every message from index 0 through the shared history tail must be byte-identical.
+  expect(JSON.stringify(messagesB.slice(0, historyEndB + 1))).toBe(
+    JSON.stringify(messagesA.slice(0, historyEndA + 1)),
+  );
+
+  // Stable prefix (excluding static system.md at index 0) contains owner/space context, never turn-volatile keys.
+  const preHistoryTextB = messagesB
+    .slice(1, historyEndB + 1)
+    .map((m) => m.content ?? "")
+    .join("\n");
+  expect(preHistoryTextB).toContain('"workingDefaults"');
+  expect(preHistoryTextB).toContain('"memoryL0"');
+  expect(preHistoryTextB).toContain('"currentSpace"');
+  expect(preHistoryTextB).toContain('"conversationAnchors"');
+  for (const volatileKey of [
+    '"conversation"',
+    '"memoryL1"',
+    '"attachedTextSnapshots"',
+    '"noteReference"',
+    '"steeringNotes"',
+    '"nowSurface"',
+    '"userEvidence"',
+    '"continuingPartialReply"',
+    '"recoveredActions"',
+  ]) {
+    expect(preHistoryTextB).not.toContain(volatileKey);
+  }
+
+  // Turn-volatile fields sit after the latest history turn and immediately before the current user input.
+  const lastHistoryIdxB = messagesB.findIndex(
+    (m) => m.role === "assistant" && m.content === "Turn A reply",
+  );
+  const currentUserIdxB = messagesB.findIndex(
+    (m) => m.role === "user" && m.content === "Turn B input",
+  );
+  expect(lastHistoryIdxB).toBeGreaterThan(historyEndB);
+  expect(currentUserIdxB).toBe(lastHistoryIdxB + 2);
+  const turnContextMsgB = messagesB[lastHistoryIdxB + 1];
+  expect(turnContextMsgB?.role).toBe("system");
+  const parsedTurnB = JSON.parse(turnContextMsgB?.content ?? "{}") as Record<string, unknown>;
+  expect(parsedTurnB).toMatchObject({
+    conversation: { conversationId, title: "Release planning", revision: 4, spaceId },
+    attachedTextSnapshots: [{ name: "spec.md", materialId: "mat-1" }],
+    noteReference: { title: "Checklist" },
+    steeringNotes: [{ title: "Steer" }],
+    nowSurface: { selfState: { localTimeOfDay: "上午 09:35" } },
+    continuingPartialReply: true,
+  });
+  expect(parsedTurnB.memoryL1).toBeDefined();
+  expect(parsedTurnB.userEvidence).toBeDefined();
+  expect(parsedTurnB.recoveredActions).toBeDefined();
 });

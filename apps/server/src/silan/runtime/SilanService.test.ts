@@ -247,6 +247,22 @@ const makeSilanLayer = (
 const silanLayer = makeSilanLayer(() => Stream.empty, false);
 const memoryLayer = silanLayer.pipe(Layer.provide(SqlitePersistence.layerMemory));
 
+const dynamicContextText = (messages: ReadonlyArray<SilanModelMessage> | undefined) =>
+  (messages ?? [])
+    .slice(1)
+    .filter((message) => message.role === "system")
+    .map((message) => message.content)
+    .join("\n");
+
+const dynamicContextJson = (messages: ReadonlyArray<SilanModelMessage> | undefined) => {
+  const merged: Record<string, unknown> = {};
+  for (const message of (messages ?? []).slice(1)) {
+    if (message.role !== "system") continue;
+    Object.assign(merged, JSON.parse(message.content) as Record<string, unknown>);
+  }
+  return merged;
+};
+
 const generatingInput = {
   ...appendInput,
   runRequest: { materials: [{ name: "plan.md", text: "Mira 🎉 chairs the meeting." }] },
@@ -1387,8 +1403,8 @@ it.effect.each([
           requests[2]?.messages.filter(({ role }) => role === "user").map(({ content }) => content),
           ["Start here", input.content, second.message.content],
         );
-        assert.include(requests[1]?.messages[1]?.content, "constraint.md");
-        assert.include(requests[1]?.messages[1]?.content, `"current":"${second.message.id}"`);
+        assert.include(dynamicContextText(requests[1]?.messages), "constraint.md");
+        assert.include(dynamicContextText(requests[1]?.messages), `"current":"${second.message.id}"`);
         const next = yield* service.appendUserMessage(owner, {
           ...input,
           commandId: CommandId.make("after steering"),
@@ -1945,7 +1961,7 @@ it.effect(
       const driver = makeSilanLayer((request) =>
         Stream.suspend(() => {
           rounds += 1;
-          const dynamic = request.messages[1]?.content ?? "";
+          const dynamic = dynamicContextText(request.messages);
           const materialId = /"materialId":"([^"]+)"/u.exec(dynamic)?.[1] ?? "";
           assert.notEqual(materialId, "");
           const inspect = [
@@ -2288,7 +2304,9 @@ it.effect("lets Silan rename a generated title and protects titles set by the ow
     const driver = makeSilanLayer((request) => {
       requests.push(request);
       if (request.messages.some(({ role }) => role === "tool")) return reply("Done.");
-      const revision = JSON.parse(request.messages[1]?.content ?? "{}").conversation.revision;
+      const revision = (
+        dynamicContextJson(request.messages).conversation as { revision: number }
+      ).revision;
       if (requests.length > 1) {
         return Stream.make<ReadonlyArray<SilanModelStreamEvent>>(
           started,
@@ -2352,12 +2370,12 @@ it.effect("lets Silan rename a generated title and protects titles set by the ow
       assert.ok(first && second);
       assert.deepEqual(first.tools, second.tools);
       assert.deepEqual(first.messages[0], second.messages[0]);
-      assert.deepEqual(JSON.parse(first.messages[1]?.content ?? "{}").conversation, {
+      assert.deepEqual(dynamicContextJson(first.messages).conversation, {
         conversationId: accepted.conversation.id,
         title: createInput.title,
         revision: 2,
       });
-      assert.deepEqual(JSON.parse(second.messages[1]?.content ?? "{}").conversation, {
+      assert.deepEqual(dynamicContextJson(second.messages).conversation, {
         conversationId: accepted.conversation.id,
         title: "Renamed by Silan",
         revision: 3,
@@ -2700,8 +2718,8 @@ it.effect(
           { role: "user", content: generatingInput.content },
           { role: "assistant", content: "Kept partial text" },
         ]);
-        assert.include(messages[1]?.content, "plan.md");
-        assert.include(messages[1]?.content, '"continuingPartialReply":true');
+        assert.include(dynamicContextText(messages), "plan.md");
+        assert.include(dynamicContextText(messages), '"continuingPartialReply":true');
         assert.isFalse(yield* runtime.executeOne("foreground"));
       }).pipe(Effect.provide(storage("after-restart")));
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -3123,7 +3141,7 @@ it.effect("keeps an independent remembrance and forgets its full revision chain"
     yield* generate("recall before forget");
     yield* runtime.drain("foreground");
     const beforeForget = requests.at(-1);
-    assert.include(beforeForget?.messages[1]?.content, corrected);
+    assert.include(dynamicContextText(beforeForget?.messages), corrected);
 
     const epoch = yield* store.readScopeContextEpoch(owner);
     yield* sql`
@@ -3324,7 +3342,7 @@ it.effect.each(["before enqueue", "while queued"] as const)(
           "Continue please.",
         ],
       );
-      assert.notInclude(requests[2]?.messages[1]?.content, "Likes tea");
+      assert.notInclude(dynamicContextText(requests[2]?.messages), "Likes tea");
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   },
 );
@@ -3339,12 +3357,12 @@ it.effect(
       const tool = request.messages.find(({ role }) => role === "tool");
       if (tool) {
         assert.include(tool.content, '"status":"retracted"');
-        assert.notInclude(request.messages[1]?.content, preference);
+        assert.notInclude(dynamicContextText(request.messages), preference);
         assert.isTrue(request.messages.some(({ content }) => content?.includes("Outdated draft")));
         return reply("I removed that preference.");
       }
       assert.ok(recorded);
-      assert.include(request.messages[1]?.content, preference);
+      assert.include(dynamicContextText(request.messages), preference);
       return Stream.fromIterable<SilanModelStreamEvent>([
         started,
         { type: "textDelta", text: "Outdated draft 🪟. " },
@@ -4083,7 +4101,7 @@ it.effect.each([20_480, 128_000])(
           window,
         );
         const materialId =
-          /"materialId":"([^"]+)"/u.exec(request.messages[1]?.content ?? "")?.[1] ?? "";
+          /"materialId":"([^"]+)"/u.exec(dynamicContextText(request.messages))?.[1] ?? "";
         assert.notEqual(materialId, "");
         const pages = request.messages.flatMap((message) =>
           message.role === "tool" ? [JSON.parse(message.content)] : [],
@@ -4182,7 +4200,7 @@ it.effect("keeps in-use material pages through compaction and recalls each resul
         window,
       );
       const materialId =
-        /"materialId":"([^"]+)"/u.exec(request.messages[1]?.content ?? "")?.[1] ?? "";
+        /"materialId":"([^"]+)"/u.exec(dynamicContextText(request.messages))?.[1] ?? "";
       assert.notEqual(materialId, "");
       const last = request.messages.at(-1);
       if (last?.role === "tool") results.push(JSON.parse(last.content));
@@ -4267,7 +4285,7 @@ it.effect("inspects only explicit file snapshots and same-conversation revision 
         return reply("East hall.");
       }
       const materialId =
-        /"materialId":"([^"]+)"/u.exec(request.messages[1]?.content ?? "")?.[1] ?? "";
+        /"materialId":"([^"]+)"/u.exec(dynamicContextText(request.messages))?.[1] ?? "";
       assert.notEqual(materialId, "");
       return Stream.fromIterable<SilanModelStreamEvent>([
         started,
@@ -4391,7 +4409,7 @@ it.effect(
       const tool = request.messages.find(({ role }) => role === "tool");
       if (tool) {
         assert.include(tool.content, '"status":"active"');
-        assert.include(request.messages[1]?.content, '"activeMatters"');
+        assert.include(dynamicContextText(request.messages), '"activeMatters"');
         return reply("I kept the matter.");
       }
       if (request.messages.at(-1)?.content !== explicit) return reply("Let's explore the idea.");
@@ -4687,7 +4705,7 @@ it.effect("recalls active owner context across conversations without a lexical m
     });
     const runtime = yield* SilanRuntime;
     yield* runtime.drain("foreground");
-    const context = requests[0]?.messages[1]?.content;
+    const context = dynamicContextText(requests[0]?.messages);
     assert.include(context, "Keep answers concise");
     assert.include(context, "Lanterns");
     assert.notInclude(context, "Local context only");
@@ -5562,7 +5580,7 @@ it.effect(
           proposal = { ...proposal, sourceMessageId: appended.message.id };
         yield* runtime.drain("foreground");
         yield* runtime.drain("summary");
-        return { conversation, context: requests[first]?.messages[1]?.content ?? "" };
+        return { conversation, context: dynamicContextText(requests[first]?.messages) };
       });
       const a = yield* work("Use bullets for the deployment update.", "bullets");
       const memOwner = { environmentId, ownerScope: a.conversation.ownerScope };
@@ -6386,7 +6404,7 @@ it.effect.each(["finished", "finished provider-turn", "running", "missing", "can
           return reply("The Work outcome still needs checking.");
         }
         assert.include(
-          request.messages[1]?.content,
+          dynamicContextText(request.messages),
           '"recoveredActions":{"committed":0,"retried":0,"unknown":1',
         );
         return toolReply("startWork", args!);
@@ -7773,8 +7791,8 @@ it.effect("reads a pinned selection, re-reads after a conflict, and appends exac
       const result = tool?.role === "tool" ? JSON.parse(tool.content) : undefined;
       switch (step++) {
         case 0:
-          assert.include(request.messages[1]?.content, '"noteReference"');
-          assert.include(request.messages[1]?.content, "Opening");
+          assert.include(dynamicContextText(request.messages), '"noteReference"');
+          assert.include(dynamicContextText(request.messages), "Opening");
           return round("readNote", 0, { objectId, expectedRevision: 1, blockIds: ["opening"] });
         case 1:
           assert.include(result, { revision: 1, markdown: "Opening" });
@@ -8840,7 +8858,7 @@ it.effect("forks visible dialogue into its own conversation and continues from t
     });
     yield* runtime.drain("foreground");
     assert.deepEqual(
-      requests[1]?.messages.slice(2).map(({ content }) => content),
+      requests[1]?.messages.filter(({ role }) => role !== "system").map(({ content }) => content),
       ["Shared question", "Original answer", "Only in the branch"],
     );
     const current = yield* service.getConversation(owner, {
@@ -9060,8 +9078,8 @@ it.effect("uses the dynamic MCP inventory and compacts large tool results", () =
       ),
     );
     assert.deepEqual(requests[0]?.messages[0], requests[1]?.messages[0]);
-    assert.notInclude(requests[0]?.messages[1]?.content, "Read fixture records");
-    assert.include(requests[1]?.messages[1]?.content, "Read fixture records");
+    assert.notInclude(dynamicContextText(requests[0]?.messages), "Read fixture records");
+    assert.include(dynamicContextText(requests[1]?.messages), "Read fixture records");
     assert.isUndefined(
       requests[1]?.tools?.find(({ name }) => name.startsWith("mcp_"))?.description,
     );
@@ -9098,7 +9116,7 @@ it.effect.each(["timeout", "stop", "restart", "success"] as const)(
         rounds += 1;
         if (rounds === 1) {
           assert.isUndefined(external);
-          assert.notInclude(request.messages[1]?.content, "Update a fixture record");
+          assert.notInclude(dynamicContextText(request.messages), "Update a fixture record");
           return toolReply("proposeMcpWrite", {
             server: "Fixture",
             tool: "update",
@@ -9504,7 +9522,7 @@ it.effect("runs a self-approved MCP write once and rejects repeats and altered a
       rounds += 1;
       if (rounds === 1) {
         assert.isUndefined(external);
-        const dynamic = JSON.parse(request.messages[1]?.content as string) as {
+        const dynamic = dynamicContextJson(request.messages) as {
           externalMcp?: { proposableWrites?: ReadonlyArray<{ server: string; tool: string }> };
         };
         assert.deepEqual(
@@ -11568,7 +11586,7 @@ it.effect(
           });
         }
       }
-      const dynamic = request.messages[1]?.content ?? "";
+      const dynamic = dynamicContextText(request.messages);
       const materialId = /"materialId":"([^"]+)"/u.exec(dynamic)?.[1] ?? "";
       switch (step++) {
         case 0:

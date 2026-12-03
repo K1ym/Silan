@@ -915,3 +915,67 @@ it.effect(
       expect(sentEfforts).toEqual(["minimal", "low", "low"]);
     }),
 );
+
+it.effect(
+  "keeps leading system messages in instructions and emits mid-conversation system messages in-place as developer items",
+  () =>
+    Effect.gen(function* () {
+      const sentBodies: Array<{
+        instructions?: string;
+        input?: ReadonlyArray<Record<string, unknown>>;
+      }> = [];
+      const upstream: typeof globalThis.fetch = async (url, init) => {
+        sentBodies.push(JSON.parse(String(init?.body)));
+        return reply(created + text("OK") + completed())(url, init);
+      };
+      const binding = yield* bind({ reasoningEffort: "low" });
+      const baseHistory: ReadonlyArray<SilanModelMessage> = [
+        { role: "system", content: "STABLE-PROMPT" },
+        { role: "system", content: '{"workingDefaults":[{"artifact":"reply"}]}' },
+        { role: "user", content: "Turn 1" },
+        { role: "assistant", content: "Reply 1" },
+      ];
+
+      yield* binding
+        .stream({
+          selection: binding.selection,
+          messages: [
+            ...baseHistory,
+            { role: "system", content: '{"nowSurface":{"localTimeOfDay":"09:30"}}' },
+            { role: "user", content: "Turn 2" },
+          ],
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      yield* binding
+        .stream({
+          selection: binding.selection,
+          messages: [
+            ...baseHistory,
+            { role: "system", content: '{"nowSurface":{"localTimeOfDay":"09:35"}}' },
+            { role: "user", content: "Turn 2 edited" },
+            { role: "system", content: '{"compactedToolResults":[{"id":"r1"}]}' },
+          ],
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(sentBodies[0]?.instructions).toBe(
+        'STABLE-PROMPT\n\n{"workingDefaults":[{"artifact":"reply"}]}',
+      );
+      expect(sentBodies[0]?.input).toEqual([
+        { role: "user", content: "Turn 1" },
+        { role: "assistant", content: "Reply 1" },
+        { role: "developer", content: '{"nowSurface":{"localTimeOfDay":"09:30"}}' },
+        { role: "user", content: "Turn 2" },
+      ]);
+      expect(sentBodies[1]?.instructions).toBe(sentBodies[0]?.instructions);
+      expect(JSON.stringify(sentBodies[1]?.input?.slice(0, 2))).toBe(
+        JSON.stringify(sentBodies[0]?.input?.slice(0, 2)),
+      );
+      expect(sentBodies[1]?.input?.slice(2)).toEqual([
+        { role: "developer", content: '{"nowSurface":{"localTimeOfDay":"09:35"}}' },
+        { role: "user", content: "Turn 2 edited" },
+        { role: "developer", content: '{"compactedToolResults":[{"id":"r1"}]}' },
+      ]);
+    }),
+);

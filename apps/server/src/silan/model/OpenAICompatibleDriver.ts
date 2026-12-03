@@ -471,21 +471,83 @@ const toChatMessage = (message: Exclude<SilanModelMessage, { readonly role: "sys
   }
 };
 
-// Some gateways drop non-leading `system` messages; fold them into one leading
-// system entry in order so the stable prompt prefix stays at offset 0 for caching.
-function toChatMessages(messages: ReadonlyArray<SilanModelMessage>) {
-  const systemParts: string[] = [];
-  const rest: Array<ReturnType<typeof toChatMessage>> = [];
-  for (const message of messages) {
-    if (message.role === "system") {
-      systemParts.push(message.content);
-    } else {
-      rest.push(toChatMessage(message));
-    }
+type ChatMessage =
+  | { readonly role: "system"; readonly content: string }
+  | ReturnType<typeof toChatMessage>;
+
+type ChatUserMessage = Extract<ReturnType<typeof toChatMessage>, { readonly role: "user" }>;
+
+function wrapMidConversationSystem(parts: ReadonlyArray<string>): string {
+  return `<system_context>\n${parts.join("\n\n")}\n</system_context>`;
+}
+
+function mergeContextIntoUser(
+  message: ChatUserMessage,
+  contextBlock: string,
+  position: "prepend" | "append",
+): ChatUserMessage {
+  if (typeof message.content === "string") {
+    const content =
+      message.content === ""
+        ? contextBlock
+        : position === "prepend"
+          ? `${contextBlock}\n\n${message.content}`
+          : `${message.content}\n\n${contextBlock}`;
+    return { role: "user", content };
   }
-  return systemParts.length === 0
-    ? rest
-    : [{ role: "system" as const, content: systemParts.join("\n\n") }, ...rest];
+  const block = { type: "text" as const, text: contextBlock };
+  return {
+    role: "user",
+    content: position === "prepend" ? [block, ...message.content] : [...message.content, block],
+  };
+}
+
+// Many gateways reject or hoist mid-conversation system/developer roles and consecutive
+// user turns; fold only leading system messages and inline later ones as tagged user context.
+function toChatMessages(messages: ReadonlyArray<SilanModelMessage>): Array<ChatMessage> {
+  const leadingSystem: string[] = [];
+  let index = 0;
+  while (index < messages.length) {
+    const current = messages[index];
+    if (current?.role !== "system") break;
+    leadingSystem.push(current.content);
+    index += 1;
+  }
+  const out: Array<ChatMessage> =
+    leadingSystem.length > 0 ? [{ role: "system", content: leadingSystem.join("\n\n") }] : [];
+
+  while (index < messages.length) {
+    const current = messages[index]!;
+    if (current.role === "system") {
+      const parts: string[] = [];
+      while (index < messages.length) {
+        const nextSystem = messages[index];
+        if (nextSystem?.role !== "system") break;
+        parts.push(nextSystem.content);
+        index += 1;
+      }
+      const block = wrapMidConversationSystem(parts);
+      const next = messages[index];
+      if (next?.role === "user") {
+        const converted = toChatMessage(next);
+        if (converted.role === "user") {
+          out.push(mergeContextIntoUser(converted, block, "prepend"));
+        }
+        index += 1;
+        continue;
+      }
+      const prev = out.at(-1);
+      if (prev?.role === "user") {
+        out[out.length - 1] = mergeContextIntoUser(prev, block, "append");
+        continue;
+      }
+      out.push({ role: "user", content: block });
+      continue;
+    }
+    out.push(toChatMessage(current));
+    index += 1;
+  }
+  return out;
 }
 
 const geminiThoughtsUnsupported = new Set<string>();

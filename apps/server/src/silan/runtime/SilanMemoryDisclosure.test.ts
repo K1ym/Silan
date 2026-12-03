@@ -316,7 +316,19 @@ it.effect(
 
       // Step 0 dynamic context: L0 has pinned + spaceCard, L1 has compact summary (not full body),
       // and Space B is strictly isolated.
-      const step0Dynamic = JSON.parse(requests[0]!.messages[1]!.content as string) as {
+      const readDynamic = (messages: ReadonlyArray<{ role: string; content: string | null }>) => {
+        const parts = messages
+          .slice(1)
+          .filter((msg) => msg.role === "system" && typeof msg.content === "string")
+          .map((msg) => msg.content as string);
+        const merged: Record<string, unknown> = {};
+        for (const part of parts) {
+          Object.assign(merged, JSON.parse(part) as Record<string, unknown>);
+        }
+        return { text: parts.join("\n"), data: merged };
+      };
+      const step0 = readDynamic(requests[0]!.messages);
+      const step0Dynamic = step0.data as {
         memoryL0?: {
           pinned?: ReadonlyArray<{ id: string; text: string }>;
           spaceCard?: { title: string };
@@ -334,12 +346,9 @@ it.effect(
         step0Dynamic.memoryL1?.entries?.[0] ?? "",
         "Rollout checklist uses small canary batch",
       );
-      assert.notInclude(
-        requests[0]!.messages[1]!.content as string,
-        "20 minutes before full cutover",
-      );
-      assert.notInclude(requests[0]!.messages[1]!.content as string, "zebra");
-      assert.notInclude(requests[0]!.messages[1]!.content as string, memB.id);
+      assert.notInclude(step0.text, "20 minutes before full cutover");
+      assert.notInclude(step0.text, "zebra");
+      assert.notInclude(step0.text, memB.id);
 
       // Step 0 tool pruning: unreachable tools & legacy memory/matter tools are omitted.
       const step0ToolNames = requests[0]!.tools?.map((tool) => tool.name) ?? [];
@@ -381,7 +390,7 @@ it.effect(
       }
 
       // Step 8 (after saveMemory active into spaceA): new memory immediately appears in L1.
-      const step8Content = requests[8]!.messages[1]!.content as string;
+      const step8Content = readDynamic(requests[8]!.messages).text;
       assert.include(step8Content, "Payments requires two reviewers");
 
       // Step 9 (after private candidate save): redacted from echoed call and never in L1.
