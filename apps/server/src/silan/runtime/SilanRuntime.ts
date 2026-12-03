@@ -80,6 +80,8 @@ import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryConsolidator, type RunMemoryGuard } from "../memory/SilanMemoryConsolidator.ts";
 import { verifyUserRetractGuard } from "../memory/SilanMemoryGuard.ts";
 import * as UnifiedMemoryStore from "../memory/SilanMemoryStore.ts";
+import { SilanMemoryTemporal } from "../memory/SilanMemoryTemporal.ts";
+import { toTemporalInput } from "./silanTemporalTools.ts";
 import {
   SILAN_IMAGE_MAX_SINGLE_BYTES,
   captureSilanAttachmentServices,
@@ -309,6 +311,7 @@ const make = Effect.gen(function* () {
   const matters = yield* SilanMatters;
   const experiences = yield* SilanExperiences;
   const unifiedMemory = yield* UnifiedMemoryStore.SilanMemoryStore;
+  const memoryTemporal = yield* SilanMemoryTemporal;
   const consolidator = yield* SilanMemoryConsolidator;
   const runs = yield* SilanRunStore;
   const store = yield* SilanStore;
@@ -1922,6 +1925,33 @@ const make = Effect.gen(function* () {
                 }),
               ),
             ),
+          listAgenda: (input) =>
+            outbox
+              .transaction(
+                Effect.gen(function* () {
+                  const owner = yield* control.fenceRunning(job, run);
+                  const explicitCrossSpace = input.scope === "allSpaces";
+                  return yield* memoryTemporal.listAgenda(owner, {
+                    ...(input.from !== undefined ? { from: input.from } : {}),
+                    ...(input.to !== undefined ? { to: input.to } : {}),
+                    includeUndated: input.includeUndated ?? true,
+                    statuses: input.statuses ?? ["todo", "in_progress"],
+                    ...(input.scope === "global"
+                      ? { scopeKind: "global" as const }
+                      : input.scope === "space" && conversation.spaceId != null
+                        ? { spaceId: conversation.spaceId }
+                        : {}),
+                    limit: input.limit ?? 20,
+                    actor: {
+                      kind: "silan",
+                      spaceId: conversation.spaceId ?? null,
+                      conversationId: run.conversationId,
+                      ...(explicitCrossSpace ? { explicitCrossSpace: true } : {}),
+                    },
+                  });
+                }),
+              )
+              .pipe(Effect.catchTags({ SqlError: Effect.die })),
           searchMemory: (input) =>
             outbox
               .transaction(
@@ -1999,7 +2029,19 @@ const make = Effect.gen(function* () {
                       targetSpaceId: conversation.spaceId ?? null,
                     });
                   }
-                  return opened;
+                  if (opened.entries.length === 0) return opened;
+                  const temporals = yield* memoryTemporal.getManyByLineages(
+                    owner,
+                    opened.entries.map(({ entry }) => entry.lineageId),
+                  );
+                  if (temporals.size === 0) return opened;
+                  return {
+                    ...opened,
+                    entries: opened.entries.map((item) => {
+                      const facet = temporals.get(item.entry.lineageId);
+                      return facet ? { ...item, temporal: facet } : item;
+                    }),
+                  };
                 }),
               )
               .pipe(Effect.catchTags({ SqlError: Effect.die })),
@@ -2146,7 +2188,30 @@ const make = Effect.gen(function* () {
                         targetSpaceId: conversation.spaceId ?? null,
                       });
                     }
-                    result = { entry };
+                    let savedTemporal = undefined;
+                    if (input.temporal !== undefined) {
+                      const temporalResult = yield* memoryTemporal
+                        .setTemporal(owner, {
+                          memoryId: entry.id,
+                          temporal: toTemporalInput(input.temporal, contextBasis.timeZone ?? "UTC"),
+                          now,
+                        })
+                        .pipe(
+                          Effect.catchTags({
+                            SilanMemoryTemporalError: () =>
+                              Effect.fail(
+                                new UnifiedMemoryStore.SilanMemoryStoreError({
+                                  reason: "invalidChange",
+                                }),
+                              ),
+                          }),
+                        );
+                      savedTemporal = temporalResult.item?.temporal ?? null;
+                    }
+                    result = {
+                      entry,
+                      ...(savedTemporal !== undefined ? { temporal: savedTemporal } : {}),
+                    };
                   } else if (input.action === "revise") {
                     const source = yield* captureSource;
                     const entry = yield* unifiedMemory.revise(owner, {
@@ -2182,7 +2247,33 @@ const make = Effect.gen(function* () {
                         targetSpaceId: conversation.spaceId ?? null,
                       });
                     }
-                    result = { entry };
+                    let savedTemporal = undefined;
+                    if (input.temporal !== undefined) {
+                      const temporalResult = yield* memoryTemporal
+                        .setTemporal(owner, {
+                          memoryId: entry.id,
+                          temporal:
+                            input.temporal === null
+                              ? null
+                              : toTemporalInput(input.temporal, contextBasis.timeZone ?? "UTC"),
+                          now,
+                        })
+                        .pipe(
+                          Effect.catchTags({
+                            SilanMemoryTemporalError: () =>
+                              Effect.fail(
+                                new UnifiedMemoryStore.SilanMemoryStoreError({
+                                  reason: "invalidChange",
+                                }),
+                              ),
+                          }),
+                        );
+                      savedTemporal = temporalResult.item?.temporal ?? null;
+                    }
+                    result = {
+                      entry,
+                      ...(savedTemporal !== undefined ? { temporal: savedTemporal } : {}),
+                    };
                   } else if (input.action === "retract") {
                     const entry = yield* unifiedMemory.retract(owner, {
                       memoryId: input.memoryId,

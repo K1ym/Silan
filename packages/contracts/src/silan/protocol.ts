@@ -15,8 +15,13 @@ import {
   SilanMemoryRestorationRecord,
   SilanRunMemoryUse,
 } from "./memory.ts";
+import {
+  SilanMemoryReminderPayload,
+  SilanMemoryReminderResolution,
+  SilanMemoryTemporalError,
+} from "./temporal.ts";
 import { SilanWorkId, SilanWorkProgressStep, SilanWorkTestCount } from "./delegation.ts";
-export { SilanMemoryEntryError, SilanRunMemoryUse };
+export { SilanMemoryEntryError, SilanMemoryTemporalError, SilanRunMemoryUse };
 import { SilanReasoningEffort } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -124,6 +129,10 @@ export const SILAN_WS_METHODS = {
   silanListMemoryEntries: "silan.listMemoryEntries",
   silanSearchMemoryEntries: "silan.searchMemoryEntries",
   silanMutateMemoryEntry: "silan.mutateMemoryEntry",
+  silanListAgenda: "silan.listAgenda",
+  silanSetMemoryTemporal: "silan.setMemoryTemporal",
+  silanMutateMemoryTemporal: "silan.mutateMemoryTemporal",
+  silanExportAgendaIcs: "silan.exportAgendaIcs",
   silanListMemoryAccessLog: "silan.listMemoryAccessLog",
   silanListMemoryGrants: "silan.listMemoryGrants",
   silanRevokeMemoryGrant: "silan.revokeMemoryGrant",
@@ -1154,6 +1163,18 @@ export const SilanStreamEvent = Schema.Union([
     restoration: SilanMemoryRestorationRecord,
   }),
   Schema.Struct({
+    type: Schema.Literal("memoryReminderFired"),
+    ...streamPosition,
+    reminders: Schema.Array(SilanMemoryReminderPayload),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("memoryReminderResolved"),
+    ...streamPosition,
+    lineageId: SilanMemoryId,
+    memoryId: Schema.optionalKey(SilanMemoryId),
+    resolution: SilanMemoryReminderResolution,
+  }),
+  Schema.Struct({
     type: Schema.Literal("understandingChanged"),
     ...streamPosition,
   }),
@@ -1315,6 +1336,12 @@ export const SilanMemoryEntryMutationError = Schema.Union([
   SilanMemoryEntryError,
 ]);
 export type SilanMemoryEntryMutationError = typeof SilanMemoryEntryMutationError.Type;
+
+export const SilanMemoryTemporalRpcError = Schema.Union([
+  SilanAccessDeniedError,
+  SilanMemoryTemporalError,
+]);
+export type SilanMemoryTemporalRpcError = typeof SilanMemoryTemporalRpcError.Type;
 
 export class SilanMemoryConsolidationError extends Schema.TaggedError<SilanMemoryConsolidationError>()(
   "SilanMemoryConsolidationError",

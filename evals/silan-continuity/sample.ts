@@ -36,6 +36,8 @@ import * as Stream from "effect/Stream";
 import { silanOutputBudget } from "../../apps/server/src/silan/context/SilanContext.ts";
 import * as Silan from "../../apps/server/src/silan/layer.ts";
 import { SilanMemoryStore } from "../../apps/server/src/silan/memory/SilanMemoryStore.ts";
+import { SilanMemoryTemporal } from "../../apps/server/src/silan/memory/SilanMemoryTemporal.ts";
+import { IsoDateTime } from "@t3tools/contracts";
 import {
   SilanModelDriver,
   type SilanModelBinding,
@@ -331,6 +333,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
     const service = yield* SilanService;
     const runtime = yield* SilanRuntime;
     const memoryStore = yield* SilanMemoryStore;
+    const memoryTemporal = yield* SilanMemoryTemporal;
     const workSeeder = Option.getOrUndefined(yield* Effect.serviceOption(WorkFixtureSeeder));
     const now = yield* DateTime.now;
     yield* auth.create({
@@ -418,7 +421,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         const memOwner = { environmentId, ownerScope: conversation.ownerScope };
         const nowIso = DateTime.formatIso(now);
         for (const seedMemory of fixture.seedMemories) {
-          yield* memoryStore.record(memOwner, {
+          const entry = yield* memoryStore.record(memOwner, {
             scope:
               seededSpaceId === undefined
                 ? { kind: "global" }
@@ -430,6 +433,34 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
             body: seedMemory.body,
             now: nowIso,
           });
+          if (seedMemory.temporal) {
+            const t = seedMemory.temporal;
+            const dueAt =
+              t.dueInDays !== undefined
+                ? IsoDateTime.make(DateTime.formatIso(DateTime.add(now, { days: t.dueInDays })))
+                : null;
+            const startAt =
+              t.startInDays !== undefined
+                ? IsoDateTime.make(DateTime.formatIso(DateTime.add(now, { days: t.startInDays })))
+                : null;
+            const remindAt =
+              t.remindInDays !== undefined
+                ? IsoDateTime.make(DateTime.formatIso(DateTime.add(now, { days: t.remindInDays })))
+                : null;
+            yield* memoryTemporal.setTemporal(memOwner, {
+              memoryId: entry.id,
+              temporal: {
+                ...(t.timeStatus !== undefined ? { timeStatus: t.timeStatus } : {}),
+                startAt,
+                dueAt,
+                timezone: "UTC",
+                ...(t.fuzzyWhen !== undefined ? { fuzzyWhen: t.fuzzyWhen } : {}),
+                ...(t.nextStep !== undefined ? { nextStep: t.nextStep } : {}),
+                remindAt,
+              },
+              now: nowIso,
+            });
+          }
         }
       }
       const conversationId = conversation.id;
@@ -748,6 +779,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
                 }
               : null,
         }));
+      const agendaResult = yield* service.listAgenda(owner, {});
       const result: TurnResult = {
         conversation,
         reply,
@@ -755,6 +787,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         blockedRules,
         memories,
         memoryEntries,
+        agendaItems: agendaResult.items,
         matters: (yield* service.listMatters(owner, {})).entries,
         workCount: (yield* service.listWork(owner, { conversationId })).works.length,
         requests: requests.slice(start),

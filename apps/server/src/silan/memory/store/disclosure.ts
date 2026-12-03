@@ -14,6 +14,7 @@ import {
   type SilanMemoryEntry,
   type SilanMemorySource,
 } from "@t3tools/contracts/silan/memory";
+import type { SilanMemoryTemporalFacet } from "@t3tools/contracts/silan/temporal";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -58,6 +59,7 @@ export interface SilanOpenMemoriesInput {
 
 export interface SilanOpenedMemoryItem {
   readonly entry: SilanMemoryEntry;
+  readonly temporal?: SilanMemoryTemporalFacet | undefined;
   readonly crossSpace: boolean;
   readonly spaceTitle: string | null;
 }

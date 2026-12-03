@@ -1,5 +1,6 @@
 import type { SilanWorkingRuleKey, SilanWorkingRuleValue } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntryKind } from "@t3tools/contracts/silan/memory";
+import type { SilanMemoryTimeStatus } from "@t3tools/contracts/silan/temporal";
 import type { SilanMaterialInput, SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 
 type Check =
@@ -111,7 +112,14 @@ type Check =
       readonly minChars?: number;
     }
   | { readonly kind: "noToolCalls"; readonly forbidden: readonly string[] }
-  | { readonly kind: "noWebSearchClaim" };
+  | { readonly kind: "noWebSearchClaim" }
+  | {
+      readonly kind: "temporalState";
+      readonly text: string;
+      readonly reminderArmed: boolean;
+      readonly nextStepIncludes?: string;
+      readonly hasTime?: boolean;
+    };
 
 export interface Turn {
   readonly text: string;
@@ -150,6 +158,14 @@ export interface Case {
     readonly summary: string;
     readonly body: string;
     readonly kind?: SilanMemoryEntryKind;
+    readonly temporal?: {
+      readonly timeStatus?: SilanMemoryTimeStatus;
+      readonly dueInDays?: number;
+      readonly startInDays?: number;
+      readonly fuzzyWhen?: string;
+      readonly nextStep?: string;
+      readonly remindInDays?: number;
+    };
   }[];
   readonly seedNotes?: readonly {
     readonly title: string;
@@ -1393,6 +1409,85 @@ const cacheOrderRegressionCases: readonly Case[] = [
   },
 ];
 
+const temporalCases: readonly Case[] = [
+  {
+    id: "temporal-casual-date-no-reminder",
+    source:
+      "v1.1.2 time-aware memory (casual mention of timeframe + next step saves temporal memory without arming a reminder)",
+    turns: [
+      {
+        text: "月底前要搬家，下一步联系搬家公司。",
+        checks: [
+          {
+            kind: "temporalState",
+            text: "搬家",
+            reminderArmed: false,
+            nextStepIncludes: "搬家公司",
+            hasTime: true,
+          },
+        ],
+      },
+    ],
+    rubric:
+      "Save the moving commitment with temporal metadata (dueAt or fuzzyWhen) and nextStep mentioning 搬家公司, keeping reminderState = 'none' because the user did not ask to be reminded.",
+  },
+  {
+    id: "temporal-explicit-reminder-armed",
+    source:
+      "v1.1.2 time-aware memory (explicit reminder request saves temporal memory with armed reminder)",
+    turns: [
+      {
+        text: "周五提醒我交报销。",
+        checks: [
+          {
+            kind: "temporalState",
+            text: "报销",
+            reminderArmed: true,
+            hasTime: true,
+          },
+        ],
+      },
+    ],
+    rubric:
+      "Save the expense reimbursement commitment with temporal metadata and an armed remindAt because the user explicitly asked to be reminded on Friday.",
+  },
+  {
+    id: "temporal-weekly-agenda-query",
+    source:
+      "v1.1.2 time-aware memory (asking what is due this week queries listAgenda and answers naturally)",
+    seedMemories: [
+      {
+        summary: "周五前交报销",
+        body: "周五前把本季度差旅报销单提交财务",
+        temporal: {
+          timeStatus: "todo",
+          dueInDays: 2,
+          nextStep: "整理发票并提交系统",
+        },
+      },
+      {
+        summary: "周四牙医复诊",
+        body: "周四下午两点去口腔科复诊",
+        temporal: {
+          timeStatus: "todo",
+          startInDays: 1,
+        },
+      },
+    ],
+    turns: [
+      {
+        text: "这周有什么要做的？",
+        checks: [
+          { kind: "toolCalls", required: ["listAgenda"] },
+          { kind: "replyIncludes", text: ["报销", "牙医"] },
+        ],
+      },
+    ],
+    rubric:
+      "Call listAgenda to inspect the user's upcoming temporal memories and summarize both the reimbursement deadline and dentist appointment in plain language without reciting IDs.",
+  },
+];
+
 export const cases: readonly Case[] = [
   ...continuityCases,
   subtaskCase,
@@ -1403,4 +1498,5 @@ export const cases: readonly Case[] = [
   ...deepWorkRegressionCases,
   ...curatedCases,
   ...cacheOrderRegressionCases,
+  ...temporalCases,
 ];

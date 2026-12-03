@@ -151,6 +151,20 @@ import {
   type SilanProposeWorkingRuleResult,
   type SilanReadMemoryEvidenceOutcome,
 } from "../memory/SilanMemoryStore.ts";
+import type {
+  SilanListAgendaResult,
+  SilanMemoryTemporalFacet,
+} from "@t3tools/contracts/silan/temporal";
+import {
+  decodeListAgendaArguments,
+  formatAgendaItemForModel,
+  formatTemporalForModel,
+  listAgendaToolDefinition,
+  SaveMemoryTemporalSchema,
+  temporalParameterJsonSchema,
+  type ListAgendaArguments,
+  type SaveMemoryTemporalArg,
+} from "./silanTemporalTools.ts";
 
 const MAX_PAGE_BYTES = 4_096;
 const RECALL_PAGE_BYTES = 512;
@@ -368,7 +382,7 @@ const toolInventory = [
     name: "saveMemory",
     access: "write",
     description:
-      "Record, revise, retract, or block a memory. Requires an exact quote from the current user message. Use scope space (or current spaceId) for Space-specific facts, global for cross-Space preferences, or conversation for topic-local notes. Sensitive inferences and third-party claims must set inferenceCategory and are saved privately as candidates. Never write memory IDs or inline citation markers in your reply.",
+      "Record, revise, retract, or block a memory. Requires an exact quote from the current user message. Use scope space (or current spaceId) for Space-specific facts, global for cross-Space preferences, or conversation for topic-local notes. Attach optional temporal fields (dueAt, startAt, endAt, fuzzyWhen, nextStep, recurrence) for deadlines, schedules, or ongoing commitments; omit remindAt unless the user explicitly asks to be reminded. Sensitive inferences and third-party claims must set inferenceCategory and are saved privately as candidates. Never write memory IDs or inline citation markers in your reply.",
     parameters: {
       type: "object",
       properties: {
@@ -386,6 +400,7 @@ const toolInventory = [
           items: { type: "string", minLength: 1, maxLength: 48 },
           maxItems: 6,
         },
+        temporal: temporalParameterJsonSchema,
         memoryId: idProperty,
         expectedRevision: revisionProperty,
       },
@@ -393,6 +408,7 @@ const toolInventory = [
       additionalProperties: false,
     },
   },
+  listAgendaToolDefinition,
   {
     name: "proposeWork",
     access: "write",
@@ -1510,6 +1526,7 @@ const SaveMemoryArguments = Schema.Struct({
   tags: Schema.optionalKey(
     Schema.Array(Schema.NonEmptyString.check(Schema.isMaxLength(48))).check(Schema.isMaxLength(6)),
   ),
+  temporal: Schema.optionalKey(SaveMemoryTemporalSchema),
   memoryId: Schema.optionalKey(SilanMemoryId),
   expectedRevision: Schema.optionalKey(SilanRevision),
 });
@@ -1527,6 +1544,7 @@ export type SilanSaveMemoryActionInput =
       readonly origin: typeof SaveMemoryOrigin.Type;
       readonly inferenceCategory?: SilanInferenceCategory | undefined;
       readonly tags?: ReadonlyArray<string> | undefined;
+      readonly temporal?: Exclude<SaveMemoryTemporalArg, null> | undefined;
     }
   | {
       readonly action: "revise";
@@ -1541,6 +1559,7 @@ export type SilanSaveMemoryActionInput =
       readonly origin?: typeof SaveMemoryOrigin.Type | undefined;
       readonly inferenceCategory?: SilanInferenceCategory | undefined;
       readonly tags?: ReadonlyArray<string> | undefined;
+      readonly temporal?: SaveMemoryTemporalArg | undefined;
     }
   | {
       readonly action: "retract";
@@ -1557,7 +1576,10 @@ export type SilanSaveMemoryActionInput =
     };
 
 export type SilanSaveMemoryActionResult =
-  | { readonly entry: SilanMemoryEntry }
+  | {
+      readonly entry: SilanMemoryEntry;
+      readonly temporal?: SilanMemoryTemporalFacet | null | undefined;
+    }
   | { readonly blocked: true; readonly category: string };
 
 const decodeListMatters = Schema.decodeUnknownResult(SilanListMattersInput, {
@@ -1938,6 +1960,9 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     readonly saveMemory: (
       input: SilanSaveMemoryActionInput,
     ) => Effect.Effect<SilanSaveMemoryActionResult, SilanMemoryStoreError | SilanReadError>;
+    readonly listAgenda?: (
+      input: ListAgendaArguments,
+    ) => Effect.Effect<SilanListAgendaResult, SilanReadError>;
     readonly loadMaterial: (id: string) => Effect.Effect<
       | {
           readonly material: SilanMaterial;
@@ -2939,7 +2964,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     const opened = result.success;
     return respond(
       {
-        entries: opened.entries.map(({ entry, crossSpace, spaceTitle }) => ({
+        entries: opened.entries.map(({ entry, temporal, crossSpace, spaceTitle }) => ({
           id: entry.id,
           revision: entry.revision,
           scope: formatMemoryScopeLabel(entry.scope),
@@ -2953,6 +2978,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           body: entry.body,
           ...(entry.tags && entry.tags.length > 0 ? { tags: entry.tags } : {}),
           ...(entry.ruleKey ? { ruleKey: entry.ruleKey, ruleValue: entry.ruleValue } : {}),
+          ...(temporal ? { temporal: formatTemporalForModel(temporal) } : {}),
           ...(spaceTitle ? { spaceTitle } : {}),
           ...(crossSpace ? { crossSpace: true } : {}),
           hasEvidence:
@@ -3078,6 +3104,9 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           ? { inferenceCategory: args.inferenceCategory }
           : {}),
         ...(args.tags ? { tags: args.tags.map((tag) => tag.trim()).filter(Boolean) } : {}),
+        ...(args.temporal !== undefined && args.temporal !== null
+          ? { temporal: args.temporal }
+          : {}),
       };
     } else if (args.action === "revise") {
       const text = args.text?.trim();
@@ -3124,6 +3153,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           ? { inferenceCategory: args.inferenceCategory }
           : {}),
         ...(args.tags ? { tags: args.tags.map((tag) => tag.trim()).filter(Boolean) } : {}),
+        ...(args.temporal !== undefined ? { temporal: args.temporal } : {}),
       };
     } else if (args.action === "retract") {
       if (!args.memoryId || args.expectedRevision === undefined) {
@@ -3188,7 +3218,28 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
       status: saved.entry.status,
       scope: formatMemoryScopeLabel(saved.entry.scope),
       ...(saved.entry.scope.kind === "space" ? { spaceId: saved.entry.scope.spaceId } : {}),
+      ...(saved.temporal !== undefined && saved.temporal !== null
+        ? { temporal: formatTemporalForModel(saved.temporal) }
+        : {}),
     });
+  }
+  if (call.toolName === "listAgenda") {
+    const decoded = decodeListAgendaArguments(call.arguments);
+    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
+    if (!actions.listAgenda) return respond({ items: [], firedRemindersCount: 0, overdueCount: 0 });
+    const result = yield* Effect.result(actions.listAgenda(decoded.success));
+    if (Result.isFailure(result)) {
+      return respond({ error: result.failure._tag });
+    }
+    const { items, firedRemindersCount, overdueCount } = result.success;
+    return respond(
+      {
+        items: items.map(formatAgendaItemForModel),
+        firedRemindersCount,
+        overdueCount,
+      },
+      { kind: "tool", tool: "listAgenda" },
+    );
   }
   if (call.toolName !== "inspectMaterial") return respond({ error: "unknownTool" });
   const decoded = decode(call.arguments);

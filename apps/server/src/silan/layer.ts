@@ -20,12 +20,15 @@ import * as SilanModelDriver from "./model/SilanModelDriver.ts";
 import * as SilanRuntime from "./runtime/SilanRuntime.ts";
 import * as SilanService from "./runtime/SilanService.ts";
 
+import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SilanPrompts from "./context/SilanPrompts.ts";
 import * as SilanExperiences from "./memory/SilanExperiences.ts";
 import * as SilanMatters from "./memory/SilanMatters.ts";
 import * as SilanMemoryConsolidator from "./memory/SilanMemoryConsolidator.ts";
 import * as SilanMemoryIndex from "./memory/SilanMemoryIndex.ts";
 import * as SilanMemoryStore from "./memory/SilanMemoryStore.ts";
+import * as SilanMemoryTemporal from "./memory/SilanMemoryTemporal.ts";
+import * as SilanReminderService from "./memory/SilanReminderService.ts";
 
 import * as SilanNoteFiles from "./workspace/SilanNoteFiles.ts";
 import * as SilanNoteRewrite from "./workspace/SilanNoteRewrite.ts";
@@ -55,6 +58,7 @@ const providePersistence = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     Layer.provide(SilanWorkerScheduler.layer),
     Layer.provideMerge(layerWorkspace),
     Layer.provideMerge(SilanMatters.layer),
+    Layer.provideMerge(SilanMemoryTemporal.layer),
     Layer.provideMerge(SilanMemoryStore.layer),
     Layer.provideMerge(Layer.merge(SilanExperiences.layer, SilanMemoryIndex.layer)),
     Layer.provide(SilanPrompts.layer),
@@ -71,7 +75,9 @@ export const layerServicesWithDelegation = providePersistence(
   layerRuntime.pipe(Layer.provideMerge(SilanDelegation.layer)),
 );
 
-export const layer = layerServicesWithDelegation.pipe(
+export const layer = SilanReminderService.layer.pipe(
+  Layer.provide(Scheduler.layer),
+  Layer.provideMerge(layerServicesWithDelegation),
   Layer.provide(SilanModelDriver.layer),
   Layer.provide(
     SilanMcp.layer.pipe(

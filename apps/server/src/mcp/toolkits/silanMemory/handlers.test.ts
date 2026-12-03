@@ -41,6 +41,8 @@ import { SilanBotService } from "../../../silan/execution/SilanBotService.ts";
 import { SilanWorkPolicy } from "../../../silan/execution/SilanWorkPolicy.ts";
 import * as Silan from "../../../silan/layer.ts";
 import { SilanMemoryStore } from "../../../silan/memory/SilanMemoryStore.ts";
+import { SilanMemoryTemporal } from "../../../silan/memory/SilanMemoryTemporal.ts";
+import { IsoDateTime } from "@t3tools/contracts";
 import { SilanModelDriver } from "../../../silan/model/SilanModelDriver.ts";
 import * as SilanService from "../../../silan/runtime/SilanService.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
@@ -133,6 +135,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const silan = yield* SilanService.SilanService;
         const memoryStore = yield* SilanMemoryStore;
+        const memoryTemporal = yield* SilanMemoryTemporal;
         const botService = yield* SilanBotService;
         const workPolicy = yield* SilanWorkPolicy;
         const mcpServer = yield* McpServer.McpServer;
@@ -261,6 +264,15 @@ it.effect(
           author: userAuthor,
           summary: "Alpha architecture decision",
           body: "ALPHA_SPACE_BODY use sqlite WAL mode",
+        });
+        yield* memoryTemporal.setTemporal(memOwner, {
+          memoryId: spaceAMem.id,
+          temporal: {
+            dueAt: IsoDateTime.make("2026-12-10T10:00:00.000Z"),
+            remindAt: IsoDateTime.make("2026-12-10T09:00:00.000Z"),
+            nextStep: "Run canary check",
+            timezone: "UTC",
+          },
         });
         const spaceBMem = yield* memoryStore.record(memOwner, {
           scope: { kind: "space", spaceId: spaceB.id },
@@ -417,6 +429,7 @@ it.effect(
         ) as {
           readonly entries: ReadonlyArray<{
             readonly entry: { readonly id: string; readonly body: string };
+            readonly temporal?: Record<string, unknown>;
             readonly via: string;
             readonly grantId?: string;
           }>;
@@ -429,6 +442,12 @@ it.effect(
           spaceAMem.id,
           globalGrantedToA.id,
         ]);
+        const openedSpaceA = openAAllowed.entries.find((e) => e.entry.id === spaceAMem.id);
+        expect(openedSpaceA?.temporal?.dueAt).toBe("2026-12-10T10:00:00.000Z");
+        expect(openedSpaceA?.temporal?.nextStep).toBe("Run canary check");
+        expect(openedSpaceA?.temporal).not.toHaveProperty("remindAt");
+        expect(openedSpaceA?.temporal).not.toHaveProperty("reminderState");
+        expect(openedSpaceA?.temporal).not.toHaveProperty("snoozedUntil");
         expect(openAAllowed.entries.find((e) => e.entry.id === globalGrantedToA.id)?.grantId).toBe(
           grantIdA,
         );

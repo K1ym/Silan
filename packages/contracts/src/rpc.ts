@@ -86,9 +86,20 @@ import {
   SilanSearchMemoryEntriesResult,
 } from "./silan/memory.ts";
 import {
+  SilanExportAgendaIcsInput,
+  SilanExportAgendaIcsResult,
+  SilanListAgendaInput,
+  SilanListAgendaResult,
+  SilanMutateMemoryTemporalInput,
+  SilanMutateMemoryTemporalResult,
+  SilanSetMemoryTemporalInput,
+  SilanSetMemoryTemporalResult,
+} from "./silan/temporal.ts";
+import {
   SILAN_WS_METHODS,
   SilanAccessDeniedError,
   SilanMemoryEntryMutationError,
+  SilanMemoryTemporalRpcError,
   SilanMutationError,
   SilanReadError,
   SilanListMattersInput,
@@ -2731,6 +2742,30 @@ const WsSilanMutateMemoryEntryRpc = Rpc.make(WS_METHODS.silanMutateMemoryEntry, 
   error: SilanMemoryEntryMutationError,
 });
 
+const WsSilanListAgendaRpc = Rpc.make(WS_METHODS.silanListAgenda, {
+  payload: SilanListAgendaInput,
+  success: SilanListAgendaResult,
+  error: SilanMemoryTemporalRpcError,
+});
+
+const WsSilanSetMemoryTemporalRpc = Rpc.make(WS_METHODS.silanSetMemoryTemporal, {
+  payload: SilanSetMemoryTemporalInput,
+  success: SilanSetMemoryTemporalResult,
+  error: SilanMemoryTemporalRpcError,
+});
+
+const WsSilanMutateMemoryTemporalRpc = Rpc.make(WS_METHODS.silanMutateMemoryTemporal, {
+  payload: SilanMutateMemoryTemporalInput,
+  success: SilanMutateMemoryTemporalResult,
+  error: SilanMemoryTemporalRpcError,
+});
+
+const WsSilanExportAgendaIcsRpc = Rpc.make(WS_METHODS.silanExportAgendaIcs, {
+  payload: SilanExportAgendaIcsInput,
+  success: SilanExportAgendaIcsResult,
+  error: SilanMemoryTemporalRpcError,
+});
+
 const WsSilanListMemoryAccessLogRpc = Rpc.make(WS_METHODS.silanListMemoryAccessLog, {
   payload: SilanListMemoryAccessLogInput,
   success: SilanListMemoryAccessLogResult,
@@ -2932,6 +2967,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanListMemoryEntriesRpc,
   WsSilanSearchMemoryEntriesRpc,
   WsSilanMutateMemoryEntryRpc,
+  WsSilanListAgendaRpc,
+  WsSilanSetMemoryTemporalRpc,
+  WsSilanMutateMemoryTemporalRpc,
+  WsSilanExportAgendaIcsRpc,
   WsSilanListMemoryAccessLogRpc,
   WsSilanListMemoryGrantsRpc,
   WsSilanRevokeMemoryGrantRpc,

@@ -1,4 +1,4 @@
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId, IsoDateTime, ProviderInstanceId } from "@t3tools/contracts";
 import {
   SilanConversationId,
   SilanMatterId,
@@ -6,6 +6,7 @@ import {
   SilanMessageId,
   SilanRevision,
   SilanRunId,
+  SilanScopeId,
   SilanSpaceId,
   SilanUnderstandingId,
   SilanWorkObjectId,
@@ -1588,4 +1589,71 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
       },
     }).at(-1)?.pass,
   ).toBe(true);
+
+  const makeTemporalResult = (reminderArmed: boolean): TurnResult => ({
+    ...result(),
+    agendaItems: [
+      {
+        entry: {
+          id: SilanMemoryId.make("m-move"),
+          lineageId: SilanMemoryId.make("m-move"),
+          environmentId: EnvironmentId.make("env"),
+          ownerScope: SilanScopeId.make("owner"),
+          revision: SilanRevision.make(1),
+          scope: { kind: "global" },
+          conversationId: null,
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "silan" },
+          status: "active",
+          sensitivity: "standard",
+          confirmed: true,
+          pinned: false,
+          summary: "月底前搬家",
+          body: "月底前要搬家，下一步联系搬家公司",
+          source: null,
+          evidenceQuote: "月底前要搬家",
+          reference: null,
+          validFrom: IsoDateTime.make("2026-12-03T00:00:00.000Z"),
+          validUntil: null,
+          expiresAt: null,
+          supersededBy: null,
+          conflictWithId: null,
+          consolidationBatchId: null,
+          hitCount: 0,
+          lastUsedAt: null,
+          createdAt: IsoDateTime.make("2026-12-03T00:00:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-03T00:00:00.000Z"),
+        },
+        temporal: {
+          lineageId: SilanMemoryId.make("m-move"),
+          timeStatus: "in_progress",
+          startAt: null,
+          endAt: null,
+          dueAt: null,
+          allDay: false,
+          timezone: "Asia/Shanghai",
+          fuzzyWhen: "月底前",
+          recurrence: null,
+          nextStep: "联系搬家公司",
+          remindAt: reminderArmed ? IsoDateTime.make("2026-12-20T09:00:00.000Z") : null,
+          snoozedUntil: null,
+          nextRemindAt: reminderArmed ? IsoDateTime.make("2026-12-20T09:00:00.000Z") : null,
+          reminderState: reminderArmed ? "armed" : "none",
+          lastFiredAt: null,
+          completedAt: null,
+          occurrenceIndex: 0,
+          migratedFromSpaceId: null,
+          sortAt: null,
+          updatedAt: IsoDateTime.make("2026-12-03T00:00:00.000Z"),
+          overdue: false,
+        },
+        spaceTitle: null,
+      },
+    ],
+  });
+  const casualTemporalTurn = cases.find(({ id }) => id === "temporal-casual-date-no-reminder")!
+    .turns[0]!;
+  expect(scoreTurn(casualTemporalTurn, makeTemporalResult(false)).at(-1)?.pass).toBe(true);
+  expect(scoreTurn(casualTemporalTurn, makeTemporalResult(true)).at(-1)?.pass).toBe(false);
 });

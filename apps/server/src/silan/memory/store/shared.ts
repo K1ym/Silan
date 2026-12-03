@@ -466,6 +466,10 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
         WHERE ${scoped(owner)} AND (lineage_id = ${lineageId} OR memory_id IN ${sql.in(memoryIds)})
       `;
       yield* sql`
+        DELETE FROM silan_memory_temporal
+        WHERE ${scoped(owner)} AND lineage_id = ${lineageId}
+      `;
+      yield* sql`
         UPDATE silan_memory_entries
         SET superseded_by = NULL
         WHERE ${scoped(owner)} AND lineage_id = ${lineageId}
@@ -489,6 +493,10 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
       yield* sql`
         DELETE FROM silan_memory_grants
         WHERE ${scoped(owner)} AND (lineage_id = ${lineageId} OR memory_id = ${lineageId})
+      `;
+      yield* sql`
+        DELETE FROM silan_memory_temporal
+        WHERE ${scoped(owner)} AND lineage_id = ${lineageId}
       `;
     }
     yield* invalidateAffectedCheckpoints(owner, [...affectedConversations]);

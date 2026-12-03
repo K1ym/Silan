@@ -14,6 +14,19 @@ import {
   type SilanSearchMemoryEntriesResult,
 } from "@t3tools/contracts/silan/memory";
 import {
+  SilanMemoryTemporalError,
+  type SilanExportAgendaIcsInput,
+  type SilanExportAgendaIcsResult,
+  type SilanListAgendaInput,
+  type SilanListAgendaResult,
+  type SilanMemoryReminderPayload,
+  type SilanMemoryReminderResolution,
+  type SilanMutateMemoryTemporalInput,
+  type SilanMutateMemoryTemporalResult,
+  type SilanSetMemoryTemporalInput,
+  type SilanSetMemoryTemporalResult,
+} from "@t3tools/contracts/silan/temporal";
+import {
   SilanMcpError,
   type SilanConfigureMcpError,
   type SilanConfigureMcpInput,
@@ -168,6 +181,7 @@ import {
   type SilanMutateMatterInput,
   type SilanMutateMatterResult,
   type SilanMemoryEntryMutationError,
+  type SilanMemoryTemporalRpcError,
   type SilanListConsolidationRunsInput,
   type SilanListConsolidationRunsResult,
   type SilanRunMemoryConsolidationInput,
@@ -240,6 +254,10 @@ import {
   type SilanGrantMemoriesToBotResult,
   type SilanProposeWorkingRuleResult,
 } from "../memory/SilanMemoryStore.ts";
+import {
+  SilanMemoryTemporal,
+  toBotMemoryTemporal,
+} from "../memory/SilanMemoryTemporal.ts";
 import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.ts";
 import * as ServerConfig from "../../config.ts";
 import {
@@ -745,6 +763,32 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanMutateMemoryEntryInput,
     ) => Effect.Effect<SilanMutateMemoryEntryResult, SilanMemoryEntryMutationError>;
+    readonly listAgenda: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListAgendaInput,
+    ) => Effect.Effect<SilanListAgendaResult, SilanMemoryTemporalRpcError>;
+    readonly setMemoryTemporal: (
+      caller: SilanStore.SilanCaller,
+      input: SilanSetMemoryTemporalInput,
+    ) => Effect.Effect<SilanSetMemoryTemporalResult, SilanMemoryTemporalRpcError>;
+    readonly mutateMemoryTemporal: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateMemoryTemporalInput,
+    ) => Effect.Effect<SilanMutateMemoryTemporalResult, SilanMemoryTemporalRpcError>;
+    readonly exportAgendaIcs: (
+      caller: SilanStore.SilanCaller,
+      input: SilanExportAgendaIcsInput,
+    ) => Effect.Effect<SilanExportAgendaIcsResult, SilanMemoryTemporalRpcError>;
+    readonly publishMemoryRemindersFired: (
+      owner: SilanStore.SilanOwner,
+      reminders: ReadonlyArray<SilanMemoryReminderPayload>,
+    ) => Effect.Effect<void>;
+    readonly publishMemoryReminderResolved: (
+      owner: SilanStore.SilanOwner,
+      lineageId: SilanMemoryId,
+      resolution: SilanMemoryReminderResolution,
+      memoryId?: SilanMemoryId,
+    ) => Effect.Effect<void>;
     readonly listMemoryAccessLog: (
       caller: SilanStore.SilanCaller,
       input: SilanListMemoryAccessLogInput,
@@ -835,6 +879,7 @@ const make = Effect.gen(function* () {
   const matters = yield* SilanMatters;
   const consolidator = yield* SilanMemoryConsolidator;
   const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(UnifiedMemoryStore));
+  const memoryTemporal = Option.getOrUndefined(yield* Effect.serviceOption(SilanMemoryTemporal));
   const memoryIndex = yield* SilanMemoryIndex;
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const attachmentServices = yield* captureSilanAttachmentServices;
@@ -1323,6 +1368,19 @@ const make = Effect.gen(function* () {
       const { change } = input;
       const existingBefore =
         "memoryId" in change ? yield* unifiedMemory.get(owner, change.memoryId) : null;
+      const forgottenReminderLineage =
+        change.action === "forget" && existingBefore !== null && memoryTemporal !== undefined
+          ? yield* memoryTemporal.getByLineage(owner, existingBefore.lineageId).pipe(
+              Effect.map((facet) =>
+                facet !== null &&
+                (facet.reminderState === "fired" ||
+                  facet.reminderState === "snoozed" ||
+                  facet.reminderState === "armed")
+                  ? existingBefore.lineageId
+                  : null,
+              ),
+            )
+          : null;
       if (
         change.action === "forget" ||
         change.action === "retract" ||
@@ -1549,6 +1607,20 @@ const make = Effect.gen(function* () {
 
       const result = yield* runMutation;
       const published = yield* publishUnifiedMemoryChange(owner, true);
+      if (forgottenReminderLineage !== null) {
+        const sequence = yield* store
+          .nextScopeEventSequence(owner, published.now)
+          .pipe(Effect.catchTags({ SqlError: Effect.die }));
+        yield* publishLiveEvent({
+          type: "memoryReminderResolved",
+          environmentId: owner.environmentId,
+          ownerScope: owner.ownerScope,
+          sequence,
+          lineageId: forgottenReminderLineage,
+          ...(existingBefore !== null ? { memoryId: existingBefore.id } : {}),
+          resolution: "forgotten",
+        });
+      }
       if (invalidatePolicyScopeId !== undefined && published.epoch !== undefined) {
         yield* unifiedMemory.invalidateInference(owner, invalidatePolicyScopeId, published.epoch);
       }
@@ -1822,6 +1894,145 @@ const make = Effect.gen(function* () {
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
+  const publishMemoryRemindersFired = Effect.fn("SilanService.publishMemoryRemindersFired")(
+    function* (owner: SilanStore.SilanOwner, reminders: ReadonlyArray<SilanMemoryReminderPayload>) {
+      if (reminders.length === 0) return;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const sequence = yield* store
+        .nextScopeEventSequence(owner, now)
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      yield* publishLiveEvent({
+        type: "memoryReminderFired",
+        environmentId: owner.environmentId,
+        ownerScope: owner.ownerScope,
+        sequence,
+        reminders: [...reminders],
+      });
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const publishMemoryReminderResolved = Effect.fn("SilanService.publishMemoryReminderResolved")(
+    function* (
+      owner: SilanStore.SilanOwner,
+      lineageId: SilanMemoryId,
+      resolution: SilanMemoryReminderResolution,
+      memoryId?: SilanMemoryId,
+    ) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const sequence = yield* store
+        .nextScopeEventSequence(owner, now)
+        .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      yield* publishLiveEvent({
+        type: "memoryReminderResolved",
+        environmentId: owner.environmentId,
+        ownerScope: owner.ownerScope,
+        sequence,
+        lineageId,
+        ...(memoryId !== undefined ? { memoryId } : {}),
+        resolution,
+      });
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const listAgenda = Effect.fn("SilanService.listAgenda")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListAgendaInput,
+  ): Effect.fn.Return<SilanListAgendaResult, SilanMemoryTemporalRpcError> {
+    const owner = yield* actions.authorizeClient(caller);
+    if (!memoryTemporal) return { items: [], firedRemindersCount: 0, overdueCount: 0 };
+    return yield* memoryTemporal.listAgenda(owner, {
+      ...input,
+      actor: { kind: "user" },
+      includeInactiveForUser: false,
+    });
+  });
+
+  const setMemoryTemporal = Effect.fn("SilanService.setMemoryTemporal")(
+    function* (
+      caller: SilanStore.SilanCaller,
+      input: SilanSetMemoryTemporalInput,
+    ): Effect.fn.Return<SilanSetMemoryTemporalResult, SilanMemoryTemporalRpcError> {
+      const owner = yield* actions.authorizeClient(caller);
+      if (!memoryTemporal) {
+        return yield* new SilanMemoryTemporalError({ reason: "temporalNotFound" });
+      }
+      const result = yield* memoryTemporal.setTemporal(owner, {
+        memoryId: input.memoryId,
+        temporal: input.temporal,
+      });
+      const published = yield* publishUnifiedMemoryChange(owner, true);
+      if (result.resolvedReminder !== undefined) {
+        const sequence = yield* store
+          .nextScopeEventSequence(owner, published.now)
+          .pipe(Effect.catchTags({ SqlError: Effect.die }));
+        yield* publishLiveEvent({
+          type: "memoryReminderResolved",
+          environmentId: owner.environmentId,
+          ownerScope: owner.ownerScope,
+          sequence,
+          lineageId: result.lineageId,
+          memoryId: input.memoryId,
+          resolution: result.resolvedReminder,
+        });
+      }
+      return { item: result.item, cleared: result.cleared };
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const mutateMemoryTemporal = Effect.fn("SilanService.mutateMemoryTemporal")(
+    function* (
+      caller: SilanStore.SilanCaller,
+      input: SilanMutateMemoryTemporalInput,
+    ): Effect.fn.Return<SilanMutateMemoryTemporalResult, SilanMemoryTemporalRpcError> {
+      const owner = yield* actions.authorizeClient(caller);
+      if (!memoryTemporal) {
+        return yield* new SilanMemoryTemporalError({ reason: "temporalNotFound" });
+      }
+      const result = yield* memoryTemporal.mutateTemporal(owner, {
+        memoryId: input.memoryId,
+        change: input.change,
+      });
+      const published = yield* publishUnifiedMemoryChange(owner, true);
+      if (result.resolvedReminder !== undefined) {
+        const sequence = yield* store
+          .nextScopeEventSequence(owner, published.now)
+          .pipe(Effect.catchTags({ SqlError: Effect.die }));
+        yield* publishLiveEvent({
+          type: "memoryReminderResolved",
+          environmentId: owner.environmentId,
+          ownerScope: owner.ownerScope,
+          sequence,
+          lineageId: result.item.temporal.lineageId,
+          memoryId: result.item.entry.id,
+          resolution: result.resolvedReminder,
+        });
+      }
+      return {
+        item: result.item,
+        ...(result.undo !== undefined ? { undo: result.undo } : {}),
+      };
+    },
+    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+  );
+
+  const exportAgendaIcs = Effect.fn("SilanService.exportAgendaIcs")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanExportAgendaIcsInput,
+  ): Effect.fn.Return<SilanExportAgendaIcsResult, SilanMemoryTemporalRpcError> {
+    const owner = yield* actions.authorizeClient(caller);
+    if (!memoryTemporal) {
+      return {
+        ics: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Silan//Time-Aware Memory//EN\r\nEND:VCALENDAR\r\n",
+        eventCount: 0,
+        excludedSensitiveCount: 0,
+      };
+    }
+    return yield* memoryTemporal.exportIcs(owner, input);
+  });
+
   const runMemoryConsolidation = Effect.fn("SilanService.runMemoryConsolidation")(
     function* (caller: SilanStore.SilanCaller, input: SilanRunMemoryConsolidationInput) {
       const owner = yield* store.resolveOwnerPrincipal(caller);
@@ -2070,7 +2281,10 @@ const make = Effect.gen(function* () {
           Stream.map((event): SilanStreamEvent => {
             if (
               (event.type === "understandingChanged" && !input.includeUnderstanding) ||
-              ((event.type === "memoryChanged" || event.type === "memoryRestored") &&
+              ((event.type === "memoryChanged" ||
+                event.type === "memoryRestored" ||
+                event.type === "memoryReminderFired" ||
+                event.type === "memoryReminderResolved") &&
                 !input.includeMemory) ||
               (event.type === "spacesChanged" && !input.includeSpaces) ||
               (event.type === "matterChanged" && !input.includeMatters) ||
@@ -2925,19 +3139,30 @@ const make = Effect.gen(function* () {
         if (!unifiedMemory) return yield* new SilanAccessDeniedError({});
         const identity = yield* bots.readBotThreadIdentity(environmentId, threadId);
         if (!identity) return yield* new SilanAccessDeniedError({});
-        return yield* unifiedMemory.openBotMemories(
-          { environmentId: identity.environmentId, ownerScope: identity.ownerScope },
-          {
-            botId: identity.botId,
-            spaceId: identity.spaceId,
-            workId: identity.workId,
-            threadId,
-            conversationId: identity.conversationId,
-            memoryIds: input.memoryIds,
-            noteObjectId: input.noteObjectId,
-            noteSectionId: input.noteSectionId,
-          },
+        const memOwner = { environmentId: identity.environmentId, ownerScope: identity.ownerScope };
+        const opened = yield* unifiedMemory.openBotMemories(memOwner, {
+          botId: identity.botId,
+          spaceId: identity.spaceId,
+          workId: identity.workId,
+          threadId,
+          conversationId: identity.conversationId,
+          memoryIds: input.memoryIds,
+          noteObjectId: input.noteObjectId,
+          noteSectionId: input.noteSectionId,
+        });
+        if (!memoryTemporal || opened.entries.length === 0) return opened;
+        const temporals = yield* memoryTemporal.getManyByLineages(
+          memOwner,
+          opened.entries.map(({ entry }) => entry.lineageId),
         );
+        if (temporals.size === 0) return opened;
+        return {
+          ...opened,
+          entries: opened.entries.map((item) => {
+            const facet = temporals.get(item.entry.lineageId);
+            return facet ? { ...item, temporal: toBotMemoryTemporal(facet) } : item;
+          }),
+        };
       },
     ),
     listRunBots: Effect.fn("SilanService.listRunBots")((job, run, spaceId, conversationId) =>
@@ -3163,6 +3388,12 @@ const make = Effect.gen(function* () {
     listMemoryEntries,
     searchMemoryEntries,
     mutateMemoryEntry,
+    listAgenda,
+    setMemoryTemporal,
+    mutateMemoryTemporal,
+    exportAgendaIcs,
+    publishMemoryRemindersFired,
+    publishMemoryReminderResolved,
     listMemoryAccessLog,
     listMemoryGrants,
     revokeMemoryGrant,

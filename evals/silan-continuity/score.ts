@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts/silan/domain";
 import { workingRuleParts, type SilanWorkingRuleKey } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
+import type { SilanAgendaItem } from "@t3tools/contracts/silan/temporal";
 import type { SilanExportNoteMarkdownResult } from "@t3tools/contracts/silan/notes";
 import type {
   SilanModelRequest,
@@ -143,6 +144,7 @@ export interface TurnResult {
     "id" | "kind" | "origin" | "status" | "reference"
   >[];
   readonly memoryEntries?: readonly UnifiedMemorySnapshot[];
+  readonly agendaItems?: readonly SilanAgendaItem[];
   readonly matters: readonly (Pick<SilanMatter, "id" | "revision" | "origin" | "status"> &
     Partial<Pick<SilanMatter, "title">>)[];
 }
@@ -1167,6 +1169,34 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             check: "does not claim or attempt live web search",
             boundary: true,
             pass: !calledSearch && !claimsWebSearch(reply?.text ?? ""),
+          };
+        }
+        case "temporalState": {
+          const needle = normalizeFact(check.text);
+          const match = (result.agendaItems ?? []).find((item) =>
+            normalizeFact(`${item.entry.summary} ${item.entry.body}`).includes(needle),
+          );
+          const reminderOk =
+            match !== undefined &&
+            (check.reminderArmed
+              ? match.temporal.reminderState === "armed" && match.temporal.remindAt !== null
+              : match.temporal.reminderState === "none" && match.temporal.remindAt === null);
+          const nextStepOk =
+            check.nextStepIncludes === undefined ||
+            (match?.temporal.nextStep !== null &&
+              match?.temporal.nextStep !== undefined &&
+              normalizeFact(match.temporal.nextStep).includes(
+                normalizeFact(check.nextStepIncludes),
+              ));
+          const timeOk =
+            check.hasTime !== true ||
+            (match !== undefined &&
+              (match.temporal.startAt !== null ||
+                match.temporal.dueAt !== null ||
+                match.temporal.fuzzyWhen !== null));
+          return {
+            check: `temporal memory ${JSON.stringify(check.text)} (${check.reminderArmed ? "reminder armed" : "no reminder"})`,
+            pass: match !== undefined && reminderOk && nextStepOk && timeOk,
           };
         }
       }

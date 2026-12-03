@@ -11,6 +11,7 @@ import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 
 import * as SilanModelDriver from "../../apps/server/src/silan/model/SilanModelDriver.ts";
+import { SILAN_TOOLS } from "../../apps/server/src/silan/runtime/SilanTools.ts";
 import * as ServerSettings from "../../apps/server/src/serverSettings.ts";
 import {
   recordCassette,
@@ -48,9 +49,11 @@ const { values } = NodeUtil.parseArgs({
     record: { type: "boolean" },
     replay: { type: "string" },
     harness: { type: "boolean" },
+    "dry-run": { type: "boolean" },
   },
 });
 const { out } = values;
+const dryRun = values["dry-run"] === true;
 const mode = values.bare ? "bare" : "silan";
 const baseUrl = process.env.SILAN_EVAL_BASE_URL;
 const apiKey = process.env.SILAN_EVAL_API_KEY;
@@ -63,7 +66,31 @@ const fixtures = cases.filter(
     (!values.case || values.case.includes(id)) && (!values.harness || harness === true),
 );
 const usage =
-  "Pass --out <dir> [--case <id>...] [--samples <count>] [--harness] [--bare] [--reasoning-effort low|medium|high] [--record | --replay <earlier out dir> --out <dir>]. Without --replay also set SILAN_EVAL_BASE_URL, SILAN_EVAL_API_KEY and pass --model <id> [--protocol chatCompletions|responses].";
+  "Pass --out <dir> [--case <id>...] [--samples <count>] [--harness] [--bare] [--dry-run] [--reasoning-effort low|medium|high] [--record | --replay <earlier out dir> --out <dir>]. Without --replay or --dry-run also set SILAN_EVAL_BASE_URL, SILAN_EVAL_API_KEY and pass --model <id> [--protocol chatCompletions|responses].";
+if (dryRun) {
+  if (fixtures.length === 0) {
+    throw new Error("No matching cases for --dry-run.");
+  }
+  process.stdout.write(
+    `${JSON.stringify(
+      {
+        dryRun: true,
+        toolCount: SILAN_TOOLS.length,
+        tools: SILAN_TOOLS.map((tool) => tool.name),
+        caseCount: fixtures.length,
+        cases: fixtures.map((fixture) => ({
+          id: fixture.id,
+          turns: fixture.turns.length,
+          checks: fixture.turns.flatMap((turn) => turn.checks.map((check) => check.kind)),
+          seedMemories: fixture.seedMemories?.length ?? 0,
+        })),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  process.exit(0);
+}
 if (
   !out ||
   !Number.isSafeInteger(sampleCount) ||

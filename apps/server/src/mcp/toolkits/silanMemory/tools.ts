@@ -12,6 +12,7 @@ import {
   SilanMemoryGrantId,
   SilanMemoryScope,
 } from "@t3tools/contracts/silan/memory";
+import { SilanBotMemoryTemporal } from "@t3tools/contracts/silan/temporal";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 
@@ -73,6 +74,7 @@ export const SilanMemoryOpenOutput = Schema.Struct({
   entries: Schema.Array(
     Schema.Struct({
       entry: SilanMemoryEntry,
+      temporal: Schema.optional(SilanBotMemoryTemporal),
       via: SilanBotMemoryVia,
       grantId: Schema.optional(SilanMemoryGrantId),
     }),

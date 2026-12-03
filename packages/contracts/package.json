@@ -31,6 +31,10 @@
       "types": "./src/silan/memory.ts",
       "import": "./src/silan/memory.ts"
     },
+    "./silan/temporal": {
+      "types": "./src/silan/temporal.ts",
+      "import": "./src/silan/temporal.ts"
+    },
     "./silan/mcp": {
       "types": "./src/silan/mcp.ts",
       "import": "./src/silan/mcp.ts"

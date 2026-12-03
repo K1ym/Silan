@@ -9,6 +9,7 @@ import {
   type SilanMemoryGrant,
   type SilanMemoryGrantId,
 } from "@t3tools/contracts/silan/memory";
+import type { SilanBotMemoryTemporal } from "@t3tools/contracts/silan/temporal";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -64,6 +65,7 @@ export interface SilanBotMemorySearchResult {
 export interface SilanBotMemoryOpenResult {
   readonly entries: ReadonlyArray<{
     readonly entry: SilanMemoryEntry;
+    readonly temporal?: SilanBotMemoryTemporal | undefined;
     readonly via: Extract<SilanMemoryAccessDecision, { allowed: true }>["via"];
     readonly grantId?: SilanMemoryGrantId | undefined;
   }>;

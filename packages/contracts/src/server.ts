@@ -800,6 +800,7 @@ export const ServerConfig = Schema.Struct({
   silanMatters: Schema.optionalKey(Schema.Literal(true)),
   silanWork: Schema.optionalKey(Schema.Literal(true)),
   silanMemory: Schema.optionalKey(Schema.Literal(true)),
+  silanMemoryTemporal: Schema.optionalKey(Schema.Literal(true)),
   silanNotes: Schema.optionalKey(Schema.Literal(true)),
   silanMcpSettings: Schema.optionalKey(Schema.Literal(true)),
   silanConversationFork: Schema.optionalKey(Schema.Literal(true)),

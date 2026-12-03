@@ -1919,6 +1919,7 @@ export const layerWsRpc = (
           silanMatters: true as const,
           silanWork: true as const,
           silanMemory: true as const,
+          silanMemoryTemporal: true as const,
           silanNotes: true as const,
           ...(serverSettings.managedPolicy?.limits?.providers?.allowedDrivers === undefined
             ? { silanModelSettings: true as const }
@@ -2123,6 +2124,12 @@ export const layerWsRpc = (
           silan.searchMemoryEntries(currentSession, input),
         [WS_METHODS.silanMutateMemoryEntry]: (input) =>
           silan.mutateMemoryEntry(currentSession, input),
+        [WS_METHODS.silanListAgenda]: (input) => silan.listAgenda(currentSession, input),
+        [WS_METHODS.silanSetMemoryTemporal]: (input) =>
+          silan.setMemoryTemporal(currentSession, input),
+        [WS_METHODS.silanMutateMemoryTemporal]: (input) =>
+          silan.mutateMemoryTemporal(currentSession, input),
+        [WS_METHODS.silanExportAgendaIcs]: (input) => silan.exportAgendaIcs(currentSession, input),
         [WS_METHODS.silanListMemoryAccessLog]: (input) =>
           silan.listMemoryAccessLog(currentSession, input),
         [WS_METHODS.silanListMemoryGrants]: (input) =>
