@@ -175,11 +175,6 @@ import {
 } from "@t3tools/contracts/silan/notes";
 import {
   SilanAccessDeniedError,
-  type SilanListMattersInput,
-  type SilanListMattersResult,
-  type SilanMatterMutationError,
-  type SilanMutateMatterInput,
-  type SilanMutateMatterResult,
   type SilanMemoryEntryMutationError,
   type SilanMemoryTemporalRpcError,
   type SilanListConsolidationRunsInput,
@@ -243,7 +238,6 @@ import {
 } from "../foundation/SilanAttachments.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanExperiences } from "../memory/SilanExperiences.ts";
-import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
 import { SilanMemoryConsolidator } from "../memory/SilanMemoryConsolidator.ts";
 import {
@@ -254,10 +248,7 @@ import {
   type SilanGrantMemoriesToBotResult,
   type SilanProposeWorkingRuleResult,
 } from "../memory/SilanMemoryStore.ts";
-import {
-  SilanMemoryTemporal,
-  toBotMemoryTemporal,
-} from "../memory/SilanMemoryTemporal.ts";
+import { SilanMemoryTemporal, toBotMemoryTemporal } from "../memory/SilanMemoryTemporal.ts";
 import { SilanOutbox, WORKING_RULE_JOB_PREFIX } from "../foundation/SilanOutbox.ts";
 import * as ServerConfig from "../../config.ts";
 import {
@@ -801,19 +792,6 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanRevokeMemoryGrantInput,
     ) => Effect.Effect<SilanRevokeMemoryGrantResult, SilanAccessDeniedError>;
-    readonly listMatters: (
-      caller: SilanStore.SilanCaller,
-      input: SilanListMattersInput,
-    ) => Effect.Effect<SilanListMattersResult, SilanAccessDeniedError>;
-    readonly mutateMatter: (
-      caller: SilanStore.SilanCaller,
-      input: SilanMutateMatterInput,
-    ) => Effect.Effect<SilanMutateMatterResult, SilanMatterMutationError>;
-    readonly mutateRunMatter: (
-      job: SilanJob,
-      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
-      input: Omit<SilanMutateMatterInput, "conversationId">,
-    ) => Effect.Effect<SilanMutateMatterResult, SilanMatterMutationError>;
     readonly listConsolidationRuns: (
       caller: SilanStore.SilanCaller,
       input: SilanListConsolidationRunsInput,
@@ -876,7 +854,6 @@ const make = Effect.gen(function* () {
   const credentials = yield* SilanCredentials;
   const execution = Option.getOrUndefined(yield* Effect.serviceOption(SilanExecutionPort));
   const experiences = yield* SilanExperiences;
-  const matters = yield* SilanMatters;
   const consolidator = yield* SilanMemoryConsolidator;
   const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(UnifiedMemoryStore));
   const memoryTemporal = Option.getOrUndefined(yield* Effect.serviceOption(SilanMemoryTemporal));
@@ -1370,16 +1347,18 @@ const make = Effect.gen(function* () {
         "memoryId" in change ? yield* unifiedMemory.get(owner, change.memoryId) : null;
       const forgottenReminderLineage =
         change.action === "forget" && existingBefore !== null && memoryTemporal !== undefined
-          ? yield* memoryTemporal.getByLineage(owner, existingBefore.lineageId).pipe(
-              Effect.map((facet) =>
-                facet !== null &&
-                (facet.reminderState === "fired" ||
-                  facet.reminderState === "snoozed" ||
-                  facet.reminderState === "armed")
-                  ? existingBefore.lineageId
-                  : null,
-              ),
-            )
+          ? yield* memoryTemporal
+              .getByLineage(owner, existingBefore.lineageId)
+              .pipe(
+                Effect.map((facet) =>
+                  facet !== null &&
+                  (facet.reminderState === "fired" ||
+                    facet.reminderState === "snoozed" ||
+                    facet.reminderState === "armed")
+                    ? existingBefore.lineageId
+                    : null,
+                ),
+              )
           : null;
       if (
         change.action === "forget" ||
@@ -1629,22 +1608,8 @@ const make = Effect.gen(function* () {
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
-  const publishContextChange = Effect.fn("SilanService.publishContextChange")(function* <
-    A extends Pick<SilanMutateMatterResult, "receipt">,
-  >(type: "matterChanged", { result, sequence }: SilanStore.Committed<A>) {
-    if (sequence > 0) {
-      yield* publishLiveEvent({
-        type,
-        environmentId: result.receipt.environmentId,
-        ownerScope: result.receipt.targetScope,
-        sequence,
-      });
-    }
-    return result;
-  });
-
   const commitRunContextChange = Effect.fn("SilanService.commitRunContextChange")(
-    <C extends SilanStore.Committed<Pick<SilanMutateMatterResult, "scopeContextEpoch">>, E>(
+    <C extends SilanStore.Committed<Pick<SilanMutateSpaceResult, "scopeContextEpoch">>, E>(
       job: SilanJob,
       run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
       mutate: (
@@ -1805,45 +1770,6 @@ const make = Effect.gen(function* () {
       }
       return result;
     },
-    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
-  );
-
-  const listMatters = Effect.fn("SilanService.listMatters")(function* (
-    caller: SilanStore.SilanCaller,
-    input: SilanListMattersInput,
-  ) {
-    return yield* matters.list(yield* actions.authorizeClient(caller), input);
-  });
-
-  const mutateMatter = Effect.fn("SilanService.mutateMatter")(
-    (caller: SilanStore.SilanCaller, input: SilanMutateMatterInput) =>
-      matters
-        .mutate(actions.authorizeClient(caller), input, "client")
-        .pipe(Effect.flatMap((committed) => publishContextChange("matterChanged", committed))),
-    (effect) => gate.withPermit(Effect.uninterruptible(effect)),
-  );
-
-  const mutateRunMatter = Effect.fn("SilanService.mutateRunMatter")(
-    (
-      job: SilanJob,
-      run: SilanActionGate.SilanRunAuthority & { readonly id: SilanJob["runId"] },
-      input: Omit<SilanMutateMatterInput, "conversationId">,
-    ) =>
-      commitRunContextChange(
-        job,
-        run,
-        (authorize) =>
-          matters.mutate(authorize, { ...input, conversationId: run.conversationId }, "silan"),
-        ({ matter }) => ({
-          kind: "matter",
-          action: input.change.action,
-          title: matter.title,
-          status: matter.status,
-        }),
-      ).pipe(
-        Effect.catchTags({ SqlError: Effect.die }),
-        Effect.flatMap((committed) => publishContextChange("matterChanged", committed)),
-      ),
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
@@ -2287,7 +2213,6 @@ const make = Effect.gen(function* () {
                 event.type === "memoryReminderResolved") &&
                 !input.includeMemory) ||
               (event.type === "spacesChanged" && !input.includeSpaces) ||
-              (event.type === "matterChanged" && !input.includeMatters) ||
               (event.type === "workChanged" && !input.includeWork) ||
               (event.type === "notesChanged" && !input.includeNotes) ||
               (event.type === "queueUpdated" && !input.includeQueue) ||
@@ -3403,9 +3328,6 @@ const make = Effect.gen(function* () {
     mutateRunSpace,
     listMountableProjects,
     mutateSpaceMount,
-    listMatters,
-    mutateMatter,
-    mutateRunMatter,
     listConsolidationRuns,
     runMemoryConsolidation,
     undoConsolidationBatch,

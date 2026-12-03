@@ -100,9 +100,7 @@ export function startNewSilanTopic(router: AnyRouter): void {
 export function canToggleSilanInbox(router: AnyRouter): boolean {
   const { resolvedEnvironmentId, selection } = resolveSilanShortcutContext(router);
   if (resolvedEnvironmentId === null || selection.status !== "ready") return false;
-  const canViewMatters = appAtomRegistry.get(silan.mattersCapability(resolvedEnvironmentId));
-  const canViewWork = appAtomRegistry.get(silan.workCapability(resolvedEnvironmentId));
-  return canViewWork || canViewMatters;
+  return appAtomRegistry.get(silan.workCapability(resolvedEnvironmentId));
 }
 
 export function toggleSilanInbox(router: AnyRouter): void {

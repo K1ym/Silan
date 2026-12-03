@@ -11,7 +11,6 @@ import { captureSilanAttachmentServices } from "./SilanAttachments.ts";
 import { SilanOutbox } from "./SilanOutbox.ts";
 import { SilanRunStore } from "./SilanRunStore.ts";
 import { makeConversationStore, type SilanConversationStore } from "./stores/conversationStore.ts";
-import { makeMemoryStore, type SilanMemoryStore } from "./stores/memoryStore.ts";
 import {
   makeSharedStore,
   type SilanSharedPublicStore,
@@ -43,7 +42,6 @@ export class SilanStore extends Context.Service<
   SilanSharedPublicStore &
     SilanConversationStore &
     SilanSpaceStore &
-    SilanMemoryStore &
     SilanWorkspaceNoteStore &
     SilanWorkAndBotStore
 >()("t3/silan/foundation/SilanStore") {}
@@ -72,7 +70,6 @@ const make = Effect.gen(function* () {
 
   const shared = makeSharedStore(deps);
   const spaces = makeSpaceStore(deps, shared);
-  const memories = makeMemoryStore(shared);
   const workspaceNotes = makeWorkspaceNoteStore(deps, shared);
   const workAndBots = makeWorkAndBotStore(shared);
   const conversations = makeConversationStore(deps, shared, {
@@ -84,7 +81,6 @@ const make = Effect.gen(function* () {
     ...shared.public,
     ...conversations,
     ...spaces.public,
-    ...memories,
     ...workspaceNotes,
     ...workAndBots,
   });

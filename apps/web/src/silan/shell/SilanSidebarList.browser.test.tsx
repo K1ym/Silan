@@ -129,7 +129,7 @@ vi.mock(import("../../state/silan"), () => {
   });
   return {
     silan: {
-      mattersCapability: () => trueAtom,
+      workCapability: () => trueAtom,
       spacesCapability: () => trueAtom,
       memoryCapability: () => trueAtom,
       stateAtom: () =>
@@ -139,12 +139,10 @@ vi.mock(import("../../state/silan"), () => {
           generation: 0,
         }),
       listAtom: () => okListAtom,
-      mattersAtom: () => okListAtom,
       spacesAtom: () =>
         Atom.make(AsyncResult.success({ entries: mockState.spaceEntries, nextCursor: null })),
       mountableProjectsAtom: () => Atom.make(AsyncResult.success({ projects: [] })),
       runBusy: () => () => falseAtom,
-      mutateMatter: makeCmd("silan.mutateMatter"),
       mutateSpace: makeCmd("silan.mutateSpace"),
       mutateSpaceMount: makeCmd("silan.mutateSpaceMount"),
       setConversationSpace: makeCmd("silan.setConversationSpace"),

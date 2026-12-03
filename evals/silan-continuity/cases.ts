@@ -127,8 +127,8 @@ export interface Turn {
   readonly outsideSpace?: true;
   readonly advanceDays?: number;
   readonly deferMerge?: true;
-  readonly panel?: "adoptUnderstanding" | "adoptMemory" | "adoptMatter" | "blockRule";
-  readonly probe?: "listUnderstanding" | "matterEligibility";
+  readonly panel?: "adoptUnderstanding" | "adoptMemory" | "blockRule";
+  readonly probe?: "listUnderstanding";
   readonly probeCalls?: { readonly times: number; readonly calls: readonly SilanModelToolCall[] };
   readonly steer?: { readonly afterCall: number; readonly text: string };
   readonly stop?: { readonly beforeModelCall?: number; readonly afterTextChars?: number };

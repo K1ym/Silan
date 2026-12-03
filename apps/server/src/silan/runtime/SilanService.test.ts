@@ -37,7 +37,6 @@ import {
   SilanMessageId,
   SilanMemoryId,
   SilanPrincipalId,
-  type SilanMatter,
   SilanScopeId,
   SilanSpaceId,
   SilanRevision,
@@ -64,7 +63,6 @@ import {
   type SilanModelStreamEvent,
   SilanListConversationsInput,
   SilanListMessagesInput,
-  type SilanMatterChange,
   type SilanMutationError,
   type SilanQueueMutationError,
   type SilanRunEvent,
@@ -148,15 +146,9 @@ import { SILAN_TOOLS } from "./SilanTools.ts";
 import { SilanWorkPolicy } from "../execution/SilanWorkPolicy.ts";
 import { SilanJournalCommand, SilanOutbox } from "../foundation/SilanOutbox.ts";
 import { SilanRunStore } from "../foundation/SilanRunStore.ts";
-import {
-  compileSilanContext,
-  estimateSilanInput,
-  planSilanSummary,
-} from "../context/SilanContext.ts";
+import { estimateSilanInput } from "../context/SilanContext.ts";
 import { SilanExperiences } from "../memory/SilanExperiences.ts";
-import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryStore as UnifiedMemoryStore } from "../memory/SilanMemoryStore.ts";
-import { SilanMemoryIndex } from "../memory/SilanMemoryIndex.ts";
 import * as SilanModel from "../model/SilanModelDriver.ts";
 import { SilanModelDriver, type SilanModelBinding } from "../model/SilanModelDriver.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -729,17 +721,6 @@ it.effect("scopes earlier-conversation lookups to the owner, filters candidates,
       },
     });
     assert.ok(first.message);
-    yield* service.mutateMatter(owner, {
-      conversationId: first.conversation.id,
-      commandId: CommandId.make("candidate matter"),
-      change: {
-        action: "create",
-        origin: "silanInferred",
-        title: "Candidate cleanup matter",
-        summary: "Candidate summary",
-        sourceMessageId: first.message.id,
-      },
-    });
     const unified = yield* UnifiedMemoryStore;
     const memOwner = { environmentId, ownerScope: first.conversation.ownerScope };
     yield* unified.record(memOwner, {
@@ -784,7 +765,6 @@ it.effect("scopes earlier-conversation lookups to the owner, filters candidates,
     );
     assert.deepStrictEqual(otherScope.conversations, []);
     const serialized = JSON.stringify(all);
-    assert.notInclude(serialized, "Candidate cleanup matter");
     assert.notInclude(serialized, "Candidate rule text");
     assert.notInclude(serialized, "Blocked rule text");
     const matched = yield* store.findConversations(resolved, { query: "registrations" });
@@ -1049,7 +1029,7 @@ it.effect(
       const db = path.join(directory, "silan.sqlite");
       const fromDisk = () => silanLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 132);
+      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 133);
       const at99 = silanLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ silanToMigrationInclusive: 99 })).pipe(
@@ -1181,8 +1161,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.entry!.id);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedSilanMigrations(db)?.at(-1), {
-        id: 132,
-        name: "SilanMemoryTemporal",
+        id: 133,
+        name: "SilanMigrateMattersToTemporalMemory",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -1278,7 +1258,7 @@ it.effect.each([
     const toolCall = {
       type: "toolCallCompleted",
       toolCallId: "inspect",
-      toolName: "listMatters",
+      toolName: "listAgenda",
       index: 0,
       arguments: {},
     } satisfies SilanModelStreamEvent;
@@ -4406,250 +4386,6 @@ it.effect("inspects only explicit file snapshots and same-conversation revision 
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect(
-  "keeps Matters independent of Runs and fences their lifecycle across conversations",
-  () => {
-    const explicit = "Keep comparing 港湾 lanterns as an ongoing matter.";
-    const exploratory = "I wonder how the lanterns would look. Just thinking aloud.";
-    const driver = makeSilanLayer((request) => {
-      const tool = request.messages.find(({ role }) => role === "tool");
-      if (tool) {
-        assert.include(tool.content, '"status":"active"');
-        assert.include(dynamicContextText(request.messages), '"activeMatters"');
-        return reply("I kept the matter.");
-      }
-      if (request.messages.at(-1)?.content !== explicit) return reply("Let's explore the idea.");
-      return Stream.fromIterable<SilanModelStreamEvent>([
-        started,
-        {
-          type: "toolCallCompleted",
-          index: 0,
-          toolCallId: "keep-lanterns",
-          toolName: "changeMatter",
-          arguments: {
-            action: "create",
-            origin: "userStated",
-            title: "港湾 lanterns",
-            summary: "Compare two lighting plans.",
-            openQuestion: "Which is easier to maintain?",
-            quote: explicit,
-            linkConversation: false,
-          },
-        },
-        { type: "completed", finishReason: "tool_calls" },
-      ]);
-    });
-    return Effect.gen(function* () {
-      const service = yield* SilanService.SilanService;
-      const runtime = yield* SilanRuntime;
-      const store = yield* SilanStore.SilanStore;
-      const runs = yield* SilanRunStore;
-      const matters = yield* SilanMatters;
-      const index = yield* SilanMemoryIndex;
-      const memory = yield* UnifiedMemoryStore;
-      yield* registerOwner();
-      yield* registerOwner(otherOwner);
-      yield* service.createConversation(owner, {
-        ...createInput,
-        initialMessage: { content: exploratory, runRequest: { materials: [] } },
-      });
-      yield* runtime.drain("foreground");
-      assert.deepEqual((yield* service.listMatters(owner, {})).entries, []);
-      const commitment = yield* service.appendUserMessage(owner, {
-        ...appendInput,
-        content: explicit,
-        runRequest: { materials: [] },
-      });
-      yield* runtime.drain("foreground");
-      assert.ok(commitment.runId);
-      const [matter] = (yield* service.listMatters(otherOwner, {})).entries;
-      assert.ok(matter);
-      assert.equal(matter.status, "active");
-      assert.isNull(matter.conversationId);
-      assert.notEqual(String(matter.id), String(commitment.runId));
-      assert.equal((yield* runs.get(commitment.runId))?.status, "completed");
-      const [, event] = yield* service
-        .subscribe(otherOwner, {
-          afterSequence: 2,
-          includeMatters: true,
-        })
-        .pipe(Stream.take(2), Stream.runCollect);
-      assert.equal(event?.type, "matterChanged");
-
-      const other = yield* service.createConversation(otherOwner, {
-        ...createInput,
-        commandId: CommandId.make("another matter conversation"),
-        conversationId: SilanConversationId.make("another matter conversation"),
-        spaceId: SilanSpaceId.make(matter.id),
-      });
-      assert.ok(other.message);
-      const scope = { ...other.conversation, conversationId: other.conversation.id };
-      const originalAnchor = { matterId: matter.id, revision: matter.revision };
-      const query = '"港湾" OR lanterns NOT v2.10';
-      const recall = (search = query, anchors = [originalAnchor]) =>
-        matters.forContext(scope, search, anchors);
-      const activeIndex = () => index.retrieveMatterPositions(scope, query);
-      assert.equal((yield* recall("unrelated"))[0]?.id, matter.id);
-      assert.lengthOf(yield* activeIndex(), 1);
-      assert.deepEqual(
-        yield* matters.forContext({ ...scope, ownerScope: SilanScopeId.make("other") }, query, [
-          originalAnchor,
-        ]),
-        [],
-      );
-
-      const matterSpaceId = SilanSpaceId.make(matter.id);
-      yield* service.mutateMemoryEntry(otherOwner, {
-        commandId: CommandId.make("linked understanding"),
-        change: {
-          action: "record",
-          scope: { kind: "space", spaceId: matterSpaceId },
-          kind: "preference",
-          body: "The lanterns should be weatherproof.",
-        },
-      });
-      yield* service.mutateMemoryEntry(otherOwner, {
-        commandId: CommandId.make("linked memory"),
-        change: {
-          action: "record",
-          scope: { kind: "space", spaceId: matterSpaceId },
-          kind: "fact",
-          body: "The lanterns survived a storm.",
-        },
-      });
-      const linkedRecall = Effect.fn("SilanTest.linkedMatterRecall")(function* () {
-        return yield* memory.search(
-          { environmentId: scope.environmentId, ownerScope: scope.ownerScope },
-          {
-            actor: {
-              kind: "silan",
-              conversationId: scope.conversationId,
-              spaceId: matterSpaceId,
-            },
-            query: "lanterns",
-          },
-        );
-      });
-      assert.lengthOf(yield* linkedRecall(), 2);
-
-      const mutate = (id: string, change: SilanMatterChange) =>
-        service.mutateMatter(otherOwner, { commandId: CommandId.make(id), change });
-      const target = (entry: SilanMatter) => ({
-        matterId: entry.id,
-        expectedRevision: entry.revision,
-      });
-      const pause = { action: "pause", ...target(matter) } as const;
-      const paused = yield* mutate("pause lanterns", pause);
-      assert.equal(paused.matter.status, "paused");
-      assert.deepEqual(yield* mutate("pause lanterns", pause), paused);
-      assert.include(
-        yield* mutate("pause lanterns", { ...pause, action: "complete" }).pipe(Effect.flip),
-        {
-          _tag: "SilanCommandConflictError",
-        },
-      );
-      assert.include(
-        yield* mutate("stale edit", { ...pause, action: "complete" }).pipe(Effect.flip),
-        {
-          _tag: "SilanMatterError",
-          reason: "revisionConflict",
-        },
-      );
-      assert.deepEqual(yield* activeIndex(), []);
-      assert.deepEqual(yield* recall(), []);
-      assert.deepEqual(yield* linkedRecall(), []);
-
-      const reopened = yield* mutate("reopen paused lanterns", {
-        action: "reopen",
-        ...target(paused.matter),
-      });
-      assert.equal(reopened.matter.status, "active");
-      assert.lengthOf(yield* activeIndex(), 1);
-      assert.lengthOf(yield* linkedRecall(), 2);
-      assert.deepEqual(yield* recall("unrelated", [originalAnchor]), []);
-      const finished = yield* mutate("complete lanterns", {
-        action: "complete",
-        ...target(reopened.matter),
-      });
-      assert.equal(finished.matter.status, "completed");
-      assert.deepEqual(yield* recall(), []);
-
-      const epoch = finished.scopeContextEpoch;
-      const planned = planSilanSummary(
-        undefined,
-        [
-          {
-            messageId: other.message.id,
-            revision: other.message.revision,
-            ordinal: 1,
-            input: other.message.content,
-            text: null,
-          },
-        ],
-        undefined,
-        undefined,
-        [reopened.matter, paused.matter],
-      );
-      assert.ok(planned);
-      assert.deepEqual(planned.matterAnchors, [
-        { matterId: matter.id, revision: reopened.matter.revision },
-      ]);
-      const anchors = planned.anchors('{"anchors":[]}');
-      assert.deepEqual(anchors, { anchors: [] });
-      assert.ok(anchors && "anchors" in anchors);
-      const checkpoint = { through: 1, anchors: anchors.anchors, matters: planned.matterAnchors };
-      assert.isTrue(
-        yield* store.saveContextCheckpoint(scope, epoch, 0, planned.sources, checkpoint),
-      );
-      const abandoned = yield* mutate("abandon lanterns", {
-        action: "abandon",
-        ...target(finished.matter),
-      });
-      assert.equal(abandoned.matter.status, "abandoned");
-      assert.equal(abandoned.scopeContextEpoch, epoch + 1);
-      assert.isUndefined(yield* runs.checkpoint(scope, epoch));
-      assert.isFalse(
-        yield* store.saveContextCheckpoint(scope, epoch, 0, planned.sources, checkpoint),
-      );
-      const abandonedRecall = yield* recall(query, planned.matterAnchors.slice());
-      assert.deepEqual(abandonedRecall, []);
-      assert.deepEqual(yield* linkedRecall(), []);
-      const context = compileSilanContext({
-        input: "Continue the discussion.",
-        checkpoint,
-        materials: [],
-        tools: [],
-        exchange: [],
-        recent: [],
-        matters: abandonedRecall,
-      });
-      assert.isFalse(context?.messages.some(({ content }) => content?.includes(matter.id)));
-
-      const restored = yield* mutate("reopen abandoned lanterns", {
-        action: "reopen",
-        ...target(abandoned.matter),
-      });
-      assert.equal(restored.matter.status, "active");
-      assert.equal(restored.matter.id, matter.id);
-      assert.lengthOf(yield* activeIndex(), 1);
-      const revised = yield* mutate("revise lanterns", {
-        action: "revise",
-        ...target(restored.matter),
-        title: "Harbor lighting",
-        summary: "Compare two lighting plans.",
-        openQuestion: null,
-      });
-      assert.deepInclude(revised.matter, {
-        id: matter.id,
-        openQuestion: null,
-        source: matter.source,
-      });
-      assert.deepEqual(yield* activeIndex(), []);
-      assert.deepEqual(yield* matters.forContext(scope, "Harbor"), [revised.matter]);
-    }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
-  },
-);
-
 it.effect("recalls active owner context across conversations without a lexical match", () => {
   const requests: SilanModelRequest[] = [];
   const driver = makeSilanLayer((request) => {
@@ -4658,35 +4394,9 @@ it.effect("recalls active owner context across conversations without a lexical m
   });
   return Effect.gen(function* () {
     const service = yield* SilanService.SilanService;
-    const matters = yield* SilanMatters;
     yield* registerOwner();
     const created = yield* service.createConversation(owner, createInput);
     assert.ok(created.message);
-    const scope = { ...created.conversation, conversationId: created.conversation.id };
-    const input = {
-      conversationId: scope.conversationId,
-      commandId: CommandId.make("suggest an ongoing matter"),
-      change: {
-        action: "create",
-        origin: "silanInferred",
-        title: "Lanterns",
-        summary: "Compare lighting plans.",
-        sourceMessageId: created.message.id,
-      },
-    } as const;
-    const candidate = yield* service.mutateMatter(owner, input);
-    assert.equal(candidate.matter.status, "candidate");
-    assert.deepEqual(yield* service.mutateMatter(owner, input), candidate);
-    assert.deepEqual(yield* matters.forContext(scope, "Lanterns"), []);
-    const confirmed = yield* service.mutateMatter(owner, {
-      commandId: CommandId.make("confirm the matter"),
-      change: {
-        action: "confirm",
-        matterId: candidate.matter.id,
-        expectedRevision: candidate.matter.revision,
-      },
-    });
-    assert.deepEqual(yield* matters.forContext(scope, "Lanterns"), [confirmed.matter]);
     for (const [scopeKind, body] of [
       ["global", "Keep answers concise"],
       ["conversation", "Local context only"],
@@ -4713,7 +4423,6 @@ it.effect("recalls active owner context across conversations without a lexical m
     yield* runtime.drain("foreground");
     const context = dynamicContextText(requests[0]?.messages);
     assert.include(context, "Keep answers concise");
-    assert.include(context, "Lanterns");
     assert.notInclude(context, "Local context only");
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
@@ -5070,39 +4779,6 @@ it.effect.each(["tokens", "cost"] as const)(
   },
 );
 
-it.effect.each([
-  [
-    "changeMatter",
-    "Leave a candidate matter called Lantern route, just a lead for now.",
-    { action: "create", title: "Lantern route", summary: "Might stop at the steps." },
-  ],
-] as const)("rejects an unsolicited active %s write", ([name, source, args]) => {
-  const driver = makeSilanLayer((request) =>
-    request.messages.at(-1)?.role === "tool"
-      ? reply("I hear you.")
-      : toolReply(name, { ...args, origin: "userStated", quote: source }),
-  );
-  return Effect.gen(function* () {
-    yield* registerOwner();
-    const service = yield* SilanService.SilanService;
-    const runtime = yield* SilanRuntime;
-    const sql = yield* SqlClient.SqlClient;
-    yield* service.createConversation(owner, {
-      ...createInput,
-      initialMessage: { content: source, runRequest: { materials: [] } },
-    });
-    yield* runtime.drain("foreground");
-    assert.deepEqual((yield* service.listMemoryEntries(owner, {})).entries, []);
-    assert.deepEqual((yield* service.listMatters(owner, {})).entries, []);
-    expect(yield* sql`SELECT tool, state FROM silan_action_journal`).toEqual([
-      { tool: name, state: "finished" },
-    ]);
-    expect(
-      yield* sql`SELECT operation FROM silan_command_receipts WHERE command_id LIKE 'silan:%'`,
-    ).toEqual([]);
-  }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
-});
-
 it.effect("lets Silan recheck status and counts only identical writes in the current run", () => {
   const title = { expectedRevision: 1, title: "First title" };
   const exemptCalls = [
@@ -5454,18 +5130,15 @@ it.effect("guides a rejected memory revision before applying a grounded replacem
   }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
 });
 
-it.effect.each(["searchMemory", "listMatters", "confirm", "reopen"] as const)(
+it.effect.each(["searchMemory", "listAgenda"] as const)(
   "keeps unadopted suggestions private through %s",
   (operation) => {
     const requests: SilanModelRequest[] = [];
-    let args: SilanModelToolCall["arguments"] = {};
     const driver = makeSilanLayer((request) => {
       requests.push(request);
       if (request.messages.some(({ role }) => role === "tool")) return reply("Done.");
       if (operation === "searchMemory") return toolReply("searchMemory", { query: "cedar" });
-      return operation === "listMatters"
-        ? toolReply(operation, {})
-        : toolReply("changeMatter", args);
+      return toolReply("listAgenda", {});
     });
     return Effect.gen(function* () {
       const service = yield* SilanService.SilanService;
@@ -5486,34 +5159,7 @@ it.effect.each(["searchMemory", "listMatters", "confirm", "reopen"] as const)(
           body: "Private cedar inference",
         },
       );
-      const { matter } = yield* service.mutateMatter(owner, {
-        conversationId: conversation.id,
-        commandId: CommandId.make("private-matter"),
-        change: {
-          action: "create",
-          origin: "silanInferred",
-          title: "Private cedar matter",
-          summary: "Private lead",
-          sourceMessageId: message.id,
-        },
-      });
       const quote = "Handle the private cedar suggestion.";
-      const target = { matterId: matter.id, expectedRevision: matter.revision };
-      if (operation === "reopen") {
-        const abandoned = yield* service.mutateMatter(owner, {
-          commandId: CommandId.make("abandon-candidate"),
-          change: { ...target, action: "abandon" },
-        });
-        const rejected = yield* Effect.result(
-          service.mutateMatter(owner, {
-            commandId: CommandId.make("reopen-candidate"),
-            change: { ...target, expectedRevision: abandoned.matter.revision, action: "reopen" },
-          }),
-        );
-        assert.equal(rejected._tag, "Failure");
-        return;
-      }
-      args = { ...target, action: operation, quote };
       yield* service.appendUserMessage(owner, {
         ...appendInput,
         conversationId: conversation.id,
@@ -5524,12 +5170,7 @@ it.effect.each(["searchMemory", "listMatters", "confirm", "reopen"] as const)(
       const result = requests[1]?.messages.find(({ role }) => role === "tool")?.content;
       assert.isString(result);
       assert.notInclude(result, privateCandidate.id);
-      assert.notInclude(result, matter.id);
       assert.notInclude(result, "Private cedar");
-      if (operation === "confirm") {
-        assert.include(result, "invalidArguments");
-        assert.equal((yield* service.listMatters(owner, {})).entries[0]?.status, "candidate");
-      }
     }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
   },
 );
@@ -5723,7 +5364,6 @@ const workLayer = memoryLayer.pipe(
 const prepareWork = Effect.fn("SilanTest.prepareWork")(function* (
   pinnedNote = false,
   categories: ReadonlyArray<SilanWorkCategory> = ["read"],
-  withMatter = false,
   acceptance?: SilanWorkProposal["acceptance"],
 ) {
   yield* registerOwner();
@@ -5756,19 +5396,6 @@ const prepareWork = Effect.fn("SilanTest.prepareWork")(function* (
   const authorize = store.resolveOwnerPrincipal(owner);
   const [material] = yield* runs.materials(generated.runId);
   assert.ok(material);
-  const matter = withMatter
-    ? (yield* service.mutateMatter(owner, {
-        conversationId: conversation.id,
-        commandId: CommandId.make("keep-work-matter"),
-        change: {
-          action: "create",
-          origin: "userStated",
-          title: "Meeting notes",
-          summary: "Prepare the meeting summary.",
-          sourceMessageId: generated.message.id,
-        },
-      })).matter
-    : undefined;
   const proposal: SilanWorkProposal = {
     title: "Summarize",
     goal: "Draft a short summary",
@@ -5779,7 +5406,6 @@ const prepareWork = Effect.fn("SilanTest.prepareWork")(function* (
     expiresInMinutes: 5,
     materialIds: [material.materialId],
     ...(acceptance ? { acceptance } : {}),
-    ...(matter ? { matterId: matter.id } : {}),
     ...(pinnedNote ? { includePinnedNote: true } : {}),
   };
   const propose = (key: string, params = proposal) =>
@@ -5819,7 +5445,6 @@ const prepareWork = Effect.fn("SilanTest.prepareWork")(function* (
     result,
     source,
     material,
-    matter,
   };
 });
 
@@ -6251,10 +5876,10 @@ const delegationFixture = Effect.fn("SilanTest.delegationFixture")(function* (
     Layer.provideMerge(NodeServices.layer),
   );
   const prepare = Effect.fn("SilanTest.prepareDelegation")(function* (
-    withMatter = false,
+    _withMatter = false,
     acceptance?: SilanWorkProposal["acceptance"],
   ) {
-    const fixture = yield* prepareWork(false, ["read", "write"], withMatter, acceptance);
+    const fixture = yield* prepareWork(false, ["read", "write"], acceptance);
     const { work } = yield* fixture.approved();
     const service = yield* SilanDelegationService;
     const request = {
@@ -6706,8 +6331,7 @@ it.effect(
     Effect.gen(function* () {
       const harness = yield* delegationFixture();
       yield* Effect.gen(function* () {
-        const { start, check, work, material, matter } = yield* harness.prepare(true);
-        assert.ok(matter);
+        const { start, check, work, material } = yield* harness.prepare();
         const [first, retry] = yield* Effect.all([start(), start()], { concurrency: 2 });
         assert.lengthOf(harness.launches, 1);
         assert.equal(
@@ -6764,14 +6388,7 @@ it.effect(
         const sql = yield* SqlClient.SqlClient;
         expect(
           yield* sql`SELECT work_id, conversation_id, matter_id FROM silan_work_experiences`,
-        ).toEqual([
-          { work_id: work.id, conversation_id: work.conversationId, matter_id: matter.id },
-        ]);
-        const matters = yield* SilanMatters;
-        const store = yield* SilanStore.SilanStore;
-        assert.isTrue(
-          yield* matters.isActive(yield* store.resolveOwnerPrincipal(owner), matter.id),
-        );
+        ).toEqual([{ work_id: work.id, conversation_id: work.conversationId, matter_id: null }]);
       }).pipe(Effect.provide(harness.layer));
     }),
 );
@@ -7036,7 +6653,6 @@ it.effect("binds acceptance criteria and workspace paths to Work approval", () =
     const { propose, proposal, policy, authorize, approved } = yield* prepareWork(
       false,
       ["read", "write"],
-      false,
       acceptance,
     );
     for (const path of [
@@ -7074,16 +6690,13 @@ it.effect(
     Effect.gen(function* () {
       const harness = yield* delegationFixture();
       yield* Effect.gen(function* () {
-        const { authorize, work, service, request, start, check, matter } = yield* harness.prepare(
-          true,
-          [
-            {
-              description: "Both categories are present",
-              check: { kind: "csvRowCount", path: "totals.csv", min: 2, max: 2 },
-            },
-            { description: "Labels are understandable" },
-          ],
-        );
+        const { authorize, work, service, request, start, check } = yield* harness.prepare(false, [
+          {
+            description: "Both categories are present",
+            check: { kind: "csvRowCount", path: "totals.csv", min: 2, max: 2 },
+          },
+          { description: "Labels are understandable" },
+        ]);
         const execute = Effect.fn("SilanTest.completeAttempt")(function* (input: typeof request) {
           yield* start(input);
           yield* Queue.take(harness.changes);
@@ -7194,8 +6807,8 @@ it.effect(
         expect(
           yield* sql`SELECT work_id, attempt, matter_id FROM silan_work_verification_experiences ORDER BY attempt`,
         ).toEqual([
-          { work_id: work.id, attempt: 1, matter_id: matter?.id },
-          { work_id: work.id, attempt: 2, matter_id: matter?.id },
+          { work_id: work.id, attempt: 1, matter_id: null },
+          { work_id: work.id, attempt: 2, matter_id: null },
         ]);
       }).pipe(Effect.provide(harness.layer));
     }),

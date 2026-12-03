@@ -78,7 +78,7 @@ vi.mock(import("../../state/silan"), () => {
   const trueAtom = Atom.make(true);
   return {
     silan: {
-      mattersCapability: () => trueAtom,
+      workCapability: () => trueAtom,
       memoryCapability: () => trueAtom,
     } as never,
     silanDrafts: {} as never,

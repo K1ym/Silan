@@ -45,7 +45,6 @@ export default function SilanChatSurfacePanel({
   const gt = useGT();
   const registry = useContext(RegistryContext);
   const selection = useAtomValue(silanEnvironmentSelectionAtom(environmentId));
-  const mattersSupported = useAtomValue(silan.mattersCapability(environmentId));
   const memorySupported = useAtomValue(silan.memoryCapability(environmentId));
   const understandingSupported = useAtomValue(silan.understandingCapability(environmentId));
   const notesSupported = useAtomValue(silan.notesCapability(environmentId));
@@ -269,7 +268,6 @@ export default function SilanChatSurfacePanel({
             select={handleSelectConversation}
             panel={null}
             closePanel={() => {}}
-            mattersSupported={mattersSupported}
             memorySupported={memorySupported}
             understandingSupported={understandingSupported}
             notesSupported={notesSupported}

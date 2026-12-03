@@ -141,7 +141,6 @@ export interface SilanState {
   readonly generation: number;
   readonly botSequence: number | undefined;
   readonly workSequence: number | undefined;
-  readonly matterSequence: number | undefined;
   readonly spaceSequence: number | undefined;
   readonly memorySequence: number | undefined;
   readonly understandingSequence: number | undefined;
@@ -157,7 +156,6 @@ export const emptySilanState: SilanState = {
   generation: 0,
   botSequence: undefined,
   workSequence: undefined,
-  matterSequence: undefined,
   spaceSequence: undefined,
   memorySequence: undefined,
   understandingSequence: undefined,
@@ -494,9 +492,6 @@ export function applySilanEvent(
   }
   if (event.type === "workChanged") {
     return { ...next, afterSequence: event.sequence, workSequence: event.sequence };
-  }
-  if (event.type === "matterChanged") {
-    return { ...next, afterSequence: event.sequence, matterSequence: event.sequence };
   }
   if (
     event.type === "memoryChanged" ||

@@ -63,7 +63,6 @@ import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
-import { SilanMatters } from "../memory/SilanMatters.ts";
 import {
   SilanMemoryStore,
   type SilanGrantMemoriesToBotResult,
@@ -165,7 +164,6 @@ const make = Effect.gen(function* () {
   const store = yield* SilanStore;
   const runs = yield* SilanRunStore;
   const notes = yield* SilanNotes;
-  const matters = yield* SilanMatters;
   const sql = yield* SqlClient.SqlClient;
   const hash = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
@@ -729,7 +727,7 @@ const make = Effect.gen(function* () {
       Effect.fn("SilanWorkPolicy.insertProposal")(function* (owner, now) {
         const conversation = yield* store.readConversation(owner, source.conversationId);
         if (conversation.lifecycle !== "active") return yield* fail("denied");
-        if (proposal.matterId && !(yield* matters.isActive(owner, proposal.matterId))) {
+        if (proposal.matterId) {
           return yield* fail("invalidScope");
         }
         const activeSpaceId = conversation.spaceId ?? null;

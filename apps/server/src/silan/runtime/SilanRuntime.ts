@@ -66,7 +66,6 @@ import {
   estimateSilanExchange,
   estimateSilanInput,
   estimateSilanText,
-  OWNER_CONTEXT_CANDIDATE_LIMIT,
   planSilanSummary,
   RECENT_TURN_LIMIT,
   SUMMARY_OUTPUT_TOKENS,
@@ -76,7 +75,6 @@ import {
 } from "../context/SilanContext.ts";
 import { SilanPrompts } from "../context/SilanPrompts.ts";
 import { SilanExperiences } from "../memory/SilanExperiences.ts";
-import { SilanMatters } from "../memory/SilanMatters.ts";
 import { SilanMemoryConsolidator, type RunMemoryGuard } from "../memory/SilanMemoryConsolidator.ts";
 import { verifyUserRetractGuard } from "../memory/SilanMemoryGuard.ts";
 import * as UnifiedMemoryStore from "../memory/SilanMemoryStore.ts";
@@ -262,13 +260,10 @@ const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObjec
 
 function isPrivateToolCall(call: SilanModelToolCall) {
   return (
-    (call.toolName === "changeMatter" &&
-      call.arguments.action === "create" &&
-      call.arguments.origin === "silanInferred") ||
-    (call.toolName === "saveMemory" &&
-      (call.arguments.origin === "silanInferred" ||
-        call.arguments.origin === "thirdPartyClaim" ||
-        call.arguments.inferenceCategory !== undefined))
+    call.toolName === "saveMemory" &&
+    (call.arguments.origin === "silanInferred" ||
+      call.arguments.origin === "thirdPartyClaim" ||
+      call.arguments.inferenceCategory !== undefined)
   );
 }
 
@@ -308,7 +303,6 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const outbox = yield* SilanOutbox;
   const prompts = yield* SilanPrompts;
-  const matters = yield* SilanMatters;
   const experiences = yield* SilanExperiences;
   const unifiedMemory = yield* UnifiedMemoryStore.SilanMemoryStore;
   const memoryTemporal = yield* SilanMemoryTemporal;
@@ -941,8 +935,6 @@ const make = Effect.gen(function* () {
         contextBasis,
         conversation,
         disclosure,
-        activeMatters,
-        ownerMatters,
         workingDefaults,
         hasConversationWork,
         hasConversationNote,
@@ -960,11 +952,6 @@ const make = Effect.gen(function* () {
           const contextBasis =
             basis?.epoch === currentEpoch ? basis : yield* loadBasis(initial, owner, currentEpoch);
           const conversation = yield* store.readConversation(owner, initial.conversationId);
-          const activeMatters = yield* matters.forContext(
-            initial,
-            contextBasis.input,
-            contextBasis.checkpoint?.matters,
-          );
           const disclosure = yield* unifiedMemory.loadDisclosureContext(owner, {
             spaceId: conversation.spaceId ?? null,
             conversationId: initial.conversationId,
@@ -1013,8 +1000,6 @@ const make = Effect.gen(function* () {
             contextBasis,
             conversation,
             disclosure,
-            activeMatters,
-            ownerMatters: yield* matters.activeForContext(initial, OWNER_CONTEXT_CANDIDATE_LIMIT),
             workingDefaults: disclosure.workingDefaults,
             hasConversationWork: (toolFlags?.hasWork ?? 0) === 1,
             hasConversationNote: (toolFlags?.hasNote ?? 0) === 1,
@@ -1198,8 +1183,6 @@ const make = Effect.gen(function* () {
             content: prompts.system.content + (finalizing ? FINAL_REPLY_INSTRUCTION : ""),
           },
           memoryDisclosure,
-          matters: activeMatters,
-          ownerMatters,
           workingDefaults,
           ...(initial.recovered ? { recovered: initial.recovered } : {}),
           tools: roundTools,
@@ -1622,7 +1605,7 @@ const make = Effect.gen(function* () {
         const toolStartedAt = yield* Clock.currentTimeMillis;
         const externalTarget = summarizeSilanToolTarget(external?.label);
         const toolStartTarget = (() => {
-          if (call.toolName === "changeMatter" || call.toolName === "saveMemory") {
+          if (call.toolName === "saveMemory") {
             return undefined;
           }
           if (call.toolName === "inspectMaterial") {
@@ -1908,23 +1891,6 @@ const make = Effect.gen(function* () {
                 }),
               )
               .pipe(Effect.catchTags({ SqlError: Effect.die })),
-          listMatters: (before) =>
-            outbox
-              .transaction(
-                Effect.gen(function* () {
-                  const owner = yield* control.fenceRunning(job, run);
-                  return yield* matters.list(owner, before === undefined ? {} : { before }, true);
-                }),
-              )
-              .pipe(Effect.catchTags({ SqlError: Effect.die })),
-          changeMatter: (change) =>
-            service.mutateRunMatter(job, run, { commandId, change }).pipe(
-              Effect.tap((result) =>
-                Effect.sync(() => {
-                  nextEpoch = Math.max(run.epoch, result.scopeContextEpoch);
-                }),
-              ),
-            ),
           listAgenda: (input) =>
             outbox
               .transaction(
@@ -2657,7 +2623,7 @@ const make = Effect.gen(function* () {
             candidates,
             summaryWindow.contextWindowTokens,
             prompts.compaction,
-            yield* matters.forContext(run, runInput.input, checkpoint?.matters),
+            [],
             summaryWindow.maxOutputTokens,
             yield* unifiedMemory.policyEvidenceMessages(run, [
               ...candidates.map(({ messageId }) => messageId),
@@ -2747,7 +2713,6 @@ const make = Effect.gen(function* () {
           {
             through: plan.through,
             anchors: decoded.anchors,
-            matters: plan.matterAnchors,
           },
           minEpoch,
         );

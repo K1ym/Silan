@@ -561,11 +561,7 @@ export function makeSharedStore(deps: SilanStoreDeps) {
           return (reservedSequence ??= yield* nextScopeEventSequence(owner, now));
         });
         // Notes can be written before a conversation creates the scope state.
-        if (
-          operation !== "mutateMatter" &&
-          operation !== "mutateSpace" &&
-          operation !== "mutateQueue"
-        ) {
+        if (operation !== "mutateSpace" && operation !== "mutateQueue") {
           yield* eventSequence;
         }
         const result = yield* mutate(now, eventSequence, prepared);

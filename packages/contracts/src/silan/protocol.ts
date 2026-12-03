@@ -63,11 +63,8 @@ import {
   SilanCodingProviderSetupCard,
   SilanConversation,
   SilanMatter,
-  SilanMatterFields,
-  SilanMatterId,
   SilanMemoryId,
   SilanMemoryKind,
-  SilanMemoryOrigin,
   SilanNoteChange,
   SilanScopeContextEpoch,
   SilanConversationId,
@@ -147,8 +144,6 @@ export const SILAN_WS_METHODS = {
   silanCancelWork: "silan.cancelWork",
   silanAcceptWork: "silan.acceptWork",
   silanRejectWork: "silan.rejectWork",
-  silanListMatters: "silan.listMatters",
-  silanMutateMatter: "silan.mutateMatter",
   silanGetBotRoster: "silan.getBotRoster",
   silanListBotTemplates: "silan.listBotTemplates",
   silanCreateBotFromTemplate: "silan.createBotFromTemplate",
@@ -763,60 +758,6 @@ export const SilanWorkingRuleProposal = Schema.Struct({
 });
 export type SilanWorkingRuleProposal = typeof SilanWorkingRuleProposal.Type;
 
-const matterTarget = {
-  matterId: SilanMatterId,
-  expectedRevision: SilanRevision,
-};
-const matterDetails = {
-  ...SilanMatterFields,
-  openQuestion: Schema.optionalKey(SilanMatterFields.openQuestion),
-};
-export const SilanMatterChange = Schema.Union([
-  Schema.Struct({
-    action: Schema.Literal("create"),
-    ...matterDetails,
-    origin: SilanMemoryOrigin,
-    sourceMessageId: SilanMessageId,
-    linkConversation: Schema.optionalKey(Schema.Boolean),
-  }),
-  Schema.Struct({
-    action: Schema.Literal("revise"),
-    ...matterTarget,
-    ...matterDetails,
-    sourceMessageId: Schema.optionalKey(SilanMessageId),
-  }),
-  Schema.Struct({
-    action: Schema.Literals(["confirm", "pause", "complete", "abandon", "reopen"]),
-    ...matterTarget,
-  }),
-]);
-export type SilanMatterChange = typeof SilanMatterChange.Type;
-
-export const SilanListMattersInput = Schema.Struct({
-  before: Schema.optionalKey(PositiveInt),
-});
-export type SilanListMattersInput = typeof SilanListMattersInput.Type;
-
-export const SilanListMattersResult = Schema.Struct({
-  entries: Schema.Array(SilanMatter),
-  nextCursor: Schema.NullOr(PositiveInt),
-});
-export type SilanListMattersResult = typeof SilanListMattersResult.Type;
-
-export const SilanMutateMatterInput = Schema.Struct({
-  conversationId: Schema.optionalKey(SilanConversationId),
-  commandId: SilanCommandId,
-  change: SilanMatterChange,
-});
-export type SilanMutateMatterInput = typeof SilanMutateMatterInput.Type;
-
-export const SilanMutateMatterResult = Schema.Struct({
-  matter: SilanMatter,
-  scopeContextEpoch: SilanScopeContextEpoch,
-  receipt: SilanReceipt,
-});
-export type SilanMutateMatterResult = typeof SilanMutateMatterResult.Type;
-
 export const SilanListConsolidationRunsInput = Schema.Struct({
   before: Schema.optionalKey(PositiveInt),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
@@ -1106,7 +1047,6 @@ export const SilanSubscribeInput = Schema.Struct({
   includeUnderstanding: Schema.optionalKey(Schema.Boolean),
   includeMemory: Schema.optionalKey(Schema.Boolean),
   includeSpaces: Schema.optionalKey(Schema.Boolean),
-  includeMatters: Schema.optionalKey(Schema.Boolean),
   includeWork: Schema.optionalKey(Schema.Boolean),
   includeNotes: Schema.optionalKey(Schema.Boolean),
   includeBots: Schema.optionalKey(Schema.Boolean),
@@ -1148,10 +1088,6 @@ export const SilanStreamEvent = Schema.Union([
     type: Schema.Literal("workChanged"),
     ...streamPosition,
     conversationId: SilanConversationId,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("matterChanged"),
-    ...streamPosition,
   }),
   Schema.Struct({
     type: Schema.Literal("memoryChanged"),
@@ -1319,17 +1255,6 @@ export const SilanReadError = Schema.Union([
   SilanValidationError,
 ]);
 export type SilanReadError = typeof SilanReadError.Type;
-
-export class SilanMatterError extends Schema.TaggedError<SilanMatterError>()("SilanMatterError", {
-  reason: Schema.Literals(["sourceNotFound", "notFound", "revisionConflict", "invalidChange"]),
-}) {}
-
-export const SilanMatterMutationError = Schema.Union([
-  ...SilanReadError.members,
-  SilanMatterError,
-  SilanCommandConflictError,
-]);
-export type SilanMatterMutationError = typeof SilanMatterMutationError.Type;
 
 export const SilanMemoryEntryMutationError = Schema.Union([
   SilanAccessDeniedError,

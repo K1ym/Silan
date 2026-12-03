@@ -321,7 +321,7 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
       silanConversations: true,
       silanUnderstanding: true,
       silanMemory: true,
-      silanMatters: true,
+      silanSpaces: true,
       settings: DEFAULT_SERVER_SETTINGS,
       providers: [],
     } as unknown as ServerConfig;
@@ -352,7 +352,6 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
     const includePanels = {
       includeUnderstanding: true,
       includeMemory: true,
-      includeMatters: true,
       includeSpaces: true,
     };
     const emptyPage = { entries: [], nextCursor: null };
@@ -389,7 +388,7 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
           [WS_METHODS.silanGetConversation]: () =>
             Effect.succeed({ conversation: current, messages: [], nextCursor: null, sequence }),
           [WS_METHODS.silanListMemoryEntries]: () => Effect.succeed(emptyPage),
-          [WS_METHODS.silanListMatters]: () => Effect.succeed(emptyPage),
+          [WS_METHODS.silanListSpaces]: () => Effect.succeed(emptyPage),
         },
       }) as unknown as RpcSession.RpcSession;
 
@@ -439,13 +438,13 @@ it.effect("resumes Silan from its applied sequence and refreshes paged reads aft
             registry,
             operations.memoryEntriesAtom(environmentId, {}),
           ),
-          matters: readEnvironmentQuery(registry, operations.mattersAtom(environmentId, null)),
+          spaces: readEnvironmentQuery(registry, operations.spacesAtom(environmentId, null)),
         },
         { mode: "result" },
       ),
     ).toEqual({
       memoryEntries: Result.succeed(emptyPage),
-      matters: Result.succeed(emptyPage),
+      spaces: Result.succeed(emptyPage),
     });
 
     const replay = conversation(2, "Replayed");

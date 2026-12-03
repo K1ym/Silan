@@ -392,10 +392,12 @@ export function createSilanOperations<R, E>(
   const workCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.silanWork === true),
   );
-  const mattersCapability = Atom.family((id: EnvironmentId) =>
-    Atom.make((get) => get(options.configAtom(id))?.silanMatters === true),
+  const spacesCapability = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => {
+      const config = get(options.configAtom(id));
+      return config?.silanSpaces === true || config?.silanMatters === true;
+    }),
   );
-  const spacesCapability = mattersCapability;
   const memoryCapability = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(options.configAtom(id))?.silanMemory === true),
   );
@@ -726,12 +728,6 @@ export function createSilanOperations<R, E>(
     onSuccess: refreshBotRoster,
   });
 
-  const mutateMatter = createEnvironmentRpcCommand(runtime, {
-    label: "silan-mutate-matter",
-    tag: WS_METHODS.silanMutateMatter,
-    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanMutateMatter, input),
-  });
-
   const setConversationSpace = createEnvironmentRpcCommand(runtime, {
     label: "silan-set-conversation-space",
     tag: WS_METHODS.silanSetConversationSpace,
@@ -936,7 +932,6 @@ export function createSilanOperations<R, E>(
                 ...(get.registry.get(workCapability(id))
                   ? { includeWork: true, includeBots: true }
                   : {}),
-                ...(get.registry.get(mattersCapability(id)) ? { includeMatters: true } : {}),
                 ...(get.registry.get(spacesCapability(id)) ? { includeSpaces: true } : {}),
                 ...(get.registry.get(options.configAtom(id))?.silanNotes === true
                   ? { includeNotes: true }
@@ -1199,24 +1194,6 @@ export function createSilanOperations<R, E>(
     }),
   );
 
-  const matterSequence = Atom.family((id: EnvironmentId) =>
-    Atom.map(stateAtom(id), (state) => state.matterSequence),
-  );
-  const mattersFamily = Atom.family((key: string) => {
-    const [id, before] = JSON.parse(key) as [EnvironmentId, number | null];
-    return runtime.atom((get) => {
-      get(generationAtom(id));
-      get(matterSequence(id));
-      if (!get(mattersCapability(id)) || get(accessAtom(id)) !== "ready") return Effect.never;
-      return runPanelQuery(
-        get.registry,
-        id,
-        WS_METHODS.silanListMatters,
-        before === null ? {} : { before },
-      );
-    });
-  });
-
   const spaceSequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.spaceSequence),
   );
@@ -1443,10 +1420,6 @@ export function createSilanOperations<R, E>(
     setProjectGovernance,
     stopBot,
     decideBotRequest,
-    mattersCapability,
-    mattersAtom: (id: EnvironmentId, before: number | null) =>
-      mattersFamily(JSON.stringify([id, before])),
-    mutateMatter,
     spacesCapability,
     spacesAtom: (id: EnvironmentId, before: number | null = null) =>
       spacesFamily(JSON.stringify([id, before])),

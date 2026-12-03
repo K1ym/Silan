@@ -118,6 +118,7 @@ describe("V2 preview upgrade", () => {
         [130, "SilanMemoryConsolidation"],
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
+        [133, "SilanMigrateMattersToTemporalMemory"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -290,6 +291,7 @@ describe("V2 preview upgrade", () => {
         [130, "SilanMemoryConsolidation"],
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
+        [133, "SilanMigrateMattersToTemporalMemory"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -413,6 +415,7 @@ it.effect(
         [130, "SilanMemoryConsolidation"],
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
+        [133, "SilanMigrateMattersToTemporalMemory"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -467,6 +470,7 @@ it.effect(
         [130, "SilanMemoryConsolidation"],
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
+        [133, "SilanMigrateMattersToTemporalMemory"],
       ]);
 
       assert.deepEqual(
@@ -533,6 +537,7 @@ it.effect(
         [130, "SilanMemoryConsolidation"],
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
+        [133, "SilanMigrateMattersToTemporalMemory"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -631,6 +636,7 @@ it.effect(
         [130, "SilanMemoryConsolidation"],
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
+        [133, "SilanMigrateMattersToTemporalMemory"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -866,11 +872,10 @@ it.effect(
         )
       `;
 
-      assert.deepEqual(yield* runMigrations(), [
+      assert.deepEqual(yield* runMigrations({ silanToMigrationInclusive: 131 }), [
         [131, "SilanDropLegacyMemoryTables"],
-        [132, "SilanMemoryTemporal"],
       ]);
-      assert.deepEqual(yield* runMigrations(), []);
+      assert.deepEqual(yield* runMigrations({ silanToMigrationInclusive: 131 }), []);
 
       // All 8 legacy memory/understanding tables are dropped.
       const legacyTables = yield* sql<{ readonly name: string }>`
@@ -986,5 +991,236 @@ it.effect(
         readonly memory_id: string;
       }>`SELECT conversation_id, memory_id FROM silan_fork_memories`;
       assert.deepEqual(forks, [{ conversation_id: "conv-1", memory_id: "u:und-v2" }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "upgrades from migration 132 to 133 migrating all 5 SilanMatters categories idempotently with fail-closed guard",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 132 });
+      const ts = "2026-12-03T00:00:00.000Z";
+
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, ${ts}, ${ts})
+      `;
+      // Conversations: conv-s2 belongs to substantive space S2; conv-type3 belongs to Type 3 shell; conv-free has no space.
+      yield* sql`
+        INSERT INTO silan_conversations (
+          environment_id, conversation_id, owner_scope, created_by_principal_id,
+          title, lifecycle, revision, message_count, last_message_at, created_sequence,
+          created_at, updated_at, provenance_json, space_id
+        ) VALUES
+          ('env', 'conv-s2', 'owner', 'owner', 'S2 conv', 'active', 1, 1, ${ts}, 1, ${ts}, ${ts}, NULL, 'space-s1'),
+          ('env', 'conv-t3', 'owner', 'owner', 'Move conv', 'active', 1, 1, ${ts}, 2, ${ts}, ${ts}, NULL, 'matter-t3'),
+          ('env', 'conv-free', 'owner', 'owner', 'Free conv', 'active', 1, 1, ${ts}, 3, ${ts}, ${ts}, NULL, NULL)
+      `;
+      yield* sql`
+        INSERT INTO silan_experiences (
+          environment_id, owner_scope, experience_id, revision, conversation_id,
+          message_id, message_revision, author_principal_id, occurred_at, created_at, content
+        ) VALUES
+          ('env', 'owner', 'exp-t1', 1, 'conv-s2', 'msg-1', 1, 'owner', ${ts}, ${ts}, 'Substantive project space'),
+          ('env', 'owner', 'exp-t2', 1, 'conv-s2', 'msg-2', 1, 'owner', ${ts}, ${ts}, 'Finish API migration in S1'),
+          ('env', 'owner', 'exp-t3', 1, 'conv-t3', 'msg-3', 1, 'owner', ${ts}, ${ts}, '月底前搬家，下一步联系搬家公司'),
+          ('env', 'owner', 'exp-t4a', 1, 'conv-s2', 'msg-4', 1, 'owner', ${ts}, ${ts}, 'Maybe upgrade DB driver in S1'),
+          ('env', 'owner', 'exp-t4b', 1, 'conv-free', 'msg-5', 1, 'owner', ${ts}, ${ts}, 'Maybe renew passport soon'),
+          ('env', 'owner', 'exp-t5', 1, 'conv-free', 'msg-6', 1, 'owner', ${ts}, ${ts}, 'Old abandoned idea')
+      `;
+
+      // Seed all 5 categories: Type 1 (substantive space), Type 2 (lightweight in S1),
+      // Type 3 (standalone lightweight), Type 4a/4b (candidates), Type 5 (abandoned).
+      yield* sql`
+        INSERT INTO silan_spaces (
+          environment_id, owner_scope, space_id, author_principal_id, revision,
+          title, goal, progress_summary, blocker, next_step, origin, status, adopted,
+          origin_conversation_id, origin_experience_id, origin_experience_revision,
+          created_at, updated_at
+        ) VALUES
+          ('env', 'owner', 'space-s1', 'owner', 1, 'Product Core', 'Ship v1.2', 'In beta', NULL, 'Finalize launch',
+           'userStated', 'active', 1, 'conv-s2', 'exp-t1', 1, ${ts}, ${ts}),
+          ('env', 'owner', 'matter-t2', 'owner', 1, 'API 迁移', '切到新契约', NULL, NULL, '补齐测试',
+           'userStated', 'active', 1, 'conv-s2', 'exp-t2', 1, ${ts}, ${ts}),
+          ('env', 'owner', 'matter-t3', 'owner', 1, '搬家', '月底前搬完', NULL, NULL, '联系搬家公司',
+           'userStated', 'active', 1, 'conv-t3', 'exp-t3', 1, ${ts}, ${ts}),
+          ('env', 'owner', 'matter-t4a', 'silan', 1, '升级驱动', '考虑升级 SQLite 驱动', NULL, NULL, '评估兼容性',
+           'silanInferred', 'candidate', 0, 'conv-s2', 'exp-t4a', 1, ${ts}, ${ts}),
+          ('env', 'owner', 'matter-t4b', 'silan', 1, '换护照', '确认护照到期日', NULL, NULL, '查护照页',
+           'silanInferred', 'candidate', 0, 'conv-free', 'exp-t4b', 1, ${ts}, ${ts}),
+          ('env', 'owner', 'matter-t5', 'owner', 1, '旧想法', '已放弃的事项', NULL, NULL, NULL,
+           'userStated', 'abandoned', 1, 'conv-free', 'exp-t5', 1, ${ts}, ${ts})
+      `;
+      yield* sql`
+        INSERT INTO silan_space_mounts (
+          environment_id, owner_scope, mount_id, space_id, revision,
+          kind, project_id, label, is_default, sort_order, created_at, updated_at
+        ) VALUES (
+          'env', 'owner', 'mnt-1', 'space-s1', 1, 'project', 'proj-1', 'core', 1, 0, ${ts}, ${ts}
+        )
+      `;
+      // Subsidiary memory under matter-t3 and residual reference_kind = 'matter' memory pointing to matter-t2.
+      yield* sql`
+        INSERT INTO silan_memory_entries (
+          environment_id, owner_scope, memory_id, lineage_id, revision,
+          scope_kind, space_id, conversation_id, bot_id,
+          kind, origin, author_kind, author_id, author_thread_id,
+          status, sensitivity, confirmed, pinned,
+          summary, body, tags_json, rule_key, rule_value, context_use, inference_category,
+          source_kind, source_id, source_revision, supporting_source_json, evidence_quote,
+          reference_kind, reference_id, reference_revision,
+          valid_from, valid_until, expires_at, superseded_by,
+          conflict_with_id, consolidation_batch_id, hit_count, last_used_at,
+          created_at, updated_at
+        ) VALUES
+          ('env', 'owner', 'mem-sub-t3', 'mem-sub-t3', 1,
+           'space', 'matter-t3', 'conv-t3', NULL,
+           'fact', 'userStated', 'user', 'owner', NULL,
+           'active', 'standard', 1, 0,
+           '纸箱数量', '大概需要二十个纸箱', NULL, NULL, NULL, NULL, NULL,
+           'userMessage', 'exp-t3', 1, NULL, NULL,
+           NULL, NULL, NULL,
+           ${ts}, NULL, NULL, NULL, NULL, NULL, 0, NULL, ${ts}, ${ts}),
+          ('env', 'owner', 'mem-ref-t2', 'mem-ref-t2', 1,
+           'global', NULL, 'conv-s2', NULL,
+           'fact', 'userStated', 'user', 'owner', NULL,
+           'active', 'standard', 1, 0,
+           '迁移备注', '先跑集成测试', NULL, NULL, NULL, NULL, NULL,
+           'userMessage', 'exp-t2', 1, NULL, NULL,
+           'matter', 'matter-t2', 1,
+           ${ts}, NULL, NULL, NULL, NULL, NULL, 0, NULL, ${ts}, ${ts})
+      `;
+
+      // Run migration 133 and verify idempotency on re-run.
+      assert.deepEqual(yield* runMigrations(), [[133, "SilanMigrateMattersToTemporalMemory"]]);
+      assert.deepEqual(yield* runMigrations(), []);
+
+      // Type 1 stays active & unmigrated; Type 2/3/4a/4b marked abandoned with migrated_to_memory_id; Type 5 stays abandoned with NULL.
+      const spaces = yield* sql<{
+        readonly space_id: string;
+        readonly status: string;
+        readonly migrated_to_memory_id: string | null;
+      }>`SELECT space_id, status, migrated_to_memory_id FROM silan_spaces ORDER BY space_id ASC`;
+      assert.deepEqual(spaces, [
+        { space_id: "matter-t2", status: "abandoned", migrated_to_memory_id: "m:matter-t2" },
+        { space_id: "matter-t3", status: "abandoned", migrated_to_memory_id: "m:matter-t3" },
+        { space_id: "matter-t4a", status: "abandoned", migrated_to_memory_id: "m:matter-t4a" },
+        { space_id: "matter-t4b", status: "abandoned", migrated_to_memory_id: "m:matter-t4b" },
+        { space_id: "matter-t5", status: "abandoned", migrated_to_memory_id: null },
+        { space_id: "space-s1", status: "active", migrated_to_memory_id: null },
+      ]);
+
+      // Migrated entries land in the exact expected scopes and statuses; Type 5 has no entry.
+      const entries = yield* sql<{
+        readonly memory_id: string;
+        readonly scope_kind: string;
+        readonly space_id: string | null;
+        readonly status: string;
+        readonly confirmed: number;
+        readonly reference_kind: string | null;
+      }>`
+        SELECT memory_id, scope_kind, space_id, status, confirmed, reference_kind
+        FROM silan_memory_entries
+        ORDER BY memory_id ASC
+      `;
+      assert.deepEqual(entries, [
+        {
+          memory_id: "m:matter-t2",
+          scope_kind: "space",
+          space_id: "space-s1",
+          status: "active",
+          confirmed: 1,
+          reference_kind: null,
+        },
+        {
+          memory_id: "m:matter-t3",
+          scope_kind: "global",
+          space_id: null,
+          status: "active",
+          confirmed: 1,
+          reference_kind: null,
+        },
+        {
+          memory_id: "m:matter-t4a",
+          scope_kind: "space",
+          space_id: "space-s1",
+          status: "candidate",
+          confirmed: 0,
+          reference_kind: null,
+        },
+        {
+          memory_id: "m:matter-t4b",
+          scope_kind: "global",
+          space_id: null,
+          status: "candidate",
+          confirmed: 0,
+          reference_kind: null,
+        },
+        {
+          memory_id: "mem-ref-t2",
+          scope_kind: "space",
+          space_id: "space-s1",
+          status: "active",
+          confirmed: 1,
+          reference_kind: null,
+        },
+        {
+          memory_id: "mem-sub-t3",
+          scope_kind: "global",
+          space_id: null,
+          status: "active",
+          confirmed: 1,
+          reference_kind: null,
+        },
+      ]);
+
+      // Temporal rows carry next_step, time_status, reminder_state = 'none', and migrated_from_space_id.
+      const temporals = yield* sql<{
+        readonly lineage_id: string;
+        readonly time_status: string;
+        readonly next_step: string | null;
+        readonly reminder_state: string;
+        readonly migrated_from_space_id: string | null;
+      }>`
+        SELECT lineage_id, time_status, next_step, reminder_state, migrated_from_space_id
+        FROM silan_memory_temporal
+        ORDER BY lineage_id ASC
+      `;
+      assert.deepEqual(temporals, [
+        {
+          lineage_id: "m:matter-t2",
+          time_status: "in_progress",
+          next_step: "补齐测试",
+          reminder_state: "none",
+          migrated_from_space_id: "matter-t2",
+        },
+        {
+          lineage_id: "m:matter-t3",
+          time_status: "in_progress",
+          next_step: "联系搬家公司",
+          reminder_state: "none",
+          migrated_from_space_id: "matter-t3",
+        },
+        {
+          lineage_id: "m:matter-t4a",
+          time_status: "todo",
+          next_step: "评估兼容性",
+          reminder_state: "none",
+          migrated_from_space_id: "matter-t4a",
+        },
+        {
+          lineage_id: "m:matter-t4b",
+          time_status: "todo",
+          next_step: "查护照页",
+          reminder_state: "none",
+          migrated_from_space_id: "matter-t4b",
+        },
+      ]);
+
+      // Conversation bound to retired Type 3 shell was gently unbound back to NULL.
+      const convT3 = yield* sql<{ readonly space_id: string | null }>`
+        SELECT space_id FROM silan_conversations WHERE conversation_id = 'conv-t3'
+      `;
+      assert.deepEqual(convT3, [{ space_id: null }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

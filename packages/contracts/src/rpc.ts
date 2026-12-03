@@ -102,11 +102,6 @@ import {
   SilanMemoryTemporalRpcError,
   SilanMutationError,
   SilanReadError,
-  SilanListMattersInput,
-  SilanListMattersResult,
-  SilanMatterMutationError,
-  SilanMutateMatterInput,
-  SilanMutateMatterResult,
   SilanListConsolidationRunsInput,
   SilanListConsolidationRunsResult,
   SilanRunMemoryConsolidationInput,
@@ -2634,18 +2629,6 @@ const WsSilanRejectWorkRpc = Rpc.make(WS_METHODS.silanRejectWork, {
   error: SilanWorkRpcError,
 });
 
-const WsSilanListMattersRpc = Rpc.make(WS_METHODS.silanListMatters, {
-  payload: SilanListMattersInput,
-  success: SilanListMattersResult,
-  error: SilanAccessDeniedError,
-});
-
-const WsSilanMutateMatterRpc = Rpc.make(WS_METHODS.silanMutateMatter, {
-  payload: SilanMutateMatterInput,
-  success: SilanMutateMatterResult,
-  error: SilanMatterMutationError,
-});
-
 const WsSilanSetConversationSpaceRpc = Rpc.make(WS_METHODS.silanSetConversationSpace, {
   payload: SilanSetConversationSpaceInput,
   success: SilanSetConversationSpaceResult,
@@ -2962,8 +2945,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanMutateSpaceRpc,
   WsSilanListMountableProjectsRpc,
   WsSilanMutateSpaceMountRpc,
-  WsSilanListMattersRpc,
-  WsSilanMutateMatterRpc,
   WsSilanListMemoryEntriesRpc,
   WsSilanSearchMemoryEntriesRpc,
   WsSilanMutateMemoryEntryRpc,

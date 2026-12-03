@@ -1916,7 +1916,7 @@ export const layerWsRpc = (
           silanQueue: true as const,
           ...(silan.mcpAvailable ? { silanMcpSettings: true as const } : {}),
           silanUnderstanding: true as const,
-          silanMatters: true as const,
+          silanSpaces: true as const,
           silanWork: true as const,
           silanMemory: true as const,
           silanMemoryTemporal: true as const,
@@ -2106,8 +2106,6 @@ export const layerWsRpc = (
           silan.decideBotRequest(currentSession, input),
         [WS_METHODS.silanAppendBotSkillNote]: (input) =>
           silan.appendBotSkillNote(currentSession, input),
-        [WS_METHODS.silanListMatters]: (input) => silan.listMatters(currentSession, input),
-        [WS_METHODS.silanMutateMatter]: (input) => silan.mutateMatter(currentSession, input),
         [WS_METHODS.silanSetConversationSpace]: (input) =>
           silan.setConversationSpace(currentSession, input),
         [WS_METHODS.silanListSpaces]: (input) => silan.listSpaces(currentSession, input),

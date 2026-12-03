@@ -123,7 +123,7 @@ vi.mock(import("../../state/silan"), () => {
   });
   return {
     silan: {
-      mattersCapability: () => trueAtom,
+      workCapability: () => trueAtom,
       memoryCapability: () => trueAtom,
       spacesCapability: () => falseAtom,
       stateAtom: () => emptyStateAtom,

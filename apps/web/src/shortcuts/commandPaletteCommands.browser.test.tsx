@@ -54,10 +54,6 @@ vi.mock("../state/silan", async (original) => {
     ...actual,
     silan: {
       ...actual.silan,
-      mattersCapability: (envId: EnvironmentId) =>
-        silanMockState.readyEnvironmentId === null
-          ? actual.silan.mattersCapability(envId)
-          : trueAtom,
       workCapability: (envId: EnvironmentId) =>
         silanMockState.readyEnvironmentId === null ? actual.silan.workCapability(envId) : trueAtom,
     },

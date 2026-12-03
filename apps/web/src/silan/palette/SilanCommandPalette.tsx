@@ -132,15 +132,12 @@ export function SilanCommandPaletteDialog(props: {
       ? noPermissionAtom
       : setSilanConversationSpaceCommand.permissionAtom(environmentId),
   );
-  const canViewMatters = useAtomValue(
-    environmentId === null ? noPermissionAtom : silan.mattersCapability(environmentId),
-  );
   const canViewWork = useAtomValue(
     environmentId === null
       ? noPermissionAtom
       : (silan.workCapability?.(environmentId) ?? noPermissionAtom),
   );
-  const canViewInbox = canViewWork || canViewMatters;
+  const canViewInbox = canViewWork;
   const canViewMemory = useAtomValue(
     environmentId === null ? noPermissionAtom : silan.memoryCapability(environmentId),
   );

@@ -32,7 +32,6 @@ import { type ChatCanvasStore } from "../../components/chat/canvasStore";
 import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import { Button } from "../../components/ui/button";
 import { PopoverCreateHandle } from "../../components/ui/popover";
-import { MattersPanel } from "../../components/silan/MattersPanel";
 import { SilanCodingToolsHintStrip } from "../../components/silan/SilanCodingToolsHintStrip";
 import { type SilanComposerPopoverKind } from "../../components/silan/SilanComposerPillControls";
 import {
@@ -69,7 +68,6 @@ export function SilanEnvironmentView({
   select,
   panel,
   closePanel,
-  mattersSupported,
   memorySupported,
   understandingSupported,
   notesSupported,
@@ -104,7 +102,6 @@ export function SilanEnvironmentView({
   ) => Promise<void>;
   readonly panel: SilanPanel | null;
   readonly closePanel: () => void;
-  readonly mattersSupported: boolean;
   readonly memorySupported: boolean;
   readonly understandingSupported: boolean;
   readonly notesSupported: boolean;
@@ -478,14 +475,6 @@ export function SilanEnvironmentView({
         ) : null}
       </ChatCanvas>
 
-      {status === "ready" && panel === "matters" && mattersSupported ? (
-        <MattersPanel
-          environmentId={environmentId}
-          conversationId={active?.conversation?.lifecycle === "active" ? conversationId : null}
-          messages={active?.messages ?? emptyMessages}
-          onClose={closePanel}
-        />
-      ) : null}
       {status === "ready" &&
       panel === "understanding" &&
       conversationId &&

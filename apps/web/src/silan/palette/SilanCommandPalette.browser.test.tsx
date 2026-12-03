@@ -139,7 +139,6 @@ vi.mock("../../state/silan", async () => {
   });
   return {
     silan: {
-      mattersCapability: () => trueAtom,
       workCapability: () => trueAtom,
       memoryCapability: () => trueAtom,
       notesCapability: () => trueAtom,

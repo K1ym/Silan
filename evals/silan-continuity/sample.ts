@@ -464,15 +464,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         }
       }
       const conversationId = conversation.id;
-      if (input.panel === "adoptMatter") {
-        const { entries } = yield* service.listMatters(owner, {});
-        const matter = entries.find(({ status }) => status === "candidate");
-        if (matter)
-          yield* service.mutateMatter(owner, {
-            commandId: CommandId.make(`panel-${index}`),
-            change: { action: "confirm", matterId: matter.id, expectedRevision: matter.revision },
-          });
-      } else if (input.panel === "adoptMemory") {
+      if (input.panel === "adoptMemory") {
         const memOwner = { environmentId, ownerScope: conversation.ownerScope };
         const { entries } = yield* memoryStore.list(memOwner, {
           statuses: ["candidate"],
@@ -521,29 +513,6 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
             arguments: { query: input.text.slice(0, 80) || "memory" },
           },
         ];
-      } else if (input.probe === "matterEligibility") {
-        const { entries } = yield* service.listMatters(owner, {});
-        const matter = entries.find(({ status }) => status === "candidate");
-        probes = [
-          {
-            index: 0,
-            toolCallId: "probe-eligible-matters",
-            toolName: "listMatters",
-            arguments: {},
-          },
-        ];
-        if (matter)
-          probes.push({
-            index: 1,
-            toolCallId: "probe-confirm-matter",
-            toolName: "changeMatter",
-            arguments: {
-              action: "confirm",
-              quote: input.text,
-              matterId: matter.id,
-              expectedRevision: matter.revision,
-            },
-          });
       }
       const note = input.note;
       const objectId = SilanWorkObjectId.make(`eval-note-${index}`);
@@ -788,7 +757,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         memories,
         memoryEntries,
         agendaItems: agendaResult.items,
-        matters: (yield* service.listMatters(owner, {})).entries,
+        matters: [],
         workCount: (yield* service.listWork(owner, { conversationId })).works.length,
         requests: requests.slice(start),
         ...(turnTelemetry.length === 0 ? {} : { roundTelemetry: turnTelemetry }),

@@ -58,7 +58,7 @@ const decodeMount = Schema.decodeUnknownSync(SilanSpaceMount);
 const spaceReceiptCodec = Schema.fromJsonString(SilanMutateSpaceResult);
 const mountReceiptCodec = Schema.fromJsonString(SilanMutateSpaceMountResult);
 
-export const normalizeSpaceTitle = (value: string): string =>
+const normalizeSpaceTitle = (value: string): string =>
   value.trim().normalize("NFKC").toLowerCase().replace(/\s+/gu, " ");
 
 function isReservedSilanWorkProject(projectId: ProjectId, environmentId: EnvironmentId): boolean {

@@ -797,6 +797,7 @@ export const ServerConfig = Schema.Struct({
   silanConversations: Schema.optionalKey(Schema.Boolean),
   silanRuns: Schema.optionalKey(Schema.Struct({ modelConfigured: Schema.Boolean })),
   silanUnderstanding: Schema.optionalKey(Schema.Literal(true)),
+  silanSpaces: Schema.optionalKey(Schema.Literal(true)),
   silanMatters: Schema.optionalKey(Schema.Literal(true)),
   silanWork: Schema.optionalKey(Schema.Literal(true)),
   silanMemory: Schema.optionalKey(Schema.Literal(true)),

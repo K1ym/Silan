@@ -338,7 +338,7 @@ export const SilanMemory = Schema.Struct({
 });
 export type SilanMemory = typeof SilanMemory.Type;
 
-export const SilanMatterFields = {
+const SilanMatterFields = {
   title: SilanConversationTitle,
   summary: SilanMemoryText,
   openQuestion: Schema.NullOr(SilanMemoryText),

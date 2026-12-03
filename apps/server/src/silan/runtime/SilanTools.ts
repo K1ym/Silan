@@ -56,11 +56,6 @@ import {
   SilanRunPlan,
   SilanMaterialInput,
   SilanWorkingRuleProposal,
-  SilanMatterChange,
-  SilanListMattersInput,
-  type SilanListMattersResult,
-  type SilanMatterMutationError,
-  type SilanMutateMatterResult,
   type SilanMemoryEntryMutationError,
   type SilanReadError,
   type SilanRunActivity,
@@ -136,7 +131,6 @@ import type {
   SilanConversationSearchCursor,
   SilanFindConversationsResult,
 } from "../foundation/SilanStore.ts";
-import { normalizeMatterTitle } from "../memory/SilanMatters.ts";
 import {
   SILAN_BLOCK_INTENT_PATTERN,
   SILAN_RETRACT_INTENT_PATTERN,
@@ -169,30 +163,6 @@ import {
 const MAX_PAGE_BYTES = 4_096;
 const RECALL_PAGE_BYTES = 512;
 const MAX_RESULT_TOKENS = 24_576;
-const matterDirective = {
-  create: /(?:create|leave|keep|save|record|start|open|add|track)\b[^.!?。！？\n]*\bmatter\b/u,
-  revise: /(?:revise|update|correct|rename|edit)\b/u,
-  pause: /(?:pause|defer|put\b[^.!?。！？\n]*\bon hold)\b/u,
-  complete: /(?:complete|close|finish|mark\b[^.!?。！？\n]*\bcomplete)\b/u,
-  abandon: /(?:abandon|drop|discard)\b/u,
-  reopen: /(?:reopen|resume)\b/u,
-};
-const candidateMatter =
-  /\bcandidate\b[^.!?。！？\n]*\bmatter\b|\bmatter\b[^.!?。！？\n]*\b(?:just|only) a lead\b/iu;
-
-function hasUserDirective(text: string, directive: RegExp, quote = text) {
-  const pattern = new RegExp(
-    String.raw`(?:^|[.!?]\s+|[。！？]|\r?\n)\s*((?:please\s+|(?:can|could|would|will) you\s+|i(?:['’]d like| (?:just )?want| would like) (?:you )?to\s+|let['’]s\s+)*(?:${directive.source}))`,
-    "giu",
-  );
-  for (const match of text.matchAll(pattern)) {
-    const clause = match[1]!;
-    const index = match.index + match[0].length - clause.length;
-    const start = text.lastIndexOf(quote, index);
-    if (start >= 0 && start + quote.length >= index + clause.length) return true;
-  }
-  return false;
-}
 const correctionRequest = {
   retract: SILAN_RETRACT_INTENT_PATTERN,
   block: SILAN_BLOCK_INTENT_PATTERN,
@@ -1094,15 +1064,12 @@ const toolInventory = [
 export const SILAN_TOOLS: ReadonlyArray<SilanModelToolDefinition> = toolInventory.map(
   ({ access: _access, ...definition }) => definition,
 );
-// Keep legacy matters tool access classification so existing runtime/eval callers still journal safely.
-const toolAccess = new Map<string, "readOnly" | "write" | "serial">([
-  ...toolInventory.map(({ name, access }): readonly [string, "readOnly" | "write" | "serial"] => [
+const toolAccess = new Map<string, "readOnly" | "write" | "serial">(
+  toolInventory.map(({ name, access }): readonly [string, "readOnly" | "write" | "serial"] => [
     name,
     access,
   ]),
-  ["listMatters", "readOnly"],
-  ["changeMatter", "write"],
-]);
+);
 const noteWriteTools = new Set([
   "appendToNote",
   "updateNote",
@@ -1582,9 +1549,6 @@ export type SilanSaveMemoryActionResult =
     }
   | { readonly blocked: true; readonly category: string };
 
-const decodeListMatters = Schema.decodeUnknownResult(SilanListMattersInput, {
-  onExcessProperty: "error",
-});
 const FindConversationsArguments = Schema.Struct({
   query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8 }))),
@@ -1594,9 +1558,6 @@ const decodeFindConversations = Schema.decodeUnknownResult(FindConversationsArgu
 const searchCursor = Schema.fromJsonString(Schema.Struct({ a: Schema.String, c: Schema.String }));
 const decodeSearchCursor = Schema.decodeUnknownResult(searchCursor);
 const encodeSearchCursor = Schema.encodeSync(searchCursor);
-const decodeMatterChange = Schema.decodeUnknownResult(SilanMatterChange, {
-  onExcessProperty: "error",
-});
 const encodeToolResult = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const protectedSegment =
@@ -1717,10 +1678,6 @@ export function materialMetadata({ materialId, name, revision, digest, text }: S
   return { materialId, name, revision, digest, sizeBytes: bytes(text) };
 }
 
-function privateMatterCall({ toolName, arguments: args }: SilanModelToolCall) {
-  return toolName === "changeMatter" && args.action === "create" && args.origin === "silanInferred";
-}
-
 export function writeCallTarget(call: SilanModelToolCall) {
   const { toolName, arguments: args } = call;
   switch (toolName) {
@@ -1736,11 +1693,6 @@ export function writeCallTarget(call: SilanModelToolCall) {
         return [args.action, args.kind, args.scope, args.spaceId, args.text];
       }
       return [args.action, args.memoryId ?? args.inferenceCategory];
-    case "changeMatter":
-      if (privateMatterCall(call) && typeof args.title === "string") {
-        return [args.action, normalizeMatterTitle(args.title)];
-      }
-      return [args.action, args.action === "create" ? args.title : args.matterId];
     case "setConversationTitle":
       return [];
     case "proposeWorkingRule":
@@ -1778,10 +1730,7 @@ export function writeCallFingerprint(
   target: ReturnType<typeof writeCallTarget>,
 ) {
   if (target === undefined) return undefined;
-  return stableStringify([
-    call.toolName,
-    privateMatterCall(call) ? [call.arguments.origin, ...target] : call.arguments,
-  ]);
+  return stableStringify([call.toolName, call.arguments]);
 }
 
 function privateSaveMemoryCall(call: SilanModelToolCall) {
@@ -1839,9 +1788,7 @@ export function silanToolTimeout(call: SilanModelToolCall) {
     call,
     { error: "toolTimeout", message: "This tool did not finish within its time limit." },
     undefined,
-    privateSaveMemoryCall(call) ||
-      call.toolName === "saveMemory" ||
-      call.toolName === "changeMatter",
+    privateSaveMemoryCall(call) || call.toolName === "saveMemory",
   );
 }
 
@@ -1856,9 +1803,7 @@ export function silanRecoveredTool(call: SilanModelToolCall, recovery: "committe
           : "This external action may have taken effect. It was not repeated. Check Work and tell the user what still needs verification.",
     },
     undefined,
-    privateSaveMemoryCall(call) ||
-      call.toolName === "saveMemory" ||
-      call.toolName === "changeMatter",
+    privateSaveMemoryCall(call) || call.toolName === "saveMemory",
   );
 }
 
@@ -1931,12 +1876,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         readonly cursor?: SilanConversationSearchCursor;
       },
     ) => Effect.Effect<SilanFindConversationsResult, SilanReadError>;
-    readonly listMatters: (
-      before: number | undefined,
-    ) => Effect.Effect<SilanListMattersResult, SilanReadError>;
-    readonly changeMatter: (
-      change: SilanMatterChange,
-    ) => Effect.Effect<SilanMutateMatterResult, SilanMatterMutationError>;
     readonly searchMemory: (input: {
       readonly query: string;
       readonly scopeFilter?: SilanMemorySearchScopeFilter | undefined;
@@ -1992,7 +1931,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     redactCall = false,
     target?: string,
   ) => toolResult(call, body, activity, redactCall, target);
-  const privateMatter = privateMatterCall(call);
   const privateSave = privateSaveMemoryCall(call);
   if (actions.repeated) {
     return respond(
@@ -2001,7 +1939,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         message: "Stop repeating this call and answer or try something different.",
       },
       undefined,
-      privateMatter || privateSave,
+      privateSave,
     );
   }
   if (call.toolName === "updatePlan") {
@@ -2766,100 +2704,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         ...(queryTarget === undefined ? {} : { target: queryTarget }),
       },
     );
-  }
-  if (call.toolName === "listMatters") {
-    const decoded = decodeListMatters(call.arguments);
-    if (Result.isFailure(decoded)) return respond({ error: "invalidArguments" });
-    const result = yield* Effect.result(actions.listMatters(decoded.success.before));
-    if (Result.isFailure(result)) return respond({ error: result.failure._tag });
-    return respond(
-      {
-        entries: result.success.entries.map(({ id, revision, title, status }) => ({
-          matterId: id,
-          revision,
-          title,
-          status,
-        })),
-        nextCursor: result.success.nextCursor,
-      },
-      { kind: "tool", tool: call.toolName },
-    );
-  }
-  if (call.toolName === "changeMatter") {
-    const { quote, ...args } = call.arguments;
-    if (args.action === "confirm")
-      return respond(
-        { error: "invalidArguments", message: "The user adopts candidates in the Matters panel." },
-        undefined,
-        true,
-      );
-    if (
-      typeof quote !== "string" ||
-      quote.trim().length === 0 ||
-      quote.length > 240 ||
-      !actions.userEvidence.text.includes(quote) ||
-      "sourceMessageId" in args
-    ) {
-      return respond({ error: "invalidArguments" }, undefined, privateMatter);
-    }
-    const decoded = decodeMatterChange(
-      args.action === "create" || args.action === "revise"
-        ? { ...args, sourceMessageId: actions.userEvidence.id }
-        : args,
-    );
-    if (Result.isFailure(decoded))
-      return respond({ error: "invalidArguments" }, undefined, privateMatter);
-    const action = decoded.success.action;
-    if (
-      action === "confirm" ||
-      !hasUserDirective(actions.userEvidence.text, matterDirective[action], quote)
-    ) {
-      return respond(
-        {
-          error: "invalidArguments",
-          message:
-            "Quote the current user's request for this matter change. The user adopts candidates in the Matters panel.",
-        },
-        undefined,
-        privateMatter,
-      );
-    }
-    if (
-      decoded.success.action === "create" &&
-      decoded.success.origin === "userStated" &&
-      candidateMatter.test(actions.userEvidence.text)
-    ) {
-      return respond(
-        {
-          error: "invalidArguments",
-          message:
-            "Use origin silanInferred for a requested candidate. The user adopts candidates in the Matters panel.",
-        },
-        undefined,
-        true,
-      );
-    }
-    const result = yield* Effect.result(actions.changeMatter(decoded.success));
-    if (Result.isFailure(result)) {
-      const { failure } = result;
-      return respond(
-        { error: failure._tag === "SilanMatterError" ? failure.reason : failure._tag },
-        undefined,
-        privateMatter,
-      );
-    }
-    const { id, revision, status } = result.success.matter;
-    return status === "candidate"
-      ? respond(
-          {
-            saved: true,
-            message:
-              "Candidate saved for the user's review in the Matters panel. It will not appear in listMatters. Do not create this candidate again.",
-          },
-          undefined,
-          true,
-        )
-      : respond({ matterId: id, revision, status });
   }
   if (call.toolName === "searchMemory") {
     const decoded = decodeSearchMemory(call.arguments);

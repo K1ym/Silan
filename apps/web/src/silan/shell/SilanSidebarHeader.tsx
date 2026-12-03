@@ -127,13 +127,10 @@ export function SilanSidebarHeader({
     headerState,
   } = useSilanShellEnvironmentState();
 
-  const canViewMatters = useAtomValue(
-    environmentId === null ? noCapability : silan.mattersCapability(environmentId),
-  );
   const canViewWork = useAtomValue(
     environmentId === null ? noCapability : (silan.workCapability?.(environmentId) ?? noCapability),
   );
-  const canViewInbox = canViewWork || canViewMatters;
+  const canViewInbox = canViewWork;
   const canViewMemory = useAtomValue(
     environmentId === null ? noCapability : silan.memoryCapability(environmentId),
   );

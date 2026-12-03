@@ -404,7 +404,6 @@ export function SilanConversation({
   })();
 
   const panel = useAtomValue(silanActivePanelAtom);
-  const canViewMatters = useAtomValue(id === null ? noCapability : silan.mattersCapability(id));
   const canViewMemory = useAtomValue(id === null ? noCapability : silan.memoryCapability(id));
   const canViewUnderstanding = useAtomValue(
     id === null ? noCapability : silan.understandingCapability(id),
@@ -648,7 +647,6 @@ export function SilanConversation({
               select={select}
               panel={panel}
               closePanel={() => setSilanActivePanel(null)}
-              mattersSupported={canViewMatters}
               memorySupported={canViewMemory}
               understandingSupported={canViewUnderstanding}
               notesSupported={notesSupported}

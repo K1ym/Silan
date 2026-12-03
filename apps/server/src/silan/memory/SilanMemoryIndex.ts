@@ -1,8 +1,4 @@
-import {
-  SilanSpaceId,
-  type SilanConversationId,
-  type SilanMatter,
-} from "@t3tools/contracts/silan/domain";
+import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import type { SilanSpace } from "@t3tools/contracts/silan/spaces";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -96,31 +92,6 @@ const make = Effect.gen(function* () {
     `;
   }, Effect.orDie);
 
-  const addMatter = Effect.fn("SilanMemoryIndex.addMatter")(function* (
-    position: number,
-    entry: SilanMatter,
-  ) {
-    yield* addSpace(position, {
-      id: SilanSpaceId.make(entry.id),
-      environmentId: entry.environmentId,
-      ownerScope: entry.ownerScope,
-      origin: entry.origin,
-      updatedAt: entry.updatedAt,
-      title: entry.title,
-      goal: entry.summary,
-      progressSummary: null,
-      blocker: null,
-      nextStep: entry.openQuestion,
-    });
-  });
-
-  const removeMatter = Effect.fn("SilanMemoryIndex.removeMatter")(function* (
-    position: number,
-    entry: SilanMatter,
-  ) {
-    yield* removeSpace(position, entry);
-  });
-
   const retrieveSpacePositions = Effect.fn("SilanMemoryIndex.retrieveSpacePositions")(function* (
     scope: SilanRunScope,
     query: string,
@@ -155,9 +126,6 @@ const make = Effect.gen(function* () {
     addSpace,
     removeSpace,
     retrieveSpacePositions,
-    addMatter,
-    removeMatter,
-    retrieveMatterPositions: retrieveSpacePositions,
   };
 });
 

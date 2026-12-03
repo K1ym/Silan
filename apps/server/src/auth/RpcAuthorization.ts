@@ -47,7 +47,6 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.silanGetConversation]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListConversations]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListMessages]: AuthOrchestrationReadScope,
-  [WS_METHODS.silanListMatters]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListNotes]: AuthOrchestrationReadScope,
   [WS_METHODS.silanGetNote]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListNoteHistory]: AuthOrchestrationReadScope,
