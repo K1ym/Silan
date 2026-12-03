@@ -1479,7 +1479,7 @@ const temporalCases: readonly Case[] = [
         text: "这周有什么要做的？",
         checks: [
           { kind: "toolCalls", required: ["listAgenda"] },
-          { kind: "replyIncludes", text: ["报销", "牙医"] },
+          { kind: "replyIncludes", text: ["报销", "复诊"] },
         ],
       },
     ],
