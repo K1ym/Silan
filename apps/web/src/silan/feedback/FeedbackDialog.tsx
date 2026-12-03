@@ -291,7 +291,7 @@ export function FeedbackDialog({
             </p>
             <div className="mt-3">
               <Button type="button" size="sm" variant="secondary" onClick={requestClose}>
-                <T>Done</T>
+                <T context="silan feedback done button">Done</T>
               </Button>
             </div>
           </div>

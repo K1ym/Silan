@@ -251,7 +251,7 @@ describe("SilanSidebarList", () => {
     await expect.element(screen.getByPlaceholder("Category name")).toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: "Add bot or group" }));
-    await userEvent.click(page.getByRole("menuitem", { name: "Ask Silan to draft a bot…" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Draft a Bot…" }));
     expect(screen.router?.state.location.pathname).toBe("/bots");
     expect(screen.router?.state.location.search).toEqual({ flow: "draft" });
   });
@@ -526,7 +526,7 @@ describe("SilanSidebarList", () => {
 
     // Permanent group renders in its own Groups section, not under Helping out
     const groupsSection = screen.container.querySelector("[data-silan-sidebar-groups]");
-    const helpingSection = screen.container.querySelector('section[aria-label="Helping out"]');
+    const helpingSection = screen.container.querySelector('section[aria-label="Temporary"]');
     expect(groupsSection?.querySelector(`[data-silan-group-row="${grpId}"]`)).not.toBeNull();
     expect(helpingSection?.querySelector(`[data-silan-group-row="${grpId}"]`)).toBeNull();
     expect(helpingSection?.querySelector(`[data-silan-bot-row="${tmpId}"]`)).not.toBeNull();

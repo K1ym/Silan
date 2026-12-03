@@ -453,29 +453,27 @@ export function SilanGroupDetailsCard({
 
   const resolveMemberStatusBadge = (
     ring: BotAvatarRingState,
-  ): {
-    readonly label: string;
-    readonly className: string;
-  } | null => {
-    if (ring === "working" || ring === "thinking") {
-      return {
-        label: gt("Working", { $context: "silan group member status" }),
-        className: "text-2xs font-normal text-primary",
-      };
+  ): { readonly label: string; readonly className: string } | null => {
+    const mk = (label: string, tone: string) => ({
+      label,
+      className: `text-2xs font-normal ${tone}`,
+    });
+    switch (ring) {
+      case "working":
+      case "thinking":
+        return mk(gt("Working", { $context: "silan group member status" }), "text-primary");
+      case "needsYou":
+        return mk(
+          gt("Needs approval", { $context: "silan status label" }),
+          "text-silan-ochre-foreground",
+        );
+      case "failed":
+        return mk(gt("Failed", { $context: "silan status label" }), "text-destructive");
+      case "paused":
+        return mk(gt("Paused", { $context: "silan status label" }), "text-muted-foreground");
+      default:
+        return null;
     }
-    if (ring === "needsYou") {
-      return {
-        label: gt("Waiting on you"),
-        className: "text-2xs font-normal text-silan-ochre-foreground",
-      };
-    }
-    if (ring === "failed") {
-      return { label: gt("Didn't work"), className: "text-2xs font-normal text-destructive" };
-    }
-    if (ring === "paused") {
-      return { label: gt("Paused"), className: "text-2xs font-normal text-muted-foreground" };
-    }
-    return null;
   };
 
   const resolveRunnerShortName = (bot: SilanBotRosterEntry | undefined): string => {
@@ -535,7 +533,7 @@ export function SilanGroupDetailsCard({
             {/* ① 这个群：标题与共同目标 */}
             <ThreadDetailsSection
               headingId="silan-group-goal-heading"
-              title={gt("This Group")}
+              title={gt("This group")}
               separated={false}
               actions={
                 <div className="flex items-center gap-0.5">
@@ -822,12 +820,12 @@ export function SilanGroupDetailsCard({
                           type="button"
                           disabled={busy}
                           data-silan-txt-act=""
-                          aria-label={gt("Add Bot to Group")}
+                          aria-label={gt("Add member to group")}
                           className="text-2xs disabled:opacity-50"
                         />
                       }
                     >
-                      {gt("+ Add Bot")}
+                      {gt("+ Add member")}
                     </MenuTrigger>
                     <MenuPopup align="end">
                       {availableBotsToAdd.length > 0 ? (

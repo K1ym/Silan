@@ -473,7 +473,7 @@ export function evaluateRuntimeRequest(
     return {
       verdict: "stepUp",
       kind,
-      reason: "你的委派设为「都问我」。",
+      reason: "当前委派设为「每次询问」。",
     };
   }
 
@@ -561,8 +561,8 @@ export function evaluateRunBrake(input: {
       reason: "consecutiveFailures",
       at: input.at,
       detail: Number.isFinite(input.consecutiveFailures)
-        ? `连续失败已达 ${input.consecutiveFailures} 次上限，已自动刹车暂停。`
-        : "失败计数异常，已自动刹车暂停。",
+        ? `连续失败已达 ${input.consecutiveFailures} 次上限，已自动暂停。`
+        : "失败计数异常，已自动暂停。",
       ...context,
     };
   }
@@ -580,7 +580,7 @@ export function evaluateRunBrake(input: {
       at: input.at,
       detail: Number.isFinite(dailyRunLimit)
         ? `今日执行次数已达上限（${dailyRunLimit} 次）。`
-        : "今日执行次数上限校验异常，已自动刹车暂停。",
+        : "今日执行次数上限校验异常，已自动暂停。",
       ...context,
     };
   }
@@ -598,7 +598,7 @@ export function evaluateRunBrake(input: {
       at: input.at,
       detail: Number.isFinite(dailyCostUsdLimit)
         ? `今日花费已达上限（$${dailyCostUsdLimit.toFixed(2)}）。`
-        : "今日花费上限校验异常，已自动刹车暂停。",
+        : "今日花费上限校验异常，已自动暂停。",
       ...context,
     };
   }

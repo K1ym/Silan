@@ -86,7 +86,7 @@ function LocalEnvironmentOffState() {
             </p>
             <div className="mt-5">
               <Button render={<Link to="/settings/connections" />} size="sm">
-                <T>Open Environments</T>
+                <T>Open Devices & Connections</T>
               </Button>
             </div>
           </div>
@@ -130,7 +130,7 @@ function HostedPreviewStage({ onSignIn }: { readonly onSignIn: () => void }) {
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label={gt("Needs you", { $context: "silan sidebar header button" })}
+                    aria-label={gt("Pending", { $context: "silan sidebar header button" })}
                     data-silan-gated="no-computer"
                   >
                     <InboxIcon className="opacity-45" strokeWidth={1.5} />

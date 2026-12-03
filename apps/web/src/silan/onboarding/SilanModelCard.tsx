@@ -454,7 +454,7 @@ export function SilanModelCard({
       case "invalidTokenLimits":
         return gt("Context window and max output must be positive integers.");
       case "invalidTimeout":
-        return gt("Wait for first words must be between {min} and {max} seconds.", {
+        return gt("Response timeout must be between {min} and {max} seconds.", {
           min: SILAN_FIRST_OUTPUT_TIMEOUT_MIN_SECONDS,
           max: SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
         });
@@ -643,7 +643,7 @@ export function SilanModelCard({
             <div className="truncate text-sm leading-5 font-medium tracking-tight text-foreground">
               {title ??
                 (isFirstTimeView ? (
-                  <T>Connect her chat model</T>
+                  <T>Connect Silan's chat model</T>
                 ) : (
                   <>
                     <T>Primary chat endpoint</T> ·{" "}
@@ -1346,7 +1346,7 @@ export function SilanModelCard({
                         htmlFor={`${id}-timeout`}
                         className="block text-sm leading-5 font-medium text-foreground"
                       >
-                        <T>Wait for first words</T>
+                        <T>Response timeout</T>
                       </label>
                       <p className="text-xs leading-4.5 text-muted-foreground">
                         {gt("Up to ~{minutes} min per turn before timing out.", {
@@ -1361,7 +1361,7 @@ export function SilanModelCard({
                       max={SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS}
                       step={10}
                       unitLabel={gt("s", { $context: "seconds unit suffix" })}
-                      ariaLabel={gt("Wait for first words (seconds)")}
+                      ariaLabel={gt("Response timeout (seconds)")}
                       disabled={!canEdit || saving}
                       onChange={(seconds) =>
                         updateDraft({ firstOutputTimeoutSeconds: seconds }, { immediateSave: true })

@@ -678,7 +678,7 @@ describe("SilanBotFlows browser interactions", () => {
     await userEvent.click(page.getByRole("button", { name: "Tenancy, category & instructions" }));
     await expect.element(page.getByRole("combobox", { name: "Category" })).toBeVisible();
     await userEvent.click(page.getByRole("combobox", { name: "Tenancy" }));
-    await clickPopupItem(page.getByRole("option", { name: "Helping out" }));
+    await clickPopupItem(page.getByRole("option", { name: "Temporary" }));
     await expect.element(page.getByRole("combobox", { name: "Category" })).not.toBeInTheDocument();
     // Switch back to Permanent Bot so both spaces submit.
     await userEvent.click(page.getByRole("combobox", { name: "Tenancy" }));
@@ -1449,7 +1449,7 @@ describe("SilanBotFlows browser interactions", () => {
     await userEvent.fill(titleInput, "不知道");
     const goalInput = page.getByLabelText("What are you solving together?");
     await userEvent.fill(goalInput, "不知道");
-    await userEvent.click(page.getByRole("button", { name: "Start Group" }));
+    await userEvent.click(page.getByRole("button", { name: "New group" }));
 
     await vi.waitFor(() => {
       const createConvCall = mockState.calls.find(
@@ -3090,7 +3090,7 @@ describe("SilanBotFlows browser interactions", () => {
     await waitForSettledPopup(page.getByRole("dialog"));
     await userEvent.click(page.getByRole("combobox", { name: "Space" }));
     await clickPopupItem(page.getByRole("option", { name: "+ New space…" }));
-    const spaceDialog = page.getByRole("dialog", { name: "Open a space" });
+    const spaceDialog = page.getByRole("dialog", { name: "New space" });
     await waitForSettledPopup(spaceDialog);
 
     const spaceTitleInput = spaceDialog.getByPlaceholder(
@@ -3098,7 +3098,7 @@ describe("SilanBotFlows browser interactions", () => {
     );
     await expect.element(spaceTitleInput).toHaveFocus();
     await userEvent.fill(spaceTitleInput, "Release Space");
-    await userEvent.click(spaceDialog.getByRole("button", { name: "Open space" }));
+    await userEvent.click(spaceDialog.getByRole("button", { name: "Create space" }));
 
     // G9: mutateSpace failure keeps dialog open and renders inline alert.
     await expect.element(spaceDialog).toBeVisible();
@@ -3114,7 +3114,7 @@ describe("SilanBotFlows browser interactions", () => {
     await expect.element(localPathInput).toBeVisible();
     await expect.element(localPathInput).toHaveFocus();
     await userEvent.fill(localPathInput, "/bad/path");
-    await userEvent.click(spaceDialog.getByRole("button", { name: "Open space" }));
+    await userEvent.click(spaceDialog.getByRole("button", { name: "Create space" }));
 
     await expect.element(spaceDialog).toBeVisible();
     await expect

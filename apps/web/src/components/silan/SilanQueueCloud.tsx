@@ -185,9 +185,7 @@ export function SilanQueueCloud({
   const isExpandedMulti = items.length >= 2 && expanded;
 
   const waitCaption = replying
-    ? mode === "group"
-      ? gt("Sends when current reply finishes")
-      : gt("Sends when she finishes")
+    ? gt("Sends when current reply finishes")
     : gt("Paused · tap a cloud to send or edit");
 
   const renderActionPill = (

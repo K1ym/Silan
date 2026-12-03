@@ -51,7 +51,7 @@ export function SilanMcpSettingsPanel() {
         <p className="text-sm text-muted-foreground">
           {scope.kind === "environment"
             ? gt("Reconnect {label} to manage its MCP servers.", { label: scope.label })
-            : gt("Connect an environment to configure external MCP tools.")}
+            : gt("Connect a computer to configure external MCP tools.")}
         </p>
       </SettingsPageContainer>
     );

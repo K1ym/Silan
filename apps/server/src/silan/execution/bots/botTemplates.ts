@@ -678,7 +678,7 @@ export function makeBotTemplates(
               createdSkillNoteId = yield* prompts.createLinkedNote(
                 owner,
                 `${input.commandId}:${id}:skill`,
-                `${name} · 它的本事`,
+                `${name} · 技能与笔记`,
                 instructions || summary,
               );
               skillNoteId = createdSkillNoteId;

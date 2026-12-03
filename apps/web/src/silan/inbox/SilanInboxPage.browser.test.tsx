@@ -502,11 +502,11 @@ describe("SilanInboxPage", () => {
       { router: "/inbox" },
     );
 
-    await expect.element(screen.getByText("3 items waiting on you")).toBeVisible();
+    await expect.element(screen.getByText("3 pending items")).toBeVisible();
     await expect.element(screen.getByText("115_seed.ts")).toBeVisible();
     await expect.element(screen.getByText("42/42 passed · +84 −19")).toBeVisible();
-    await expect.element(screen.getByText("Remote machine VPS has 1 waiting")).toBeVisible();
-    await expect.element(screen.getByText("She also noticed 1 thing about you ·")).toBeVisible();
+    await expect.element(screen.getByText("VPS has 1 pending")).toBeVisible();
+    await expect.element(screen.getByText("Silan noted 1 item to review ·")).toBeVisible();
 
     // Filter to ESP32 Display space -> updates URL search and filters list
     await userEvent.click(screen.getByRole("tab", { name: /ESP32 Display/ }));
@@ -525,7 +525,7 @@ describe("SilanInboxPage", () => {
       { router: "/inbox" },
     );
 
-    await expect.element(screen.getByText("3 items waiting on you")).toBeVisible();
+    await expect.element(screen.getByText("3 pending items")).toBeVisible();
 
     // Approve urgent deletion request
     const allowDeleteButton = screen.getByRole("button", { name: /Allow delete/ });
@@ -597,10 +597,12 @@ describe("SilanInboxPage", () => {
     );
 
     await expect.element(screen.getByTestId("silan-inbox-calm-empty")).toBeVisible();
-    await expect.element(screen.getByText("Nothing waiting on you")).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "See finished today" })).toBeVisible();
+    await expect.element(screen.getByText("Nothing pending")).toBeVisible();
     await expect
-      .element(screen.getByRole("button", { name: "See what she decided for you" }))
+      .element(screen.getByRole("button", { name: "View completed today" }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "View Decided for you" }))
       .toBeVisible();
   });
 
@@ -639,7 +641,7 @@ describe("SilanInboxPage", () => {
       { router: "/inbox" },
     );
 
-    await expect.element(screen.getByText("2 items waiting on you")).toBeVisible();
+    await expect.element(screen.getByText("2 pending items")).toBeVisible();
 
     // Without selection, Escape and Enter must NOT decide the top urgent card
     await userEvent.keyboard("{Escape}");
@@ -740,7 +742,7 @@ describe("SilanInboxPage", () => {
       { router: "/inbox" },
     );
 
-    await expect.element(screen.getByText("2 items waiting on you")).toBeVisible();
+    await expect.element(screen.getByText("2 pending items")).toBeVisible();
 
     // Select the first card, then move focus into the right paper.
     await userEvent.keyboard("j");

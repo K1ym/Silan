@@ -111,9 +111,11 @@ export function formatConsolidationBatchSummary(
   if (parts.length > 0) {
     base = parts.join(" · ");
   } else if (batch.status === "budgetExceeded") {
-    base = gt("Daily LLM budget reached", { $context: "silan her consolidation summary" });
+    base = gt("Daily model organization limit reached", {
+      $context: "silan her consolidation summary",
+    });
   } else if (batch.status === "failed") {
-    base = gt("Consolidation failed", { $context: "silan her consolidation summary" });
+    base = gt("Organization failed", { $context: "silan her consolidation summary" });
   } else if (batch.status === "noop") {
     base = gt("No changes needed", { $context: "silan her consolidation summary" });
   } else {
@@ -150,11 +152,11 @@ export function SilanHerRestoreBanner({
   const whenLabel = formatShortSilanMonthDay(restoration.createdAt);
   const title =
     unacknowledgedCount > 1
-      ? gt("Host automatically blocked and restored {count} memories", {
+      ? gt("System automatically blocked and restored {count} memories", {
           count: unacknowledgedCount,
           $context: "silan her restore banner title",
         })
-      : gt("Host automatically blocked and restored 1 memory", {
+      : gt("System automatically blocked and restored 1 memory", {
           $context: "silan her restore banner title",
         });
 
@@ -166,7 +168,7 @@ export function SilanHerRestoreBanner({
         : gt("remove", { $context: "silan her restore banner verb" });
 
   const body = gt(
-    "{when}: a model tried to {action} “{summary}”. Because you did not explicitly ask to forget it, the host restored it automatically from a snapshot.",
+    "{when}: a model tried to {action} “{summary}”. Because you did not ask to forget it, the system restored it automatically.",
     {
       when: whenLabel,
       action: actionVerb,
@@ -308,6 +310,25 @@ export function SilanHerConsolidationTab({
     }
   };
 
+  const formatOperationTag = (op: SilanMemoryConsolidationOperation["op"]): string => {
+    switch (op) {
+      case "merge":
+        return gt("Merge", { $context: "silan her consolidation op tag" });
+      case "rewrite":
+        return gt("Revise", { $context: "silan her consolidation op tag" });
+      case "dedupe":
+        return gt("Dedupe", { $context: "silan her consolidation op tag" });
+      case "proposeRetire":
+        return gt("Retire", { $context: "silan her consolidation op tag" });
+      case "flagConflict":
+        return gt("Conflict", { $context: "silan her consolidation op tag" });
+      case "pauseExpired":
+        return gt("Expired", { $context: "silan her consolidation op tag" });
+      case "syncFts":
+        return gt("Index", { $context: "silan her consolidation op tag" });
+    }
+  };
+
   if (isInitialLoading) {
     return (
       <div
@@ -316,7 +337,7 @@ export function SilanHerConsolidationTab({
         data-silan-her-consolidation-loading=""
       >
         <div className="text-xs text-muted-foreground">
-          <T context="silan her consolidation loading">Loading tidy history…</T>
+          <T context="silan her consolidation loading">Loading organize history…</T>
         </div>
         <div className="flex flex-col gap-1.75 py-2">
           <div data-silan-her-static-bar="" className="w-[70%]" />
@@ -338,7 +359,7 @@ export function SilanHerConsolidationTab({
       >
         <div>
           <div className="text-sm font-medium text-destructive-foreground">
-            <T context="silan her consolidation error">Could not load tidy history</T>
+            <T context="silan her consolidation error">Could not load organize history</T>
           </div>
           <div className="mt-0.5 text-xs text-muted-foreground">
             <T context="silan her consolidation error">
@@ -382,7 +403,7 @@ export function SilanHerConsolidationTab({
             <>
               <div className="text-xs font-medium text-foreground">
                 <T context="silan her consolidation mode">
-                  LLM consolidation is on (reply-only, within daily budget)
+                  Model organization is on (within daily limit)
                 </T>
               </div>
               {dailyUsage ? (
@@ -429,13 +450,12 @@ export function SilanHerConsolidationTab({
             <>
               <div className="text-xs font-medium text-foreground">
                 <T context="silan her consolidation mode">
-                  Zero-cost local pass only (LLM consolidation is off)
+                  Local checks only (model organization off)
                 </T>
               </div>
               <p className="mt-0.75 text-xs leading-4.75 text-muted-foreground">
                 <T context="silan her consolidation mode">
-                  Tidy up only dedupes exact copies, pauses expired rules, and syncs the search
-                  index.
+                  Removes duplicates, pauses expired rules, and syncs the index.
                 </T>{" "}
                 <InlineButton
                   tone="default"
@@ -448,7 +468,7 @@ export function SilanHerConsolidationTab({
                   }
                 >
                   <T context="silan her consolidation settings link">
-                    Enable LLM consolidation in Settings
+                    Enable model organization in Settings
                   </T>
                 </InlineButton>
               </p>
@@ -464,9 +484,9 @@ export function SilanHerConsolidationTab({
             onClick={onRunNow}
           >
             {busyKey === "consolidate" ? (
-              <T context="silan her consolidation trigger">Tidying…</T>
+              <T context="silan her consolidation trigger">Organizing…</T>
             ) : (
-              <T context="silan her consolidation trigger">Run tidy now</T>
+              <T context="silan her consolidation trigger">Organize now</T>
             )}
           </Button>
         ) : null}
@@ -476,16 +496,14 @@ export function SilanHerConsolidationTab({
       <section>
         <div className="mb-2 flex items-center justify-between gap-2">
           <h2 className="text-xs font-medium text-muted-foreground">
-            <T context="silan her consolidation heading">
-              Tidy batches (tool-free · undoable per batch)
-            </T>
+            <T context="silan her consolidation heading">Organize history (undoable per pass)</T>
           </h2>
         </div>
 
         {batches.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-10 text-center">
             <p className="text-sm text-muted-foreground">
-              <T context="silan her consolidation empty">No tidy runs recorded yet.</T>
+              <T context="silan her consolidation empty">No organization runs recorded yet.</T>
             </p>
           </div>
         ) : (
@@ -501,8 +519,8 @@ export function SilanHerConsolidationTab({
                     : gt("Idle", { $context: "silan her consolidation trigger kind" });
                 const modeLabel =
                   batch.mode === "llm"
-                    ? gt("LLM pass", { $context: "silan her consolidation mode kind" })
-                    : gt("Local zero-cost", { $context: "silan her consolidation mode kind" });
+                    ? gt("Model organization", { $context: "silan her consolidation mode kind" })
+                    : gt("Local check", { $context: "silan her consolidation mode kind" });
                 const scopeLabel =
                   batch.scope?.kind === "space"
                     ? (spacesById.get(batch.scope.spaceId)?.title ?? null)
@@ -572,7 +590,7 @@ export function SilanHerConsolidationTab({
                             disabled={busyKey !== null}
                             onClick={() => onRequestUndo(projected)}
                           >
-                            <T context="silan her consolidation undo">Undo batch</T>
+                            <T context="silan her consolidation undo">Undo</T>
                           </Button>
                         ) : null}
                       </div>
@@ -615,7 +633,7 @@ export function SilanHerConsolidationTab({
                                 className="flex items-baseline gap-2 text-xs leading-4.75 text-muted-foreground"
                               >
                                 <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                                  {op.op}
+                                  {formatOperationTag(op.op)}
                                 </span>
                                 <span className="min-w-0 flex-1 break-words">
                                   {formatOperationDetail(op)}

@@ -89,7 +89,7 @@ export function SilanEntityChip({
     entity.kind === "memory"
       ? entity.origin === "userStated"
         ? gt("You said")
-        : gt("She noticed")
+        : gt("Inferred")
       : null;
 
   const spaceScope = entity.kind === "memory" ? entity.spaceScope : undefined;
@@ -103,7 +103,7 @@ export function SilanEntityChip({
               date: entity.dateLabel,
               $context: "silan entity hover card header",
             })
-          : gt("She noticed on {date}", {
+          : gt("Inferred on {date}", {
               date: entity.dateLabel,
               $context: "silan entity hover card header",
             })
@@ -111,7 +111,7 @@ export function SilanEntityChip({
 
   const openActionLabel =
     entity.kind === "memory"
-      ? gt("Open in Remembers")
+      ? gt("Open in Memory")
       : entity.kind === "note"
         ? gt("Open in Notes")
         : gt("Open Bot");
@@ -232,7 +232,7 @@ export function SilanEntityChip({
                             ? gt("Resuming…")
                             : gt("Pausing…")
                           : isPaused
-                            ? gt("Resume")
+                            ? gt("Resume", { $context: "silan memory resume" })
                             : gt("Pause this")}
                       </InlineButton>
                     </>

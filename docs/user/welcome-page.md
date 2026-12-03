@@ -5,8 +5,8 @@ When you launch Silan for the first time—or whenever no model is configured ye
 ## Setup choices
 
 - **Language:** Switch between English (`EN`) and Simplified Chinese (`中文`) at any time.
-- **Her model:** Pick a preset or custom endpoint that speaks **OpenAI-compatible Chat Completions** or **OpenAI Responses**, fetch models, test the connection, and pick a default model.
-- **Browse first:** Skip model setup if you want to look around first. You can still start Spaces, organize Notes, and inspect Settings, then add a model whenever you are ready in **Settings → Her model**.
+- **Silan model:** Pick a preset or custom endpoint that speaks **OpenAI-compatible Chat Completions** or **OpenAI Responses**, fetch models, test the connection, and pick a default model.
+- **Explore first:** Skip model setup if you want to look around first. You can still create Spaces, organize Notes, and inspect Settings, then add a model whenever you are ready in **Settings → Silan model**.
 - **Other computers (optional):** Sign in to [Silan Connect](./silan-connect.md) or pair with another computer if you want to connect across machines. Silan works locally without signing in.
 - **Coding & task tools (optional):** Detect or enable coding providers (Codex, Claude Code, Cursor, OpenCode, and others) that Silan and Bots can delegate engineering work to.
 

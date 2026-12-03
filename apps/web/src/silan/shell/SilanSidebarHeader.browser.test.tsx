@@ -159,7 +159,7 @@ describe("SilanSidebarHeader", () => {
     const rotatingPaths = flower.element().querySelectorAll("path[data-rotating]");
     expect(rotatingPaths).toHaveLength(3);
     await expect
-      .element(screen.getByText("Handled 2 small calls today. Watching the rest."))
+      .element(screen.getByText("Handled 2 routine items today. Following the rest."))
       .toBeVisible();
 
     setup({
@@ -262,7 +262,7 @@ describe("SilanSidebarHeader", () => {
     const machineTrigger = screen.getByRole("button", { name: "Switch machine" });
     expect(machineTrigger.element().querySelector("[data-silan-machine-attention]")).not.toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "Needs you" }));
+    await userEvent.click(screen.getByRole("button", { name: "Pending" }));
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/inbox");
       expect(mockState.activePanel).toBeNull();
@@ -300,9 +300,9 @@ describe("SilanSidebarHeader", () => {
     expect(screen.container.querySelector("[data-silan-header-sentence]")).toBeNull();
     expect(screen.container.querySelector('[data-silan-machine-pill="unconnected"]')).toBeNull();
 
-    const inboxButton = screen.getByRole("button", { name: "Needs you" });
+    const inboxButton = screen.getByRole("button", { name: "Pending" });
     await expect.element(inboxButton).toHaveAttribute("data-silan-gated", "no-computer");
     await userEvent.click(inboxButton);
-    await expect.element(page.getByText("Inbox needs a computer")).toBeVisible();
+    await expect.element(page.getByText("Pending needs a computer")).toBeVisible();
   });
 });

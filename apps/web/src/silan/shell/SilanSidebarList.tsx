@@ -1048,11 +1048,15 @@ export function SilanSidebarList() {
     });
   };
 
-  const namedCategories = (botRoster?.categories ?? []).map((cat) => ({
-    id: cat.id,
-    name: cat.name,
-  }));
-
+  const namedCategories = (botRoster?.categories ?? []).map(({ id, name }) => ({ id, name }));
+  const sidebarPinLabel = gt("Pin", { $context: "silan sidebar pin" });
+  const sidebarUnpinLabel = gt("Unpin", { $context: "silan sidebar pin" });
+  const temporarySectionLabel = gt("Temporary", {
+    $context: "silan sidebar temporary bots section",
+  });
+  const createBotMenuLabel = gt("Create a Bot…", { $context: "silan sidebar bot menu" });
+  const draftBotMenuLabel = gt("Draft a Bot…", { $context: "silan sidebar bot menu" });
+  const newGroupMenuLabel = gt("New group…", { $context: "silan sidebar bot menu" });
   const renderBotActionsControl = () => (
     <div className="flex shrink-0 items-center gap-0.5">
       {botSections.showSearchToggle || searchOpen ? (
@@ -1063,12 +1067,8 @@ export function SilanSidebarList() {
             aria-label={gt("Search bots")}
             aria-pressed={searchOpen}
             onClick={() => {
-              if (searchOpen) {
-                setSearchOpen(false);
-                setSearchQuery("");
-              } else {
-                setSearchOpen(true);
-              }
+              setSearchOpen(!searchOpen);
+              if (searchOpen) setSearchQuery("");
             }}
           >
             <SearchIcon strokeWidth={1.5} />
@@ -1086,9 +1086,9 @@ export function SilanSidebarList() {
           </MenuTrigger>
         </IconBtnTooltip>
         <MenuPopup align="end">
-          <MenuItem onClick={() => goToBotHub("create")}>{gt("New Bot…")}</MenuItem>
-          <MenuItem onClick={() => goToBotHub("draft")}>{gt("Ask Silan to draft a bot…")}</MenuItem>
-          <MenuItem onClick={() => goToBotHub("group")}>{gt("Start a group…")}</MenuItem>
+          <MenuItem onClick={() => goToBotHub("create")}>{createBotMenuLabel}</MenuItem>
+          <MenuItem onClick={() => goToBotHub("draft")}>{draftBotMenuLabel}</MenuItem>
+          <MenuItem onClick={() => goToBotHub("group")}>{newGroupMenuLabel}</MenuItem>
           {canMutateCategory ? (
             <>
               <MenuSeparator />
@@ -1139,7 +1139,7 @@ export function SilanSidebarList() {
           <MenuItem onClick={() => goToBotHub("group", bot.id)}>{gt("Add to group")}</MenuItem>
           {canMutateBot && bot.tenancy === "permanent" ? (
             <MenuItem onClick={() => void handleBotMutation(`pin:${bot.id}`, bot, { type: "pin" })}>
-              {bot.pinned ? gt("Unpin") : gt("Pin")}
+              {bot.pinned ? sidebarUnpinLabel : sidebarPinLabel}
             </MenuItem>
           ) : null}
           {canMutateBot ? (
@@ -1380,7 +1380,7 @@ export function SilanSidebarList() {
               <MenuItem
                 onClick={() => goToGroup(group.id, { panel: "manage", dialog: "addMember" })}
               >
-                {gt("Add bot…")}
+                {gt("Add member…", { $context: "silan group menu" })}
               </MenuItem>
               <MenuItem onClick={() => goToGroup(group.id, { panel: "manage", dialog: "rename" })}>
                 {gt("Rename")}
@@ -1559,9 +1559,9 @@ export function SilanSidebarList() {
 
   const renderEmptyBotsHint = () => (
     <p data-silan-no-bots="" className="px-2.5 py-1 text-xs leading-relaxed text-muted-foreground">
-      {gt("No other bots yet. Ask Silan to draft one when you need a hand.")}{" "}
+      {gt("No other Bots yet. Ask Silan to draft one when needed.")}{" "}
       <InlineButton onClick={() => goToBotHub("draft")}>
-        {gt("Draft a bot…", { $context: "silan sidebar empty bot action" })}
+        {gt("Draft a Bot…", { $context: "silan sidebar empty bot action" })}
       </InlineButton>
     </p>
   );
@@ -1573,11 +1573,11 @@ export function SilanSidebarList() {
         <div className="flex h-6 items-center px-2 pt-1 pb-1 text-2xs leading-3.75 text-muted-foreground">
           <span>{gt("Spaces")}</span>
           <span className="flex-1" />
-          <IconBtnTooltip label={gt("Open a space")}>
+          <IconBtnTooltip label={gt("New space")}>
             <Button
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={gt("Open a space")}
+              aria-label={gt("New space")}
               onClick={() => {
                 setCreateSpaceSeedConvId(null);
                 setCreateSpaceOpen(true);
@@ -1593,14 +1593,14 @@ export function SilanSidebarList() {
             data-silan-no-spaces=""
             className="px-2.5 py-1 text-xs leading-relaxed text-muted-foreground"
           >
-            {gt("No spaces yet. Start one whenever something ongoing comes up.")}{" "}
+            {gt("No spaces yet. Create one whenever ongoing work takes shape.")}{" "}
             <InlineButton
               onClick={() => {
                 setCreateSpaceSeedConvId(null);
                 setCreateSpaceOpen(true);
               }}
             >
-              {gt("Start a space", { $context: "silan sidebar empty space action" })}
+              {gt("New space", { $context: "silan sidebar empty space action" })}
             </InlineButton>
           </p>
         ) : (
@@ -1723,7 +1723,7 @@ export function SilanSidebarList() {
                         <MenuItem
                           onClick={() => void updateSpaceMeta(space.id, { pinned: !space.pinned })}
                         >
-                          {space.pinned ? gt("Unpin") : gt("Pin")}
+                          {space.pinned ? sidebarUnpinLabel : sidebarPinLabel}
                         </MenuItem>
                         <MenuSeparator />
                         {space.status === "active" ? (
@@ -2085,7 +2085,7 @@ export function SilanSidebarList() {
                             setCreateSpaceOpen(true);
                           }}
                         >
-                          {gt("Open a space with this topic…")}
+                          {gt("New space with this topic…")}
                         </MenuItem>
                       </MenuPopup>
                     </Menu>
@@ -2235,7 +2235,7 @@ export function SilanSidebarList() {
           ) : null}
 
           {botSections.helpingOut && hasHelpingOut ? (
-            <section aria-label={gt("Helping out")}>
+            <section aria-label={temporarySectionLabel}>
               <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
                 <button
                   type="button"
@@ -2243,7 +2243,7 @@ export function SilanSidebarList() {
                   onClick={() => setHelpingOutCollapsed((prev) => !prev)}
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded py-0.5 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
-                  <span className="truncate">{gt("Helping out")}</span>
+                  <span className="truncate">{temporarySectionLabel}</span>
                   {botSections.helpingOut.collapsed ? (
                     <span className="tabular-nums text-muted-foreground">
                       {temporaryBots.length}

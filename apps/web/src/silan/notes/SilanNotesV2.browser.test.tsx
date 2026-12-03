@@ -568,7 +568,7 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     ).toBeNull();
 
     // Clicking "Discuss with her" opens a new right-panel Silan chat without navigating away from /notes.
-    await userEvent.click(topbar.getByRole("button", { name: "Discuss with her" }));
+    await userEvent.click(topbar.getByRole("button", { name: "Discuss with Silan" }));
     expect(screen.router?.state.location.pathname).toBe("/notes");
     const notesPanel = useRightPanelStore.getState().byThreadKey[`${envId}:silan-notes:main`];
     expect(notesPanel?.isOpen).toBe(true);

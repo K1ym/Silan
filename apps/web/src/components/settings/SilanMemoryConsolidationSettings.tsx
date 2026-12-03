@@ -36,13 +36,13 @@ export function SilanMemoryConsolidationSettings({
   return (
     <SettingsSection
       id="silan-memory-consolidation-section"
-      title={gt("Memory consolidation", { $context: "silan memory consolidation settings" })}
+      title={gt("Memory organization", { $context: "silan memory consolidation settings" })}
     >
       <SettingsRow
         id={settingMeta.id}
         title={settingMeta.title}
         description={gt(
-          "Allow Silan's model to propose merges, rewrites, retire proposals, and conflict checks without tools. When off, Tidy up runs zero-cost local checks only.",
+          "Allow Silan's model to propose merges, revisions, retirements, and conflict checks without tools. When off, Organize runs local checks only.",
           { $context: "silan memory consolidation settings" },
         )}
         control={

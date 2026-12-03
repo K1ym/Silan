@@ -24,7 +24,7 @@ export function SilanHerShortcutsDialog({
 }) {
   const gt = useGT();
   const rows: ReadonlyArray<readonly [string, string]> = [
-    [gt("Move focus up or down (instant)", { $context: "silan her shortcut" }), "J / K"],
+    [gt("Move focus up or down", { $context: "silan her shortcut" }), "J / K"],
     [gt("Toggle details & provenance panel", { $context: "silan her shortcut" }), "Enter"],
     [gt("Select or deselect row for batch actions", { $context: "silan her shortcut" }), "X"],
     [gt("Pin or unpin always-on (up to 8)", { $context: "silan her shortcut" }), "P"],
@@ -33,7 +33,7 @@ export function SilanHerShortcutsDialog({
     [gt("Pause or resume memory", { $context: "silan her shortcut" }), "S"],
     [gt("Forget selection (5s Undo)", { $context: "silan her shortcut" }), "⌫"],
     [gt("Unblock next blocked inference category", { $context: "silan her shortcut" }), "U"],
-    [gt("Focus server search / Remember new", { $context: "silan her shortcut" }), "/ · N"],
+    [gt("Focus search / Record new", { $context: "silan her shortcut" }), "/ · N"],
     [gt("Close modal, panel, or clear selection", { $context: "silan her shortcut" }), "Esc"],
   ];
 
@@ -240,11 +240,11 @@ export function SilanHerUndoBatchDialog({
       <DialogPopup className="max-w-105">
         <DialogHeader>
           <DialogTitle>
-            <T context="silan her undo batch dialog">Undo this tidy batch?</T>
+            <T context="silan her undo batch dialog">Undo this organize pass?</T>
           </DialogTitle>
           <DialogDescription>
             <T context="silan her undo batch dialog">
-              Memories changed by this batch will return to their earlier versions, and merged or
+              Memories changed by this pass will return to their earlier versions, and merged or
               rewritten copies created by it will be removed. If any touched memory changed since
               then, nothing will be altered.
             </T>

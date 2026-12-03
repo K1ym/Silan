@@ -8,8 +8,8 @@ A Bot is distinct from a **coding provider** (runner). Providers such as Codex, 
 
 Open the sidebar's `+` menu to add a Bot in either of two ways:
 
-- **Ask Silan to draft a bot…** — Describe the job you need help with. Silan proposes a Bot (either a temporary helper under **Helping out** that retires after the task finishes, or a permanent Bot). Review the proposal to **Create and enable** or **Edit details…**.
-- **Create a bot…** — Set its name, one-line specialty, default provider and model, and Space access yourself (or let Silan fill in a first draft).
+- **Draft a Bot…** — Describe the job you need help with. Silan proposes a Bot (either a temporary Bot under **Temporary** that retires after the task finishes, or a permanent Bot). Review the proposal to **Create and enable** or **Edit details…**.
+- **Create a Bot…** — Set its name, one-line specialty, default provider and model, and Space access yourself (or let Silan fill in a first draft).
 
 Any temporary helper can be promoted to a **Permanent bot** later with **Keep**.
 
@@ -28,13 +28,13 @@ You can set task limits and automatic hold rules per Bot or under **Settings →
 Open a Bot's page to:
 
 - **Chat** directly 1:1 with the Bot. Silan can see messages there too, and any sensitive or out-of-bounds action still passes through your delegation rules.
-- Inspect **Active tasks**, edit its **Skills & notes** (backed by a live note that you, Silan, or the Bot can update), and manage **Spaces & access**.
+- Inspect **Active work**, edit its **Skills & notes** (backed by a live note that you, Silan, or the Bot can update), and manage **Spaces & access**.
 
 ## Groups
 
 Use a **Group** when a multi-part job benefits from several Bots working together:
 
-1. Select **Start a group…** from the sidebar's `+` menu (or **Add to group…** from an existing topic).
+1. Select **New group…** from the sidebar's `+` menu (or **Add to group…** from an existing topic).
 2. Describe the goal, optionally link a Space, pick **one Lead** (only the lead assigns tasks and merges results), and add the member Bots.
 3. Message the whole group, or type `@` to address a specific Bot or Silan directly.
 

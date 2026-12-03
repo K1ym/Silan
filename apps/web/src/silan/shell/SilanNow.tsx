@@ -189,20 +189,20 @@ function formatWaitFact(fact: SilanNowWaitFact, gt: ReturnType<typeof useGT>): s
         ? gt("All acceptance checks passed")
         : gt("Some acceptance checks did not pass");
     case "clarification":
-      return fact.text ?? gt("Needs a quick answer before continuing", { $context: "silan now" });
+      return fact.text ?? gt("Needs your input before continuing", { $context: "silan now" });
     case "botDecisionKind":
       return {
-        command: gt("Wants to run an outward command", { $context: "silan now" }),
+        command: gt("Wants to run an external command", { $context: "silan now" }),
         fileChange: gt("Wants to change files outside usual bounds", { $context: "silan now" }),
-        clarification: gt("Needs your call to continue", { $context: "silan now" }),
+        clarification: gt("Needs your decision to continue", { $context: "silan now" }),
         boundary: gt("Touched files outside the workspace", { $context: "silan now" }),
-        delegation: gt("Wants to bring in another helper", { $context: "silan now" }),
+        delegation: gt("Wants to involve another companion", { $context: "silan now" }),
       }[fact.decisionKind];
     case "threadPending":
       return {
         approval: gt("Waiting for approval in thread", { $context: "silan now" }),
         input: gt("Waiting for your reply in thread", { $context: "silan now" }),
-        plan: gt("Plan ready for your OK", { $context: "silan now" }),
+        plan: gt("Plan ready for your approval", { $context: "silan now" }),
       }[fact.pendingKind];
     case "category":
       return fact.writes ? gt("Writes files") : gt("Reads files");
@@ -308,7 +308,7 @@ function SilanNowAutonomyTrigger({
     return (
       <span className="inline-flex items-center gap-0.5 text-2xs leading-3.75 text-muted-foreground">
         {gt("Autonomy: {level}", {
-          level: gt("Normal", { $context: "silan autonomy tier" }),
+          level: gt("Usual", { $context: "silan autonomy tier" }),
           $context: "silan now autonomy label",
         })}
       </span>
@@ -333,21 +333,21 @@ function SilanNowAutonomyPopover({ environmentId }: { readonly environmentId: En
   }> = [
     {
       level: "askAll",
-      label: gt("Ask me", { $context: "silan autonomy tier" }),
+      label: gt("Ask me more", { $context: "silan autonomy tier" }),
       description: gt("Always confirm before changes or delegation", {
         $context: "silan autonomy tier description",
       }),
     },
     {
       level: "normal",
-      label: gt("Normal", { $context: "silan autonomy tier" }),
+      label: gt("Usual", { $context: "silan autonomy tier" }),
       description: gt("Auto-approve routine steps, ask before external or out-of-bounds actions", {
         $context: "silan autonomy tier description",
       }),
     },
     {
       level: "autonomous",
-      label: gt("Silan decides", { $context: "silan autonomy tier" }),
+      label: gt("Ask me less", { $context: "silan autonomy tier" }),
       description: gt("Act within boundaries and log decisions in Decided for you", {
         $context: "silan autonomy tier description",
       }),
@@ -725,7 +725,7 @@ export function SilanNow({
     setPendingKey(null);
   };
 
-  const lookLabel = gt("Look", { $context: "silan now jump action" });
+  const lookLabel = gt("View", { $context: "silan now jump action" });
   const compactDrawer = isMobile && surface === "sidebar";
   const unconnectedMode = resolveSilanUnconnectedNowMode({
     surfaceGate: resolveSilanSurfaceGate(selection, true),
@@ -885,7 +885,7 @@ export function SilanNow({
                   className="size-3 shrink-0"
                   strokeWidth={1.6}
                 />
-                <span>{gt("Back to chat with her", { $context: "silan now back to chat" })}</span>
+                <span>{gt("Return to chat", { $context: "silan now back to chat" })}</span>
               </InlineButton>
             </div>
             <NowCornerFlower kind="idle" />
@@ -896,11 +896,11 @@ export function SilanNow({
 
     const idleHeadline =
       activeSpaceCount > 0
-        ? gt("Nothing urgent · {count} spaces active", {
+        ? gt("Nothing urgent · {count, plural, one {# active space} other {# active spaces}}", {
             count: activeSpaceCount,
             $context: "silan now idle spaces headline",
           })
-        : gt("Nothing urgent, call me anytime", {
+        : gt("Nothing urgent, ready when you are", {
             $context: "silan now idle empty headline",
           });
 
@@ -1058,7 +1058,7 @@ export function SilanNow({
             data-silan-now-sub="cobalt"
             className="flex items-center gap-1.5 text-2xs leading-3.75"
           >
-            <span>{gt("Now · Waiting on you", { $context: "silan now wait eyebrow" })}</span>
+            <span>{gt("Now · Needs approval", { $context: "silan now wait eyebrow" })}</span>
             {itemCount > 1 ? (
               <span data-silan-mono="" className="ms-auto tabular-nums">
                 {`${activeIndex + 1}/${itemCount}`}
@@ -1144,12 +1144,12 @@ export function SilanNow({
     const item = nowState.items[activeIndex]!;
     const busy = pendingKey === item.key;
     const headline = item.actorName
-      ? gt("{actor} didn't finish: {task}", {
+      ? gt("{actor} could not finish: {task}", {
           actor: item.actorName,
           task: item.taskTitle,
           $context: "silan now error headline with actor",
         })
-      : gt("Didn't work: {task}", {
+      : gt("Could not finish: {task}", {
           task: item.taskTitle,
           $context: "silan now error headline",
         });
@@ -1218,7 +1218,7 @@ export function SilanNow({
                 disabled={busy}
                 onClick={() => void executeRetry(item.key, item.retryAction!)}
               >
-                {gt("Have them retry", { $context: "silan now retry action" })}
+                {gt("Retry", { $context: "silan now retry action" })}
               </button>
             ) : null}
           </div>
@@ -1238,12 +1238,12 @@ export function SilanNow({
   // `work` state
   const item = nowState.items[activeIndex]!;
   const workingHeadline = item.actorName
-    ? gt("I'm waiting on {actor}: {task}", {
+    ? gt("Waiting on {actor}: {task}", {
         actor: item.actorName,
         task: item.taskTitle,
         $context: "silan now working headline with actor",
       })
-    : gt("I'm following {task}", {
+    : gt("Following {task}", {
         task: item.taskTitle,
         $context: "silan now working headline",
       });

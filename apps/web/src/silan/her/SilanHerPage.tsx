@@ -140,13 +140,13 @@ export function SilanHerPage({ search }: { readonly search: SilanHerSearch }) {
         : gate === "no-computer"
           ? gt("No computer connected", { $context: "silan unconnected capsule" })
           : gate === "unavailable"
-            ? gt("Memories are not available on this computer.")
+            ? gt("Memory is not available on this computer.")
             : null;
 
   return (
     <SidebarInset
       role="main"
-      aria-label={gt("What she remembers", { $context: "silan her page main label" })}
+      aria-label={gt("Memory", { $context: "silan her page main label" })}
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
       {unavailableMessage === null && environmentId !== null ? (
@@ -160,7 +160,7 @@ export function SilanHerPage({ search }: { readonly search: SilanHerSearch }) {
         <>
           <WorkspacePageHeader electron={isElectron}>
             <h1 className="min-w-0 truncate text-sm font-medium">
-              <T context="silan her page title">What she remembers</T>
+              <T context="silan her page title">Memory</T>
             </h1>
           </WorkspacePageHeader>
           <div className="flex flex-1 items-center justify-center overflow-auto scrollbar-gutter-both">
@@ -772,7 +772,7 @@ function SilanHerConnectedView({
     if (updatedRecords.length > 0) {
       showSilanUndoToast({
         message: shouldPin
-          ? gt("Pinned {count} to always-on (L0)", {
+          ? gt("Pinned {count} to always-on", {
               count: updatedRecords.length,
               $context: "silan her undo toast",
             })
@@ -1190,14 +1190,17 @@ function SilanHerConnectedView({
       updateUrlSearch({ tab: "tidy" });
       showSilanUndoToast({
         message: !llmConsolidationEnabled
-          ? gt("Ran zero-cost local tidy only. Enable LLM consolidation in Settings for merges.", {
-              $context: "silan her consolidation toast",
-            })
+          ? gt(
+              "Local check complete. Enable model organization in Settings for merges and revisions.",
+              {
+                $context: "silan her consolidation toast",
+              },
+            )
           : res.value.batch.status === "applied"
-            ? gt("Tidy pass complete. Undo anytime from Tidy history.", {
+            ? gt("Organization complete. Undo anytime from Organize history.", {
                 $context: "silan her consolidation toast",
               })
-            : gt("Everything looks tidy already. No changes needed.", {
+            : gt("Everything is already organized. No changes needed.", {
                 $context: "silan her consolidation toast",
               }),
         durationMs: 4_500,
@@ -1212,7 +1215,7 @@ function SilanHerConnectedView({
       setActionError(
         dailyConsolidationUsage
           ? gt(
-              "Daily LLM consolidation budget reached ({calls}/{maxCalls} calls · {tokens}/{maxTokens} tokens · ${cost}/${maxCost}). Try again tomorrow, or turn off LLM consolidation in Settings for zero-cost local checks.",
+              "Daily model organization limit reached ({calls}/{maxCalls} calls · {tokens}/{maxTokens} tokens · ${cost}/${maxCost}). Try again tomorrow, or turn off model organization in Settings for local checks only.",
               {
                 calls: dailyConsolidationUsage.calls,
                 maxCalls: dailyConsolidationUsage.maxCalls,
@@ -1224,7 +1227,7 @@ function SilanHerConnectedView({
               },
             )
           : gt(
-              "Daily LLM consolidation budget reached. Try again tomorrow, or turn off LLM consolidation in Settings for zero-cost local checks.",
+              "Daily model organization limit reached. Try again tomorrow, or turn off model organization in Settings for local checks only.",
               { $context: "silan her consolidation budget error" },
             ),
       );
@@ -1232,14 +1235,14 @@ function SilanHerConnectedView({
     }
     if (parsed?.reason === "modelUnavailable") {
       setActionError(
-        gt("Her model is not ready for LLM consolidation. Check Her model in Settings.", {
+        gt("Silan model is not ready for model organization. Check Silan model in Settings.", {
           $context: "silan her consolidation error",
         }),
       );
       return;
     }
     setActionError(
-      gt("Could not run memory consolidation.", { $context: "silan her consolidation error" }),
+      gt("Could not organize memories.", { $context: "silan her consolidation error" }),
     );
   };
 
@@ -1269,7 +1272,7 @@ function SilanHerConnectedView({
       consolidationQuery.refresh();
       refreshEntries();
       showSilanUndoToast({
-        message: gt("Undid tidy batch; previous memories restored.", {
+        message: gt("Undid organize pass; previous memories restored.", {
           $context: "silan her consolidation toast",
         }),
         durationMs: 4_500,
@@ -1290,20 +1293,20 @@ function SilanHerConnectedView({
     if (parsed?.reason === "alreadyUndone") {
       consolidationQuery.refresh();
       setActionError(
-        gt("This tidy batch was already undone.", { $context: "silan her consolidation error" }),
+        gt("This organize pass was already undone.", { $context: "silan her consolidation error" }),
       );
       return;
     }
     if (parsed?.reason === "notUndoable") {
       setActionError(
-        gt("This tidy batch did not modify any memories that can be undone.", {
+        gt("This organize pass did not modify any memories that can be undone.", {
           $context: "silan her consolidation error",
         }),
       );
       return;
     }
     setActionError(
-      gt("Could not undo this tidy batch.", { $context: "silan her consolidation error" }),
+      gt("Could not undo this organize pass.", { $context: "silan her consolidation error" }),
     );
   };
 
@@ -1370,7 +1373,7 @@ function SilanHerConnectedView({
       }));
     } else {
       setActionError(
-        gt("Could not load more tidy history.", { $context: "silan her consolidation error" }),
+        gt("Could not load more organize history.", { $context: "silan her consolidation error" }),
       );
     }
   };
@@ -1633,7 +1636,7 @@ function SilanHerConnectedView({
         {/* Quiet 44px topbar (no bottom divider line) */}
         <WorkspacePageHeader electron={isElectron} className="justify-between">
           <span className="truncate text-sm font-medium text-foreground">
-            <T context="silan her page title">What she remembers</T>
+            <T context="silan her page title">Memory</T>
           </span>
           <div className="flex items-center gap-1.5">
             {canRunConsolidation ? (
@@ -1650,17 +1653,17 @@ function SilanHerConnectedView({
                   }
                 >
                   {busyKey === "consolidate" ? (
-                    <T context="silan her consolidation trigger">Tidying…</T>
+                    <T context="silan her consolidation trigger">Organizing…</T>
                   ) : (
-                    <T context="silan her consolidation trigger">Tidy up</T>
+                    <T context="silan her consolidation trigger">Organize</T>
                   )}
                 </TooltipTrigger>
                 <TooltipPopup>
                   {llmConsolidationEnabled
-                    ? gt("Run reply-only LLM consolidation within daily budget", {
+                    ? gt("Run model organization within daily limit", {
                         $context: "silan her consolidation trigger tooltip",
                       })
-                    : gt("Zero-cost local tidy only (LLM consolidation is off in Settings)", {
+                    : gt("Local checks only (model organization is off in Settings)", {
                         $context: "silan her consolidation trigger tooltip",
                       })}
                 </TooltipPopup>
@@ -1688,13 +1691,12 @@ function SilanHerConnectedView({
                     data-silan-display=""
                     className="text-xl leading-7 font-medium tracking-tight text-balance text-foreground sm:text-2xl sm:leading-8"
                   >
-                    <T>You, through her eyes</T>
+                    <T>Memory &amp; habits</T>
                   </h1>
                   <p className="mt-1.5 max-w-140 text-sm leading-5.25 text-muted-foreground">
                     <T>
-                      Long-term memories, working habits, and Bot experience organized across
-                      spaces. Revise, pause, or forget any entry and the next reply follows it
-                      immediately.
+                      Long-term memory, working habits, and companion notes organized by space.
+                      Revisions, pauses, and removals take effect on the next reply.
                     </T>
                   </p>
                   <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
@@ -1709,7 +1711,7 @@ function SilanHerConnectedView({
                       <strong className="font-medium text-foreground">
                         {`${view.stats.pinnedCount} / ${SILAN_MEMORY_PINNED_LIMIT}`}
                       </strong>{" "}
-                      <T context="silan her stats">always-on pinned</T>
+                      <T context="silan her stats">always-on</T>
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>
@@ -1745,12 +1747,12 @@ function SilanHerConnectedView({
                       onClick={() => updateUrlSearch({ tab: "tidy" })}
                     >
                       <span>
-                        <T context="silan her tab">Tidy history</T>
+                        <T context="silan her tab">Organize history</T>
                       </span>
                       {restorationView.hasUnacknowledged ? (
                         <span
                           data-silan-her-tab-dot=""
-                          aria-label={gt("Host restored memories to review", {
+                          aria-label={gt("System-restored memories to review", {
                             $context: "silan her tidy tab dot",
                           })}
                         />
@@ -1763,7 +1765,7 @@ function SilanHerConnectedView({
                       aria-selected={activeTab === "decided"}
                       onClick={() => updateUrlSearch({ tab: "decided" })}
                     >
-                      <T context="silan her tab">Calls made</T>
+                      <T context="silan her tab">Decided for you</T>
                     </button>
                   </div>
                 </div>
@@ -1846,12 +1848,12 @@ function SilanHerConnectedView({
                         />
                       </svg>
                       <h2 className="text-base font-medium text-foreground">
-                        <T context="silan her empty title">Nothing remembered yet</T>
+                        <T context="silan her empty title">Nothing recorded yet</T>
                       </h2>
                       <p className="max-w-100 text-sm leading-5.25 text-muted-foreground">
                         <T context="silan her empty desc">
-                          Habits you share in conversation, space rules, and anything you note down
-                          will be quietly gathered here by space.
+                          Habits shared in conversation, space rules, and notes you record will be
+                          kept here by space.
                         </T>
                       </p>
                       {canMutateMemory ? (
@@ -1865,7 +1867,7 @@ function SilanHerConnectedView({
                             setRecordFocusNonce((n) => n + 1);
                           }}
                         >
-                          <T context="silan her empty cta">Remember first entry</T>
+                          <T context="silan her empty cta">Record first entry</T>
                         </Button>
                       ) : null}
                     </div>
@@ -1938,7 +1940,7 @@ function SilanHerConnectedView({
                               }
                             }}
                           >
-                            <T context="silan her open record bar">Remember</T>
+                            <T context="silan her open record bar">Record</T>
                           </Button>
                         ) : null}
                       </div>
@@ -1978,7 +1980,7 @@ function SilanHerConnectedView({
                                   }
                                 }}
                                 placeholder={gt(
-                                  "Write a fact, working habit, or space rule you want her to remember…",
+                                  "Write a fact, working habit, or space rule to remember…",
                                   { $context: "silan her record placeholder" },
                                 )}
                                 aria-label={gt("New memory", {
@@ -2208,7 +2210,7 @@ function SilanHerConnectedView({
                         <section className="mb-7">
                           <div className="mb-2 flex items-center justify-between gap-2">
                             <h2 className="text-xs font-medium text-silan-ochre-foreground tabular-nums">
-                              {gt("Waiting for review & conflicts · {count}", {
+                              {gt("To review & conflicts · {count}", {
                                 count: view.waitingEntries.length,
                                 $context: "silan her candidates heading",
                               })}
@@ -2229,7 +2231,7 @@ function SilanHerConnectedView({
                                       {isConflict ? (
                                         <T context="silan her candidate badge">Conflict</T>
                                       ) : (
-                                        <T context="silan her candidate badge">Needs review</T>
+                                        <T context="silan her candidate badge">To review</T>
                                       )}
                                     </span>
                                     <span aria-hidden="true">·</span>
@@ -2333,7 +2335,7 @@ function SilanHerConnectedView({
                                               void handleResolveCandidate(cand, "confirm")
                                             }
                                           >
-                                            <T context="silan her candidate action">Keep it</T>
+                                            <T context="silan her candidate action">Keep</T>
                                           </Button>
                                           <Button
                                             type="button"
@@ -2357,7 +2359,7 @@ function SilanHerConnectedView({
                                               }
                                             >
                                               <T context="silan her candidate action">
-                                                Stop guessing this kind
+                                                Stop inferring this
                                               </T>
                                             </Button>
                                           ) : null}
@@ -2383,7 +2385,7 @@ function SilanHerConnectedView({
                           </h2>
                           <span className="hidden text-xs text-muted-foreground sm:inline">
                             <T context="silan her list hint">
-                              Click a row for citations & Bot access
+                              Select an entry for sources and access
                             </T>
                           </span>
                         </div>
@@ -2467,7 +2469,7 @@ function SilanHerConnectedView({
                                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                                         <span>
                                           {gt(
-                                            "Saves as v{revision}; earlier version stays in lineage",
+                                            "Saves as v{revision}; earlier version stays in history",
                                             {
                                               revision: entry.revision + 1,
                                               $context: "silan her inline edit hint",
@@ -2560,7 +2562,7 @@ function SilanHerConnectedView({
                                       >
                                         {entry.pinned ? (
                                           <span className="me-1 text-xs font-medium text-primary">
-                                            <T context="silan her pinned prefix">Pinned</T>
+                                            <T context="silan her pinned prefix">Always-on</T>
                                           </span>
                                         ) : null}
                                         {displaySummary}
@@ -2663,9 +2665,7 @@ function SilanHerConnectedView({
                                                   {entry.pinned ? (
                                                     <T context="silan her row menu">Unpin</T>
                                                   ) : (
-                                                    <T context="silan her row menu">
-                                                      Pin to always-on
-                                                    </T>
+                                                    <T context="silan her row menu">Pin</T>
                                                   )}
                                                 </span>
                                                 <span className="font-mono text-2xs text-muted-foreground">
@@ -2703,9 +2703,7 @@ function SilanHerConnectedView({
                                               onClick={() => handleForgetEntries([entry.id])}
                                             >
                                               <span className="flex-1">
-                                                <T context="silan her row menu">
-                                                  Forget this memory
-                                                </T>
+                                                <T context="silan her row menu">Forget</T>
                                               </span>
                                               <span className="font-mono text-2xs opacity-75">
                                                 ⌫
@@ -2765,7 +2763,7 @@ function SilanHerConnectedView({
                               aria-hidden="true"
                             />
                             <span className="tabular-nums">
-                              {gt("Won't guess ({count})", {
+                              {gt("Off limits ({count})", {
                                 count: suppressions.length,
                                 $context: "silan her blocked inference categories section heading",
                               })}
@@ -2998,7 +2996,7 @@ function SilanHerDecidedWorksSection({
     return (
       <div className="flex flex-col items-center gap-2 py-12 text-center text-sm text-muted-foreground">
         <p>
-          <T>No autonomous calls recorded yet.</T>
+          <T>No autonomous decisions recorded yet.</T>
         </p>
       </div>
     );
@@ -3063,7 +3061,7 @@ function SilanHerDecidedWorksSection({
                     disabled={busyKey !== null}
                     onClick={() => void onRevoke(work)}
                   >
-                    <T context="silan her call action">Revoke</T>
+                    <T context="silan her call action">Undo</T>
                   </Button>
                 ) : null}
                 <Button

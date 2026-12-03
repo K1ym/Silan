@@ -442,7 +442,7 @@ export function SilanTopicDetailsCard({
 
   const itemLabels: Record<SilanTopicDetailsItem, string> = {
     workspace: gt("Space & Git"),
-    understanding: gt("Her understanding"),
+    understanding: gt("Understanding"),
     memoriesAndNotes: gt("Memories & notes"),
     bots: gt("Bots in this topic"),
     usage: gt("Context & usage"),
@@ -711,7 +711,7 @@ export function SilanTopicDetailsCard({
             {visibility.understanding && understandingSupported ? (
               <ThreadDetailsSection
                 headingId="silan-topic-understanding-heading"
-                title={gt("Her understanding")}
+                title={gt("Understanding")}
                 actions={
                   <div className="flex items-center gap-0.5">
                     {activeUnderstandings.length > 1 ? (
@@ -754,7 +754,7 @@ export function SilanTopicDetailsCard({
                       autoFocus
                       maxLength={400}
                       value={understandingDraft}
-                      aria-label={gt("Her understanding")}
+                      aria-label={gt("Understanding")}
                       onChange={(event) => setUnderstandingDraft(event.target.value)}
                     />
                     {understandingError ? (
@@ -883,7 +883,7 @@ export function SilanTopicDetailsCard({
                                         ? gt("Resuming…")
                                         : gt("Pausing…")
                                       : isPaused
-                                        ? gt("Resume")
+                                        ? gt("Resume", { $context: "silan memory resume" })
                                         : gt("Pause this memory")}
                                   </InlineButton>
                                 </span>

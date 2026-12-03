@@ -1228,7 +1228,7 @@ export function SilanComposer({
               </p>
             ) : replying ? (
               <span className="text-xs font-medium text-primary">
-                {gt("She's replying, sends after she finishes")}
+                {gt("Replying, sends when finished")}
               </span>
             ) : null}
           </div>

@@ -86,7 +86,7 @@ function MatterEntries({ environmentId, conversationId, messages }: Props) {
     }));
   const labels = {
     confirm: gt("Confirm"),
-    pause: gt("Pause"),
+    pause: gt("Pause", { $context: "silan matter pause" }),
     complete: gt("Complete matter"),
     abandon: gt("Abandon matter"),
     reopen: gt("Reopen matter"),

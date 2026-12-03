@@ -318,7 +318,7 @@ export function SilanUsageSettingsPanel() {
         <p className="text-sm text-muted-foreground">
           {scope.kind === "environment"
             ? gt("Reconnect {label} to inspect its usage.", { label: scope.label })
-            : gt("Connect an environment to view usage.")}
+            : gt("Connect a computer to view usage.")}
         </p>
       </SettingsPageContainer>
     );
@@ -932,7 +932,7 @@ function EnvironmentUnifiedUsageSettings({
 
                   const tickLabel = (() => {
                     if (bucket.kind === "hour") {
-                      if (isLast) return gt("Now");
+                      if (isLast) return gt("Now", { $context: "silan usage chart axis now" });
                       if (index % 4 === 0) {
                         return `${String(bucket.hour ?? 0).padStart(2, "0")}:00`;
                       }

@@ -24,7 +24,7 @@ describe("HostedSignInPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Sign in to Silan Connect" }));
     expect(onSignIn).toHaveBeenCalledOnce();
 
-    await userEvent.click(screen.getByRole("button", { name: "Browse first" }));
+    await userEvent.click(screen.getByRole("button", { name: "Explore first" }));
     expect(onBrowsePreview).toHaveBeenCalledOnce();
   });
 
@@ -43,7 +43,7 @@ describe("HostedSignInPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledOnce();
 
-    await userEvent.click(screen.getByRole("button", { name: "Browse first" }));
+    await userEvent.click(screen.getByRole("button", { name: "Explore first" }));
     expect(onBrowsePreview).toHaveBeenCalledOnce();
 
     await expect

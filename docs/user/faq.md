@@ -8,15 +8,15 @@ No. Silan works locally on your computer without signing in. You only need an op
 
 Silan 1 ships desktop apps for **macOS** (`arm64` and `x64`), **Windows** (`x64` and `arm64`), and **Linux** (`x86_64` and `arm64` `.AppImage` and `.deb`), along with the headless **`silan` server & CLI** (`@eremion/silan`) and the hosted web client (`https://app.silan.io`), with **English** and **Simplified Chinese** interfaces. Native iOS and Android apps are not included in Silan 1.
 
-## Which model APIs can I use for Her model?
+## Which model APIs can I use for Silan model?
 
-Under **Settings → Her model**, Silan supports **OpenAI-compatible Chat Completions** and **OpenAI Responses** endpoints—including OpenAI, DeepSeek, OpenRouter, Moonshot / Kimi, SiliconFlow, and local servers such as Ollama, vLLM, or LM Studio.
+Under **Settings → Silan model**, Silan supports **OpenAI-compatible Chat Completions** and **OpenAI Responses** endpoints—including OpenAI, DeepSeek, OpenRouter, Moonshot / Kimi, SiliconFlow, and local servers such as Ollama, vLLM, or LM Studio.
 
-Silan's own conversation model does not call the native Anthropic Messages API directly. To use Claude for coding work, enable **Claude Code** under **Settings → Coding providers**; to use Claude as her conversation model, connect it via an OpenAI-compatible gateway.
+Silan's own conversation model does not call the native Anthropic Messages API directly. To use Claude for coding work, enable **Claude Code** under **Settings → Coding providers**; to use Claude as the conversation model, connect it via an OpenAI-compatible gateway.
 
-## What is the difference between Her model, Bots, and Coding providers?
+## What is the difference between Silan model, Bots, and Coding providers?
 
-- **Her model** (`Settings → Her model`) powers your direct conversations with Silan, her memory, note drafting, and delegation decisions.
+- **Silan model** (`Settings → Silan model`) powers your direct conversations with Silan, memory, note drafting, and delegation decisions.
 - **Coding providers** (`Settings → Coding providers`) are local agent CLIs such as Codex, Claude Code, Cursor, or OpenCode that execute bounded engineering runs in a workspace.
 - **Bots** ([Bots & groups](./bots-and-groups.md)) are persistent collaborators with a specialty, Space roles, access rules, and accumulated notes. Each Bot runs tasks using whichever coding provider and model you assign to it.
 

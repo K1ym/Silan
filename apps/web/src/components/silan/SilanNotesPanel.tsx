@@ -1127,8 +1127,10 @@ function NotesMainTopBar({
   readonly onTrash: () => void;
 }) {
   const gt = useGT();
-  const silanProductLabel = "Silan";
-
+  const notePinLabel =
+    page && isNotePinned(page)
+      ? gt("Unpin", { $context: "silan note pin" })
+      : gt("Pin", { $context: "silan note pin" });
   const crumbs = pageId
     ? buildNoteBreadcrumbSegments({
         pages,
@@ -1140,7 +1142,6 @@ function NotesMainTopBar({
         untitledLabel,
       })
     : null;
-
   return (
     <header
       data-testid="silan-notes-topbar"
@@ -1215,7 +1216,7 @@ function NotesMainTopBar({
               className="inline-flex items-center gap-1.5 text-xs text-silan-ochre-foreground"
             >
               <span aria-hidden="true" className="size-1.5 rounded-full bg-silan-ochre" />
-              <span>{gt("She's writing", { $context: "silan notes live writing" })}</span>
+              <span>{gt("Silan is writing", { $context: "silan notes live writing" })}</span>
               <span aria-hidden="true">·</span>
               <InlineButton tone="default" onClick={onStopSilanWriting}>
                 {gt("Stop")}
@@ -1251,7 +1252,6 @@ function NotesMainTopBar({
               </button>
             </div>
           ) : null}
-
           {activeSpace === null && canWrite && spaces.length > 0 ? (
             <Menu>
               <MenuTrigger
@@ -1274,11 +1274,9 @@ function NotesMainTopBar({
               </MenuPopup>
             </Menu>
           ) : null}
-
           <InlineButton tone="default" onClick={onDiscussWithHer}>
-            {gt("Discuss with her", { $context: "silan notes topbar discuss" })}
+            {gt("Discuss with Silan", { $context: "silan notes topbar discuss" })}
           </InlineButton>
-
           {/* Version History Popover */}
           <Popover>
             <Tooltip>
@@ -1313,7 +1311,7 @@ function NotesMainTopBar({
                       >
                         <div className="min-w-0">
                           <span className="font-medium text-foreground">
-                            {entry.author.actor === "silan" ? silanProductLabel : gt("You")}
+                            {entry.author.actor === "silan" ? "Silan" : gt("You")}
                           </span>
                           <span className="ms-1.5 text-muted-foreground">· v{entry.revision}</span>
                         </div>
@@ -1388,7 +1386,7 @@ function NotesMainTopBar({
                 {gt("New subpage")}
               </MenuItem>
               <MenuItem disabled={!canWrite} onClick={onTogglePin}>
-                {isNotePinned(page) ? gt("Unpin") : gt("Pin")}
+                {notePinLabel}
               </MenuItem>
               <MenuSub>
                 <MenuSubTrigger disabled={!canWrite}>

@@ -1,7 +1,7 @@
 # Text generation models
 
 Silan writes some text for you: thread titles, commit messages, pull request titles and
-descriptions, and branch names. Configure text generators under **Settings → Her model**, and pick
+descriptions, and branch names. Configure text generators under **Settings → Silan model**, and pick
 a dedicated source control writer or review guide model under **Settings → Code & Git**
 (**Commits & pull requests**).
 
@@ -10,7 +10,7 @@ request. A **text generator** — a model API that only writes text — is usual
 
 ## Add a text generator
 
-Go to **Settings → Her model** and under **Text generators** choose **Add generator**:
+Go to **Settings → Silan model** and under **Text generators** choose **Add generator**:
 
 - **OpenAI** or **Anthropic** — enter an API key.
 - **OpenRouter** — enter an OpenRouter key to use any model it serves.

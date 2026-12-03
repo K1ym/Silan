@@ -109,18 +109,18 @@ export function SilanInboxPage({ search }: { readonly search: SilanInboxSearch }
         : gate === "no-computer"
           ? gt("No computer connected", { $context: "silan unconnected capsule" })
           : gate === "unavailable"
-            ? gt("Needs-you items are not available on this computer.")
+            ? gt("Pending items are not available on this computer.")
             : null;
-
   if (unavailableMessage !== null || environmentId === null) {
+    const inboxTitle = gt("Pending", { $context: "silan inbox page title" });
     return (
       <SidebarInset
         role="main"
-        aria-label={gt("Needs you", { $context: "silan inbox page main label" })}
+        aria-label={gt("Pending", { $context: "silan inbox page main label" })}
         className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
       >
         <WorkspacePageHeader electron={isElectron}>
-          <h1 className="min-w-0 truncate text-sm font-medium">{gt("Needs you")}</h1>
+          <h1 className="min-w-0 truncate text-sm font-medium">{inboxTitle}</h1>
         </WorkspacePageHeader>
         <div className="flex flex-1 items-center justify-center overflow-auto scrollbar-gutter-both">
           <SilanPaper width="note" className="flex flex-col items-center gap-4 text-center">
@@ -780,7 +780,7 @@ function SilanInboxConnectedView({
         view.topUrgentCard.actor.kind === "bot" ? view.topUrgentCard.actor.name : "Silan";
       if (view.topUrgentCard.space) {
         return gt(
-          "Most urgent: approval in “{space}”, where {actor} is paused waiting on your call; remaining proposals, questions, and acceptances can be wrapped up by space.",
+          "Most urgent: approval in “{space}”, where {actor} is paused waiting on your decision; remaining proposals, questions, and reviews can be handled by space.",
           {
             space: view.topUrgentCard.space.title,
             actor: actorLabel,
@@ -788,12 +788,12 @@ function SilanInboxConnectedView({
         );
       }
       return gt(
-        "Most urgent: {actor} is paused on an approval waiting for your call; remaining proposals, questions, and acceptances follow below.",
+        "Most urgent: {actor} is paused on an approval waiting for your decision; remaining proposals, questions, and reviews follow below.",
         { actor: actorLabel },
       );
     }
     return gt(
-      "Proposals, questions, and finished work across your spaces, ordered so you can wrap them up in one place.",
+      "Proposals, questions, and finished work across your spaces, ordered for review in one place.",
     );
   })();
 
@@ -806,7 +806,7 @@ function SilanInboxConnectedView({
       <SidebarInset
         ref={mainRef}
         role="main"
-        aria-label={gt("Needs you", { $context: "silan inbox page main label" })}
+        aria-label={gt("Pending", { $context: "silan inbox page main label" })}
         className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
       >
         <WorkspacePageHeader
@@ -814,7 +814,7 @@ function SilanInboxConnectedView({
           className="justify-between border-b border-border min-[960px]:hidden"
         >
           <span className="min-w-0 truncate text-sm font-medium text-foreground">
-            {gt("Needs you")}
+            {gt("Pending", { $context: "silan inbox page title" })}
           </span>
         </WorkspacePageHeader>
 
@@ -851,16 +851,16 @@ function SilanInboxConnectedView({
                     data-silan-display=""
                     className="text-2xl font-medium tracking-tight text-foreground"
                   >
-                    {gt("Nothing waiting on you")}
+                    {gt("Nothing pending")}
                   </h1>
                   <p className="max-w-110 text-sm leading-relaxed text-muted-foreground">
                     {view.completedTodayCount > 0
                       ? gt(
-                          "All {count} items from today are wrapped up. When a new approval, proposal, or acceptance arrives, it will land here first and show up in Now on the left.",
+                          "All {count} items from today are handled. New approvals, proposals, or reviews will appear here and in Now.",
                           { count: view.completedTodayCount },
                         )
                       : gt(
-                          "Nothing needs your call right now. When a new approval, proposal, or acceptance arrives, it will land here first and show up in Now on the left.",
+                          "Nothing awaits your decision. New approvals, proposals, or reviews will appear here and in Now.",
                         )}
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-4">
@@ -880,7 +880,7 @@ function SilanInboxConnectedView({
                         })
                       }
                     >
-                      {gt("See finished today")}
+                      {gt("View completed today")}
                     </button>
                     <button
                       type="button"
@@ -898,7 +898,7 @@ function SilanInboxConnectedView({
                         })
                       }
                     >
-                      {gt("See what she decided for you")}
+                      {gt("View Decided for you")}
                     </button>
                   </div>
                 </div>
@@ -909,14 +909,13 @@ function SilanInboxConnectedView({
                     <div className="min-w-0 flex-1">
                       <h1 data-silan-inb-h1="">
                         {view.activeSpaceTitle
-                          ? gt("{space} · {count} waiting on you", {
+                          ? gt("{space} · {count} pending", {
                               space: view.activeSpaceTitle,
                               count: view.stats.totalCount,
                             })
-                          : gt(
-                              "{count, plural, one {# item waiting on you} other {# items waiting on you}}",
-                              { count: view.stats.totalCount },
-                            )}
+                          : gt("{count, plural, one {# pending item} other {# pending items}}", {
+                              count: view.stats.totalCount,
+                            })}
                       </h1>
                       <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
                         {mastheadSentence}
@@ -1206,7 +1205,7 @@ function SilanInboxConnectedView({
                         className="inline-block size-1.75 shrink-0 rounded-full bg-silan-ochre"
                       />
                       <span>
-                        {gt("Remote machine {machine} has {count} waiting", {
+                        {gt("{machine} has {count} pending", {
                           machine: remoteMachineAttention.label,
                           count: remoteMachineAttention.count,
                         })}
@@ -1227,7 +1226,7 @@ function SilanInboxConnectedView({
                           });
                         }}
                       >
-                        <span>{gt("Switch over")}</span>
+                        <span>{gt("Switch device")}</span>
                         <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
                       </button>
                     </span>
@@ -1239,7 +1238,7 @@ function SilanInboxConnectedView({
                     <span className="inline-flex flex-wrap items-center gap-1">
                       <span>
                         {gt(
-                          "{count, plural, one {She also noticed # thing about you ·} other {She also noticed # things about you ·}}",
+                          "{count, plural, one {Silan noted # item to review ·} other {Silan noted # items to review ·}}",
                           { count: view.candidateGuessCount },
                         )}
                       </span>
@@ -1257,7 +1256,7 @@ function SilanInboxConnectedView({
                           })
                         }
                       >
-                        {gt("Open What she remembers")}
+                        {gt("Open Memory")}
                       </button>
                     </span>
                   ) : null}

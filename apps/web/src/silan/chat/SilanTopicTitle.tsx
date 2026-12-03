@@ -154,7 +154,9 @@ export function SilanTopicTitle({
             {gt("Rename")}
           </MenuItem>
           <MenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
-            {pinned ? gt("Unpin") : gt("Pin")}
+            {pinned
+              ? gt("Unpin", { $context: "silan topic pin" })
+              : gt("Pin", { $context: "silan topic pin" })}
           </MenuItem>
           {moveTargets.map((sp) => (
             <MenuItem

@@ -100,7 +100,7 @@ export interface SettingsSearchAvailability {
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
-  "/settings/silan-model": msg("Her model"),
+  "/settings/silan-model": msg("Silan model"),
   "/settings/diagnostics": msg("Diagnostics"),
   "/settings/projects": msg("Code & Git"),
   "/settings/general": msg("General & notifications"),
@@ -146,7 +146,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   readonly paths: ReadonlyArray<SettingsPath>;
 }> = [
   {
-    heading: msg("Her & companions"),
+    heading: msg("Silan & Bots"),
     paths: [
       "/settings/silan-model",
       "/settings/providers",
@@ -1055,22 +1055,22 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "silan-model",
-    title: msg("Her model"),
+    title: msg("Silan model"),
     to: "/settings/silan-model",
     searchTerms: [
-      "silan protocol openai gemini openrouter anthropic ollama responses chat completions model api key context window reasoning wait for first words timeout fetch import",
+      "silan protocol openai gemini openrouter anthropic ollama responses chat completions model api key context window reasoning response timeout wait for first words fetch import",
     ],
     providerSettingsOnly: true,
     silanModelSettingsOnly: true,
   },
   {
     id: "silan-memory-consolidation",
-    title: msg("LLM memory consolidation", {
+    title: msg("Memory organization", {
       $context: "silan memory consolidation settings",
     }),
     to: "/settings/silan-model",
     searchTerms: [
-      msg("memory consolidation tidy up merge rewrite retire conflict daily budget caps llm"),
+      msg("memory organization consolidation merge rewrite retire conflict daily budget caps"),
     ],
     environmentOnly: true,
     silanModelSettingsOnly: true,
@@ -1099,9 +1099,9 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "silan-task-limits",
-    title: msg("Task limits & auto-holds"),
+    title: msg("Task limits & auto-pause"),
     to: "/settings/delegation",
-    searchTerms: [msg("max retries run time concurrent tasks consecutive failures hold")],
+    searchTerms: [msg("max retries run time concurrent tasks consecutive failures pause hold")],
     environmentOnly: true,
   },
   {

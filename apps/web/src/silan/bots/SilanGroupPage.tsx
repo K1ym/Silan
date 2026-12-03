@@ -693,7 +693,7 @@ export function CreateGroupDialog({
         <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
           <span className="flex items-center justify-between gap-2">
             <span className="font-medium text-foreground">{gt("Group name (optional)")}</span>
-            <span>{gt("Blank lets her name it")}</span>
+            <span>{gt("Leave blank to auto-name")}</span>
           </span>
           <Input
             value={title}
@@ -747,7 +747,7 @@ export function CreateGroupDialog({
       <DialogPopup data-silan-dialog-popup="" className="max-w-135">
         <DialogHeader>
           <DialogTitle>
-            <span data-silan-display="">{gt("Start a Group")}</span>
+            <span data-silan-display="">{gt("New group")}</span>
           </DialogTitle>
           <DialogDescription>
             {gt(
@@ -811,7 +811,7 @@ export function CreateGroupDialog({
               disabled={submitting}
               onClick={() => void handleCreate()}
             >
-              {submitting ? gt("Starting…") : gt("Start Group")}
+              {submitting ? gt("Creating…") : gt("New group")}
             </Button>
           ) : null}
         </DialogFooter>
@@ -1103,7 +1103,7 @@ function AddGroupMemberDialog({
       <DialogPopup className="max-w-115" data-testid="add-group-member-dialog">
         <DialogHeader>
           <DialogTitle>
-            <span data-silan-display="">{gt("Add Bot to Group")}</span>
+            <span data-silan-display="">{gt("Add member")}</span>
           </DialogTitle>
         </DialogHeader>
         <DialogPanel>
@@ -1409,7 +1409,7 @@ function GroupSilanAssistantRow({
         };
     }
   })();
-
+  const failedStatusLabel = gt("Failed", { $context: "silan status label" });
   return (
     <div data-silan-grp-msg="" data-testid={`group-silan-run-${run.id}`}>
       <SilanMonogramAvatar size={28} label="Silan" />
@@ -1423,7 +1423,7 @@ function GroupSilanAssistantRow({
           ) : null}
           {isRunning ? <span data-silan-grp-status="">{gt("Replying…")}</span> : null}
           {isQueued ? <span data-silan-grp-status="">{gt("Queued")}</span> : null}
-          {failureNote ? <span data-silan-grp-status="wait">{gt("Didn’t work")}</span> : null}
+          {failureNote ? <span data-silan-grp-status="wait">{failedStatusLabel}</span> : null}
           <span data-silan-mono="" className="text-2xs text-muted-foreground">
             {formatDayAwareTimestamp(createdAt, timestampFormat)}
           </span>
@@ -1517,7 +1517,7 @@ function GroupBotStreamEntry({
   const statusHeadline =
     bot?.activity.threadId === assignment.threadId ? bot.activity.headline?.trim() : undefined;
   const statusChip = waiting
-    ? { label: statusHeadline || gt("Waiting for your call"), variant: "wait" as const }
+    ? { label: statusHeadline || gt("Needs approval"), variant: "wait" as const }
     : running || ringState === "working" || ringState === "thinking"
       ? { label: statusHeadline || gt("Working…"), variant: "work" as const }
       : null;
@@ -2477,7 +2477,7 @@ export function SilanGroupPage({
             : null;
       const statusLabel =
         ring === "needsYou"
-          ? gt("Waiting on you")
+          ? gt("Needs approval")
           : runnerAvailability.kind === "unauthenticated"
             ? gt("Not signed in")
             : statusTone === "work"
@@ -3119,7 +3119,7 @@ export function SilanGroupPage({
                             size="sm"
                             variant="ghost"
                             pressed={groupDetailsOpen}
-                            aria-label={gt("This Group")}
+                            aria-label={gt("This group")}
                           >
                             <InfoIcon className="size-4" />
                           </Toggle>
@@ -3139,14 +3139,14 @@ export function SilanGroupPage({
                             useRightPanelStore.getState().toggleThreadPanel(hostRef, "inline");
                           }
                         }}
-                        aria-label={gt("This Group")}
+                        aria-label={gt("This group")}
                       >
                         <InfoIcon className="size-4" />
                       </Toggle>
                     }
                   />
                 )}
-                <TooltipPopup side="bottom">{gt("This Group")}</TooltipPopup>
+                <TooltipPopup side="bottom">{gt("This group")}</TooltipPopup>
               </Tooltip>
 
               <Tooltip>

@@ -712,9 +712,9 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     setup({ entries: [], suppressions: [] });
     {
       await using screen = await renderHerPage();
-      await expect.element(screen.getByText("Nothing remembered yet")).toBeVisible();
+      await expect.element(screen.getByText("Nothing recorded yet")).toBeVisible();
       await expect
-        .element(screen.getByRole("button", { name: "Remember first entry" }))
+        .element(screen.getByRole("button", { name: "Record first entry" }))
         .toBeVisible();
     }
   });
@@ -724,7 +724,7 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     await using screen = await renderHerPage({ tab: "about" });
     const banner = screen.getByRole("status");
     await expect
-      .element(banner.getByText("Host automatically blocked and restored 1 memory"))
+      .element(banner.getByText("System automatically blocked and restored 1 memory"))
       .toBeVisible();
     expect(document.querySelector("[data-silan-her-tab-dot]")).not.toBeNull();
 
@@ -745,7 +745,7 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
       ).toBe(restId);
     });
     await expect
-      .element(screen.getByText("Host automatically blocked and restored 1 memory"))
+      .element(screen.getByText("System automatically blocked and restored 1 memory"))
       .not.toBeInTheDocument();
   });
 
@@ -758,17 +758,17 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     await using screen = await renderHerPage({ tab: "tidy" });
     await expect.element(screen.getByText("Merged 1")).toBeVisible();
 
-    const undoDialog = page.getByRole("dialog", { name: "Undo this tidy batch?" });
+    const undoDialog = page.getByRole("dialog", { name: "Undo this organize pass?" });
 
     // Cancel does not send undo RPC.
-    await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitForSettledDialog(undoDialog);
     await userEvent.click(undoDialog.getByRole("button", { name: "Cancel" }));
     await expect.element(undoDialog).not.toBeInTheDocument();
     expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(0);
 
     // Confirm with undoConflict shows honest conflict naming the conflicting memory.
-    await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitForSettledDialog(undoDialog);
     await userEvent.click(undoDialog.getByRole("button", { name: "Confirm undo" }));
     await expect.element(undoDialog).not.toBeInTheDocument();
@@ -789,7 +789,7 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
 
     // Confirm when server succeeds clears the conflict alert.
     mockData.undoError = null;
-    await userEvent.click(screen.getByRole("button", { name: "Undo batch" }));
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitForSettledDialog(undoDialog);
     await userEvent.click(undoDialog.getByRole("button", { name: "Confirm undo" }));
     await expect.element(undoDialog).not.toBeInTheDocument();

@@ -548,7 +548,7 @@ export function WorkAskBlock({
       data-silan-ask=""
       data-silan-card="ask"
       tabIndex={0}
-      aria-label={`${gt("Needs your OK")} · ${work.title}`}
+      aria-label={`${gt("Needs approval")} · ${work.title}`}
       className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       onFocus={(event) => {
         setFocusScope(event.target === event.currentTarget ? "card" : "child");
@@ -593,7 +593,7 @@ export function WorkAskBlock({
           ·
         </span>
         <span className="shrink-0 font-medium text-silan-ochre-foreground">
-          {gt("Needs your OK")}
+          {gt("Needs approval")}
         </span>
         {pager ? (
           <span

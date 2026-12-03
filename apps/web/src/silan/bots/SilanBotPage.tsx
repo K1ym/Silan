@@ -142,7 +142,7 @@ function formatHoldHeadline(
 ): string {
   switch (hold.reason) {
     case "manual":
-      return gt("You paused incoming tasks");
+      return gt("You paused delegation");
     case "consecutiveFailures":
       return gt("Auto-paused after {count} consecutive failures", { count: maxFailures });
     case "budgetExceeded":
@@ -158,7 +158,7 @@ function formatSpaceBoundarySubtitle(
 ): string {
   if (space.access === "readOnly" || space.role === "reviewer") {
     return gt(
-      "Read-only isolation: the kernel blocks file edits and mutating commands; outputs review findings only",
+      "Read-only isolation: file edits and write commands are blocked; outputs review findings only",
     );
   }
   if (space.isPureResearch) {
@@ -981,9 +981,7 @@ function BotSpacesAndPermissionsTab({
       <section className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-3">
           <h3 className="text-sm font-medium text-foreground">
-            {gt(
-              "Joined spaces (permission boundaries enforced by the kernel, never by prompt goodwill)",
-            )}
+            {gt("Joined spaces & access boundaries")}
           </h3>
           {spaceLocked ? (
             <button
@@ -1174,18 +1172,16 @@ function BotSpacesAndPermissionsTab({
 
       <section className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-medium text-foreground">
-            {gt("Runner decoupling & auto-holds")}
-          </h3>
+          <h3 className="text-sm font-medium text-foreground">{gt("Runner & auto-pause")}</h3>
           {bot.holds.length > 0 || bot.lifecycle === "paused" ? (
             <Button size="xs" variant="outline" onClick={() => void onResumeBot()}>
               <PlayIcon className="size-3.5" />
-              {gt("Resume Bot")}
+              {gt("Resume", { $context: "silan bot delegation" })}
             </Button>
           ) : (
             <Button size="xs" variant="ghost" onClick={() => void onPauseBot()}>
               <PauseIcon className="size-3.5" />
-              {gt("Pause incoming tasks")}
+              {gt("Pause", { $context: "silan bot delegation" })}
             </Button>
           )}
         </div>
@@ -1922,12 +1918,12 @@ export function SilanBotPage({
         {isPausedOrHeld ? (
           <MenuItem onClick={() => void handleResumeBot()}>
             <PlayIcon className="size-4" />
-            {gt("Resume incoming tasks")}
+            {gt("Resume", { $context: "silan bot delegation" })}
           </MenuItem>
         ) : (
           <MenuItem onClick={() => void handlePauseBot()}>
             <PauseIcon className="size-4" />
-            {gt("Pause incoming tasks")}
+            {gt("Pause", { $context: "silan bot delegation" })}
           </MenuItem>
         )}
         {bot.tenancy === "temporary" ? (
@@ -2096,7 +2092,7 @@ export function SilanBotPage({
                             setTimeout(() => composerRef.current?.focus(), 0);
                           }}
                         >
-                          {gt("Assign a task")}
+                          {gt("Assign task")}
                         </Button>
                         <Button
                           size="sm"
@@ -2237,7 +2233,7 @@ export function SilanBotPage({
                         </Button>
                       ) : null}
                       <Button size="xs" variant="outline" onClick={() => void handleResumeBot()}>
-                        {gt("Resume incoming tasks")}
+                        {gt("Resume", { $context: "silan bot delegation" })}
                       </Button>
                     </div>
                   </div>
@@ -2277,11 +2273,11 @@ export function SilanBotPage({
                         id: "tasks",
                         label:
                           tasksBadgeCount > 0
-                            ? gt("Tasks · {count}", { count: tasksBadgeCount })
-                            : gt("Tasks", { $context: "silan bot tab label" }),
+                            ? gt("Active work · {count}", { count: tasksBadgeCount })
+                            : gt("Active work", { $context: "silan bot tab label" }),
                       },
                       { id: "skills", label: gt("Skills & notes") },
-                      { id: "access", label: gt("Spaces & permissions") },
+                      { id: "access", label: gt("Spaces & access") },
                     ] as const
                   ).map((tab) => {
                     const selected = activeTab === tab.id;
@@ -2724,7 +2720,7 @@ export function SilanBotPage({
                     }}
                     placeholder={
                       isPausedOrHeld
-                        ? gt("Resume this Bot before assigning new tasks…")
+                        ? gt("Resume delegation before assigning new tasks…")
                         : gt("Send a task or message to {name}…", {
                             name: bot.name,
                           })

@@ -533,7 +533,7 @@ export function SilanTurnTrace({
       case "memory":
       case "understanding": {
         const fallbackLabel =
-          pill.label || (pill.kind === "memory" ? gt("Remembers") : gt("Her understanding"));
+          pill.label || (pill.kind === "memory" ? gt("Memory") : gt("Understanding"));
         const source = pill.source;
         if (!source) {
           return (
@@ -558,8 +558,7 @@ export function SilanTurnTrace({
           );
         }
 
-        const originShortLabel =
-          source.origin === "userStated" ? gt("You said") : gt("She noticed");
+        const originShortLabel = source.origin === "userStated" ? gt("You said") : gt("Inferred");
         const spaceScope = source.spaceScope;
         const headerTitle =
           spaceScope !== undefined
@@ -569,7 +568,7 @@ export function SilanTurnTrace({
                   date: source.dateLabel,
                   $context: "silan entity hover card header",
                 })
-              : gt("She noticed on {date}", {
+              : gt("Inferred on {date}", {
                   date: source.dateLabel,
                   $context: "silan entity hover card header",
                 });
@@ -620,7 +619,7 @@ export function SilanTurnTrace({
                 <span className="min-w-0 truncate">{headerTitle}</span>
                 <span className="ms-auto shrink-0 text-xs">
                   <InlineButton tone="default" onClick={() => onOpenEntity(citationEntity)}>
-                    <span>{gt("Open in Remembers")}</span>
+                    <span>{gt("Open in Memory")}</span>
                     <ArrowUpRightIcon aria-hidden="true" className="size-3" />
                   </InlineButton>
                 </span>
@@ -668,7 +667,7 @@ export function SilanTurnTrace({
                                     ? gt("Resuming…")
                                     : gt("Pausing…")
                                   : isPaused
-                                    ? gt("Resume")
+                                    ? gt("Resume", { $context: "silan memory resume" })
                                     : gt("Pause this")}
                               </InlineButton>
                             </span>
@@ -998,7 +997,7 @@ export function SilanTurnTrace({
         const statuses = {
           pending: { icon: CircleIcon, label: gt("Pending") },
           in_progress: { icon: CircleDotIcon, label: gt("In progress") },
-          done: { icon: CheckIcon, label: gt("Done") },
+          done: { icon: CheckIcon, label: gt("Done", { $context: "silan turn trace done" }) },
         };
         return (
           <ol

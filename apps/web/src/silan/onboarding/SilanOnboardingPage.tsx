@@ -541,7 +541,7 @@ function SilanOnboardingSetupStep({
           <div className="mt-8.5 flex flex-col gap-5">
             <div className="min-w-0">
               <div className="text-xs text-muted-foreground">
-                <T>Her model</T>
+                <T>Silan model</T>
               </div>
               {setupState.spineModel.ready ? (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-sm font-medium text-foreground">
@@ -701,7 +701,7 @@ function SilanOnboardingSetupStep({
                   data-silan-display=""
                   className="text-xl leading-7 font-medium tracking-tight text-foreground sm:text-2xl sm:leading-8"
                 >
-                  <T>Set up her model</T>
+                  <T>Set up Silan model</T>
                 </h1>
                 {showReturnToSettings && onExitToSettings ? (
                   <Button
@@ -848,7 +848,7 @@ function SilanOnboardingSetupStep({
                 onClick={() => void handleBrowseFirst()}
                 className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-lg bg-silan-row px-3.5 text-sm font-medium whitespace-nowrap text-foreground transition-colors hover:bg-silan-row-on focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
               >
-                <T>Browse first</T>
+                <T>Explore first</T>
               </button>
               <button
                 type="submit"

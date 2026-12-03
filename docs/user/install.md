@@ -87,11 +87,11 @@ Prebuilt self-contained archives (`silan-<version>-darwin-arm64.tar.gz`, `linux-
 When you open Silan for the first time, the onboarding flow walks through three optional setup steps:
 
 1. **Choose a language:** English or Simplified Chinese (`中文`).
-2. **Set up Her model:** Choose a model API so Silan can talk with you.
+2. **Set up Silan model:** Choose a model API so Silan can talk with you.
    - Silan's conversation model supports **OpenAI-compatible Chat Completions** and **OpenAI Responses** APIs—including OpenAI, DeepSeek, OpenRouter, Moonshot / Kimi, SiliconFlow, and local servers such as Ollama, vLLM, or LM Studio.
    - Enter the API base URL and key, select **Fetch models** to import available models (or enter a model ID manually), test the connection, and pick a default model.
-   - Silan does not call the native Anthropic Messages API directly for her own conversation model. To use Claude models for coding work, configure the **Claude Code** provider under **Settings → Coding providers**; to use Claude as her conversation model, connect it through an OpenAI-compatible gateway.
-   - You can choose **Browse first** if you do not have a key ready yet. You can still start Spaces, write Notes, and explore the app, then finish setup later in **Settings → Her model**.
+   - Silan does not call the native Anthropic Messages API directly for its conversation model. To use Claude models for coding work, configure the **Claude Code** provider under **Settings → Coding providers**; to use Claude as the conversation model, connect it through an OpenAI-compatible gateway.
+   - You can choose **Explore first** if you do not have a key ready yet. You can still create Spaces, write Notes, and explore the app, then finish setup later in **Settings → Silan model**.
 3. **Optional tools & other computers:**
    - **Coding & task tools:** Enable local coding providers already installed on your machine (such as Codex, Claude Code, Cursor, or OpenCode), or configure them later in **Settings → Coding providers**.
    - **Connect your other computers:** Sign in to [Silan Connect](./silan-connect.md) or pair another computer directly. You can skip this completely—Silan works locally without an account.

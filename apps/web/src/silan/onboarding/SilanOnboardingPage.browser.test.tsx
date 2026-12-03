@@ -219,9 +219,9 @@ it("walks from cover to setup, enforces initial state, and connects & auto-saves
   await userEvent.click(screen.getByRole("button", { name: "Get started" }));
 
   await expect
-    .element(screen.getByRole("heading", { name: "Set up her model" }))
+    .element(screen.getByRole("heading", { name: "Set up Silan model" }))
     .toBeInTheDocument();
-  await expect.element(screen.getByRole("button", { name: "Browse first" })).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Explore first" })).toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeDisabled();
   await expect.element(screen.getByText("Enter a key to continue")).toBeInTheDocument();
   await expect.element(screen.getByLabelText("API key")).toHaveFocus();
@@ -328,7 +328,7 @@ it("redacts echoed secrets on failed model fetch, offers manual fallback, and pr
   await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeDisabled();
   await expect.element(screen.getByText("Enter an HTTP or HTTPS base URL.")).toBeInTheDocument();
 
-  const browseFirstButton = screen.getByRole("button", { name: "Browse first" });
+  const browseFirstButton = screen.getByRole("button", { name: "Explore first" });
   await expect.element(browseFirstButton).toBeEnabled();
   await userEvent.click(browseFirstButton);
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
@@ -410,7 +410,7 @@ it("shows Back to Settings on a configured cover reopened from Settings and retu
   // Setup step also exposes Back to Settings and returns to Settings on Browse first.
   await userEvent.click(screen.getByRole("button", { name: "Get started" }));
   await expect
-    .element(screen.getByRole("heading", { name: "Set up her model" }))
+    .element(screen.getByRole("heading", { name: "Set up Silan model" }))
     .toBeInTheDocument();
   const setupBackButton = screen.getByRole("button", { name: "Back to Settings" });
   await expect.element(setupBackButton).toBeVisible();
@@ -418,7 +418,7 @@ it("shows Back to Settings on a configured cover reopened from Settings and retu
   await vi.waitFor(() => expect(state.onExit).toHaveBeenCalledTimes(3));
   expect(state.onExit).toHaveBeenLastCalledWith("/settings/about?machine=remote-1");
 
-  const browseFirstButton = screen.getByRole("button", { name: "Browse first" });
+  const browseFirstButton = screen.getByRole("button", { name: "Explore first" });
   await expect.element(browseFirstButton).toBeEnabled();
   await userEvent.click(browseFirstButton);
   await vi.waitFor(() => expect(state.onExit).toHaveBeenCalledTimes(4));

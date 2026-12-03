@@ -646,7 +646,7 @@ export function SilanCreateSpaceDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>{isEdit ? <T>Edit space</T> : <T>Open a space</T>}</DialogTitle>
+          <DialogTitle>{isEdit ? <T>Edit space</T> : <T>New space</T>}</DialogTitle>
           <DialogDescription>
             {isEdit ? (
               <T>Update this space’s name, goal, and mounts.</T>
@@ -828,7 +828,7 @@ export function SilanCreateSpaceDialog({
             disabled={!title.trim() || submitting}
             onClick={() => void handleSave()}
           >
-            {isEdit ? <T>Save</T> : <T>Open space</T>}
+            {isEdit ? <T>Save</T> : <T>Create space</T>}
           </Button>
         </DialogFooter>
       </DialogPopup>

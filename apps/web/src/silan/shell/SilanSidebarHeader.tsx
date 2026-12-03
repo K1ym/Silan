@@ -185,9 +185,9 @@ export function SilanSidebarHeader({
   const flowerStatusLabels: Record<SilanHeaderState["kind"], string> = {
     idle: gt("Idle", { $context: "silan status label" }),
     work: gt("Working", { $context: "silan status label" }),
-    wait: gt("Needs your OK", { $context: "silan status label" }),
+    wait: gt("Needs approval", { $context: "silan status label" }),
     done: gt("Done", { $context: "silan status label" }),
-    err: gt("Didn't work", { $context: "silan status label" }),
+    err: gt("Failed", { $context: "silan status label" }),
     off: gt("Offline", { $context: "silan status label" }),
   };
 
@@ -218,7 +218,7 @@ export function SilanSidebarHeader({
       }
       case "failed":
         return gt(
-          "{count, plural, one {One thing didn't work. I stopped there for you.} other {{countText} things didn't work. I stopped there for you.}}",
+          "{count, plural, one {One task could not finish. Paused for your review.} other {{countText} tasks could not finish. Paused for your review.}}",
           {
             count: sentence.count,
             countText: countText(sentence.count),
@@ -227,7 +227,7 @@ export function SilanSidebarHeader({
         );
       case "waiting":
         return gt(
-          "{count, plural, one {One thing needs your call. The rest can wait.} other {{countText} things need your call. The rest can wait.}}",
+          "{count, plural, one {One item awaits your decision. The rest can wait.} other {{countText} items await your decision. The rest can wait.}}",
           {
             count: sentence.count,
             countText: countText(sentence.count),
@@ -237,7 +237,7 @@ export function SilanSidebarHeader({
       case "working":
         return sentence.selfApprovedTodayCount > 0
           ? gt(
-              "{count, plural, one {Handled one small call today. Watching the rest.} other {Handled {countText} small calls today. Watching the rest.}}",
+              "{count, plural, one {Handled one routine item today. Following the rest.} other {Handled {countText} routine items today. Following the rest.}}",
               {
                 count: sentence.selfApprovedTodayCount,
                 countText: countText(sentence.selfApprovedTodayCount),
@@ -245,7 +245,7 @@ export function SilanSidebarHeader({
               },
             )
           : gt(
-              "{count, plural, one {One thing is underway. I'm watching it.} other {{countText} things are underway. I'm watching them.}}",
+              "{count, plural, one {One task is in progress. I'm following it.} other {{countText} tasks are in progress. I'm following them.}}",
               {
                 count: sentence.count,
                 countText: countText(sentence.count),
@@ -254,7 +254,7 @@ export function SilanSidebarHeader({
             );
       case "done":
         return gt(
-          "{count, plural, one {Finished one thing today. Say the word anytime.} other {Finished {countText} things today. Say the word anytime.}}",
+          "{count, plural, one {Completed one task today. Ready whenever you are.} other {Completed {countText} tasks today. Ready whenever you are.}}",
           {
             count: sentence.count,
             countText: countText(sentence.count),
@@ -349,8 +349,8 @@ export function SilanSidebarHeader({
     });
   };
 
-  const needsYouLabel = gt("Needs you", { $context: "silan sidebar header button" });
-  const remembersLabel = gt("Remembers", { $context: "silan sidebar header button" });
+  const needsYouLabel = gt("Pending", { $context: "silan sidebar header button" });
+  const remembersLabel = gt("Memory", { $context: "silan sidebar header button" });
   const newTopicLabel = gt("New topic");
   const closeSidebarLabel = gt("Close sidebar");
   const panelReady = !noComputerConnected && environmentId !== null && selection.status === "ready";

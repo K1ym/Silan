@@ -218,11 +218,13 @@ describe("SilanNow", () => {
     expect(idleSection.element().querySelector('[data-silan-now-card="paper"]')).not.toBeNull();
     expect(idleSection.element().querySelector('[data-silan-now-card="cobalt"]')).toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "Nothing urgent, call me anytime" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Nothing urgent, ready when you are" }),
+    );
     expect(focusComposerCount).toBe(1);
 
-    await userEvent.click(screen.getByRole("button", { name: "Autonomy: Normal" }));
-    await userEvent.click(page.getByRole("radio", { name: /Ask me/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Autonomy: Usual" }));
+    await userEvent.click(page.getByRole("radio", { name: /Ask me more/ }));
     expect(settingsUpdates).toEqual([{ silanDelegation: { approval: "user" } }]);
 
     const convId = SilanConversationId.make("conv-1");
@@ -337,7 +339,7 @@ describe("SilanNow", () => {
       </SidebarProvider>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Have them retry" }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await vi.waitFor(() => {
       expect(commandCalls).toHaveLength(1);
       expect(commandCalls[0]?.label).toBe("silan.startWork");

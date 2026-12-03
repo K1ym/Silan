@@ -442,7 +442,9 @@ export function SilanNotesTree({
                                     {gt("New subpage")}
                                   </MenuItem>
                                   <MenuItem onClick={() => onTogglePin(row.id)}>
-                                    {row.pinned ? gt("Unpin") : gt("Pin")}
+                                    {row.pinned
+                                      ? gt("Unpin", { $context: "silan note pin" })
+                                      : gt("Pin", { $context: "silan note pin" })}
                                   </MenuItem>
 
                                   <MenuSub>

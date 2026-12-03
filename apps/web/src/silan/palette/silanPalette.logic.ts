@@ -355,11 +355,13 @@ export function buildSilanPaletteSearchGroups(input: {
       q,
       "new bot",
       "create bot",
+      "draft bot",
       "bot",
       "template",
       "ask silan",
       "新建 bot",
       "创建 bot",
+      "起草 bot",
       "模板",
       "让 silan 生成",
     );

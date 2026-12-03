@@ -152,7 +152,7 @@ function SilanSpaceProposalCard({
         <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-silan-ok" />
         <SilanSpaceSeal space={{ id: proposal.acceptedSpaceId, title: spaceTitle }} size="xs" />
         <span className="text-foreground">
-          {gt("Opened space “{title}”", { title: spaceTitle })}
+          {gt("Created space “{title}”", { title: spaceTitle })}
         </span>
         {proposal.acceptedSpaceId ? (
           <span className="ms-auto shrink-0">
@@ -226,7 +226,7 @@ function SilanSpaceProposalCard({
   return (
     <>
       <section
-        aria-label={gt("Open a space?")}
+        aria-label={gt("Create a space?")}
         data-silan-space-proposal="pending"
         data-silan-card="ask"
         onKeyDown={(event) => {
@@ -246,11 +246,11 @@ function SilanSpaceProposalCard({
       >
         <div className="flex items-center gap-2 border-b border-border/70 px-3.5 py-2.5 text-xs">
           <span className="font-medium text-foreground">
-            <T>Open a space?</T>
+            <T>Create a space?</T>
           </span>
           <span className="text-muted-foreground">·</span>
           <span className="truncate text-muted-foreground">
-            <T>Keep topics, notes, and companions together as this grows</T>
+            <T>Gather related topics, notes, and companions in one place as this grows.</T>
           </span>
         </div>
 
@@ -405,7 +405,7 @@ function SilanSpaceProposalCard({
               disabled={submitting}
               onClick={() => setCustomizeOpen(true)}
             >
-              {gt("Customize first…")}
+              {gt("Edit first…")}
             </Button>
             <Button
               type="button"
@@ -413,7 +413,7 @@ function SilanSpaceProposalCard({
               disabled={submitting}
               onClick={() => void submitAccept()}
             >
-              <span>{gt("Open this space")}</span>
+              <span>{gt("Create space")}</span>
               <CornerDownLeftIcon aria-hidden="true" className="size-3" />
             </Button>
           </div>

@@ -591,7 +591,7 @@ function SilanCredentialsVaultBody({ environmentId }: { readonly environmentId: 
               disabled={pendingMutation}
               onClick={() => setRotatingCred(credential)}
             >
-              <T>Rotate</T>
+              <T context="silan credential rotate">Rotate</T>
             </Button>
           ) : null}
 

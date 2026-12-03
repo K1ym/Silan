@@ -26,9 +26,9 @@ function featureTitle(kind: SilanGatedFeatureKind, gt: ReturnType<typeof useGT>)
     case "notes":
       return gt("Notes need a computer", { $context: "silan computer gate popover" });
     case "inbox":
-      return gt("Inbox needs a computer", { $context: "silan computer gate popover" });
+      return gt("Pending needs a computer", { $context: "silan computer gate popover" });
     case "memories":
-      return gt("Memories need a computer", { $context: "silan computer gate popover" });
+      return gt("Memory needs a computer", { $context: "silan computer gate popover" });
     case "spaces":
       return gt("Spaces need a computer", { $context: "silan computer gate popover" });
     case "topics":

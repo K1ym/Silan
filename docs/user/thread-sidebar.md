@@ -44,7 +44,7 @@ thread's model picker and send; each selection starts its own thread and worktre
 - **Drag files onto a thread row:** Opens the thread and attaches the dropped files in its composer
   (see [Attach files](./composer.md#attach-files)).
 - **Regenerate title:** Open a thread's menu and choose **Regenerate title** to generate a fresh
-  title from the conversation. Configure text generation models in **Settings → Her model**.
+  title from the conversation. Configure text generation models in **Settings → Silan model**.
 
 ## Settle finished work
 

@@ -15,7 +15,7 @@ function SettingsProvidersRoute() {
       <p className="p-8 text-sm text-muted-foreground">
         {scope.kind === "environment"
           ? gt("Reconnect {label} to set up its providers.", { label: scope.label })
-          : gt("Connect an environment to set up its providers.")}
+          : gt("Connect a computer to set up its providers.")}
       </p>
     );
   }

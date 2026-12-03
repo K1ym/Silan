@@ -348,7 +348,9 @@ export function InChatBotDraftCard({
               ) : null}
             </div>
             <div className="text-xs leading-4.5 text-muted-foreground">
-              {tenancy === "temporary" ? gt("Helping out") : gt("Permanent Bot")}
+              {tenancy === "temporary"
+                ? gt("Temporary", { $context: "silan bot tenancy" })
+                : gt("Permanent bot", { $context: "silan bot tenancy" })}
             </div>
           </div>
         </div>
@@ -603,12 +605,18 @@ export function InChatBotDraftCard({
                   >
                     <SelectTrigger size="sm" aria-label={gt("Tenancy")}>
                       <SelectValue>
-                        {tenancy === "permanent" ? gt("Permanent Bot") : gt("Helping out")}
+                        {tenancy === "permanent"
+                          ? gt("Permanent bot", { $context: "silan bot tenancy" })
+                          : gt("Temporary", { $context: "silan bot tenancy" })}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
-                      <SelectItem value="permanent">{gt("Permanent Bot")}</SelectItem>
-                      <SelectItem value="temporary">{gt("Helping out")}</SelectItem>
+                      <SelectItem value="permanent">
+                        {gt("Permanent bot", { $context: "silan bot tenancy" })}
+                      </SelectItem>
+                      <SelectItem value="temporary">
+                        {gt("Temporary", { $context: "silan bot tenancy" })}
+                      </SelectItem>
                     </SelectPopup>
                   </Select>
                 </div>

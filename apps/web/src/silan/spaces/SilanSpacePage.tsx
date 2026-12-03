@@ -480,7 +480,7 @@ export function SilanSpacePage({
         </WorkspacePageHeader>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <p className="text-sm text-muted-foreground">
-            <T>This space wasn’t found or isn’t available in the current environment.</T>
+            <T>This space was not found or is not available on this computer.</T>
           </p>
           <Button
             size="sm"
@@ -577,7 +577,7 @@ export function SilanSpacePage({
   const statusLabels: Record<SilanSpaceStatus, string> = {
     active: gt("Active", { $context: "silan space status" }),
     paused: gt("Paused", { $context: "silan space status" }),
-    completed: gt("Completed", { $context: "silan space status" }),
+    completed: gt("Done", { $context: "silan space status" }),
     abandoned: gt("Set aside", { $context: "silan space status" }),
   };
 
@@ -923,7 +923,7 @@ export function SilanSpacePage({
                   )
                 }
               >
-                <T>New Bot…</T>
+                <T context="silan space companions menu">Create a Bot…</T>
               </MenuItem>
               <MenuItem
                 onClick={() =>
@@ -934,7 +934,7 @@ export function SilanSpacePage({
                   )
                 }
               >
-                <T>Ask Silan to draft a bot…</T>
+                <T context="silan space companions menu">Draft a Bot…</T>
               </MenuItem>
             </MenuPopup>
           </Menu>
@@ -943,7 +943,7 @@ export function SilanSpacePage({
         {spaceBots.length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border/80 px-3.5 py-3 text-xs text-muted-foreground">
             <span>
-              <T>Only Silan is in this space right now. Bring in a bot when work splits cleanly.</T>
+              <T>Only Silan is in this space right now. Add a Bot when work splits cleanly.</T>
             </span>
             <InlineButton
               onClick={() =>
@@ -954,7 +954,7 @@ export function SilanSpacePage({
                 )
               }
             >
-              <T>New Bot…</T>
+              <T context="silan space companions menu">Create a Bot…</T>
             </InlineButton>
           </div>
         ) : (
@@ -1188,14 +1188,14 @@ export function SilanSpacePage({
           </header>
 
           <section
-            aria-label={gt("Progress Silan remembers")}
+            aria-label={gt("Progress")}
             data-silan-space-progress=""
             className="space-y-3 rounded-xl bg-silan-mist p-4"
           >
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 font-medium text-foreground">
                 <span>
-                  <T>Progress Silan remembers</T>
+                  <T>Progress</T>
                 </span>
                 <span className="font-normal text-muted-foreground">
                   · {formatDayAwareTimestamp(space.progress.updatedAt, "locale")}
@@ -1203,7 +1203,7 @@ export function SilanSpacePage({
               </div>
               {!editingProgress ? (
                 <InlineButton tone="muted" onClick={beginEditProgress}>
-                  <T>Update or correct</T>
+                  <T context="silan space progress">Revise</T>
                 </InlineButton>
               ) : null}
             </div>
@@ -1212,7 +1212,7 @@ export function SilanSpacePage({
               <div className="space-y-2.5 text-xs">
                 <div>
                   <label className="mb-1 block text-muted-foreground">
-                    <T>Where we are</T>
+                    <T context="silan space progress status">Status</T>
                   </label>
                   <Textarea
                     rows={2}
@@ -1223,24 +1223,24 @@ export function SilanSpacePage({
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block text-muted-foreground">
-                      <T>Blocked on</T>
+                      <T context="silan space progress blockers">Blockers</T>
                     </label>
                     <Input
                       size="sm"
                       value={blockedDraft}
                       onChange={(event) => setBlockedDraft(event.target.value)}
-                      placeholder={gt("Nothing blocking right now")}
+                      placeholder={gt("No blockers noted")}
                     />
                   </div>
                   <div>
                     <label className="mb-1 block text-muted-foreground">
-                      <T>Next step</T>
+                      <T context="silan space progress next">Next</T>
                     </label>
                     <Input
                       size="sm"
                       value={nextStepDraft}
                       onChange={(event) => setNextStepDraft(event.target.value)}
-                      placeholder={gt("Next step")}
+                      placeholder={gt("Next", { $context: "silan space progress next" })}
                     />
                   </div>
                 </div>
@@ -1263,7 +1263,7 @@ export function SilanSpacePage({
                 <div className="flex items-baseline gap-2.5">
                   <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
                     <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
-                    <T>Now</T>
+                    <T context="silan space progress status">Status</T>
                   </dt>
                   <dd className="min-w-0 flex-1 text-foreground">{space.progress.whereWeAre}</dd>
                 </div>
@@ -1276,7 +1276,7 @@ export function SilanSpacePage({
                         space.progress.blockedOn ? "bg-silan-ochre" : "bg-border",
                       )}
                     />
-                    <T>Blocked</T>
+                    <T context="silan space progress blockers">Blockers</T>
                   </dt>
                   <dd
                     className={cn(
@@ -1296,7 +1296,7 @@ export function SilanSpacePage({
                         aria-hidden="true"
                         className="size-1.5 rounded-full bg-muted-foreground/70"
                       />
-                      <T>Next</T>
+                      <T context="silan space progress next">Next</T>
                     </dt>
                     <dd className="min-w-0 flex-1 text-foreground">{space.progress.nextStep}</dd>
                   </div>

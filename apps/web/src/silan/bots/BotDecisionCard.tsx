@@ -73,7 +73,7 @@ export function BotDecisionCardView({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-warning-foreground">
           <ShieldAlertIcon className="size-3.5" />
-          {gt("Needs your OK · {name}", { name: botName })}
+          {gt("Needs approval · {name}", { name: botName })}
         </span>
         {timestamp ? (
           <span data-silan-mono="" className="text-2xs text-muted-foreground">

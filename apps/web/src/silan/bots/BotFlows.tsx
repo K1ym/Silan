@@ -178,19 +178,12 @@ export function formatBotShortRoleBadge(
 
 export function formatBotSourceBadge(
   bot: Pick<SilanBotRosterEntry, "source" | "tenancy">,
-  gt: (text: string) => string,
+  gt: (text: string, vars?: Record<string, unknown>) => string,
 ): string {
-  if (bot.tenancy === "temporary") {
-    return gt("Helping out");
-  }
-  switch (bot.source) {
-    case "silanRecruited":
-      return gt("Drafted by Silan");
-    case "external":
-      return gt("External helper");
-    case "ownerCreated":
-      return gt("Created by you");
-  }
+  if (bot.tenancy === "temporary") return gt("Temporary", { $context: "silan bot tenancy" });
+  if (bot.source === "silanRecruited") return gt("Drafted by Silan");
+  if (bot.source === "external") return gt("External companion");
+  return gt("Created by you");
 }
 
 export function formatBotActivityShort(
@@ -221,12 +214,12 @@ export function formatBotActivityShort(
         : gt("Working", { $context: "silan status label" });
     case "needsYou":
       return bot.activity.headline
-        ? gt("Needs your OK · {headline}", { headline: bot.activity.headline })
-        : gt("Needs your OK", { $context: "silan status label" });
+        ? gt("Needs approval · {headline}", { headline: bot.activity.headline })
+        : gt("Needs approval", { $context: "silan status label" });
     case "failed":
       return bot.activity.headline
         ? gt("Stopped · {headline}", { headline: bot.activity.headline })
-        : gt("Didn't go through");
+        : gt("Failed", { $context: "silan status label" });
     case "idle":
       return gt("Idle", { $context: "silan status label" });
   }
@@ -1424,6 +1417,7 @@ export function CreateBotDialog({
     </div>
   );
 
+  const temporaryLabel = gt("Temporary", { $context: "silan bot tenancy" });
   const renderTier3Fields = (includeExecutor: boolean) => (
     <div data-silan-tier-box="">
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -1465,12 +1459,12 @@ export function CreateBotDialog({
               >
                 <SelectTrigger size="sm" aria-label={gt("Tenancy")}>
                   <SelectValue>
-                    {tenancy === "permanent" ? gt("Permanent Bot") : gt("Helping out")}
+                    {tenancy === "permanent" ? gt("Permanent Bot") : temporaryLabel}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="permanent">{gt("Permanent Bot")}</SelectItem>
-                  <SelectItem value="temporary">{gt("Helping out")}</SelectItem>
+                  <SelectItem value="temporary">{temporaryLabel}</SelectItem>
                 </SelectPopup>
               </Select>
             </div>
@@ -1534,7 +1528,7 @@ export function CreateBotDialog({
 
   const showTemplateGrid = mode === "template" && !proposalBot && !tier2Open && !tier3Open;
   const tier3SummaryLabel =
-    tenancy === "temporary" ? gt("Helping out") : gt("Permanent · Default executor");
+    tenancy === "temporary" ? temporaryLabel : gt("Permanent · Default executor");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -2201,7 +2195,7 @@ export function KeepTemporaryBotDialog({
             disabled={submitting}
             onClick={() => void handleKeep()}
           >
-            {submitting ? gt("Keeping…") : gt("Keep Bot")}
+            {submitting ? gt("Keeping…") : gt("Keep", { $context: "silan keep bot button" })}
           </Button>
         </DialogFooter>
       </DialogPopup>
@@ -2531,14 +2525,12 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
     });
   };
 
+  const temporaryBotLabel = gt("Temporary", { $context: "silan bot tenancy" });
   const archivedTriggerLabel =
     archivedSummary.visibleBotCount > 0 && archivedSummary.visibleGroupCount > 0
       ? gt(
           "Archived · {bots, plural, one {# Bot} other {# Bots}}, {groups, plural, one {# Group} other {# Groups}}",
-          {
-            bots: archivedSummary.visibleBotCount,
-            groups: archivedSummary.visibleGroupCount,
-          },
+          { bots: archivedSummary.visibleBotCount, groups: archivedSummary.visibleGroupCount },
         )
       : archivedSummary.visibleBotCount > 0
         ? gt("Archived · {count, plural, one {# Bot} other {# Bots}}", {
@@ -2549,9 +2541,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
               count: archivedSummary.visibleGroupCount,
             })
           : gt("Archived");
-
   const noBotsSvg = getSilanEmptyPlateSvg("no-bots");
-
   return (
     <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <WorkspacePageHeader electron={isElectron}>
@@ -2572,7 +2562,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                 }
               >
                 <UsersIcon className="size-3.5" aria-hidden="true" />
-                {gt("Start a Group")}
+                {gt("New group")}
               </Button>
               <Button
                 size="xs"
@@ -2585,7 +2575,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                 }
               >
                 <PlusIcon className="size-3.5" aria-hidden="true" />
-                {gt("New Bot")}
+                {gt("Create a Bot")}
               </Button>
             </div>
           ) : null}
@@ -2633,7 +2623,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                   }
                 >
                   <PlusIcon className="size-4" aria-hidden="true" />
-                  {gt("New Bot")}
+                  {gt("Create a Bot")}
                 </Button>
                 <Button
                   variant="outline"
@@ -2645,7 +2635,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                   }
                 >
                   <BotIcon className="size-4" aria-hidden="true" />
-                  {gt("Ask Silan")}
+                  {gt("Draft a Bot")}
                 </Button>
               </div>
             </div>
@@ -2747,7 +2737,10 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
               {temporaryBots.length > 0 ? (
                 <section className="flex flex-col gap-3">
                   <h2 className="text-xs font-medium text-muted-foreground">
-                    {gt("Helping out · {count}", { count: temporaryBots.length })}
+                    {gt("Temporary · {count}", {
+                      count: temporaryBots.length,
+                      $context: "silan temporary bots heading",
+                    })}
                   </h2>
                   <div className="flex flex-col gap-2">
                     {temporaryBots.map((bot) => {
@@ -2781,8 +2774,8 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                                 </span>
                                 <span className="rounded bg-secondary px-1.5 py-0.5 text-2xs text-muted-foreground">
                                   {boundSpaceTitle
-                                    ? `${gt("Helping out")} · ${boundSpaceTitle}`
-                                    : gt("Helping out")}
+                                    ? `${temporaryBotLabel} · ${boundSpaceTitle}`
+                                    : temporaryBotLabel}
                                 </span>
                               </div>
                               <p className="truncate text-xs text-muted-foreground">
@@ -2800,7 +2793,7 @@ export function SilanBotsLandingPage({ search }: { readonly search: BotsIndexSea
                               })
                             }
                           >
-                            {gt("Keep as permanent…")}
+                            {gt("Keep…", { $context: "silan keep bot button" })}
                           </Button>
                         </div>
                       );

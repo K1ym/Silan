@@ -146,7 +146,7 @@ export function SilanDelegationSettingsPanel() {
         <p className="text-sm text-muted-foreground">
           {scope.kind === "environment"
             ? gt("Reconnect {label} to change its delegation boundaries.", { label: scope.label })
-            : gt("Connect an environment to configure delegation and access.")}
+            : gt("Connect a computer to configure delegation and access.")}
         </p>
       </SettingsPageContainer>
     );
@@ -263,7 +263,7 @@ function EnvironmentDelegationSettings({
           serverScoped
           settingKeys={["silanDelegation"]}
           title={gt("Who approves routine actions")}
-          description={gt('Choosing "Ask me every time" turns off her automatic approvals.')}
+          description={gt('Choosing "Ask me every time" turns off automatic approvals.')}
           control={
             <div
               role="radiogroup"
@@ -647,7 +647,7 @@ function EnvironmentDelegationSettings({
         ) : null}
       </SettingsSection>
 
-      <SettingsSection id={setting("silan-task-limits").id} title={gt("Task limits & auto-holds")}>
+      <SettingsSection id={setting("silan-task-limits").id} title={gt("Task limits & auto-pause")}>
         <SettingsRow
           serverScoped
           settingKeys={["silanDelegation"]}
@@ -713,9 +713,9 @@ function EnvironmentDelegationSettings({
         />
 
         <SettingsRow
-          title={gt("Bot consecutive-failure hold")}
+          title={gt("Bot consecutive-failure pause")}
           description={gt(
-            "Each bot pauses new assignments after consecutive failures (default {count}; adjustable on each bot''s Access & holds tab).",
+            "Each bot pauses new assignments after consecutive failures (default {count}; adjustable on each bot's Spaces & access tab).",
             { count: SILAN_BOT_DEFAULT_MAX_FAILURES },
           )}
         />

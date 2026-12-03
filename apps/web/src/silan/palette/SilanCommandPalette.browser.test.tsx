@@ -500,14 +500,14 @@ describe("SilanCommandPalette", () => {
 
     // Searching Inbox and Remembers navigates with shell.explicitEnvironmentId
     openCommandPalette({ query: "inbox" });
-    await page.getByRole("option", { name: /Needs you/i }).click();
+    await page.getByRole("option", { name: /Pending/i }).click();
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/inbox");
       expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });
     });
 
     openCommandPalette({ query: "remembers" });
-    await page.getByRole("option", { name: /^Remembers/i }).click();
+    await page.getByRole("option", { name: /^Memory/i }).click();
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/her");
       expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });

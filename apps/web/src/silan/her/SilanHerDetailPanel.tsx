@@ -93,15 +93,15 @@ export function SilanHerDetailPanel({
       return gt("Granted to Bot", { $context: "silan her citation access kind" });
     }
     if (item.layer === "L2" || item.accessKind === "opened") {
-      return gt("L2 opened", { $context: "silan her citation access kind" });
+      return gt("Read in full", { $context: "silan her citation access kind" });
     }
     if (item.accessKind === "searched") {
-      return gt("L1 searched", { $context: "silan her citation access kind" });
+      return gt("Matched", { $context: "silan her citation access kind" });
     }
     if (item.accessKind === "written") {
       return gt("Recorded", { $context: "silan her citation access kind" });
     }
-    return item.layer;
+    return gt("Always-on", { $context: "silan her citation access kind" });
   };
 
   const formatCrossSpaceLabel = (item: SilanMemoryAccessLogItem): string | null => {
@@ -191,7 +191,7 @@ export function SilanHerDetailPanel({
                     {entry.pinned ? (
                       <T context="silan her detail action">Unpin</T>
                     ) : (
-                      <T context="silan her detail action">Pin to always-on</T>
+                      <T context="silan her detail action">Pin</T>
                     )}
                   </Button>
                 ) : null}
@@ -219,12 +219,10 @@ export function SilanHerDetailPanel({
             ) : null}
           </div>
 
-          {/* L1 catalog summary */}
+          {/* Index summary */}
           <div>
             <div className="mb-2 text-xs font-medium text-muted-foreground">
-              <T context="silan her detail section">
-                L1 catalog summary (one-line index shown to model)
-              </T>
+              <T context="silan her detail section">Index summary</T>
             </div>
             <div className="rounded-lg bg-silan-mist px-2.75 py-2.25 text-xs leading-4.5 text-foreground/85">
               {entry.summary}
@@ -268,7 +266,7 @@ export function SilanHerDetailPanel({
           {/* Real citations from silan_memory_access_log */}
           <div>
             <div className="mb-2 text-xs font-medium text-muted-foreground">
-              <T context="silan her detail section">Used in replies</T>
+              <T context="silan her detail section">Recent citations</T>
             </div>
             {accessLogQuery.isPending && accessLogQuery.data === null ? (
               <p className="text-xs text-muted-foreground">
@@ -291,7 +289,7 @@ export function SilanHerDetailPanel({
             ) : citations.length === 0 ? (
               <p className="text-xs text-muted-foreground">
                 <T context="silan her detail empty citations">
-                  Not opened in any recent replies yet.
+                  Not referenced in any recent replies yet.
                 </T>
               </p>
             ) : (
@@ -310,7 +308,7 @@ export function SilanHerDetailPanel({
                           bot: item.botName,
                           $context: "silan her citation bot label",
                         })
-                      : gt("Conversation", { $context: "silan her citation fallback topic" }));
+                      : gt("Topic", { $context: "silan her citation fallback topic" }));
                   return (
                     <div key={item.id} className="flex flex-col gap-0.5">
                       {item.conversationId ? (

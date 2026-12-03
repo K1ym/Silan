@@ -462,10 +462,10 @@ function SilanRunFailureNotice({
         return gt("Stopped by you or interrupted by a disconnect.");
       case "modelTimeout":
         return failure.waitedSeconds !== undefined
-          ? gt("No response after {seconds}s. You can raise “Wait for first words” in Settings.", {
+          ? gt("No response after {seconds}s. You can raise “Response timeout” in Settings.", {
               seconds: failure.waitedSeconds,
             })
-          : gt("No first words arrived in time. You can raise “Wait for first words” in Settings.");
+          : gt("No response arrived in time. You can raise “Response timeout” in Settings.");
       case "rateLimited":
         return gt("Rate-limited or out of quota on the provider side, not a network issue.");
       case "modelUnavailable":
@@ -497,7 +497,7 @@ function SilanRunFailureNotice({
         }
       }
       case "accessChanged":
-        return gt("Permissions or settings changed while she was replying, so this turn stopped.");
+        return gt("Permissions or settings changed during this reply, so this turn stopped.");
       case "visionUnsupported":
         return gt(
           "The selected model cannot read images. Switch to a vision-capable model and try again.",

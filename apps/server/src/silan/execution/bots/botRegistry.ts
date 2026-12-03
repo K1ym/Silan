@@ -155,7 +155,7 @@ export function makeBotRegistry(
                 createdSkillNoteId = yield* prompts.createLinkedNote(
                   owner,
                   `${input.commandId}:${id}:skill`,
-                  `${change.name} · 它的本事`,
+                  `${change.name} · 技能与笔记`,
                   change.instructions || change.summary,
                 );
                 skillNoteId = createdSkillNoteId;
@@ -296,7 +296,7 @@ export function makeBotRegistry(
                   createdSkillNoteId = yield* prompts.createLinkedNote(
                     owner,
                     `${input.commandId}:${current.id}:skill`,
-                    `${name} · 它的本事`,
+                    `${name} · 技能与笔记`,
                     instructions || summary,
                   );
                   skillNoteId = createdSkillNoteId;
@@ -439,7 +439,7 @@ export function makeBotRegistry(
                   createdSkillNoteId = yield* prompts.createLinkedNote(
                     owner,
                     `${input.commandId}:${current.id}:skill`,
-                    `${change.name ?? current.name} · 它的本事`,
+                    `${change.name ?? current.name} · 技能与笔记`,
                     change.instructions ?? current.instructions,
                   );
                   skillNoteId = createdSkillNoteId;

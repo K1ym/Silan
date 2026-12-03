@@ -305,11 +305,11 @@ export function SilanCommandPaletteDialog(props: {
   const botStatusLabel = (status: "idle" | "work" | "wait" | "err"): string => {
     switch (status) {
       case "wait":
-        return gt("Waiting", { $context: "silan palette bot status" });
+        return gt("Needs approval", { $context: "silan palette bot status" });
       case "work":
         return gt("Working", { $context: "silan palette bot status" });
       case "err":
-        return gt("Attention", { $context: "silan palette bot status" });
+        return gt("Failed", { $context: "silan palette bot status" });
       case "idle":
         return gt("Idle", { $context: "silan palette bot status" });
     }
@@ -902,7 +902,7 @@ export function SilanCommandPaletteDialog(props: {
             </span>
             <span className="inline-flex items-center gap-1">
               <kbd data-silan-palette-kbd="">⌘↵</kbd>
-              {gt("Open in right panel", { $context: "silan command palette footer" })}
+              {gt("Open in side panel", { $context: "silan command palette footer" })}
             </span>
             <span className="ms-auto inline-flex items-center gap-1">
               <kbd data-silan-palette-kbd="">Tab</kbd>
@@ -1069,7 +1069,7 @@ function PaletteRowContent(input: {
                 </>
               ) : null}
               <kbd data-silan-palette-kbd="">⌘↵</kbd>
-              <T>Right panel</T>
+              <T>Side panel</T>
             </span>
           </span>
         </>
@@ -1081,7 +1081,7 @@ function PaletteRowContent(input: {
         <>
           <PlusIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="font-medium">
-            <T>New Bot</T>
+            <T>Create a Bot</T>
           </span>
           <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
             <kbd data-silan-palette-kbd="">↵</kbd>
@@ -1094,7 +1094,7 @@ function PaletteRowContent(input: {
         <>
           <BotIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
-            <T>Ask Silan to draft a Bot…</T>
+            <T>Draft a Bot…</T>
           </span>
           <span className="ms-auto hidden shrink-0 text-xs text-muted-foreground sm:inline">
             <T>In-chat draft</T>
@@ -1191,7 +1191,7 @@ function PaletteRowContent(input: {
           <InboxIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
             <HighlightedText
-              text={gt("Needs you", { $context: "silan sidebar header button" })}
+              text={gt("Pending", { $context: "silan sidebar header button" })}
               query={query}
             />
           </span>
@@ -1207,7 +1207,7 @@ function PaletteRowContent(input: {
           <BookIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0 truncate">
             <HighlightedText
-              text={gt("Remembers", { $context: "silan sidebar header button" })}
+              text={gt("Memory", { $context: "silan sidebar header button" })}
               query={query}
             />
           </span>

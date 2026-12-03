@@ -67,7 +67,7 @@ describe("searchSettings", () => {
     expect(searchSettings("long lines", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     const spanish = (message: string) => (message === "Word wrap" ? "Ajuste de línea" : message);
     expect(searchSettings("ajuste", ITEMS, spanish).map((item) => item.id)).toEqual(["word-wrap"]);
-    expect(searchSettings("her model")[0]).toMatchObject({
+    expect(searchSettings("silan model")[0]).toMatchObject({
       id: "silan-model",
       to: "/settings/silan-model",
     });

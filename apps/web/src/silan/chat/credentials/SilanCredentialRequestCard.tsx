@@ -449,7 +449,7 @@ function PendingCredentialRequestForm({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>{headerOriginText}</span>
         <span className="font-medium text-silan-ochre-foreground">
-          <T>Waiting on you</T>
+          <T>Needs approval</T>
         </span>
       </div>
 

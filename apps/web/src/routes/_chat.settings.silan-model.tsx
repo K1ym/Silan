@@ -29,8 +29,8 @@ function SettingsSilanModelRoute() {
       <SettingsPageContainer>
         <p className="text-sm text-muted-foreground">
           {scope.kind === "environment"
-            ? gt("Reconnect {label} to configure her model.", { label: scope.label })
-            : gt("Connect an environment to configure her model.")}
+            ? gt("Reconnect {label} to configure Silan model.", { label: scope.label })
+            : gt("Connect a computer to configure Silan model.")}
         </p>
       </SettingsPageContainer>
     );
@@ -82,7 +82,7 @@ function EnvironmentSilanModelRoute({
             data-silan-settings-display=""
             className="text-xl leading-7 font-medium tracking-tight text-foreground"
           >
-            <T>Her model</T>
+            <T>Silan model</T>
           </h1>
         </div>
         <SettingsEnvironmentScopePill />

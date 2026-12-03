@@ -161,7 +161,7 @@ export function HostedSignInPage({
                     onClick={onBrowsePreview}
                     className="cursor-pointer text-xs leading-4 text-(--silan-cover-subtle) underline decoration-white/36 underline-offset-4 transition-colors hover:text-(--silan-cover-fg) focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg)"
                   >
-                    <T context="hosted cover browse first">Browse first</T>
+                    <T context="hosted cover browse first">Explore first</T>
                   </button>
                 ) : null}
                 <button
@@ -190,7 +190,7 @@ export function HostedSignInPage({
                   onClick={onBrowsePreview}
                   className="cursor-pointer text-center text-sm leading-5 text-(--silan-cover-subtle) underline decoration-white/36 underline-offset-4 transition-colors hover:text-(--silan-cover-fg) focus-visible:outline-2 focus-visible:outline-(--silan-cover-fg) sm:text-left"
                 >
-                  <T context="hosted cover browse first">Browse first</T>
+                  <T context="hosted cover browse first">Explore first</T>
                 </button>
               ) : null}
             </div>

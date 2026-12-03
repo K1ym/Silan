@@ -474,7 +474,7 @@ function TopicRow({
               data-silan-topic-badge="wait"
               className="shrink-0 rounded-full px-1.5 py-px text-3xs font-medium"
             >
-              {gt("Needs you")}
+              {gt("Pending")}
             </span>
           ) : status === "work" ? (
             <span data-silan-topic-badge="work" className="shrink-0 text-3xs font-medium">
