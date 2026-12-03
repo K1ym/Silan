@@ -59,9 +59,7 @@ function readSystemContent(request: RequestBody): string {
 }
 
 function stripSystemContext(content: string): string {
-  return content
-    .replace(/<system_context>\n[\s\S]*?\n<\/system_context>\s*/gu, "")
-    .trim();
+  return content.replace(/<system_context>\n[\s\S]*?\n<\/system_context>\s*/gu, "").trim();
 }
 
 function readDynamicContext<T>(request: RequestBody): T {
@@ -814,12 +812,20 @@ it.effect(
         seenBodies.push(body);
         callCount += 1;
         if (callCount === 1) {
-          return frame({ content: "Sounds good, let me know when you want the checklist." }, "stop");
+          return frame(
+            { content: "Sounds good, let me know when you want the checklist." },
+            "stop",
+          );
         }
         if (callCount === 2) {
-          const chunk1 = `data: ${JSON.stringify({ model, choices: [{ index: 0, delta: { content: "1. Passport: verify it is valid for at least 6 months.\n" }, finish_reason: null }] })}\n\n`;
-          const chunk2 = `data: ${JSON.stringify({ model, choices: [{ index: 0, delta: { content: "2. Power adapter: bring a type-A adapter.\n" }, finish_reason: null }] })}\n\n`;
-          const chunk3 = `data: ${JSON.stringify({ model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
+          const sse = (delta: Record<string, unknown>, reason: string | null) =>
+            `data: ${JSON.stringify({ model, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`;
+          const chunk1 = sse(
+            { content: "1. Passport: verify it is valid for at least 6 months.\n" },
+            null,
+          );
+          const chunk2 = sse({ content: "2. Power adapter: bring a type-A adapter.\n" }, null);
+          const chunk3 = `${sse({}, "stop")}data: [DONE]\n\n`;
           return new Response(chunk1 + chunk2 + chunk3, {
             headers: { "content-type": "text/event-stream" },
           });

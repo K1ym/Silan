@@ -58,6 +58,7 @@ import {
   SilanAppendUserMessageInput,
   type SilanAppendUserMessageResult,
   SilanModelError,
+  type SilanModelMessage,
   type SilanModelRequest,
   type SilanModelToolCall,
   type SilanModelStreamEvent,
@@ -1404,7 +1405,10 @@ it.effect.each([
           ["Start here", input.content, second.message.content],
         );
         assert.include(dynamicContextText(requests[1]?.messages), "constraint.md");
-        assert.include(dynamicContextText(requests[1]?.messages), `"current":"${second.message.id}"`);
+        assert.include(
+          dynamicContextText(requests[1]?.messages),
+          `"current":"${second.message.id}"`,
+        );
         const next = yield* service.appendUserMessage(owner, {
           ...input,
           commandId: CommandId.make("after steering"),
@@ -2304,9 +2308,8 @@ it.effect("lets Silan rename a generated title and protects titles set by the ow
     const driver = makeSilanLayer((request) => {
       requests.push(request);
       if (request.messages.some(({ role }) => role === "tool")) return reply("Done.");
-      const revision = (
-        dynamicContextJson(request.messages).conversation as { revision: number }
-      ).revision;
+      const revision = (dynamicContextJson(request.messages).conversation as { revision: number })
+        .revision;
       if (requests.length > 1) {
         return Stream.make<ReadonlyArray<SilanModelStreamEvent>>(
           started,
@@ -3333,7 +3336,10 @@ it.effect.each(["before enqueue", "while queued"] as const)(
       assert.include(yield* runs.get(next.runId), { status: "completed", failure: null });
       assert.lengthOf(requests, 3);
       assert.deepEqual(
-        requests[2]?.messages.slice(-5).map(({ content }) => content),
+        requests[2]?.messages
+          .filter(({ role }) => role !== "system")
+          .slice(-5)
+          .map(({ content }) => content),
         [
           "Our talk is about Project Alpha.",
           "Acknowledged 1.",

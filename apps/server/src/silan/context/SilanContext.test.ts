@@ -599,9 +599,7 @@ it("packs L0 pinned/rules/spaceCard and L1 compact catalog with note sections an
     "botSkill",
   ]);
   expect(largeTurn.memoryL1?.botMemoryCounts).toEqual([{ botId, count: 4 }]);
-  expect(largeTurn.memoryL1?.truncatedCount).toBe(
-    45 - (largeTurn.memoryL1?.entries?.length ?? 0),
-  );
+  expect(largeTurn.memoryL1?.truncatedCount).toBe(45 - (largeTurn.memoryL1?.entries?.length ?? 0));
   expect(largeTurn.memoryL1?.hint).toContain("openMemory");
   expect(largeTurn.memoryL1?.hint).toContain("searchMemory");
 });
@@ -764,8 +762,9 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
     ],
     partialReply: "Already started",
     recovered: {
-      completed: [],
-      uncertain: [],
+      committed: 1,
+      retried: 0,
+      unknown: 0,
     },
     tools: [],
     checkpoint,

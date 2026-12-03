@@ -2289,7 +2289,9 @@ it.effect(
         });
         yield* runtime.drain("foreground");
 
-        const readSystemContext = (messages: ReadonlyArray<{ role: string; content: string | null }> | undefined) => {
+        const readSystemContext = (
+          messages: ReadonlyArray<{ role: string; content: string | null }> | undefined,
+        ) => {
           const parts = (messages ?? [])
             .slice(1)
             .filter((m) => m.role === "system" && typeof m.content === "string")
