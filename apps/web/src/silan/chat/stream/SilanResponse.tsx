@@ -230,7 +230,7 @@ export function SilanResponse({
     createdNote: gt("Created note", { $context: "silan turn action label" }),
     updatedNote: gt("Added to note", { $context: "silan turn action label" }),
     checkedNote: gt("Checked note", { $context: "silan turn action label" }),
-    used: gt("Used", { $context: "silan reply citations label" }),
+    used: gt("Referenced", { $context: "silan reply citations label" }),
     mentionedBot: gt("Mentioned", { $context: "silan turn action label" }),
   };
 
