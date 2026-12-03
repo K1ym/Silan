@@ -684,13 +684,6 @@ export const makePathDirectoryListings = Cache.makeWith(listPathDirectory, {
   requireServicesAt: "lookup",
 });
 
-export const withPathDirectoryListings = Effect.fnUntraced(function* <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-) {
-  const listings = yield* makePathDirectoryListings;
-  return yield* effect.pipe(Effect.provideService(PathDirectoryListings, listings));
-});
-
 /** Windows PATH directory listings for the process; each use rechecks the directory's mtime. */
 export const PathDirectoryListings = Context.Reference(
   "@t3tools/shared/shell/PathDirectoryListings",
