@@ -74,6 +74,7 @@ export function showSilanUndoToast(options: SilanUndoToastOptions): SilanUndoToa
         }
       : {}),
     data: {
+      variant: "bar" as const,
       ...(options.onUndo
         ? {
             actionVariant: "primary-text" as const,

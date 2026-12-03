@@ -833,7 +833,7 @@ export function SilanComposer({
     hasAttachments: !saving && allAttachments.length > 0,
     hasMentions: !saving && (Boolean(attachedNote) || visibleMentions.length > 0),
     hasPending: showPendingBanner,
-    hasFooterNotice: Boolean(error) || Boolean(hasRetryOrContinue),
+    hasFooterNotice: Boolean(error) || Boolean(hasRetryOrContinue) || replying,
   });
 
   const attachButton = modelConfigured ? (
@@ -874,16 +874,12 @@ export function SilanComposer({
 
   const modelEffortPills = modelConfigured ? (
     <SilanComposerModelEffortPills
-      expanded={expanded}
       choices={modelChoices}
       activeModelId={resolvedSelection.activeModelId}
       activeModelLabel={resolvedSelection.activeModelLabel}
-      modelIsOnce={resolvedSelection.modelIsOnce}
       supportedEfforts={resolvedSelection.supportedEfforts}
       thinking={resolvedSelection.thinking}
       activeEffort={resolvedSelection.activeEffort}
-      effortIsOnce={resolvedSelection.effortIsOnce}
-      defaultEffort={resolvedSelection.defaultEffort}
       favoriteModelIds={effectiveFavorites}
       recentModelIds={recentModelIds}
       canToggleFavorite={Boolean(savedModel && canUpdateSilanModel)}
@@ -904,6 +900,7 @@ export function SilanComposer({
     />
   ) : null;
 
+  const defaultPlaceholder = gt("Write a message…", { $context: "silan composer placeholder" });
   const textareaNode = (
     <textarea
       ref={textareaRef}
@@ -911,7 +908,7 @@ export function SilanComposer({
       aria-label={
         replying ? gt("Send to chime in") : (placeholderOverride ?? gt("Message for Silan"))
       }
-      placeholder=""
+      placeholder={replying ? gt("Send to chime in") : (placeholderOverride ?? defaultPlaceholder)}
       value={draft.text}
       maxLength={32000}
       rows={1}

@@ -78,12 +78,15 @@ const emptyConvStateAtom = Atom.make<{
 type CornerFlowerKind = "idle" | "off" | "wait" | "work" | "err" | "signed-out";
 
 function NowCornerFlower({ kind }: { readonly kind: CornerFlowerKind }) {
+  const isFineLine = kind === "idle" || kind === "off";
+  const stroke = kind === "off" ? "var(--silan-now-off-flower)" : "var(--primary)";
+  const strokeOpacity = kind === "off" ? 0.45 : 0.28;
   return (
     <svg
       aria-hidden="true"
       data-silan-now-flower={kind}
-      viewBox="-1.06 -1.06 1.06 1.06"
-      className="pointer-events-none absolute right-0 bottom-0 select-none"
+      viewBox={isFineLine ? "-1 -1 2 2" : "-1.06 -1.06 1.06 1.06"}
+      className="pointer-events-none absolute select-none"
     >
       {kind === "signed-out" ? (
         <path d={SILAN_FLOWER_PATH} fill="var(--silan-white)" />
@@ -94,24 +97,23 @@ function NowCornerFlower({ kind }: { readonly kind: CornerFlowerKind }) {
             <path d={SILAN_FLOWER_PATH} fill="var(--silan-white)" />
           </g>
         </>
-      ) : kind === "work" ? (
+      ) : kind === "work" || kind === "err" ? (
         <>
           <g transform="translate(-0.055 -0.055)">
-            <path d={SILAN_FLOWER_PATH} fill="var(--silan-ochre-400)" />
-          </g>
-          <path d={SILAN_FLOWER_PATH} fill="var(--silan-white)" />
-        </>
-      ) : kind === "err" ? (
-        <>
-          <g transform="translate(-0.055 -0.055)">
-            <path d={SILAN_FLOWER_PATH} fill="var(--silan-brick-600)" />
+            <path
+              d={SILAN_FLOWER_PATH}
+              fill={kind === "err" ? "var(--silan-brick-600)" : "var(--silan-ochre-400)"}
+            />
           </g>
           <path d={SILAN_FLOWER_PATH} fill="var(--silan-white)" />
         </>
       ) : (
         <path
           d={SILAN_FLOWER_PATH}
-          fill={kind === "off" ? "var(--silan-now-off-flower)" : "var(--silan-now-idle-flower)"}
+          fill="none"
+          stroke={stroke}
+          strokeOpacity={strokeOpacity}
+          strokeWidth={0.045}
         />
       )}
     </svg>
@@ -376,7 +378,7 @@ function SilanNowAutonomyPopover({ environmentId }: { readonly environmentId: En
               $context: "silan now autonomy label",
             })}
             onClick={(event) => event.stopPropagation()}
-            className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1 py-px text-2xs leading-3.75 text-muted-foreground transition-colors outline-none hover:bg-silan-accent-surface hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+            className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded -ms-0.5 px-1 py-px text-2xs leading-4 whitespace-nowrap text-muted-foreground transition-colors outline-none hover:bg-silan-row hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
           />
         }
       >
@@ -867,18 +869,17 @@ export function SilanNow({
             data-silan-now-card="paper"
             className="relative z-10 flex flex-col justify-center gap-1 overflow-hidden"
           >
-            <div className="flex flex-wrap items-center gap-1 text-2xs leading-3.75 text-muted-foreground">
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+            <div className="relative z-10 flex items-center gap-1 text-2xs leading-4 whitespace-nowrap text-muted-foreground">
               <span>{gt("Now", { $context: "silan now eyebrow prefix" })}</span>
               <span aria-hidden="true">·</span>
               <SilanNowAutonomyTrigger environmentId={environmentId} />
             </div>
             {rememberedTopicTitle && !compactDrawer ? (
-              <div data-silan-now-hl="" className="truncate text-foreground">
+              <div data-silan-now-hl="" className="relative z-10 truncate text-foreground">
                 {rememberedTopicTitle}
               </div>
             ) : null}
-            <div className="text-xs leading-4">
+            <div className="relative z-10 text-xs leading-4">
               <InlineButton tone="default" onClick={handleIdleClick}>
                 <CornerDownLeftIcon
                   aria-hidden="true"
@@ -914,8 +915,7 @@ export function SilanNow({
           data-silan-now-card="paper"
           className="relative z-10 flex w-full flex-col justify-center gap-1 overflow-hidden text-start"
         >
-          <div className="flex flex-wrap items-center gap-1 text-2xs leading-3.75 text-muted-foreground">
-            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+          <div className="relative z-10 flex items-center gap-1 text-2xs leading-4 whitespace-nowrap text-muted-foreground">
             <span>{gt("Now", { $context: "silan now eyebrow prefix" })}</span>
             <span aria-hidden="true">·</span>
             <SilanNowAutonomyTrigger environmentId={environmentId} />
@@ -924,7 +924,7 @@ export function SilanNow({
             type="button"
             data-silan-now-hl=""
             onClick={handleIdleClick}
-            className="min-w-0 cursor-pointer truncate rounded-sm text-start text-foreground outline-none hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+            className="relative z-10 min-w-0 cursor-pointer rounded-sm text-start text-foreground outline-none hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
           >
             {idleHeadline}
           </button>

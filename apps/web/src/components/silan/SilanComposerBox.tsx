@@ -77,7 +77,7 @@ export function SilanProjectPickerChip({
 }
 
 /**
- * Shared Silan composer card (fixed 2-tier frosted glass, zero placeholder text, zero divider).
+ * Shared Silan sculpted-pill composer (54px single-line idle pill, expands to 2-tier rounded card).
  */
 export function SilanComposerBox({
   textareaRef,
@@ -142,7 +142,7 @@ export function SilanComposerBox({
             ref={textareaRef}
             data-silan-composer-input=""
             aria-label={ariaLabel ?? placeholder}
-            placeholder=""
+            placeholder={placeholder}
             value={value}
             disabled={disabled}
             maxLength={32000}

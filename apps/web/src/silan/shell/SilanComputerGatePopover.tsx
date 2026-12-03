@@ -192,7 +192,7 @@ export function SilanUnconnectedSidebarSkeleton({
 
   return (
     <div data-silan-sidebar-skeleton="" className="flex flex-col gap-1 pt-1">
-      <div className="px-1.5 pb-0.5 text-2xs leading-3.75 text-muted-foreground">{caption}</div>
+      <div className="px-3 pb-0.5 text-2xs leading-3.75 text-muted-foreground">{caption}</div>
       {rows.map((row) => (
         <SilanComputerGatePopover
           key={row.feature}
@@ -204,7 +204,7 @@ export function SilanUnconnectedSidebarSkeleton({
               type="button"
               data-silan-gated="no-computer"
               className={cn(
-                "flex w-full cursor-pointer items-center justify-between rounded-lg px-1.5 py-1.5 text-2xs leading-3.75 text-muted-foreground opacity-50 transition-opacity outline-none hover:opacity-75 focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+                "flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-1.5 text-2xs leading-3.75 text-muted-foreground opacity-50 transition-opacity outline-none hover:opacity-75 focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
               )}
             >
               <span>{row.label}</span>

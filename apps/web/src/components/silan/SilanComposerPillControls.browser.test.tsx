@@ -121,4 +121,5 @@ it("allows the binary thinking toggle to reset back to model default", async () 
   await expect
     .element(screen.getByRole("button", { name: "On" }))
     .toHaveAttribute("aria-pressed", "false");
+  expect(screen.container.querySelector("[data-silan-micro-rail]")).toBeNull();
 });

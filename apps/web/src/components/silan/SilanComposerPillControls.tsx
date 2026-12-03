@@ -6,6 +6,7 @@ import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
   CheckIcon,
+  ChevronDownIcon,
   ImageIcon,
   RotateCcwIcon,
   SearchIcon,
@@ -66,39 +67,7 @@ function renderHighlightedModelName(label: string, query: string) {
   );
 }
 
-function CapsuleMicroRail({
-  ratio,
-  isDefault,
-  isOff,
-}: {
-  readonly ratio: number | null;
-  readonly isDefault: boolean;
-  readonly isOff: boolean;
-}) {
-  if (isDefault || ratio === null) {
-    return (
-      <svg
-        width="22"
-        height="10"
-        viewBox="0 0 22 10"
-        className="block shrink-0"
-        aria-hidden="true"
-        data-silan-micro-rail="default"
-      >
-        <rect
-          x="1"
-          y="3.5"
-          width="20"
-          height="3"
-          rx="1.5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1"
-          opacity="0.52"
-        />
-      </svg>
-    );
-  }
+function CapsuleMicroRail({ ratio, isOff }: { readonly ratio: number; readonly isOff: boolean }) {
   if (isOff) {
     return (
       <svg
@@ -967,17 +936,21 @@ export function SilanComposerModelEffortPills({
       >
         <ModelVendorIcon modelId={activeModelId} className="size-3.5 shrink-0" />
         <span data-silan-model-capsule-name="">{activeModelLabel}</span>
-        {hasThinking ? (
+        {hasThinking && !isDefaultEffort && railRatio !== null ? (
           <>
             <span data-silan-model-capsule-sep="" aria-hidden="true" />
-            <CapsuleMicroRail ratio={railRatio} isDefault={isDefaultEffort} isOff={isOffEffort} />
-            {!isDefaultEffort ? (
-              <span data-silan-model-capsule-word="" data-tone={isOffEffort ? "muted" : undefined}>
-                {activeDepthWord}
-              </span>
-            ) : null}
+            <CapsuleMicroRail ratio={railRatio} isOff={isOffEffort} />
+            <span data-silan-model-capsule-word="" data-tone={isOffEffort ? "muted" : undefined}>
+              {activeDepthWord}
+            </span>
           </>
-        ) : null}
+        ) : (
+          <ChevronDownIcon
+            aria-hidden="true"
+            className="size-3 shrink-0 opacity-65"
+            strokeWidth={1.6}
+          />
+        )}
       </button>
 
       {isOpen

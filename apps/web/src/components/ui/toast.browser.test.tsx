@@ -11,6 +11,10 @@ describe("toastManager", () => {
     await using _screen = await render(<ToastProvider>{null}</ToastProvider>);
 
     await expect.element(page.getByText("Raised before the first render")).toBeVisible();
+    const viewport = document.querySelector("[data-slot=toast-viewport]");
+    expect(viewport).toHaveAttribute("data-position", "bottom-center");
+    const root = document.querySelector("[data-variant=bar]");
+    expect(root).not.toBeNull();
   });
 
   it("exposes one Notifications landmark when both toast providers mount", async () => {

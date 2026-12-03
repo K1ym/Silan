@@ -49,9 +49,10 @@ const savedGemini = {
 };
 
 describe("silanComposerPill logic", () => {
-  it("reports expanded composer state on text, attachment, or mentions", () => {
+  it("reports expanded composer state on multiline text, attachment, or mentions", () => {
     expect(isSilanComposerExpanded({ text: "", hasAttachments: false })).toBe(false);
-    expect(isSilanComposerExpanded({ text: "h", hasAttachments: false })).toBe(true);
+    expect(isSilanComposerExpanded({ text: "h", hasAttachments: false })).toBe(false);
+    expect(isSilanComposerExpanded({ text: "line 1\nline 2", hasAttachments: false })).toBe(true);
     expect(isSilanComposerExpanded({ text: "", hasAttachments: true })).toBe(true);
     expect(isSilanComposerExpanded({ text: "", hasAttachments: false, hasMentions: true })).toBe(
       true,

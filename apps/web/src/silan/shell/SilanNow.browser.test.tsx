@@ -217,6 +217,12 @@ describe("SilanNow", () => {
     await expect.element(idleSection).toHaveAttribute("data-silan-now", "idle");
     expect(idleSection.element().querySelector('[data-silan-now-card="paper"]')).not.toBeNull();
     expect(idleSection.element().querySelector('[data-silan-now-card="cobalt"]')).toBeNull();
+    expect(
+      idleSection
+        .element()
+        .querySelector('[data-silan-now-flower="idle"] path')
+        ?.getAttribute("fill"),
+    ).toBe("none");
 
     await userEvent.click(
       screen.getByRole("button", { name: "Nothing urgent, ready when you are" }),

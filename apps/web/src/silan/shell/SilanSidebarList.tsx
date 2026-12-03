@@ -32,7 +32,6 @@ import {
   ChevronRightIcon,
   EllipsisIcon,
   GitForkIcon,
-  MessageCircleIcon,
   PlusIcon,
   SearchIcon,
   XIcon,
@@ -1262,7 +1261,7 @@ export function SilanSidebarList() {
         data-selected={isSelected ? "" : undefined}
         data-now-linked={isNowLinked ? "" : undefined}
         className={cn(
-          "group/row relative flex items-center gap-1 px-2.5 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
+          "group/row relative flex items-center gap-1 px-3 hover:bg-silan-row data-selected:bg-silan-row-on data-selected:hover:bg-silan-row-on",
           twoLine && !isMobile ? "min-h-13.5" : "min-h-(--silan-row-h)",
         )}
       >
@@ -1558,7 +1557,7 @@ export function SilanSidebarList() {
     !hasAnyGroups;
 
   const renderEmptyBotsHint = () => (
-    <p data-silan-no-bots="" className="px-2.5 py-1 text-xs leading-relaxed text-muted-foreground">
+    <p data-silan-no-bots="" className="px-3 py-1 text-xs leading-relaxed text-muted-foreground">
       {gt("No other Bots yet. Ask Silan to draft one when needed.")}{" "}
       <InlineButton onClick={() => goToBotHub("draft")}>
         {gt("Draft a Bot…", { $context: "silan sidebar empty bot action" })}
@@ -1570,7 +1569,7 @@ export function SilanSidebarList() {
     <div data-silan-sidebar-list="" className={cn("flex flex-col", offline && "opacity-45")}>
       {/* 1. Spaces Section */}
       <section aria-label={gt("Spaces")} data-silan-sidebar-spaces="">
-        <div className="flex h-6 items-center px-2 pt-1 pb-1 text-2xs leading-3.75 text-muted-foreground">
+        <div className="flex h-6 items-center ps-3 pe-1 pt-1 pb-1 text-2xs leading-3.75 font-medium text-muted-foreground">
           <span>{gt("Spaces")}</span>
           <span className="flex-1" />
           <IconBtnTooltip label={gt("New space")}>
@@ -1591,7 +1590,7 @@ export function SilanSidebarList() {
         {visibleSpaceRows.length === 0 ? (
           <p
             data-silan-no-spaces=""
-            className="px-2.5 py-1 text-xs leading-relaxed text-muted-foreground"
+            className="px-3 py-1 text-xs leading-relaxed text-muted-foreground"
           >
             {gt("No spaces yet. Create one whenever ongoing work takes shape.")}{" "}
             <InlineButton
@@ -1883,7 +1882,7 @@ export function SilanSidebarList() {
               type="button"
               aria-expanded={setAsideExpanded}
               onClick={() => setSetAsideExpanded((prev) => !prev)}
-              className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-xs text-muted-foreground transition-colors hover:bg-silan-row hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             >
               <span className="inline-flex min-w-0 items-center gap-1.5">
                 <ChevronRightIcon
@@ -1953,7 +1952,7 @@ export function SilanSidebarList() {
       <section aria-label={gt("Other topics")} data-silan-sidebar-other-topics="">
         <div
           className={cn(
-            "flex items-center px-2 pb-1 text-2xs leading-3.75 text-muted-foreground",
+            "flex items-center ps-3 pe-1 pb-1 text-2xs leading-3.75 font-medium text-muted-foreground",
             isMobile ? "pt-2.5" : "pt-3.5",
           )}
         >
@@ -2009,7 +2008,7 @@ export function SilanSidebarList() {
                         type="button"
                         aria-current={isSelectedTopic ? "page" : undefined}
                         onClick={() => openTopicConversation(topic.id)}
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                       >
                         {topic.busy ? (
                           <span
@@ -2017,19 +2016,7 @@ export function SilanSidebarList() {
                             aria-hidden="true"
                             className="size-3 shrink-0"
                           />
-                        ) : isForkedTopic ? (
-                          <GitForkIcon
-                            aria-hidden="true"
-                            strokeWidth={1.5}
-                            data-silan-fork-cue=""
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                          />
-                        ) : (
-                          <MessageCircleIcon
-                            aria-hidden="true"
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                          />
-                        )}
+                        ) : null}
                         <span
                           className={cn(
                             "min-w-0 flex-1 truncate text-xs leading-5",
@@ -2040,6 +2027,14 @@ export function SilanSidebarList() {
                         >
                           {displayTitle}
                         </span>
+                        {isForkedTopic ? (
+                          <GitForkIcon
+                            aria-hidden="true"
+                            strokeWidth={1.5}
+                            data-silan-fork-cue=""
+                            className="size-3 shrink-0 text-muted-foreground/70"
+                          />
+                        ) : null}
                       </button>
                     );
                     return forkTooltip ? (
@@ -2140,7 +2135,7 @@ export function SilanSidebarList() {
       {/* 3. Bots & Groups Sections */}
       {showCompactMobileBotsBar ? (
         <section aria-label={gt("Bots")}>
-          <div className="flex items-center px-2 pt-2.5 pb-1 text-xs leading-4 text-muted-foreground">
+          <div className="flex items-center ps-3 pe-1 pt-2.5 pb-1 text-2xs leading-3.75 font-medium text-muted-foreground">
             <button
               type="button"
               aria-expanded={false}
@@ -2187,7 +2182,7 @@ export function SilanSidebarList() {
         </section>
       ) : !botSections.hasAnyRosterItems && !botRosterLoading ? (
         <section aria-label={gt("Bots")}>
-          <div className="flex items-center px-2 pt-3.5 pb-1 text-2xs leading-3.75 text-muted-foreground">
+          <div className="flex items-center ps-3 pe-1 pt-3.5 pb-1 text-2xs leading-3.75 font-medium text-muted-foreground">
             <span>{gt("Bots")}</span>
             <span className="flex-1" />
             {renderBotActionsControl()}
@@ -2202,7 +2197,7 @@ export function SilanSidebarList() {
               aria-label={gt("Groups", { $context: "silan sidebar groups section" })}
               data-silan-sidebar-groups=""
             >
-              <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+              <div className="flex items-center ps-3 pe-1 pt-4 pb-1 text-2xs leading-3.75 font-medium text-muted-foreground">
                 <button
                   type="button"
                   aria-expanded={!groupsCollapsed}
@@ -2236,7 +2231,7 @@ export function SilanSidebarList() {
 
           {botSections.helpingOut && hasHelpingOut ? (
             <section aria-label={temporarySectionLabel}>
-              <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+              <div className="flex items-center ps-3 pe-1 pt-4 pb-1 text-2xs leading-3.75 font-medium text-muted-foreground">
                 <button
                   type="button"
                   aria-expanded={!botSections.helpingOut.collapsed}
@@ -2270,7 +2265,7 @@ export function SilanSidebarList() {
 
           {firstCompanionSection === "empty" ? (
             <section aria-label={gt("Bots")}>
-              <div className="flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+              <div className="flex items-center ps-3 pe-1 pt-4 pb-1 text-2xs leading-3.75 font-medium text-muted-foreground">
                 <span>{gt("Bots")}</span>
                 <span className="flex-1" />
                 {renderBotActionsControl()}
@@ -2289,7 +2284,7 @@ export function SilanSidebarList() {
 
             return (
               <section key={section.id ?? "__uncategorized__"} aria-label={sectionTitle}>
-                <div className="group/cat flex items-center px-2 pt-4 pb-1 text-xs leading-4 text-muted-foreground">
+                <div className="group/cat flex items-center ps-3 pe-1 pt-4 pb-1 text-2xs leading-3.75 font-medium text-muted-foreground">
                   {isRenaming ? (
                     <form
                       onSubmit={(event) => {

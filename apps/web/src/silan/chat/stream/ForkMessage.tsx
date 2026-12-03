@@ -64,6 +64,7 @@ export function ForkMessage({
         title: gt("Created a new branch from this message", {
           $context: "silan fork created toast",
         }),
+        data: { variant: "bar" },
         actionProps: {
           children: gt("Back to original topic", { $context: "silan fork toast action" }),
           onClick: () => {

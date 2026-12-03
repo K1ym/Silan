@@ -3449,7 +3449,7 @@ export function SilanGroupPage({
                             ref={composerRef}
                             data-silan-composer-input=""
                             aria-label={composerPlaceholder}
-                            placeholder=""
+                            placeholder={composerPlaceholder}
                             value={composerText}
                             disabled={sending}
                             maxLength={32000}

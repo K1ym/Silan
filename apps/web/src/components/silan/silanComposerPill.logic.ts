@@ -90,8 +90,8 @@ export interface SilanComposerAttachmentItem {
 }
 
 /**
- * Reports whether the composer currently carries user content, attachments, mentions, or
- * header/footer chrome. Visual layout stays a fixed 2-tier glass card in both states.
+ * Reports whether the composer should expand from the 54px single-line pill into its 2-tier card
+ * (multiline text, attachments, mentions, pending banner, or header/footer notices).
  */
 export function isSilanComposerExpanded(input: {
   readonly text: string;
@@ -102,7 +102,7 @@ export function isSilanComposerExpanded(input: {
   readonly hasFooterNotice?: boolean;
 }): boolean {
   return (
-    input.text.length > 0 ||
+    input.text.includes("\n") ||
     input.hasAttachments ||
     Boolean(input.hasMentions) ||
     Boolean(input.hasPending) ||
