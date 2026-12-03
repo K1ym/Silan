@@ -37,6 +37,19 @@ export const ProviderUploadFeedbackResult = Schema.Struct({
 });
 export type ProviderUploadFeedbackResult = typeof ProviderUploadFeedbackResult.Type;
 
+/** Safe to show: never carries the callback URL, codes or tokens. */
+export class ProviderMcpSignInError extends Schema.TaggedError<ProviderMcpSignInError>()(
+  "ProviderMcpSignInError",
+  {
+    server: Schema.String,
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
 export class ProviderUploadFeedbackError extends Schema.TaggedError<ProviderUploadFeedbackError>()(
   "ProviderUploadFeedbackError",
   {

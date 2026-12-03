@@ -76,6 +76,13 @@ export const ProviderApprovalOption = Schema.Struct({
 });
 export type ProviderApprovalOption = typeof ProviderApprovalOption.Type;
 
+export const ProviderApprovalPushHooks = Schema.Struct({
+  branch: Schema.String,
+  files: Schema.Array(Schema.String),
+  commands: Schema.Array(Schema.Struct({ name: Schema.String, command: Schema.String })),
+});
+export type ProviderApprovalPushHooks = typeof ProviderApprovalPushHooks.Type;
+
 export const ProviderUserInputAnswers = Schema.Record(Schema.String, Schema.Unknown);
 export type ProviderUserInputAnswers = typeof ProviderUserInputAnswers.Type;
 

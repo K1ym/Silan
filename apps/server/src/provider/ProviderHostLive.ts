@@ -19,6 +19,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DocumentText from "./DocumentText.ts";
 import * as ManagedCliReleaseResolvers from "./ManagedCliReleaseResolvers.ts";
 import * as ManagedNodeRuntime from "./ManagedNodeRuntime.ts";
+import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderAutoDiscovery from "./ProviderAutoDiscovery.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 
@@ -42,7 +43,16 @@ export const layer = Layer.effect(
     );
     const managedNodeRuntime = yield* Effect.serviceOption(ManagedNodeRuntime.ManagedNodeRuntime);
     const autoDiscovery = yield* Effect.serviceOption(ProviderAutoDiscovery.ProviderAutoDiscovery);
+    // Optional like the services above; without it the bundled policy still applies.
+    const manifest = yield* Effect.serviceOption(ModelManifest.ModelManifest);
+    const currentManifest = Option.match(manifest, {
+      onNone: () => Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+      onSome: (service) => service.current,
+    });
     return ProviderHost.ProviderHost.of({
+      compatibility: Effect.fn("ProviderHost.compatibility")(function* (driver, version) {
+        return ModelManifest.providerCompatibility(yield* currentManifest, driver, version);
+      }),
       paths: {
         cwd: config.cwd,
         baseDir: config.baseDir,

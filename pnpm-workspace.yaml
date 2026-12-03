@@ -106,7 +106,7 @@ overrides:
   micromark: 4.0.2
   mdast-util-to-hast: 13.2.1
   alchemy: "catalog:"
-  "@cursor/sdk": 1.3.1
+  "@cursor/sdk": 1.5.3
   "@ff-labs/fff-node": 0.11.0
   "@legendapp/list": 3.7.3
   "@pierre/diffs": 1.7.0-beta.4
@@ -212,9 +212,9 @@ patchedDependencies:
   # Electron net requests never emit "socket", so upstream's idle timeout never fires and a
   # stalled update download hangs forever.
   electron-updater@6.8.9: patches/electron-updater@6.8.9.patch
-  # Local agents honor the attribution settings in the user's Cursor CLI cli-config.json, stream
-  # shell output while it runs, and expose agent.resume() (the protocol's ResumeAction).
-  "@cursor/sdk@1.3.1": patches/@cursor__sdk@1.3.1.patch
+  # Local agents expose agent.resume() (the protocol's ResumeAction), report startup progress,
+  # offer background shells to the host, and refresh a cached model list on a miss.
+  "@cursor/sdk@1.5.3": patches/@cursor__sdk@1.5.3.patch
   # A failed Artifacts.cached effect hangs every later caller: https://github.com/alchemy-run/alchemy/issues/2981
   alchemy@2.0.0-beta.85: patches/alchemy@2.0.0-beta.85.patch
 
@@ -258,3 +258,9 @@ minimumReleaseAgeExclude:
   - "@anthropic-ai/claude-agent-sdk@0.3.321"
   - "@pierre/diffs@1.7.0-beta.4"
   - "@pierre/highlights@0.5.0"
+  - "@cursor/sdk-darwin-arm64@1.5.3"
+  - "@cursor/sdk-darwin-x64@1.5.3"
+  - "@cursor/sdk-linux-arm64@1.5.3"
+  - "@cursor/sdk-linux-x64@1.5.3"
+  - "@cursor/sdk-win32-x64@1.5.3"
+  - "@cursor/sdk@1.5.3"

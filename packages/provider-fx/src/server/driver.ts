@@ -92,6 +92,7 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const host = yield* ProviderHost.ProviderHost;
     const httpClient = yield* HttpClient.HttpClient;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const processEnv = yield* mergeProviderInstanceEnvironment(
@@ -109,7 +110,6 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
       accentColor,
       continuationGroupKey: continuationIdentity.continuationKey,
     });
-    const host = yield* ProviderHost.ProviderHost;
     const managedBinaryPath = host.resolveManagedBinary
       ? yield* host.resolveManagedBinary(FX_DRIVER_KIND)
       : null;
@@ -128,7 +128,11 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
         makeFxMaintenance(
           fetchLatestFxVersion().pipe(Effect.provideService(HttpClient.HttpClient, httpClient)),
         ),
-        { binaryPath: effectiveConfig.binaryPath, env: processEnv },
+        {
+          binaryPath: effectiveConfig.binaryPath,
+          env: processEnv,
+          npmCacheDir: path.join(host.paths.providerStatusCacheDir, "npm"),
+        },
       ).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -149,6 +153,7 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       ),
+      awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>

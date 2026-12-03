@@ -467,10 +467,12 @@ export async function readTranscriptRecords<State>(
       guardHash = fnv1a(window);
     }
 
+    const rawMalformed = format.readMalformedRecords?.(tailState);
     return {
       records,
       tailRecords,
-      malformedRecords: format.readMalformedRecords?.(tailState) ?? 0,
+      malformedRecords:
+        typeof rawMalformed === "number" ? rawMalformed : (rawMalformed?.length ?? 0),
       position: {
         resumeOffset: compressed ? 0 : resumeOffset,
         guardLength,
