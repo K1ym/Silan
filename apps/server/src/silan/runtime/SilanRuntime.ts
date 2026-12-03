@@ -66,6 +66,7 @@ import {
   estimateSilanExchange,
   estimateSilanInput,
   estimateSilanText,
+  formatSilanLocalDateContext,
   planSilanSummary,
   RECENT_TURN_LIMIT,
   SUMMARY_OUTPUT_TOKENS,
@@ -1188,6 +1189,7 @@ const make = Effect.gen(function* () {
           tools: roundTools,
           availableBots,
           ...(availableCredentials.length > 0 ? { availableCredentials } : {}),
+          clock: formatSilanLocalDateContext(nowMs, contextBasis.timeZone),
           ...(nowSurface === undefined ? {} : { nowSurface }),
           externalMcpTools: externalTools.map(
             ({ name, label, description, approvedArguments }) => ({

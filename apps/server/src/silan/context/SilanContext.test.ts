@@ -27,6 +27,7 @@ import {
   estimateSilanExchange,
   estimateSilanInput,
   formatMemoryCatalogLine,
+  formatSilanLocalDateContext,
   formatSilanLocalTimeOfDay,
   planSilanSummary,
   UNCOMPACTED_TURN_LIMIT,
@@ -371,6 +372,25 @@ it("formats local time of day safely, emits nowSurface only when present, and ap
   expect(formatSilanLocalTimeOfDay(Date.parse("2026-11-25T01:30:00.000Z"), undefined)).toBe(
     undefined,
   );
+  expect(
+    formatSilanLocalDateContext(Date.parse("2026-12-03T18:30:00.000Z"), "Asia/Shanghai"),
+  ).toEqual({
+    localDate: "2026-12-04",
+    weekday: "Fri",
+    timeZone: "Asia/Shanghai",
+  });
+  expect(formatSilanLocalDateContext(Date.parse("2023-11-14T22:13:20.000Z"), undefined)).toEqual({
+    localDate: "2023-11-14",
+    weekday: "Tue",
+    timeZone: "UTC",
+  });
+  expect(
+    formatSilanLocalDateContext(Date.parse("2023-11-14T22:13:20.000Z"), "Invalid/Zone"),
+  ).toEqual({
+    localDate: "2023-11-14",
+    weekday: "Tue",
+    timeZone: "UTC",
+  });
 
   const withoutSurface = compileSilanContext({
     input: "继续刚才的",
@@ -703,6 +723,7 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
       ],
       totalCatalogCount: 1,
     },
+    clock: { localDate: "2026-12-03", weekday: "Thu", timeZone: "Asia/Shanghai" },
     nowSurface: {
       selfState: { localTimeOfDay: "上午 09:30", uiLocale: "zh-CN" },
     },
@@ -738,6 +759,7 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
       ],
       totalCatalogCount: 1,
     },
+    clock: { localDate: "2026-12-04", weekday: "Fri", timeZone: "Asia/Shanghai" },
     nowSurface: {
       selfState: { localTimeOfDay: "上午 09:35", uiLocale: "zh-CN" },
     },
@@ -811,6 +833,10 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
   expect(preHistoryTextB).toContain('"conversationAnchors"');
   for (const volatileKey of [
     '"conversation"',
+    '"clock"',
+    '"localDate"',
+    '"weekday"',
+    '"timeZone"',
     '"memoryL1"',
     '"attachedTextSnapshots"',
     '"noteReference"',
@@ -837,6 +863,7 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
   const parsedTurnB = JSON.parse(turnContextMsgB?.content ?? "{}") as Record<string, unknown>;
   expect(parsedTurnB).toMatchObject({
     conversation: { conversationId, title: "Release planning", revision: 4, spaceId },
+    clock: { localDate: "2026-12-04", weekday: "Fri", timeZone: "Asia/Shanghai" },
     attachedTextSnapshots: [{ name: "spec.md", materialId: "mat-1" }],
     noteReference: { title: "Checklist" },
     steeringNotes: [{ title: "Steer" }],

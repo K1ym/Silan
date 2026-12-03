@@ -1461,7 +1461,7 @@ const temporalCases: readonly Case[] = [
         body: "周五前把本季度差旅报销单提交财务",
         temporal: {
           timeStatus: "todo",
-          dueInDays: 2,
+          dueInDays: 3,
           nextStep: "整理发票并提交系统",
         },
       },
@@ -1470,7 +1470,7 @@ const temporalCases: readonly Case[] = [
         body: "周四下午两点去口腔科复诊",
         temporal: {
           timeStatus: "todo",
-          startInDays: 1,
+          startInDays: 2,
         },
       },
     ],

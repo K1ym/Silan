@@ -194,8 +194,9 @@ export function normalizeOptionalTemporalText(
   return trimmed.length <= maxLength ? trimmed : trimmed.slice(0, maxLength).trimEnd();
 }
 
-export function isValidIsoTimestamp(value: string): boolean {
-  return Option.isSome(DateTime.make(value));
+export function normalizeIsoToUtc(value: string): string | null {
+  const parsed = DateTime.make(value);
+  return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : null;
 }
 
 export function captureUndoSnapshot(

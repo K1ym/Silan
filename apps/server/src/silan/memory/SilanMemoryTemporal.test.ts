@@ -200,7 +200,44 @@ describe("SilanMemoryTemporal", () => {
           now: nowIso,
         });
 
-        // Silan in Space A sees global + Space A, never Space B.
+        const overdueGlobal = yield* memoryStore.record(owner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          summary: "已逾期水电费",
+          body: "昨天到期还没交水电费",
+          now: nowIso,
+        });
+        const undatedTodo = yield* memoryStore.record(owner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          summary: "无日期待办",
+          body: "有空整理旧照片",
+          now: nowIso,
+        });
+        yield* temporal.setTemporal(owner, {
+          memoryId: overdueGlobal.id,
+          temporal: {
+            dueAt: IsoDateTime.make("2026-12-02T10:00:00.000Z"),
+            timezone: "Asia/Shanghai",
+          },
+          now: nowIso,
+        });
+        yield* temporal.setTemporal(owner, {
+          memoryId: undatedTodo.id,
+          temporal: {
+            timeStatus: "todo",
+            fuzzyWhen: "以后有空",
+            timezone: "Asia/Shanghai",
+          },
+          now: nowIso,
+        });
+
+        // Silan in Space A with no from/to uses the default window:
+        // overdue + next 14 days + undated in_progress (excludes >14d future momBirthday, Space B, and undated todo).
         const silanInA = yield* temporal.listAgenda(owner, {
           actor: {
             kind: "silan",
@@ -211,7 +248,25 @@ describe("SilanMemoryTemporal", () => {
         });
         assert.deepEqual(
           silanInA.items.map((item) => item.entry.id).toSorted(),
-          [moving.id, spaceADeadline.id, momBirthday.id].toSorted(),
+          [moving.id, spaceADeadline.id, overdueGlobal.id].toSorted(),
+        );
+        assert.equal(silanInA.overdueCount, 1);
+
+        // Explicit ISO from/to with timezone offset normalizes to UTC and reaches far-future items (>14d).
+        const silanMay2027 = yield* temporal.listAgenda(owner, {
+          actor: {
+            kind: "silan",
+            spaceId: spaceA,
+            conversationId: SilanConversationId.make("conv-a"),
+          },
+          from: IsoDateTime.make("2027-05-18T00:00:00+08:00"),
+          to: IsoDateTime.make("2027-05-19T00:00:00+08:00"),
+          includeUndated: false,
+          now: nowIso,
+        });
+        assert.deepEqual(
+          silanMay2027.items.map((item) => item.entry.id),
+          [momBirthday.id],
         );
 
         // Bot in Space A sees Space A standard temporal only (never Space B, never commemorative, never ungranted global).

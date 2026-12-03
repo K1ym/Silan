@@ -319,6 +319,46 @@ export interface SilanNowSurfaceContext {
   readonly selfState?: SilanNowSurfaceSelfState;
 }
 
+export interface SilanTurnClockContext {
+  readonly localDate: string;
+  readonly weekday: string;
+  readonly timeZone: string;
+}
+
+export function formatSilanLocalDateContext(
+  nowMs: number,
+  timeZone: string | undefined,
+): SilanTurnClockContext {
+  const trimmed = timeZone?.trim();
+  let resolved = "UTC";
+  if (trimmed) {
+    try {
+      const check = new Intl.DateTimeFormat("en-US", { timeZone: trimmed });
+      if (check.resolvedOptions().timeZone.length > 0) {
+        resolved = trimmed;
+      }
+    } catch {
+      resolved = "UTC";
+    }
+  }
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolved,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+  }).formatToParts(nowMs);
+  const year = parts.find((part) => part.type === "year")?.value ?? "1970";
+  const month = parts.find((part) => part.type === "month")?.value ?? "01";
+  const day = parts.find((part) => part.type === "day")?.value ?? "01";
+  const weekday = parts.find((part) => part.type === "weekday")?.value ?? "Thu";
+  return {
+    localDate: `${year}-${month}-${day}`,
+    weekday,
+    timeZone: resolved,
+  };
+}
+
 export function formatSilanLocalTimeOfDay(
   nowMs: number,
   timeZone: string | undefined,
@@ -485,6 +525,7 @@ function stableContextMessage(context: {
 // so per-turn and per-minute changes never invalidate cached history.
 function turnContextMessage(context: {
   readonly conversation: ConversationContext | undefined;
+  readonly clock?: SilanTurnClockContext | undefined;
   readonly memoryL1?: SerializedMemoryL1 | undefined;
   readonly recalledUnderstanding?: ReadonlyArray<SerializedUnderstanding> | undefined;
   readonly recalledMemories?: ReadonlyArray<SerializedMemory> | undefined;
@@ -555,6 +596,7 @@ export function compileSilanContext(options: {
   readonly tools: ReadonlyArray<SilanModelToolDefinition>;
   readonly availableBots?: ReadonlyArray<AvailableBotContext>;
   readonly availableCredentials?: ReadonlyArray<AvailableCredentialContext>;
+  readonly clock?: SilanTurnClockContext;
   readonly nowSurface?: SilanNowSurfaceContext;
   readonly externalMcpTools?: ReadonlyArray<ExternalMcpTool>;
   readonly proposableMcpWrites?: ReadonlyArray<ExternalMcpWriteTool>;
@@ -649,6 +691,7 @@ export function compileSilanContext(options: {
   ) =>
     turnContextMessage({
       conversation: options.conversation,
+      clock: options.clock,
       memoryL1: buildMemoryL1(),
       recalledUnderstanding: recalled,
       recalledMemories: memories,

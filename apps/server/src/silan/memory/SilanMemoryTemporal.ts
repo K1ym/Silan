@@ -42,7 +42,7 @@ import {
   encodeRecurrenceJson,
   encodeUndoSnapshot,
   facetFromRow,
-  isValidIsoTimestamp,
+  normalizeIsoToUtc,
   makeTemporalSqlColumns,
   normalizeOptionalTemporalText,
   temporalRowFromJoined,
@@ -200,13 +200,16 @@ const make = Effect.gen(function* () {
       }
 
       const patch = input.temporal;
-      const startAt = patch.startAt === undefined ? (existing?.startAt ?? null) : patch.startAt;
-      const endAt = patch.endAt === undefined ? (existing?.endAt ?? null) : patch.endAt;
-      const dueAt = patch.dueAt === undefined ? (existing?.dueAt ?? null) : patch.dueAt;
+      const rawStartAt = patch.startAt === undefined ? (existing?.startAt ?? null) : patch.startAt;
+      const rawEndAt = patch.endAt === undefined ? (existing?.endAt ?? null) : patch.endAt;
+      const rawDueAt = patch.dueAt === undefined ? (existing?.dueAt ?? null) : patch.dueAt;
+      const startAt = rawStartAt === null ? null : normalizeIsoToUtc(rawStartAt);
+      const endAt = rawEndAt === null ? null : normalizeIsoToUtc(rawEndAt);
+      const dueAt = rawDueAt === null ? null : normalizeIsoToUtc(rawDueAt);
       if (
-        (startAt !== null && !isValidIsoTimestamp(startAt)) ||
-        (endAt !== null && !isValidIsoTimestamp(endAt)) ||
-        (dueAt !== null && !isValidIsoTimestamp(dueAt))
+        (rawStartAt !== null && startAt === null) ||
+        (rawEndAt !== null && endAt === null) ||
+        (rawDueAt !== null && dueAt === null)
       ) {
         return yield* new SilanMemoryTemporalError({ reason: "invalidSchedule" });
       }
@@ -243,8 +246,10 @@ const make = Effect.gen(function* () {
             ? null
             : (existing?.completedAt ?? null);
 
-      const remindAt = patch.remindAt === undefined ? (existing?.remindAt ?? null) : patch.remindAt;
-      if (remindAt !== null && !isValidIsoTimestamp(remindAt)) {
+      const rawRemindAt =
+        patch.remindAt === undefined ? (existing?.remindAt ?? null) : patch.remindAt;
+      const remindAt = rawRemindAt === null ? null : normalizeIsoToUtc(rawRemindAt);
+      if (rawRemindAt !== null && remindAt === null) {
         return yield* new SilanMemoryTemporalError({ reason: "invalidSchedule" });
       }
 
@@ -504,13 +509,14 @@ const make = Effect.gen(function* () {
           if (existing.timeStatus === "done" || existing.timeStatus === "cancelled") {
             return yield* new SilanMemoryTemporalError({ reason: "invalidTransition" });
           }
-          if (!isValidIsoTimestamp(change.until) || Date.parse(change.until) <= Date.parse(now)) {
+          const normalizedUntil = normalizeIsoToUtc(change.until);
+          if (normalizedUntil === null || Date.parse(normalizedUntil) <= Date.parse(now)) {
             return yield* new SilanMemoryTemporalError({ reason: "invalidSchedule" });
           }
           if (entryRow.status === "candidate") {
             return yield* new SilanMemoryTemporalError({ reason: "invalidTransition" });
           }
-          nextSnoozedUntil = change.until;
+          nextSnoozedUntil = normalizedUntil;
           nextReminderState = "snoozed";
           if (existing.reminderState === "fired" || existing.reminderState === "snoozed") {
             resolvedReminder = "snoozed";
@@ -553,10 +559,11 @@ const make = Effect.gen(function* () {
           ) {
             return yield* new SilanMemoryTemporalError({ reason: "invalidTransition" });
           }
-          if (!isValidIsoTimestamp(change.remindAt)) {
+          const normalizedRemindAt = normalizeIsoToUtc(change.remindAt);
+          if (normalizedRemindAt === null) {
             return yield* new SilanMemoryTemporalError({ reason: "invalidSchedule" });
           }
-          nextRemindAtField = change.remindAt;
+          nextRemindAtField = normalizedRemindAt;
           nextSnoozedUntil = null;
           nextLastFiredAt = null;
           nextReminderState = "armed";
@@ -614,6 +621,7 @@ const make = Effect.gen(function* () {
     input: SilanListAgendaInput & {
       readonly actor?: SilanMemoryAccessActor | undefined;
       readonly includeInactiveForUser?: boolean | undefined;
+      readonly defaultWindow?: boolean | undefined;
       readonly now?: string | undefined;
     } = {},
   ): Effect.fn.Return<SilanListAgendaResult> {
@@ -622,6 +630,17 @@ const make = Effect.gen(function* () {
     const limit = Math.min(Math.max(1, input.limit ?? 100), 200);
     const includeUndated = input.includeUndated ?? true;
     const statuses = input.statuses;
+    const normalizedFrom =
+      input.from !== undefined ? (normalizeIsoToUtc(input.from) ?? input.from) : undefined;
+    const normalizedTo =
+      input.to !== undefined ? (normalizeIsoToUtc(input.to) ?? input.to) : undefined;
+    const useDefaultWindow =
+      (input.defaultWindow ?? actor.kind === "silan") &&
+      normalizedFrom === undefined &&
+      normalizedTo === undefined;
+    const defaultWindowEnd = useDefaultWindow
+      ? DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(now), { days: 14 }))
+      : undefined;
 
     const rows = yield* sql<JoinedAgendaRow>`
       SELECT ${entryColumns}, ${joinedTemporalColumns}
@@ -648,17 +667,24 @@ const make = Effect.gen(function* () {
         }
         ${input.onlyDueReminders ? sql`AND t.reminder_state = 'fired'` : sql``}
         ${
-          input.from !== undefined || input.to !== undefined
-            ? sql`AND (
-                ${includeUndated ? sql`t.sort_at IS NULL OR (` : sql`t.sort_at IS NOT NULL AND (`}
-                1 = 1
-                ${input.from !== undefined ? sql`AND t.sort_at >= ${input.from}` : sql``}
-                ${input.to !== undefined ? sql`AND t.sort_at <= ${input.to}` : sql``}
-                )
-              )`
-            : includeUndated
-              ? sql``
-              : sql`AND t.sort_at IS NOT NULL`
+          useDefaultWindow && defaultWindowEnd !== undefined
+            ? includeUndated
+              ? sql`AND (
+                  (t.sort_at IS NOT NULL AND t.sort_at <= ${defaultWindowEnd})
+                  OR (t.sort_at IS NULL AND t.time_status = 'in_progress')
+                )`
+              : sql`AND t.sort_at IS NOT NULL AND t.sort_at <= ${defaultWindowEnd}`
+            : normalizedFrom !== undefined || normalizedTo !== undefined
+              ? sql`AND (
+                  ${includeUndated ? sql`t.sort_at IS NULL OR (` : sql`t.sort_at IS NOT NULL AND (`}
+                  1 = 1
+                  ${normalizedFrom !== undefined ? sql`AND t.sort_at >= ${normalizedFrom}` : sql``}
+                  ${normalizedTo !== undefined ? sql`AND t.sort_at <= ${normalizedTo}` : sql``}
+                  )
+                )`
+              : includeUndated
+                ? sql``
+                : sql`AND t.sort_at IS NOT NULL`
         }
       ORDER BY
         (t.reminder_state = 'fired') DESC,

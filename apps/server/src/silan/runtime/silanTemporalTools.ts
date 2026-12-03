@@ -16,7 +16,7 @@ import { formatMemoryScopeLabel } from "../memory/SilanMemoryStore.ts";
 export const temporalParameterJsonSchema = {
   type: ["object", "null"],
   description:
-    "Optional schedule/deadline/nextStep facet (null on revise clears it). Omit remindAt unless the user explicitly asks to be reminded.",
+    "Optional schedule/deadline/nextStep facet (null on revise clears it). Convert relative dates (e.g. 周五前, 月底前) using context clock.localDate and clock.timeZone into ISO timestamps with timezone/offset. Omit remindAt unless the user explicitly asks to be reminded.",
   properties: {
     timeStatus: { enum: SilanMemoryTimeStatus.literals },
     startAt: { type: ["string", "null"], maxLength: 64 },
@@ -53,7 +53,7 @@ export const temporalParameterJsonSchema = {
     remindAt: {
       type: ["string", "null"],
       maxLength: 64,
-      description: "ISO UTC alarm time; set ONLY on explicit reminder request.",
+      description: "ISO timestamp with timezone/offset; set ONLY on explicit reminder request.",
     },
   },
   additionalProperties: false,
@@ -62,7 +62,8 @@ export const temporalParameterJsonSchema = {
 export const listAgendaToolDefinition = {
   name: "listAgenda",
   access: "readOnly" as const,
-  description: "List upcoming, due, overdue, or in-progress time-aware memories.",
+  description:
+    "List time-aware memories. With no from/to, defaults to overdue + next 14 days from today + undated in-progress items. When asked about a specific period, compute ISO from/to with timezone from context clock.localDate and clock.timeZone.",
   parameters: {
     type: "object",
     properties: {

@@ -2305,6 +2305,11 @@ it.effect(
 
         const dyn1 = readSystemContext(seenRequests[0]?.messages).data;
         expect(dyn1).not.toHaveProperty("nowSurface");
+        expect(dyn1).toHaveProperty("clock", {
+          localDate: "2026-11-25",
+          weekday: "Wed",
+          timeZone: "UTC",
+        });
 
         // Add 3 extra proposed Bots so pending attention items (> 4 total) exercise the 4-item cap.
         for (const [idx, label] of (["待审A", "待审B", "待审C"] as const).entries()) {
@@ -2361,6 +2366,11 @@ it.effect(
           localTimeOfDay: "上午 09:31",
           uiLocale: "zh-CN",
           bots: { permanent: 0, temporary: 0, proposed: 4, paused: 0 },
+        });
+        expect(dyn2Data).toHaveProperty("clock", {
+          localDate: "2026-11-25",
+          weekday: "Wed",
+          timeZone: "Asia/Shanghai",
         });
         const assistantHistory = req2.messages
           .filter((m) => m.role === "assistant")
