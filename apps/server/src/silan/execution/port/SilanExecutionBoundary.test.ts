@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -256,13 +257,110 @@ it.effect("ratchets direct T3 thread/project state usage in apps/web/src/silan (
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+const SILAN_WEB_DEFAULT_LINE_CAP = 1000;
+
+const SILAN_WEB_RATCHET_DIRS = ["apps/web/src/silan", "apps/web/src/components/silan"] as const;
+
+// Shrink-only caps for pre-existing Silan frontend files over 1,000 lines (D-14).
+const SILAN_WEB_LINE_RATCHET: Readonly<Record<string, number>> = {
+  "apps/web/src/components/silan/CodingProviderSetupCard.tsx": 1241,
+  "apps/web/src/components/silan/SilanComposerPillControls.tsx": 1003,
+  "apps/web/src/components/silan/SilanGroupDetailsCard.tsx": 1184,
+  "apps/web/src/components/silan/SilanNotesPanel.tsx": 1605,
+  "apps/web/src/components/silan/SilanTopicDetailsCard.tsx": 1225,
+  "apps/web/src/silan/bots/BotFlows.tsx": 3022,
+  "apps/web/src/silan/bots/SilanBotPage.tsx": 2837,
+  "apps/web/src/silan/bots/SilanGroupPage.tsx": 3720,
+  "apps/web/src/silan/bots/botState.logic.ts": 1522,
+  "apps/web/src/silan/chat/composer/SilanComposer.tsx": 1267,
+  "apps/web/src/silan/chat/stream/SilanTimeline.tsx": 1170,
+  "apps/web/src/silan/chat/thinking/SilanTurnTrace.logic.ts": 1380,
+  "apps/web/src/silan/chat/thinking/SilanTurnTrace.tsx": 1124,
+  "apps/web/src/silan/chat/thinking/WorkApproval.tsx": 1686,
+  "apps/web/src/silan/her/SilanHerPage.tsx": 3087,
+  "apps/web/src/silan/inbox/SilanInboxPage.tsx": 1284,
+  "apps/web/src/silan/inbox/silanInbox.logic.ts": 1419,
+  "apps/web/src/silan/notes/SilanNotesSidebar.tsx": 1273,
+  "apps/web/src/silan/notes/silanNotes.logic.ts": 1034,
+  "apps/web/src/silan/onboarding/SilanModelCard.tsx": 1433,
+  "apps/web/src/silan/palette/SilanCommandPalette.tsx": 1302,
+  "apps/web/src/silan/settings/SilanCredentialsSettingsPanel.tsx": 1359,
+  "apps/web/src/silan/settings/SilanUsageSettingsPanel.tsx": 1828,
+  "apps/web/src/silan/settings/silanUsage.logic.ts": 1080,
+  "apps/web/src/silan/shell/SilanNow.tsx": 1312,
+  "apps/web/src/silan/shell/SilanSidebarList.tsx": 2419,
+  "apps/web/src/silan/spaces/SilanSpacePage.tsx": 1467,
+};
+
+const isTestSourceFile = (filePath: string): boolean => /\.(?:test|spec)\.tsx?$/.test(filePath);
+
+const countTextLines = (text: string): number => {
+  if (text.length === 0) return 0;
+  const lines = text.split("\n").length;
+  return text.endsWith("\n") ? lines - 1 : lines;
+};
+
+function evaluateLineRatchet(
+  measured: ReadonlyMap<string, number>,
+  ratchet: Readonly<Record<string, number>>,
+  defaultCap: number,
+): { readonly violations: ReadonlyArray<string>; readonly warnings: ReadonlyArray<string> } {
+  const violations: string[] = [];
+  const warnings: string[] = [];
+
+  for (const [relPath, lines] of [...measured.entries()].toSorted(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const cap = ratchet[relPath] ?? defaultCap;
+    if (lines > cap) {
+      violations.push(`${relPath}: 当前 ${lines} 行 > 上限 ${cap} 行（先拆再加功能）`);
+    } else if (relPath in ratchet && lines < cap) {
+      warnings.push(`${relPath}: 当前 ${lines} 行 < 上限 ${cap} 行，可手动下调上限`);
+    }
+  }
+
+  for (const [relPath, cap] of Object.entries(ratchet).toSorted(([a], [b]) => a.localeCompare(b))) {
+    if (!measured.has(relPath)) {
+      warnings.push(`${relPath}: 文件已移除，可清理旧上限 ${cap}`);
+    }
+  }
+
+  return { violations, warnings };
+}
+
+it("evaluates frontend line ratchet violations and slack warnings without failing on shorter files", () => {
+  const result = evaluateLineRatchet(
+    new Map([
+      ["apps/web/src/silan/OverRatchet.tsx", 1501],
+      ["apps/web/src/silan/Shrunk.tsx", 1100],
+      ["apps/web/src/silan/NewTooBig.tsx", 1001],
+      ["apps/web/src/silan/NewOk.tsx", 1000],
+    ]),
+    {
+      "apps/web/src/silan/OverRatchet.tsx": 1500,
+      "apps/web/src/silan/Shrunk.tsx": 1200,
+      "apps/web/src/silan/Removed.tsx": 1300,
+    },
+    SILAN_WEB_DEFAULT_LINE_CAP,
+  );
+
+  expect(result.violations).toEqual([
+    "apps/web/src/silan/NewTooBig.tsx: 当前 1001 行 > 上限 1000 行（先拆再加功能）",
+    "apps/web/src/silan/OverRatchet.tsx: 当前 1501 行 > 上限 1500 行（先拆再加功能）",
+  ]);
+  expect(result.warnings).toEqual([
+    "apps/web/src/silan/Shrunk.tsx: 当前 1100 行 < 上限 1200 行，可手动下调上限",
+    "apps/web/src/silan/Removed.tsx: 文件已移除，可清理旧上限 1300",
+  ]);
+});
+
 it.effect("keeps split monolith facades and domain submodules below line-count ceilings", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const repoRoot = path.resolve(import.meta.dirname, "../../../../../..");
     const countLines = (filePath: string) =>
-      fs.readFileString(filePath).pipe(Effect.map((text) => text.split("\n").length));
+      fs.readFileString(filePath).pipe(Effect.map(countTextLines));
 
     const facadeCaps: ReadonlyArray<readonly [string, number]> = [
       ["apps/web/src/components/silan/SilanConversation.tsx", 60],
@@ -284,7 +382,7 @@ it.effect("keeps split monolith facades and domain submodules below line-count c
     const oversized: string[] = [];
     for (const [relDir, cap] of submoduleDirs) {
       const files = (yield* collectTsFiles(path.join(repoRoot, relDir))).filter(
-        (filePath) => !filePath.endsWith(".test.ts") && !filePath.endsWith(".test.tsx"),
+        (filePath) => !isTestSourceFile(filePath),
       );
       for (const filePath of files) {
         const lines = yield* countLines(filePath);
@@ -294,6 +392,33 @@ it.effect("keeps split monolith facades and domain submodules below line-count c
       }
     }
     expect(oversized).toEqual([]);
+
+    const measuredWebSilan = new Map<string, number>();
+    for (const relDir of SILAN_WEB_RATCHET_DIRS) {
+      const files = (yield* collectTsFiles(path.join(repoRoot, relDir))).filter(
+        (filePath) => !isTestSourceFile(filePath),
+      );
+      for (const filePath of files) {
+        measuredWebSilan.set(
+          toPosix(path.relative(repoRoot, filePath)),
+          yield* countLines(filePath),
+        );
+      }
+    }
+    expect(measuredWebSilan.size).toBeGreaterThan(0);
+
+    const { violations, warnings } = evaluateLineRatchet(
+      measuredWebSilan,
+      SILAN_WEB_LINE_RATCHET,
+      SILAN_WEB_DEFAULT_LINE_CAP,
+    );
+    for (const warning of warnings) {
+      yield* Console.warn(`[silan-line-ratchet] ${warning}`);
+    }
+    expect(
+      violations,
+      `Silan frontend line-count ratchet exceeded (先拆再加功能):\n${violations.join("\n")}`,
+    ).toEqual([]);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

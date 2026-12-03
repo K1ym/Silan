@@ -264,6 +264,15 @@ export const silanAssetGuardTests = (files: ReadonlyArray<string>) =>
     ? ["scripts/sync-silan-assets.test.ts"]
     : [];
 
+const SILAN_BOUNDARY_GUARD_INPUT =
+  /^(?:apps\/web\/src\/(?:silan|components\/silan)\/|apps\/server\/src\/silan\/)/;
+
+// Boundary and line-count ratchets live in one server test file; select it whenever guarded Silan files move.
+export const silanBoundaryGuardTests = (files: ReadonlyArray<string>) =>
+  files.some((file) => SILAN_BOUNDARY_GUARD_INPUT.test(file))
+    ? ["apps/server/src/silan/execution/port/SilanExecutionBoundary.test.ts"]
+    : [];
+
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
@@ -372,7 +381,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       if (entry.startsWith(prefix) && TEST.test(entry)) tests.add(path.join(dir, entry));
     }
   }
-  for (const test of [...docReaderTests(files), ...silanAssetGuardTests(files)]) {
+  for (const test of [
+    ...docReaderTests(files),
+    ...silanAssetGuardTests(files),
+    ...silanBoundaryGuardTests(files),
+  ]) {
     if (yield* fs.exists(inRoot(test))) tests.add(test);
   }
   // It reads files other than the ones beside it, so no changed file selects it.

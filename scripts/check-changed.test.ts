@@ -23,6 +23,7 @@ import {
   ignoredCheckInputs,
   runSteps,
   silanAssetGuardTests,
+  silanBoundaryGuardTests,
   splitTests,
   type Step,
 } from "./check-changed.ts";
@@ -54,6 +55,21 @@ describe("check:changed", () => {
       "scripts/sync-silan-assets.test.ts",
     ]);
     assert.deepStrictEqual(silanAssetGuardTests(["assets/silan/README.md"]), []);
+    assert.deepStrictEqual(
+      silanBoundaryGuardTests(["apps/web/src/silan/bots/SilanGroupPage.tsx"]),
+      ["apps/server/src/silan/execution/port/SilanExecutionBoundary.test.ts"],
+    );
+    assert.deepStrictEqual(
+      silanBoundaryGuardTests(["apps/web/src/components/silan/SilanNotesPanel.tsx"]),
+      ["apps/server/src/silan/execution/port/SilanExecutionBoundary.test.ts"],
+    );
+    assert.deepStrictEqual(silanBoundaryGuardTests(["apps/server/src/silan/foundation/a.ts"]), [
+      "apps/server/src/silan/execution/port/SilanExecutionBoundary.test.ts",
+    ]);
+    assert.deepStrictEqual(
+      silanBoundaryGuardTests(["apps/web/src/components/chat/ChatView.tsx"]),
+      [],
+    );
     assert.deepStrictEqual(decide(["docs/user/install.md"], packages, false).affected, []);
   });
 
