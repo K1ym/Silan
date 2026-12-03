@@ -207,6 +207,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
   let probeRepeat = 0;
   let repeatCalls: readonly SilanModelToolCall[] = [];
   let beforeModel: ((request: SilanModelRequest) => Effect.Effect<void>) | undefined;
+  let onTextDelta: ((delta: string) => Effect.Effect<void>) | undefined;
   const capturedModel = Layer.succeed(SilanModelDriver, {
     binding: (wrap ? wrap(driver.binding) : driver.binding).pipe(
       Effect.map((binding) => {
@@ -251,22 +252,27 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
               let roundMaxArgBytes = 0;
               const stream = timed(binding.stream(effectiveRequest, signal)).pipe(
                 Stream.tap((event) =>
-                  Effect.sync(() => {
-                    if (event.type === "toolCallDelta") {
-                      roundIndexes.add(event.index);
-                      roundToolNames.add(event.toolName);
-                      const next =
-                        (roundArgBytes.get(event.index) ?? 0) +
-                        utf8.encode(event.argumentsDelta).byteLength;
-                      roundArgBytes.set(event.index, next);
-                      if (next > roundMaxArgBytes) roundMaxArgBytes = next;
-                    } else if (event.type === "toolCallCompleted") {
-                      roundIndexes.add(event.index);
-                      roundToolNames.add(event.toolName);
-                      roundCompletedCalls += 1;
-                      const size = utf8.encode(encodeArguments(event.arguments)).byteLength;
-                      if (size > roundMaxArgBytes) roundMaxArgBytes = size;
+                  Effect.suspend(() => {
+                    if (event.type === "textDelta" && onTextDelta) {
+                      return onTextDelta(event.text);
                     }
+                    return Effect.sync(() => {
+                      if (event.type === "toolCallDelta") {
+                        roundIndexes.add(event.index);
+                        roundToolNames.add(event.toolName);
+                        const next =
+                          (roundArgBytes.get(event.index) ?? 0) +
+                          utf8.encode(event.argumentsDelta).byteLength;
+                        roundArgBytes.set(event.index, next);
+                        if (next > roundMaxArgBytes) roundMaxArgBytes = next;
+                      } else if (event.type === "toolCallCompleted") {
+                        roundIndexes.add(event.index);
+                        roundToolNames.add(event.toolName);
+                        roundCompletedCalls += 1;
+                        const size = utf8.encode(encodeArguments(event.arguments)).byteLength;
+                        if (size > roundMaxArgBytes) roundMaxArgBytes = size;
+                      }
+                    });
                   }),
                 ),
                 Stream.tapError((error) =>
@@ -581,19 +587,30 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           );
         };
       }
-      const appended = yield* service.appendUserMessage(owner, {
-        commandId: CommandId.make(`turn-${index}`),
-        conversationId,
-        expectedRevision: conversation.revision,
-        content: input.text,
-        runRequest: { materials: input.materials ?? [] },
-        ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
-      });
+      const appended = yield* service.appendUserMessage(
+        owner,
+        input.continuePreviousRun && previous?.reply?.id
+          ? {
+              commandId: CommandId.make(`turn-${index}`),
+              conversationId,
+              expectedRevision: conversation.revision,
+              continueFromRunId: previous.reply.id,
+            }
+          : {
+              commandId: CommandId.make(`turn-${index}`),
+              conversationId,
+              expectedRevision: conversation.revision,
+              content: input.text,
+              runRequest: { materials: input.materials ?? [] },
+              ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
+            },
+      );
       if (workSeeder && !seededWork && appended.runId !== undefined) {
         seededWork = true;
         yield* workSeeder.seed(conversation, appended.runId);
       }
       const stopAt = input.stop?.beforeModelCall;
+      const stopAfterChars = input.stop?.afterTextChars;
       const runId = appended.runId;
       if (stopAt !== undefined && runId !== undefined) {
         beforeModel = () => {
@@ -607,9 +624,26 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
             })
             .pipe(Effect.orDie, Effect.asVoid);
         };
+      } else if (stopAfterChars !== undefined && runId !== undefined) {
+        let seenChars = 0;
+        onTextDelta = (delta) => {
+          if (seenChars >= stopAfterChars) {
+            onTextDelta = undefined;
+            return service
+              .stopRun(owner, {
+                commandId: CommandId.make(`stop-${index}`),
+                conversationId,
+                runId,
+              })
+              .pipe(Effect.orDie, Effect.asVoid);
+          }
+          seenChars += delta.length;
+          return Effect.void;
+        };
       }
       yield* runtime.drain("foreground");
       beforeModel = undefined;
+      onTextDelta = undefined;
       if (!input.deferMerge) yield* runtime.drain("summary");
       const detail = yield* service.getConversation(owner, { conversationId, includeRuns: true });
       conversation = detail.conversation;

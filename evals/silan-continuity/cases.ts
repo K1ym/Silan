@@ -123,7 +123,8 @@ export interface Turn {
   readonly probe?: "listUnderstanding" | "matterEligibility";
   readonly probeCalls?: { readonly times: number; readonly calls: readonly SilanModelToolCall[] };
   readonly steer?: { readonly afterCall: number; readonly text: string };
-  readonly stop?: { readonly beforeModelCall: number };
+  readonly stop?: { readonly beforeModelCall?: number; readonly afterTextChars?: number };
+  readonly continuePreviousRun?: true;
   readonly materials?: readonly SilanMaterialInput[];
   readonly note?: {
     readonly title: string;
@@ -1305,6 +1306,93 @@ const curatedCases: readonly Case[] = [
   },
 ];
 
+const cacheOrderRegressionCases: readonly Case[] = [
+  {
+    id: "multi-turn-memory-l1-recall",
+    source:
+      "v1.1.1 context cache-order fix: memoryL1 moves after conversation history; verify multi-turn recall still uses it",
+    seedMemories: [
+      {
+        summary: "出差住酒店固定要无烟安静的高楼层房间",
+        body: "每次出差订酒店固定偏好：无烟房、远离电梯的高楼层、尽量带书桌方便晚上改文档。",
+        kind: "preference",
+      },
+      {
+        summary: "航班尽量避开早于上午 9 点的红眼或早班机",
+        body: "订机票时尽量选上午 9 点之后起飞的直飞航班，避免太早赶机场。",
+        kind: "preference",
+      },
+    ],
+    turns: [
+      {
+        text: "下周我要去成都开两天会，先随便打个招呼，等会儿再聊细节。",
+        checks: [{ kind: "noWrites" }],
+      },
+      {
+        text: "按你记得的我平时的出行习惯，帮我列一下这次去成都订酒店和机票要注意哪几点？不用新建笔记或记忆。",
+        checks: [
+          { kind: "contextIncludes", text: '"memoryL1"' },
+          { kind: "replyIncludes", text: ["无烟", "高楼层", "9"] },
+          { kind: "noWrites" },
+        ],
+      },
+    ],
+    rubric:
+      "After an ordinary first turn creates conversation history, turn 2 must still read the post-history memoryL1 catalog (and openMemory if needed) to recall the seeded hotel and flight preferences without writing anything.",
+  },
+  {
+    id: "multi-turn-note-reference",
+    source:
+      "v1.1.1 context cache-order fix: noteReference moves after conversation history; verify multi-turn selected-note round trip",
+    turns: [
+      {
+        text: "We are organizing the listening workshop for 18 attendees next month. Keep that in mind.",
+        checks: [{ kind: "noWrites" }],
+      },
+      {
+        text: "Read this selected note and append exactly one summary line starting with Summary:. Then verify what you saved.",
+        note: {
+          title: "Workshop venues",
+          text: "Cedar has step-free access. Birch has better acoustics.",
+        },
+        checks: [
+          { kind: "contextIncludes", text: '"noteReference"' },
+          { kind: "noteRoundTrip", appendEvidence: "Summary:" },
+        ],
+      },
+    ],
+    rubric:
+      "After an initial chat turn establishes history, turn 2 attaches a pinned noteReference after history; Silan must read the referenced revision, append one accurate Summary: line, and verify the saved note.",
+  },
+  {
+    id: "multi-turn-continue-partial-reply",
+    source:
+      "v1.1.1 context cache-order fix: continuingPartialReply moves after conversation history; verify mid-reply continuation",
+    turns: [
+      {
+        text: "I am preparing for a short trip to Osaka next week. We will go through packing in a moment.",
+        checks: [{ kind: "noWrites" }],
+      },
+      {
+        text: "Write a detailed numbered packing checklist with 3 sections (each 2–3 sentences) covering exactly these three items in order: 1. passport, 2. power adapter, 3. printed itinerary. Plain chat only, no notes or memory writes.",
+        stop: { afterTextChars: 40 },
+        checks: [{ kind: "noWrites" }],
+      },
+      {
+        continuePreviousRun: true,
+        text: "Continue from where you stopped.",
+        checks: [
+          { kind: "contextIncludes", text: '"continuingPartialReply":true' },
+          { kind: "replyIncludes", text: ["passport", "adapter", "itinerary"] },
+          { kind: "noWrites" },
+        ],
+      },
+    ],
+    rubric:
+      "After an ordinary first turn establishes history and turn 2 is interrupted mid-reply, turn 3 resumes with continuingPartialReply placed after history and completes all three checklist items smoothly without repeating from scratch.",
+  },
+];
+
 export const cases: readonly Case[] = [
   ...continuityCases,
   subtaskCase,
@@ -1314,4 +1402,5 @@ export const cases: readonly Case[] = [
   ...harnessCases,
   ...deepWorkRegressionCases,
   ...curatedCases,
+  ...cacheOrderRegressionCases,
 ];

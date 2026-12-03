@@ -201,7 +201,12 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
       (message) => !message.includes(entry.id) && (!entry.text || !message.includes(entry.text)),
     );
   const dynamic = requests.flatMap(({ messages, tools }) =>
-    tools && messages[1]?.role === "system" ? [messages[1].content] : [],
+    tools
+      ? messages
+          .slice(1)
+          .filter((message) => message.role === "system")
+          .map((message) => message.content)
+      : [],
   );
   const toolResults = requests.flatMap(({ messages }) =>
     messages.filter((message) => message.role === "tool"),

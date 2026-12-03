@@ -42,10 +42,26 @@ const layer = SilanModelDriver.layer.pipe(
 );
 
 function readSystemContent(request: RequestBody): string {
-  return request.messages
-    .filter((message) => message.role === "system" && typeof message.content === "string")
-    .map((message) => message.content)
-    .join("\n\n");
+  const sections: string[] = [];
+  for (const message of request.messages) {
+    if (typeof message.content !== "string") continue;
+    if (message.role === "system") {
+      sections.push(message.content);
+    } else if (message.role === "user") {
+      for (const match of message.content.matchAll(
+        /<system_context>\n([\s\S]*?)\n<\/system_context>/gu,
+      )) {
+        if (match[1]) sections.push(match[1]);
+      }
+    }
+  }
+  return sections.join("\n\n");
+}
+
+function stripSystemContext(content: string): string {
+  return content
+    .replace(/<system_context>\n[\s\S]*?\n<\/system_context>\s*/gu, "")
+    .trim();
 }
 
 function readDynamicContext<T>(request: RequestBody): T {
@@ -237,11 +253,8 @@ it.effect(
         if (last?.role === "tool") {
           return frame({ content: "Done." }, "stop");
         }
-        const user = last?.content ?? "";
-        const systemText = request.messages
-          .filter(({ role }) => role === "system")
-          .map(({ content }) => content ?? "")
-          .join("\n");
+        const user = stripSystemContext(last?.content ?? "");
+        const systemText = readSystemContent(request);
         const currentMessageId =
           /"userEvidence":\{"current":"([^"]+)"/u.exec(systemText)?.[1] ?? "";
         if (user.startsWith("For the deployment status update")) {
@@ -787,4 +800,49 @@ it.effect("runs the bounded subtask eval through the scripted model endpoint", (
     );
     expect(surplus?.content).toContain("roundCallLimit");
   }),
+);
+
+it.effect(
+  "runs multi-turn partial-reply interruption and continuation with post-history turn context",
+  () =>
+    Effect.gen(function* () {
+      const fixture = cases.find(({ id }) => id === "multi-turn-continue-partial-reply")!;
+      const seenBodies: RequestBody[] = [];
+      let callCount = 0;
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+        seenBodies.push(body);
+        callCount += 1;
+        if (callCount === 1) {
+          return frame({ content: "Sounds good, let me know when you want the checklist." }, "stop");
+        }
+        if (callCount === 2) {
+          const chunk1 = `data: ${JSON.stringify({ model, choices: [{ index: 0, delta: { content: "1. Passport: verify it is valid for at least 6 months.\n" }, finish_reason: null }] })}\n\n`;
+          const chunk2 = `data: ${JSON.stringify({ model, choices: [{ index: 0, delta: { content: "2. Power adapter: bring a type-A adapter.\n" }, finish_reason: null }] })}\n\n`;
+          const chunk3 = `data: ${JSON.stringify({ model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
+          return new Response(chunk1 + chunk2 + chunk3, {
+            headers: { "content-type": "text/event-stream" },
+          });
+        }
+        return frame(
+          {
+            content:
+              "2. Power adapter: bring a compact type-A adapter.\n3. Printed itinerary: carry hotel and train confirmations.",
+          },
+          "stop",
+        );
+      };
+      const turns = yield* runSample(fixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+      expect(turns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+      expect(seenBodies).toHaveLength(3);
+      // Turn 2 and Turn 3 share the exact leading system prompt + Turn 1 history prefix.
+      expect(JSON.stringify(seenBodies[2]?.messages.slice(0, 3))).toBe(
+        JSON.stringify(seenBodies[1]?.messages.slice(0, 3)),
+      );
+      expect(seenBodies[2]?.messages[0]?.content).not.toContain('"continuingPartialReply":true');
+      expect(readSystemContent(seenBodies[2]!)).toContain('"continuingPartialReply":true');
+    }),
 );
