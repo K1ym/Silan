@@ -19,7 +19,11 @@ import {
 } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import type { SilanBotCategoryId, SilanBotId } from "@t3tools/contracts/silan/bots";
-import type { SilanConversationId, SilanRevision } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanConversation,
+  SilanConversationId,
+  SilanRevision,
+} from "@t3tools/contracts/silan/domain";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -27,6 +31,7 @@ import { useGT, useLocale } from "gt-react";
 import {
   ChevronRightIcon,
   EllipsisIcon,
+  GitForkIcon,
   MessageCircleIcon,
   PlusIcon,
   SearchIcon,
@@ -54,6 +59,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { resolveSilanForkSidebarHint } from "../chat/forkOrigin.logic";
 import { SilanCompanionAvatar, SilanGroupAvatar } from "../silanAvatars";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 import { SilanCreateSpaceDialog, SilanSpaceSeal, useSilanSpacesState } from "../spaces";
@@ -85,12 +91,13 @@ import { startNewSilanTopic } from "../../shortcuts/silanShortcutNavigation";
 const noPermissionAtom = Atom.make(false);
 const PinnedTopicIdsSchema = Schema.Array(Schema.String);
 const emptyConversationsStateAtom = Atom.make<{
-  readonly conversations: ReadonlyArray<
-    import("@t3tools/contracts/silan/domain").SilanConversation
-  >;
+  readonly conversations: ReadonlyArray<SilanConversation>;
   readonly details: ReadonlyMap<
     SilanConversationId,
-    { readonly messages: ReadonlyArray<{ readonly content: string }> }
+    {
+      readonly conversation: SilanConversation | null;
+      readonly messages: ReadonlyArray<{ readonly content: string }>;
+    }
   >;
 }>({ conversations: [], details: new Map() });
 const emptyBusyConversationsSetAtom = Atom.make<ReadonlySet<SilanConversationId>>(
@@ -433,6 +440,39 @@ export function SilanSidebarList() {
     projectRows,
     ...(botRoster ? { bots: botRoster.bots, groups: botRoster.groups } : {}),
   });
+
+  const conversationById = new Map<SilanConversationId, SilanConversation>(
+    silanConvState.conversations.map((conv) => [conv.id, conv] as const),
+  );
+  const formatForkSidebarTooltip = (conv: SilanConversation): string | undefined => {
+    const sourceId = conv.forkedFrom?.conversationId;
+    const cachedSource = sourceId
+      ? (silanConvState.details.get(sourceId)?.conversation ??
+        conversationById.get(sourceId) ??
+        null)
+      : null;
+    const hint = resolveSilanForkSidebarHint(conv, cachedSource);
+    if (!hint) return undefined;
+    switch (hint.kind) {
+      case "deleted":
+        return gt("Forked from · Original topic deleted", {
+          $context: "silan sidebar fork tooltip deleted",
+        });
+      case "inaccessible":
+        return gt("Forked from · Original topic unavailable", {
+          $context: "silan sidebar fork tooltip inaccessible",
+        });
+      case "title":
+        return gt("Forked from · {title}", {
+          title: hint.title ?? gt("Untitled topic"),
+          $context: "silan sidebar fork tooltip",
+        });
+      case "fallback":
+        return gt("Forked from · Original topic", {
+          $context: "silan sidebar fork tooltip fallback",
+        });
+    }
+  };
 
   const mergedCategories = botRoster?.categories.map((cat) =>
     optimisticCollapsed.has(cat.id) ? { ...cat, collapsed: optimisticCollapsed.get(cat.id)! } : cat,
@@ -1746,6 +1786,14 @@ export function SilanSidebarList() {
                       );
                     })}
                     {space.activeChildren.map((child) => {
+                      const childConv =
+                        child.jump.kind === "conversation"
+                          ? conversationById.get(child.jump.conversationId)
+                          : undefined;
+                      const isForkedChild = Boolean(childConv?.forkedFrom);
+                      const forkTooltip = childConv
+                        ? formatForkSidebarTooltip(childConv)
+                        : undefined;
                       const isChildSelected =
                         child.jump.kind === "conversation"
                           ? onSilanRoute && activeConversationId === child.jump.conversationId
@@ -1756,7 +1804,7 @@ export function SilanSidebarList() {
                               (pathname === `/${environmentId}/${child.jump.threadId}` ||
                                 pathname ===
                                   `/${encodeURIComponent(environmentId)}/${encodeURIComponent(child.jump.threadId)}`);
-                      return (
+                      const rowButton = (
                         <button
                           key={child.key}
                           type="button"
@@ -1803,7 +1851,23 @@ export function SilanSidebarList() {
                               </span>
                             ) : null
                           ) : null}
+                          {isForkedChild ? (
+                            <GitForkIcon
+                              aria-hidden="true"
+                              strokeWidth={1.5}
+                              data-silan-fork-cue=""
+                              className="size-3 shrink-0 text-muted-foreground/70 transition-opacity duration-(--silan-dur-press,120ms) ease-out"
+                            />
+                          ) : null}
                         </button>
+                      );
+                      return forkTooltip ? (
+                        <Tooltip key={child.key}>
+                          <TooltipTrigger delay={400} render={rowButton} />
+                          <TooltipPopup side="right">{forkTooltip}</TooltipPopup>
+                        </Tooltip>
+                      ) : (
+                        rowButton
                       );
                     })}
                   </div>
@@ -1920,6 +1984,9 @@ export function SilanSidebarList() {
           <div className="flex flex-col">
             {shownOtherTopics.map((topic) => {
               const isSelectedTopic = onSilanRoute && activeConversationId === topic.id;
+              const topicConv = conversationById.get(topic.id);
+              const isForkedTopic = Boolean(topicConv?.forkedFrom);
+              const forkTooltip = topicConv ? formatForkSidebarTooltip(topicConv) : undefined;
               const displayTitle = resolveSilanTopicDisplayTitle({
                 title: topic.title,
                 messages: silanConvState.details.get(topic.id)?.messages,
@@ -1936,35 +2003,54 @@ export function SilanSidebarList() {
                     isMobile ? "min-h-7.5" : "min-h-8.5",
                   )}
                 >
-                  <button
-                    type="button"
-                    aria-current={isSelectedTopic ? "page" : undefined}
-                    onClick={() => openTopicConversation(topic.id)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  >
-                    {topic.busy ? (
-                      <span
-                        data-silan-spin-ring=""
-                        aria-hidden="true"
-                        className="size-3 shrink-0"
-                      />
+                  {(() => {
+                    const topicButton = (
+                      <button
+                        type="button"
+                        aria-current={isSelectedTopic ? "page" : undefined}
+                        onClick={() => openTopicConversation(topic.id)}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      >
+                        {topic.busy ? (
+                          <span
+                            data-silan-spin-ring=""
+                            aria-hidden="true"
+                            className="size-3 shrink-0"
+                          />
+                        ) : isForkedTopic ? (
+                          <GitForkIcon
+                            aria-hidden="true"
+                            strokeWidth={1.5}
+                            data-silan-fork-cue=""
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                        ) : (
+                          <MessageCircleIcon
+                            aria-hidden="true"
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                        )}
+                        <span
+                          className={cn(
+                            "min-w-0 flex-1 truncate text-xs leading-5",
+                            isSelectedTopic
+                              ? "font-medium text-foreground"
+                              : "text-muted-foreground group-hover/row:text-foreground",
+                          )}
+                        >
+                          {displayTitle}
+                        </span>
+                      </button>
+                    );
+                    return forkTooltip ? (
+                      <Tooltip>
+                        <TooltipTrigger delay={400} render={topicButton} />
+                        <TooltipPopup side="right">{forkTooltip}</TooltipPopup>
+                      </Tooltip>
                     ) : (
-                      <MessageCircleIcon
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                      />
-                    )}
-                    <span
-                      className={cn(
-                        "min-w-0 flex-1 truncate text-xs leading-5",
-                        isSelectedTopic
-                          ? "font-medium text-foreground"
-                          : "text-muted-foreground group-hover/row:text-foreground",
-                      )}
-                    >
-                      {displayTitle}
-                    </span>
-                  </button>
+                      topicButton
+                    );
+                  })()}
 
                   <span className={rowHoverRevealClass}>
                     <Menu>

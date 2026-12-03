@@ -9,7 +9,9 @@ import {
 import { EnvironmentId } from "@t3tools/contracts";
 import {
   SilanConversationId,
+  SilanMessageId,
   type SilanObjectRef,
+  SilanRunId,
   SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
@@ -21,21 +23,29 @@ const environmentIdFromSearch = Schema.decodeUnknownOption(EnvironmentId);
 const conversationIdFromSearch = Schema.decodeUnknownOption(SilanConversationId);
 const spaceIdFromSearch = Schema.decodeUnknownOption(SilanSpaceId);
 const notePageIdFromSearch = Schema.decodeUnknownOption(SilanWorkObjectId);
+const messageIdFromSearch = Schema.decodeUnknownOption(SilanMessageId);
+const runIdFromSearch = Schema.decodeUnknownOption(SilanRunId);
 
 export interface SilanSearch {
   readonly environmentId?: EnvironmentId;
   readonly conversationId?: SilanConversationId;
   readonly spaceId?: SilanSpaceId;
+  readonly focusMessageId?: SilanMessageId;
+  readonly focusRunId?: SilanRunId;
 }
 
 export function validateSilanSearch(search: Record<string, unknown>): SilanSearch {
   const environmentId = Option.getOrUndefined(environmentIdFromSearch(search.environmentId));
   const conversationId = Option.getOrUndefined(conversationIdFromSearch(search.conversationId));
   const spaceId = Option.getOrUndefined(spaceIdFromSearch(search.spaceId));
+  const focusMessageId = Option.getOrUndefined(messageIdFromSearch(search.focusMessageId));
+  const focusRunId = Option.getOrUndefined(runIdFromSearch(search.focusRunId));
   return {
     ...(environmentId === undefined ? {} : { environmentId }),
     ...(conversationId === undefined ? {} : { conversationId }),
     ...(spaceId === undefined ? {} : { spaceId }),
+    ...(focusMessageId === undefined ? {} : { focusMessageId }),
+    ...(focusRunId === undefined ? {} : { focusRunId }),
   };
 }
 
@@ -450,6 +460,8 @@ export function buildSilanConversationSelectNav(input: {
   readonly currentExplicitEnvironmentId: EnvironmentId | undefined;
   readonly targetEnvironmentId: EnvironmentId;
   readonly conversationId?: SilanConversationId | undefined;
+  readonly focusMessageId?: SilanMessageId | undefined;
+  readonly focusRunId?: SilanRunId | undefined;
   readonly replace?: boolean | undefined;
   readonly pinEnvironment?: boolean | undefined;
 }): {
@@ -457,6 +469,8 @@ export function buildSilanConversationSelectNav(input: {
   readonly search: {
     readonly environmentId?: EnvironmentId;
     readonly conversationId?: SilanConversationId;
+    readonly focusMessageId?: SilanMessageId;
+    readonly focusRunId?: SilanRunId;
   };
   readonly replace: boolean;
   readonly rememberedExplicitEnvironmentId: EnvironmentId | undefined;
@@ -470,6 +484,8 @@ export function buildSilanConversationSelectNav(input: {
     search: silanHomeSearch({
       explicitEnvironmentId,
       conversationId: input.conversationId,
+      focusMessageId: input.focusMessageId,
+      focusRunId: input.focusRunId,
     }),
     replace: Boolean(input.replace),
     rememberedExplicitEnvironmentId: explicitEnvironmentId,

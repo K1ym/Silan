@@ -1080,6 +1080,7 @@ export type SilanListMessagesResult = typeof SilanListMessagesResult.Type;
 export const SilanGetConversationInput = Schema.Struct({
   ...SilanListMessagesInput.fields,
   includeQueue: Schema.optionalKey(Schema.Boolean),
+  aroundMessageId: Schema.optionalKey(SilanMessageId),
 });
 export type SilanGetConversationInput = typeof SilanGetConversationInput.Type;
 

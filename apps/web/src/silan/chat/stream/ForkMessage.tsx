@@ -43,7 +43,10 @@ export function ForkMessage({
     });
     setPending(false);
     if (result._tag === "Success") {
-      const forkedConversationId = result.value.conversation.id;
+      const forkedConversation = result.value.conversation;
+      const forkedConversationId = forkedConversation.id;
+      const focusMessageId = forkedConversation.forkedFrom?.messageId ?? message.id;
+      const focusRunId = forkedConversation.forkedFrom?.runId;
       rememberSilanRouteSelection({
         explicitEnvironmentId,
         resolvedEnvironmentId: environmentId,
@@ -74,6 +77,8 @@ export function ForkMessage({
               search: silanHomeSearch({
                 explicitEnvironmentId,
                 conversationId: originalConversationId,
+                focusMessageId,
+                focusRunId,
               }),
             });
           },

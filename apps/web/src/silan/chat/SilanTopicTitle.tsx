@@ -172,6 +172,19 @@ export function SilanTopicTitle({
           <MenuItem onClick={onStartGroup}>{gt("Add to group…")}</MenuItem>
         </MenuPopup>
       </Menu>
+      {conversation.lifecycle === "archived" ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="shrink-0 text-xs text-muted-foreground/70 select-none"
+          >
+            ·
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground whitespace-nowrap">
+            {gt("Archived", { $context: "silan topic title archived suffix" })}
+          </span>
+        </>
+      ) : null}
     </div>
   );
 }

@@ -103,7 +103,7 @@ export function makeSpaceStore(deps: SilanStoreDeps, shared: SilanSharedStore) {
     now: string,
   ) {
     const [row] = yield* sql<ConversationRow>`
-      SELECT ${shared.conversationColumns} FROM silan_conversations c
+      SELECT ${shared.conversationColumns} FROM ${shared.conversationFromClause}
       WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
         AND c.conversation_id = ${conversationId}
     `;

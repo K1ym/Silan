@@ -291,7 +291,7 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
               }
             >`
               SELECT ${shared.conversationColumns}, ${snapshotUpdatedAt} AS snapshotUpdatedAt
-              FROM silan_conversations c
+              FROM ${shared.conversationFromClause}
               WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
                 AND c.lifecycle = ${lifecycle}
                 ${spaceFilter}
@@ -328,21 +328,76 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
       const owner = yield* shared.resolveOwnerPrincipal(caller);
       const limit = yield* shared.pageLimit(input.limit);
       const cursor = input.cursor;
+      const aroundMessageId = input.aroundMessageId;
+      if (cursor && aroundMessageId !== undefined) {
+        return yield* new SilanValidationError({ reason: "invalidCursor" });
+      }
+      yield* shared.validateWellFormed([aroundMessageId]);
       return yield* NodeSqliteClient.readOnly(
         sql.withTransaction(
           Effect.gen(function* () {
             yield* shared.resolveOwnerPrincipal(caller);
             const sequence = yield* shared.readSequence(owner);
             const conversation = yield* shared.readConversation(owner, input.conversationId);
-            const rows = yield* sql<MessageRow>`
-        SELECT ${shared.messageColumns} FROM silan_conversation_messages
-        WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-          AND conversation_id = ${conversation.id}
-          AND lifecycle = 'active'
-          ${cursor ? sql`AND (ordinal, message_id) < (${cursor.ordinal}, ${cursor.messageId})` : sql``}
-        ORDER BY ordinal DESC, message_id DESC LIMIT ${limit + 1}
-      `;
-            const messages = rows.slice(0, limit).map(decodeMessageRow);
+            let messages: ReadonlyArray<SilanConversationMessage>;
+            let hasMoreOlder: boolean;
+            if (aroundMessageId !== undefined) {
+              const [anchor] = yield* sql<{
+                readonly ordinal: number;
+                readonly messageId: SilanMessageId;
+              }>`
+                SELECT ordinal, message_id AS messageId
+                FROM silan_conversation_messages
+                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                  AND conversation_id = ${conversation.id}
+                  AND message_id = ${aroundMessageId}
+                  AND lifecycle = 'active'
+                LIMIT 1
+              `;
+              if (!anchor) {
+                return yield* new SilanValidationError({ reason: "messageNotFound" });
+              }
+              const atOrOlderRows = yield* sql<MessageRow>`
+                SELECT ${shared.messageColumns} FROM silan_conversation_messages
+                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                  AND conversation_id = ${conversation.id}
+                  AND lifecycle = 'active'
+                  AND (ordinal, message_id) <= (${anchor.ordinal}, ${anchor.messageId})
+                ORDER BY ordinal DESC, message_id DESC LIMIT ${limit + 1}
+              `;
+              const newerRows =
+                limit > 1
+                  ? yield* sql<MessageRow>`
+                      SELECT ${shared.messageColumns} FROM silan_conversation_messages
+                      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                        AND conversation_id = ${conversation.id}
+                        AND lifecycle = 'active'
+                        AND (ordinal, message_id) > (${anchor.ordinal}, ${anchor.messageId})
+                      ORDER BY ordinal ASC, message_id ASC LIMIT ${limit - 1}
+                    `
+                  : [];
+              const idealOlderAndAnchor = Math.ceil(limit / 2);
+              let olderCount = Math.min(atOrOlderRows.length, idealOlderAndAnchor);
+              const newerCount = Math.min(newerRows.length, limit - olderCount);
+              olderCount = Math.min(atOrOlderRows.length, limit - newerCount);
+              const selectedRows = [
+                ...newerRows.slice(0, newerCount).toReversed(),
+                ...atOrOlderRows.slice(0, olderCount),
+              ];
+              messages = selectedRows.map(decodeMessageRow);
+              hasMoreOlder = atOrOlderRows.length > olderCount;
+            } else {
+              const rows = yield* sql<MessageRow>`
+                SELECT ${shared.messageColumns} FROM silan_conversation_messages
+                WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+                  AND conversation_id = ${conversation.id}
+                  AND lifecycle = 'active'
+                  ${cursor ? sql`AND (ordinal, message_id) < (${cursor.ordinal}, ${cursor.messageId})` : sql``}
+                ORDER BY ordinal DESC, message_id DESC LIMIT ${limit + 1}
+              `;
+              messages = rows.slice(0, limit).map(decodeMessageRow);
+              hasMoreOlder = rows.length > limit;
+            }
             const last = messages.at(-1);
             const runScope = { ...owner, conversationId: conversation.id };
             const runPage = input.includeRuns
@@ -364,7 +419,7 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
               ...runPage,
               ...(queuedMessages === undefined ? {} : { queuedMessages }),
               nextCursor:
-                rows.length > limit && last ? { ordinal: last.ordinal, messageId: last.id } : null,
+                hasMoreOlder && last ? { ordinal: last.ordinal, messageId: last.id } : null,
               sequence,
             };
           }),

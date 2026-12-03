@@ -2698,7 +2698,189 @@ button[data-silan-fchip]:hover,
   color: var(--primary);
 }
 
+/* Quiet persistent 「分支自」 provenance sub-row beneath the 44px conversation topbar. */
+.silan-fork-origin-row {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--workspace-gutter-start, 16px) 8px var(--workspace-gutter-start, 16px);
+  margin-top: -4px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.silan-fork-origin-link,
+.silan-fork-origin-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(100%, 520px);
+  height: 24px;
+  padding: 0 6px;
+  margin-inline-start: -6px;
+  border-radius: 6px;
+  font-size: var(--silan-type-meta-size, 0.75rem);
+  line-height: var(--silan-type-meta-lh, 1.125rem);
+  font-weight: var(--silan-font-weight-regular, 400);
+  color: var(--muted-foreground);
+}
+
+.silan-fork-origin-link {
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out),
+    transform var(--silan-dur-press) var(--silan-ease-out);
+}
+
+.silan-fork-origin-link:hover {
+  background: var(--color-silan-row);
+  color: var(--foreground);
+}
+
+.silan-fork-origin-link:focus-visible {
+  outline: 1.5px solid var(--silan-header-cobalt);
+  outline-offset: -1.5px;
+}
+
+.silan-fork-origin-link:active {
+  transform: scale(0.985);
+}
+
+.silan-fork-origin-static {
+  cursor: default;
+  user-select: text;
+}
+
+.silan-fork-origin-icon {
+  color: var(--muted-foreground);
+  transition: color var(--silan-dur-press) var(--silan-ease-out);
+}
+
+.silan-fork-origin-link:hover .silan-fork-origin-icon {
+  color: var(--foreground);
+}
+
+.silan-fork-origin-space {
+  max-width: 140px;
+}
+
+.silan-fork-origin-target {
+  color: color-mix(in srgb, var(--foreground) 72%, var(--muted-foreground));
+  transition: color var(--silan-dur-press) var(--silan-ease-out);
+}
+
+.silan-fork-origin-link:hover .silan-fork-origin-target {
+  color: var(--foreground);
+}
+
+.silan-fork-origin-link[data-archived="true"] .silan-fork-origin-target {
+  color: var(--muted-foreground);
+}
+
+.silan-fork-origin-link[data-archived="true"]:hover .silan-fork-origin-target {
+  color: var(--foreground);
+}
+
+@media (max-width: 639px) {
+  .silan-fork-origin-row {
+    padding: 0 16px 6px 16px;
+    margin-top: -2px;
+  }
+
+  .silan-fork-origin-link,
+  .silan-fork-origin-static {
+    max-width: 100%;
+    height: 30px;
+  }
+
+  .silan-fork-origin-space {
+    max-width: 92px;
+  }
+}
+
+/* Fork-point arrival highlight (2px cobalt left guide + soft wash, zero layout shift). */
+.silan-fork-anchor-target {
+  position: relative;
+  padding: 8px 12px;
+  margin: -8px -12px;
+  border-radius: 10px;
+  background: transparent;
+  transition: background-color 480ms var(--silan-ease-out);
+}
+
+.silan-fork-anchor-target::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--silan-header-cobalt);
+  opacity: 0;
+  transition: opacity 320ms var(--silan-ease-out);
+}
+
+.silan-fork-anchor-caption-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--silan-dur-drawer) var(--silan-ease-drawer),
+    opacity 220ms var(--silan-ease-out);
+}
+
+.silan-fork-anchor-caption-wrap > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.silan-fork-anchor-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--silan-type-micro-size, 0.6875rem);
+  line-height: var(--silan-type-micro-lh, 0.9375rem);
+  color: var(--silan-header-cobalt);
+  padding-bottom: 6px;
+}
+
+.silan-fork-anchor-target[data-arrived="true"] {
+  background: color-mix(in srgb, var(--silan-header-cobalt) 7%, transparent);
+}
+
+.dark .silan-fork-anchor-target[data-arrived="true"] {
+  background: color-mix(in srgb, var(--silan-header-cobalt) 10%, transparent);
+}
+
+.silan-fork-anchor-target[data-arrived="true"]::before {
+  opacity: 1;
+}
+
+.silan-fork-anchor-target[data-arrived="true"] .silan-fork-anchor-caption-wrap {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .silan-fork-origin-link {
+    transition:
+      background-color var(--silan-dur-press) ease-out,
+      color var(--silan-dur-press) ease-out;
+  }
+
+  .silan-fork-origin-link:active {
+    transform: none;
+  }
+
+  .silan-fork-anchor-target,
+  .silan-fork-anchor-target::before,
+  .silan-fork-anchor-caption-wrap {
+    transition-duration: var(--silan-dur-press);
+  }
+
   [data-silan-rail-btn],
   [data-silan-drawer-seg-btn],
   [data-silan-drawer-icon-btn],

@@ -233,6 +233,9 @@ export type ConversationRow = {
   readonly forkedFromConversationId: string | null;
   readonly forkedFromMessageId: string | null;
   readonly forkedFromRunId: string | null;
+  readonly forkOriginStatus: "active" | "archived" | "deleted" | "inaccessible" | null;
+  readonly forkOriginTitle: string | null;
+  readonly forkOriginSpaceId: string | null;
 };
 
 export function decodeConversationRow(row: ConversationRow) {
@@ -241,6 +244,9 @@ export function decodeConversationRow(row: ConversationRow) {
     forkedFromConversationId,
     forkedFromMessageId,
     forkedFromRunId,
+    forkOriginStatus,
+    forkOriginTitle,
+    forkOriginSpaceId,
     ...rest
   } = row;
   return conversationFromRow({
@@ -254,6 +260,15 @@ export function decodeConversationRow(row: ConversationRow) {
             ...(forkedFromMessageId === null ? {} : { messageId: forkedFromMessageId }),
             ...(forkedFromRunId === null ? {} : { runId: forkedFromRunId }),
           },
+    ...(forkedFromConversationId === null || forkOriginStatus === null
+      ? {}
+      : {
+          forkOriginSummary: {
+            status: forkOriginStatus,
+            title: forkOriginTitle,
+            spaceId: forkOriginSpaceId,
+          },
+        }),
   });
 }
 
@@ -330,12 +345,42 @@ export function makeSharedStore(deps: SilanStoreDeps) {
   const { sql, authSessions, environmentId, digest } = deps;
   const encoder = new TextEncoder();
 
+  const conversationFromClause = sql`
+    silan_conversations c
+    LEFT JOIN silan_conversations origin
+      ON origin.environment_id = c.environment_id
+      AND origin.conversation_id = c.forked_from_conversation_id
+  `;
+
   const conversationColumns = sql`
     c.environment_id AS environmentId, c.owner_scope AS ownerScope, c.conversation_id AS id,
     c.space_id AS spaceId, c.mount_id AS mountId,
     c.forked_from_conversation_id AS forkedFromConversationId,
     c.forked_from_message_id AS forkedFromMessageId,
     c.forked_from_run_id AS forkedFromRunId,
+    CASE
+      WHEN c.forked_from_conversation_id IS NULL THEN NULL
+      WHEN origin.conversation_id IS NULL THEN 'deleted'
+      WHEN origin.owner_scope <> c.owner_scope
+        OR origin.created_by_principal_id <> c.created_by_principal_id
+      THEN 'inaccessible'
+      WHEN origin.lifecycle = 'archived' THEN 'archived'
+      ELSE 'active'
+    END AS forkOriginStatus,
+    CASE
+      WHEN origin.conversation_id IS NOT NULL
+        AND origin.owner_scope = c.owner_scope
+        AND origin.created_by_principal_id = c.created_by_principal_id
+      THEN origin.title
+      ELSE NULL
+    END AS forkOriginTitle,
+    CASE
+      WHEN origin.conversation_id IS NOT NULL
+        AND origin.owner_scope = c.owner_scope
+        AND origin.created_by_principal_id = c.created_by_principal_id
+      THEN origin.space_id
+      ELSE NULL
+    END AS forkOriginSpaceId,
     c.created_by_principal_id AS createdByPrincipalId, c.title AS title,
     c.lifecycle AS lifecycle, c.revision AS revision, c.message_count AS messageCount,
     c.last_message_at AS lastMessageAt, c.created_at AS createdAt, c.updated_at AS updatedAt,
@@ -440,7 +485,7 @@ export function makeSharedStore(deps: SilanStoreDeps) {
     conversationId: SilanConversationId,
   ) {
     const [row] = yield* sql<ConversationRow>`
-      SELECT ${conversationColumns} FROM silan_conversations c
+      SELECT ${conversationColumns} FROM ${conversationFromClause}
       WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
         AND c.conversation_id = ${conversationId}
     `;
@@ -665,6 +710,7 @@ export function makeSharedStore(deps: SilanStoreDeps) {
 
   return {
     public: publicStore,
+    conversationFromClause,
     conversationColumns,
     messageColumns,
     resolveOwnerPrincipal,

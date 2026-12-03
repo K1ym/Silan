@@ -72,6 +72,7 @@ import {
   beginSilanDetail,
   emptySilanState,
   isSilanAccessDenied,
+  mergeSilanAroundPage,
   mergeSilanConversationPage,
   mergeSilanCredentialRequests,
   mergeSilanDetail,
@@ -1354,6 +1355,41 @@ export function createSilanOperations<R, E>(
     }),
   });
 
+  const loadAroundMessage = createEnvironmentCommand(runtime, {
+    label: "silan-load-around-message",
+    execute: Effect.fn("SilanClient.getConversationAroundMessage")(function* (
+      input: {
+        readonly conversationId: SilanConversationId;
+        readonly aroundMessageId: SilanMessageId;
+      },
+      registry,
+      id,
+    ) {
+      const state = registry.get(stateAtom(id));
+      const includeRuns = registry.get(runCapability(id));
+      const includeQueue = registry.get(queueCapability(id));
+      const runAtom = runsFor(id)(input.conversationId);
+      const runGen = registry.get(runAtom).generation;
+      const result = yield* requestSilan(id, WS_METHODS.silanGetConversation, {
+        conversationId: input.conversationId,
+        aroundMessageId: input.aroundMessageId,
+        ...(includeRuns ? { includeRuns: true } : {}),
+        ...(includeQueue ? { includeQueue: true } : {}),
+      });
+      const currentState = registry.get(stateAtom(id));
+      const currentRuns = registry.get(runAtom);
+      if (
+        currentState.generation !== state.generation ||
+        (includeRuns && currentRuns.generation !== runGen)
+      ) {
+        return;
+      }
+      const next = mergeSilanRunsPage(currentRuns, result, runGen, false);
+      if (next !== currentRuns) registry.set(runAtom, next);
+      update(registry, id, (latest) => mergeSilanAroundPage(latest, result));
+    }),
+  });
+
   const streamErrorAtom = Atom.family((id: EnvironmentId) =>
     Atom.readable(
       (get) => {
@@ -1453,5 +1489,6 @@ export function createSilanOperations<R, E>(
     stopRun,
     loadMoreConversations,
     loadMoreMessages,
+    loadAroundMessage,
   };
 }

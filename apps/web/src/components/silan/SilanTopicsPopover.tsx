@@ -494,6 +494,14 @@ function TopicRow({
           <span data-silan-mono="" className="shrink-0">
             {formatDayAwareTimestamp(entry.conversation.updatedAt, timestampFormat)}
           </span>
+          {entry.conversation.forkedFrom ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">
+                {gt("Branch", { $context: "silan topics popover forked indicator" })}
+              </span>
+            </>
+          ) : null}
         </span>
       </button>
 

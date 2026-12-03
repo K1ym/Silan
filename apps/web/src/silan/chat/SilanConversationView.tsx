@@ -1,7 +1,12 @@
 import { type EnvironmentId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import type { SilanBotId } from "@t3tools/contracts/silan/bots";
-import { type SilanConversationId, type SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  type SilanConversationId,
+  type SilanMessageId,
+  type SilanRunId,
+  type SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
@@ -72,6 +77,7 @@ import {
   PinnedTopicIdsSchema,
 } from "./state";
 import { SilanEnvironmentView } from "./SilanEnvironmentView";
+import { SilanForkOriginRow } from "./SilanForkOriginRow";
 import { SilanStatus } from "./SilanStatus";
 import { SilanTopicTitle } from "./SilanTopicTitle";
 
@@ -94,12 +100,19 @@ export function SilanConversation({
   const select = (
     environmentId: EnvironmentId,
     conversationId?: SilanConversationId,
-    options?: { readonly replace?: boolean; readonly pinEnvironment?: boolean },
+    options?: {
+      readonly replace?: boolean;
+      readonly pinEnvironment?: boolean;
+      readonly focusMessageId?: SilanMessageId;
+      readonly focusRunId?: SilanRunId;
+    },
   ) => {
     const nav = buildSilanConversationSelectNav({
       currentExplicitEnvironmentId: search.environmentId,
       targetEnvironmentId: environmentId,
       conversationId,
+      focusMessageId: options?.focusMessageId,
+      focusRunId: options?.focusRunId,
       replace: options?.replace,
       pinEnvironment: options?.pinEnvironment ?? selection.status === "select-environment",
     });
@@ -250,6 +263,13 @@ export function SilanConversation({
       silanEnvState?.conversations.find((c) => c.id === search.conversationId) ??
       null)
     : null;
+  const forkSourceId = currentConversation?.forkedFrom?.conversationId ?? null;
+  const cachedForkSourceConversation = forkSourceId
+    ? (silanEnvState?.details.get(forkSourceId)?.conversation ??
+      silanEnvState?.conversations.find((c) => c.id === forkSourceId) ??
+      null)
+    : null;
+  const envSpacesById = new Map(envSpaces.map((sp) => [sp.id, sp] as const));
   const effectiveSpaceId = currentConversation?.spaceId ?? search.spaceId ?? null;
   const currentSpace = effectiveSpaceId
     ? (envSpaces.find((sp) => sp.id === effectiveSpaceId) ?? null)
@@ -591,6 +611,19 @@ export function SilanConversation({
             </div>
           ) : null}
         </WorkspacePageHeader>
+        {id !== null && currentConversation?.forkedFrom ? (
+          <SilanForkOriginRow
+            conversation={currentConversation}
+            cachedSourceConversation={cachedForkSourceConversation}
+            spacesById={envSpacesById}
+            onNavigateToOrigin={(origin) => {
+              void select(id, origin.conversationId, {
+                ...(origin.messageId === undefined ? {} : { focusMessageId: origin.messageId }),
+                ...(origin.runId === undefined ? {} : { focusRunId: origin.runId }),
+              });
+            }}
+          />
+        ) : null}
         <div data-panel-animations="true" className="flex min-h-0 flex-1 overflow-hidden">
           {selection.status === "select-environment" ||
           selection.environmentId === null ||
@@ -603,6 +636,8 @@ export function SilanConversation({
               environmentId={selection.environmentId}
               explicitEnvironmentId={search.environmentId}
               conversationId={search.conversationId ?? null}
+              focusMessageId={search.focusMessageId}
+              focusRunId={search.focusRunId}
               draftSpaceId={search.spaceId ?? null}
               hostRef={hostRef}
               canvasStore={canvasStore}

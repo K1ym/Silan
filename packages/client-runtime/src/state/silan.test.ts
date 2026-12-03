@@ -48,6 +48,7 @@ import {
   createSilanDrafts,
   emptySilanState,
   isSilanAccessDenied,
+  mergeSilanAroundPage,
   mergeSilanConversationPage,
   mergeSilanCredentialRequests,
   mergeSilanDetail,
@@ -1405,4 +1406,86 @@ it("consumes credentialRequestUpdated events into state and selects pending requ
   expect(mergeSilanCredentialRequests(baseline, [], true)).toBe(baseline);
   const merged = mergeSilanCredentialRequests(afterSaved, [pendingReq], true);
   expect(merged.credentialRequests.get(pendingReq.id)?.status).toBe("saved");
+});
+
+it("refreshes forkOriginSummary at equal revision and merges aroundMessageId pages cleanly", () => {
+  const sourceId = SilanConversationId.make("source-conv");
+  const spaceId = SilanSpaceId.make("space-1");
+  const initialFork: SilanConversation = {
+    ...conversation(1),
+    forkedFrom: { conversationId: sourceId, messageId: message(2).id },
+    forkOriginSummary: { status: "active", title: "Original Title", spaceId },
+  };
+  const listed = mergeSilanConversationPage(
+    emptySilanState,
+    { conversations: [initialFork], nextCursor: null, sequence: 1 },
+    true,
+  );
+  const renamedFork: SilanConversation = {
+    ...initialFork,
+    forkOriginSummary: { status: "archived", title: "Renamed Source", spaceId },
+  };
+  const refreshedList = mergeSilanConversationPage(
+    listed,
+    { conversations: [renamedFork], nextCursor: null, sequence: 2 },
+    true,
+  );
+  expect(refreshedList.conversations[0]?.forkOriginSummary).toEqual({
+    status: "archived",
+    title: "Renamed Source",
+    spaceId,
+  });
+
+  // Initial latest page: messages 8..10 with cursor at 8.
+  const withLatest = mergeSilanDetail(refreshedList, {
+    conversation: initialFork,
+    messages: [message(10), message(9), message(8)],
+    nextCursor: { ordinal: 8, messageId: message(8).id },
+    sequence: 3,
+  });
+  // Refreshing forkOriginSummary via getConversation at the same revision updates detail.
+  const withRefreshedDetail = mergeSilanDetail(withLatest, {
+    conversation: {
+      ...initialFork,
+      forkOriginSummary: { status: "deleted", title: null, spaceId: null },
+    },
+    messages: [message(10), message(9), message(8)],
+    nextCursor: { ordinal: 8, messageId: message(8).id },
+    sequence: 4,
+  });
+  expect(withRefreshedDetail.details.get(id)?.conversation?.forkOriginSummary).toEqual({
+    status: "deleted",
+    title: null,
+    spaceId: null,
+  });
+
+  // Disjoint deep-history around page (1..3) merges messages while preserving cursor at 8.
+  const withDeepAround = mergeSilanAroundPage(withLatest, {
+    conversation: renamedFork,
+    messages: [message(3), message(2), message(1)],
+    nextCursor: null,
+    sequence: 5,
+  });
+  expect(withDeepAround.details.get(id)?.messages.map((m) => m.ordinal)).toEqual([
+    1, 2, 3, 8, 9, 10,
+  ]);
+  expect(withDeepAround.details.get(id)?.cursor).toEqual({
+    ordinal: 8,
+    messageId: message(8).id,
+  });
+
+  // Overlapping around page (6..8) advances cursor to the older boundary.
+  const withOverlapAround = mergeSilanAroundPage(withLatest, {
+    conversation: renamedFork,
+    messages: [message(8), message(7), message(6)],
+    nextCursor: { ordinal: 6, messageId: message(6).id },
+    sequence: 6,
+  });
+  expect(withOverlapAround.details.get(id)?.messages.map((m) => m.ordinal)).toEqual([
+    6, 7, 8, 9, 10,
+  ]);
+  expect(withOverlapAround.details.get(id)?.cursor).toEqual({
+    ordinal: 6,
+    messageId: message(6).id,
+  });
 });

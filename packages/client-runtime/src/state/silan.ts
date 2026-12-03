@@ -175,6 +175,56 @@ const emptyDetail: SilanDetail = {
   cursor: undefined,
 };
 
+function forkOriginSummaryEqual(
+  left: SilanConversation["forkOriginSummary"],
+  right: SilanConversation["forkOriginSummary"],
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.status === right.status &&
+    left.title === right.title &&
+    (left.spaceId ?? null) === (right.spaceId ?? null)
+  );
+}
+
+function mergeConversationEntry(
+  previous: SilanConversation | null | undefined,
+  incoming: SilanConversation,
+): SilanConversation {
+  if (!previous) return incoming;
+  if (incoming.revision > previous.revision) {
+    if (incoming.forkOriginSummary === undefined && previous.forkOriginSummary !== undefined) {
+      return { ...incoming, forkOriginSummary: previous.forkOriginSummary };
+    }
+    return incoming;
+  }
+  if (
+    incoming.revision === previous.revision &&
+    incoming.forkOriginSummary !== undefined &&
+    !forkOriginSummaryEqual(previous.forkOriginSummary, incoming.forkOriginSummary)
+  ) {
+    return { ...previous, forkOriginSummary: incoming.forkOriginSummary };
+  }
+  return previous;
+}
+
+function mergeConversationsByRevision(
+  current: ReadonlyArray<SilanConversation>,
+  incoming: ReadonlyArray<SilanConversation>,
+): ReadonlyArray<SilanConversation> {
+  const merged = new Map(current.map((entry) => [entry.id, entry]));
+  let changed = false;
+  for (const entry of incoming) {
+    const previous = merged.get(entry.id);
+    const next = mergeConversationEntry(previous, entry);
+    if (next === previous) continue;
+    merged.set(entry.id, next);
+    changed = true;
+  }
+  return changed ? [...merged.values()].sort(conversationOrder) : current;
+}
+
 function mergeByRevision<A extends { readonly id: string; readonly revision: number }>(
   current: ReadonlyArray<A>,
   incoming: ReadonlyArray<A>,
@@ -214,7 +264,7 @@ export function mergeSilanConversationPage(
   page: SilanListConversationsResult,
   first: boolean,
 ): SilanState {
-  const conversations = mergeByRevision(state.conversations, page.conversations, conversationOrder);
+  const conversations = mergeConversationsByRevision(state.conversations, page.conversations);
   const conversationCursor =
     first && state.conversationCursor !== undefined ? state.conversationCursor : page.nextCursor;
   if (conversations === state.conversations && conversationCursor === state.conversationCursor) {
@@ -252,13 +302,41 @@ export function mergeSilanDetail(
         : []
       : detail.messages;
   return setDetail(state, result.conversation.id, {
-    conversation:
-      detail.conversation && detail.conversation.revision >= result.conversation.revision
-        ? detail.conversation
-        : result.conversation,
+    conversation: mergeConversationEntry(detail.conversation, result.conversation),
     messages: mergeByRevision(baseMessages, result.messages, messageOrder),
     queuedMessages: result.queuedMessages ?? detail.queuedMessages,
     cursor: resetMode === "gap" || detail.cursor === undefined ? result.nextCursor : detail.cursor,
+  });
+}
+
+export function mergeSilanAroundPage(
+  state: SilanState,
+  result: SilanGetConversationResult,
+): SilanState {
+  const detail = state.details.get(result.conversation.id) ?? emptyDetail;
+  const sortedIncoming = [...result.messages].sort(messageOrder);
+  const incomingNewest = sortedIncoming.at(-1);
+  const existingOldest = detail.messages[0];
+  const connectsToExisting =
+    detail.messages.length > 0 &&
+    incomingNewest !== undefined &&
+    existingOldest !== undefined &&
+    incomingNewest.ordinal >= existingOldest.ordinal - 1;
+  const nextCursor =
+    detail.cursor === undefined
+      ? detail.cursor
+      : connectsToExisting
+        ? result.nextCursor === null ||
+          detail.cursor === null ||
+          result.nextCursor.ordinal < detail.cursor.ordinal
+          ? result.nextCursor
+          : detail.cursor
+        : detail.cursor;
+  return setDetail(state, result.conversation.id, {
+    conversation: mergeConversationEntry(detail.conversation, result.conversation),
+    messages: mergeByRevision(detail.messages, result.messages, messageOrder),
+    queuedMessages: result.queuedMessages ?? detail.queuedMessages,
+    cursor: nextCursor,
   });
 }
 
@@ -280,13 +358,12 @@ export function applySilanMutation(
   result: Pick<SilanCreateConversationResult, "conversation" | "message">,
 ): SilanState {
   const { conversation, message } = result;
-  const conversations = mergeByRevision(state.conversations, [conversation], conversationOrder);
+  const conversations = mergeConversationsByRevision(state.conversations, [conversation]);
   const detail = state.details.get(conversation.id);
   if (!detail) return conversations === state.conversations ? state : { ...state, conversations };
-  const current = detail.conversation;
   return setDetail({ ...state, conversations }, conversation.id, {
     ...detail,
-    conversation: current && current.revision >= conversation.revision ? current : conversation,
+    conversation: mergeConversationEntry(detail.conversation, conversation),
     messages: message ? mergeByRevision(detail.messages, [message], messageOrder) : detail.messages,
   });
 }
@@ -441,22 +518,16 @@ export function applySilanEvent(
     };
   }
   if (event.type === "messageReplaced") {
-    const conversations = mergeByRevision(
-      next.conversations,
-      [event.conversation],
-      conversationOrder,
-    );
+    const conversations = mergeConversationsByRevision(next.conversations, [event.conversation]);
     const detail = next.details.get(event.conversation.id);
     if (!detail) {
       return { ...next, conversations, afterSequence: event.sequence };
     }
-    const current = detail.conversation;
     const filtered = detail.messages.filter((entry) => entry.id !== event.replacedMessageId);
     return {
       ...setDetail({ ...next, conversations }, event.conversation.id, {
         ...detail,
-        conversation:
-          current && current.revision >= event.conversation.revision ? current : event.conversation,
+        conversation: mergeConversationEntry(detail.conversation, event.conversation),
         messages: mergeByRevision(filtered, [event.message], messageOrder),
       }),
       afterSequence: event.sequence,

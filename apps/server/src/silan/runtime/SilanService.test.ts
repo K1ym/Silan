@@ -11695,3 +11695,352 @@ it.effect(
     );
   },
 );
+
+it.effect(
+  "attaches read-only forkOriginSummary across active, archived, deleted, and foreign-scope states",
+  () =>
+    Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const sql = yield* SqlClient.SqlClient;
+
+      const source = yield* service.createConversation(owner, {
+        commandId: CommandId.make("fork-summary-source"),
+        title: "Q4 Pricing Review",
+        initialMessage: { content: "First question" },
+      });
+      assert.equal(source.conversation.forkOriginSummary, undefined);
+
+      const branch = yield* service.forkConversation(owner, {
+        commandId: CommandId.make("fork-summary-branch"),
+        conversationId: source.conversation.id,
+        messageId: source.message!.id,
+      });
+      assert.deepStrictEqual(branch.conversation.forkOriginSummary, {
+        status: "active",
+        title: "Q4 Pricing Review",
+        spaceId: null,
+      });
+
+      const detailActive = yield* service.getConversation(owner, {
+        conversationId: branch.conversation.id,
+      });
+      assert.deepStrictEqual(detailActive.conversation.forkOriginSummary, {
+        status: "active",
+        title: "Q4 Pricing Review",
+        spaceId: null,
+      });
+      const listedActive = yield* service.listConversations(owner, {});
+      assert.deepStrictEqual(
+        listedActive.conversations.find((c) => c.id === branch.conversation.id)?.forkOriginSummary,
+        {
+          status: "active",
+          title: "Q4 Pricing Review",
+          spaceId: null,
+        },
+      );
+
+      // Renaming the source updates forkOriginSummary dynamically on subsequent reads.
+      yield* service.setConversationTitle(owner, {
+        commandId: CommandId.make("fork-summary-rename"),
+        conversationId: source.conversation.id,
+        expectedRevision: source.conversation.revision,
+        title: "Q4 Pricing Review (Updated)",
+      });
+      const detailRenamed = yield* service.getConversation(owner, {
+        conversationId: branch.conversation.id,
+      });
+      assert.deepStrictEqual(detailRenamed.conversation.forkOriginSummary, {
+        status: "active",
+        title: "Q4 Pricing Review (Updated)",
+        spaceId: null,
+      });
+
+      // Archiving the source reports status "archived" while preserving title.
+      yield* sql`
+        UPDATE silan_conversations
+        SET lifecycle = 'archived'
+        WHERE environment_id = ${source.conversation.environmentId}
+          AND conversation_id = ${source.conversation.id}
+      `;
+      const detailArchived = yield* service.getConversation(owner, {
+        conversationId: branch.conversation.id,
+      });
+      assert.deepStrictEqual(detailArchived.conversation.forkOriginSummary, {
+        status: "archived",
+        title: "Q4 Pricing Review (Updated)",
+        spaceId: null,
+      });
+      const listedArchived = yield* service.listConversations(owner, {});
+      assert.deepStrictEqual(
+        listedArchived.conversations.find((c) => c.id === branch.conversation.id)
+          ?.forkOriginSummary,
+        {
+          status: "archived",
+          title: "Q4 Pricing Review (Updated)",
+          spaceId: null,
+        },
+      );
+
+      // Physical deletion reports status "deleted" with null title and spaceId.
+      yield* sql`
+        DELETE FROM silan_conversation_messages
+        WHERE environment_id = ${source.conversation.environmentId}
+          AND conversation_id = ${source.conversation.id}
+      `;
+      yield* sql`
+        DELETE FROM silan_conversations
+        WHERE environment_id = ${source.conversation.environmentId}
+          AND conversation_id = ${source.conversation.id}
+      `;
+      const detailDeleted = yield* service.getConversation(owner, {
+        conversationId: branch.conversation.id,
+      });
+      assert.deepStrictEqual(detailDeleted.conversation.forkOriginSummary, {
+        status: "deleted",
+        title: null,
+        spaceId: null,
+      });
+      const listedDeleted = yield* service.listConversations(owner, {});
+      assert.deepStrictEqual(
+        listedDeleted.conversations.find((c) => c.id === branch.conversation.id)?.forkOriginSummary,
+        {
+          status: "deleted",
+          title: null,
+          spaceId: null,
+        },
+      );
+
+      // A source in a foreign owner_scope must be hidden as "inaccessible" with no title/space leak.
+      const foreignConvId = SilanConversationId.make("foreign-scope-conv");
+      const foreignSpaceId = SilanSpaceId.make("foreign-secret-space");
+      const now = "2026-11-18T12:00:00.000Z";
+      yield* sql`
+        INSERT INTO silan_scope_states (
+          environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence, created_at, updated_at
+        ) VALUES (${branch.conversation.environmentId}, 'personal:other-owner', 'other-owner', 0, 1, ${now}, ${now})
+      `;
+      yield* sql`
+        INSERT INTO silan_conversations (
+          environment_id, owner_scope, conversation_id, space_id,
+          created_by_principal_id, title, lifecycle,
+          revision, message_count, last_message_at, created_sequence, created_at, updated_at
+        ) VALUES (
+          ${branch.conversation.environmentId}, 'personal:other-owner', ${foreignConvId}, ${foreignSpaceId},
+          'other-owner', 'Top Secret Foreign Title', 'active',
+          1, 0, NULL, 1, ${now}, ${now}
+        )
+      `;
+      yield* sql`
+        UPDATE silan_conversations
+        SET forked_from_conversation_id = ${foreignConvId}
+        WHERE environment_id = ${branch.conversation.environmentId}
+          AND conversation_id = ${branch.conversation.id}
+      `;
+      const detailForeign = yield* service.getConversation(owner, {
+        conversationId: branch.conversation.id,
+      });
+      assert.deepStrictEqual(detailForeign.conversation.forkOriginSummary, {
+        status: "inaccessible",
+        title: null,
+        spaceId: null,
+      });
+      const listedForeign = yield* service.listConversations(owner, {});
+      assert.deepStrictEqual(
+        listedForeign.conversations.find((c) => c.id === branch.conversation.id)?.forkOriginSummary,
+        {
+          status: "inaccessible",
+          title: null,
+          spaceId: null,
+        },
+      );
+
+      // A source in the same scope but created by a different principal is also hidden.
+      const foreignPrincipalConvId = SilanConversationId.make("foreign-principal-conv");
+      yield* sql`
+        INSERT INTO silan_conversations (
+          environment_id, owner_scope, conversation_id, space_id,
+          created_by_principal_id, title, lifecycle,
+          revision, message_count, last_message_at, created_sequence, created_at, updated_at
+        ) VALUES (
+          ${branch.conversation.environmentId}, ${branch.conversation.ownerScope}, ${foreignPrincipalConvId}, ${foreignSpaceId},
+          'another-principal', 'Another Principal Secret', 'active',
+          1, 0, NULL, 1, ${now}, ${now}
+        )
+      `;
+      yield* sql`
+        UPDATE silan_conversations
+        SET forked_from_conversation_id = ${foreignPrincipalConvId}
+        WHERE environment_id = ${branch.conversation.environmentId}
+          AND conversation_id = ${branch.conversation.id}
+      `;
+      const detailForeignPrincipal = yield* service.getConversation(owner, {
+        conversationId: branch.conversation.id,
+      });
+      assert.deepStrictEqual(detailForeignPrincipal.conversation.forkOriginSummary, {
+        status: "inaccessible",
+        title: null,
+        spaceId: null,
+      });
+    }).pipe(Effect.provide(silanLayer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)))),
+);
+
+it.effect("pages around aroundMessageId and validates message ownership on getConversation", () => {
+  const driver = makeSilanLayer(() => reply("Reply text"));
+  return Effect.gen(function* () {
+    yield* registerOwner();
+    const service = yield* SilanService.SilanService;
+    const runtime = yield* SilanRuntime;
+    const sql = yield* SqlClient.SqlClient;
+
+    const created = yield* service.createConversation(owner, {
+      commandId: CommandId.make("around-create"),
+      title: "Deep History",
+      initialMessage: { content: "Message 1" },
+    });
+    const conversationId = created.conversation.id;
+    let revision = created.conversation.revision;
+    const messageIds: SilanMessageId[] = [created.message!.id];
+    for (let i = 2; i <= 12; i += 1) {
+      const appended = yield* service.appendUserMessage(owner, {
+        commandId: CommandId.make(`around-msg-${i}`),
+        conversationId,
+        expectedRevision: revision,
+        content: `Message ${i}`,
+        ...(i === 6 ? { runRequest: { materials: [] } } : {}),
+      });
+      revision = appended.conversation.revision;
+      messageIds.push(appended.message.id);
+      if (i === 6) {
+        yield* runtime.drain("foreground");
+        revision = (yield* service.getConversation(owner, { conversationId })).conversation
+          .revision;
+      }
+    }
+
+    const other = yield* service.createConversation(owner, {
+      commandId: CommandId.make("around-other"),
+      initialMessage: { content: "Other conversation message" },
+    });
+
+    // Middle anchor (ordinal 6, limit 5) -> [8, 7, 6, 5, 4] + cursor at 4.
+    const middle = yield* service.getConversation(owner, {
+      conversationId,
+      aroundMessageId: messageIds[5]!,
+      limit: 5,
+      includeRuns: true,
+    });
+    assert.deepStrictEqual(
+      middle.messages.map((m) => m.ordinal),
+      [8, 7, 6, 5, 4],
+    );
+    assert.deepStrictEqual(middle.nextCursor, { ordinal: 4, messageId: messageIds[3]! });
+    assert.deepStrictEqual(
+      middle.runs?.map((r) => [r.inputMessageId, r.text]),
+      [[messageIds[5]!, "Reply text"]],
+    );
+
+    const older = yield* service.listMessages(owner, {
+      conversationId,
+      cursor: middle.nextCursor!,
+      limit: 5,
+    });
+    assert.deepStrictEqual(
+      older.messages.map((m) => m.ordinal),
+      [3, 2, 1],
+    );
+    assert.equal(older.nextCursor, null);
+
+    // Near-start anchor (ordinal 1, limit 5) borrows budget from newer -> [5, 4, 3, 2, 1].
+    const startPage = yield* service.getConversation(owner, {
+      conversationId,
+      aroundMessageId: messageIds[0]!,
+      limit: 5,
+    });
+    assert.deepStrictEqual(
+      startPage.messages.map((m) => m.ordinal),
+      [5, 4, 3, 2, 1],
+    );
+    assert.equal(startPage.nextCursor, null);
+
+    // Near-end anchor (ordinal 12, limit 5) borrows budget from older -> [12, 11, 10, 9, 8].
+    const endPage = yield* service.getConversation(owner, {
+      conversationId,
+      aroundMessageId: messageIds[11]!,
+      limit: 5,
+    });
+    assert.deepStrictEqual(
+      endPage.messages.map((m) => m.ordinal),
+      [12, 11, 10, 9, 8],
+    );
+    assert.deepStrictEqual(endPage.nextCursor, { ordinal: 8, messageId: messageIds[7]! });
+
+    // Limit 1 returns just the anchor and still reports nextCursor when older messages exist.
+    const single = yield* service.getConversation(owner, {
+      conversationId,
+      aroundMessageId: messageIds[5]!,
+      limit: 1,
+    });
+    assert.deepStrictEqual(
+      single.messages.map((m) => m.ordinal),
+      [6],
+    );
+    assert.deepStrictEqual(single.nextCursor, { ordinal: 6, messageId: messageIds[5]! });
+
+    // Message belonging to a different conversation is rejected.
+    const foreignMessageError = yield* Effect.flip(
+      service.getConversation(owner, {
+        conversationId,
+        aroundMessageId: other.message!.id,
+      }),
+    );
+    assert.equal(foreignMessageError._tag, "SilanValidationError");
+    if (foreignMessageError._tag === "SilanValidationError") {
+      assert.equal(foreignMessageError.reason, "messageNotFound");
+    }
+
+    // Missing message is rejected.
+    const missingMessageError = yield* Effect.flip(
+      service.getConversation(owner, {
+        conversationId,
+        aroundMessageId: SilanMessageId.make("does-not-exist"),
+      }),
+    );
+    assert.equal(missingMessageError._tag, "SilanValidationError");
+    if (missingMessageError._tag === "SilanValidationError") {
+      assert.equal(missingMessageError.reason, "messageNotFound");
+    }
+
+    // Archived message is rejected.
+    yield* sql`
+      UPDATE silan_conversation_messages
+      SET lifecycle = 'archived'
+      WHERE environment_id = ${created.conversation.environmentId}
+        AND conversation_id = ${conversationId}
+        AND message_id = ${messageIds[2]!}
+    `;
+    const archivedMessageError = yield* Effect.flip(
+      service.getConversation(owner, {
+        conversationId,
+        aroundMessageId: messageIds[2]!,
+      }),
+    );
+    assert.equal(archivedMessageError._tag, "SilanValidationError");
+    if (archivedMessageError._tag === "SilanValidationError") {
+      assert.equal(archivedMessageError.reason, "messageNotFound");
+    }
+
+    // Combining cursor and aroundMessageId is rejected.
+    const combinedCursorError = yield* Effect.flip(
+      service.getConversation(owner, {
+        conversationId,
+        aroundMessageId: messageIds[5]!,
+        cursor: { ordinal: 8, messageId: messageIds[7]! },
+      }),
+    );
+    assert.equal(combinedCursorError._tag, "SilanValidationError");
+    if (combinedCursorError._tag === "SilanValidationError") {
+      assert.equal(combinedCursorError.reason, "invalidCursor");
+    }
+  }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+});

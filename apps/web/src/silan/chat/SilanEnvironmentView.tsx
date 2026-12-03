@@ -1,11 +1,14 @@
 import type { SilanObjectRef } from "@t3tools/contracts/silan/domain";
 import { type EnvironmentId } from "@t3tools/contracts";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { isSilanAccessDenied } from "@t3tools/client-runtime/state/silan";
+import { hasSilanErrorTag, isSilanAccessDenied } from "@t3tools/client-runtime/state/silan";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { SilanBotRunnerOverride } from "@t3tools/contracts/silan/bots";
 import {
   type SilanConversation as Conversation,
   type SilanConversationId,
+  type SilanMessageId,
+  type SilanRunId,
   type SilanSpaceId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
@@ -13,7 +16,7 @@ import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { cn } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { silanTopicPanelRef, type SilanWorkSubtab } from "../../rightPanelStore";
@@ -24,6 +27,7 @@ import { useSilanBotWorkspace } from "../../silan/bots/botOperations";
 import { CreateBotDialog } from "../../silan/bots/BotFlows";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { silan } from "../../state/silan";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { type ChatCanvasStore } from "../../components/chat/canvasStore";
 import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import { Button } from "../../components/ui/button";
@@ -53,6 +57,8 @@ export function SilanEnvironmentView({
   environmentId,
   explicitEnvironmentId,
   conversationId,
+  focusMessageId,
+  focusRunId,
   draftSpaceId,
   hostRef,
   canvasStore,
@@ -82,6 +88,8 @@ export function SilanEnvironmentView({
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId | null;
+  readonly focusMessageId?: SilanMessageId | undefined;
+  readonly focusRunId?: SilanRunId | undefined;
   readonly draftSpaceId: SilanSpaceId | null;
   readonly hostRef: ReturnType<typeof silanTopicPanelRef>;
   readonly canvasStore: ChatCanvasStore;
@@ -147,6 +155,88 @@ export function SilanEnvironmentView({
       : null,
   );
   const active = conversationId ? state.details.get(conversationId) : undefined;
+  const loadAroundMessage = useAtomCommand(silan.loadAroundMessage, { reportFailure: false });
+  const focusRequestKey =
+    status === "ready" && conversationId && focusMessageId
+      ? `${environmentId}:${conversationId}:${focusMessageId}`
+      : null;
+  const focusPresentInMessages =
+    focusMessageId !== undefined &&
+    (active?.messages.some((message) => message.id === focusMessageId) ?? false);
+  const [aroundLookup, setAroundLookup] = useState<{
+    readonly key: string;
+    readonly state: "done" | "notFound";
+  } | null>(null);
+  const aroundRequestedKeyRef = useRef<string | null>(null);
+  const currentAroundState =
+    focusRequestKey !== null && aroundLookup?.key === focusRequestKey ? aroundLookup.state : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches deep-history page around a focused fork-point message when it falls outside the initial page
+  useEffect(() => {
+    if (
+      focusRequestKey === null ||
+      !conversationId ||
+      !focusMessageId ||
+      focusPresentInMessages ||
+      active?.cursor === undefined ||
+      active.cursor === null ||
+      currentAroundState !== null ||
+      aroundRequestedKeyRef.current === focusRequestKey
+    ) {
+      return;
+    }
+    let cancelled = false;
+    aroundRequestedKeyRef.current = focusRequestKey;
+    void loadAroundMessage({
+      environmentId,
+      input: {
+        conversationId,
+        aroundMessageId: focusMessageId,
+      },
+    }).then((result) => {
+      if (cancelled) return;
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        const notFound =
+          hasSilanErrorTag(failure, "SilanValidationError") &&
+          typeof failure === "object" &&
+          failure !== null &&
+          "reason" in failure &&
+          failure.reason === "messageNotFound";
+        setAroundLookup({
+          key: focusRequestKey,
+          state: notFound ? "notFound" : "done",
+        });
+        return;
+      }
+      setAroundLookup({ key: focusRequestKey, state: "done" });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    active?.cursor,
+    conversationId,
+    currentAroundState,
+    environmentId,
+    focusMessageId,
+    focusPresentInMessages,
+    focusRequestKey,
+    loadAroundMessage,
+  ]);
+  const focusPending =
+    focusRequestKey !== null &&
+    !focusPresentInMessages &&
+    detail.error === null &&
+    (active?.cursor === undefined ||
+      (active.cursor !== null &&
+        currentAroundState !== "done" &&
+        currentAroundState !== "notFound"));
+  const focusNotFound =
+    focusRequestKey !== null &&
+    !focusPresentInMessages &&
+    (currentAroundState === "notFound" ||
+      (active?.cursor === null && !detail.isPending) ||
+      currentAroundState === "done");
   const session = useAtomValue(silan.sessionAtom(environmentId));
   const [deniedSession, setDeniedSession] = useState<typeof session | undefined>(undefined);
   const [optimisticMessage, setOptimisticMessage] = useState<SilanOptimisticUserMessage | null>(
@@ -220,6 +310,10 @@ export function SilanEnvironmentView({
               conversation={active?.conversation ?? null}
               conversations={state.conversations}
               messages={active?.messages ?? emptyMessages}
+              focusMessageId={focusMessageId}
+              focusRunId={focusRunId}
+              focusPending={focusPending}
+              focusNotFound={focusNotFound}
               optimisticMessage={activeOptimisticMessage}
               notes={notes}
               memories={memories}

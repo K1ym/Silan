@@ -1,5 +1,10 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import { SilanConversationId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanConversationId,
+  SilanMessageId,
+  SilanRunId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   buildSilanConversationSelectNav,
@@ -27,11 +32,39 @@ describe("Silan routes", () => {
       validateSilanSearch({
         environmentId: "remote",
         conversationId: "conversation-1",
+        focusMessageId: "message-2",
+        focusRunId: "run-2",
         extra: true,
       }),
-    ).toEqual({ environmentId: "remote", conversationId: "conversation-1" });
+    ).toEqual({
+      environmentId: "remote",
+      conversationId: "conversation-1",
+      focusMessageId: "message-2",
+      focusRunId: "run-2",
+    });
     expect(validateSilanSearch({ environmentId: "remote" })).toEqual({ environmentId: "remote" });
-    expect(validateSilanSearch({ environmentId: 123, conversationId: ["bad"] })).toEqual({});
+    expect(
+      validateSilanSearch({
+        environmentId: 123,
+        conversationId: ["bad"],
+        focusMessageId: 456,
+        focusRunId: null,
+      }),
+    ).toEqual({});
+    expect(
+      buildSilanConversationSelectNav({
+        currentExplicitEnvironmentId: EnvironmentId.make("remote"),
+        targetEnvironmentId: EnvironmentId.make("remote"),
+        conversationId: SilanConversationId.make("conversation-1"),
+        focusMessageId: SilanMessageId.make("message-2"),
+        focusRunId: SilanRunId.make("run-2"),
+      }).search,
+    ).toEqual({
+      environmentId: "remote",
+      conversationId: "conversation-1",
+      focusMessageId: "message-2",
+      focusRunId: "run-2",
+    });
     expect(validateSilanNotesSearch({ environmentId: "remote", pageId: "note_1", x: 1 })).toEqual({
       environmentId: "remote",
       pageId: "note_1",

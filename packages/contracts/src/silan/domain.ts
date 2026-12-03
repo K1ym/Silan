@@ -99,12 +99,21 @@ export const SilanConversationForkOrigin = Schema.Struct({
 });
 export type SilanConversationForkOrigin = typeof SilanConversationForkOrigin.Type;
 
+const SilanForkOriginStatus = Schema.Literals(["active", "archived", "deleted", "inaccessible"]);
+
+const SilanConversationForkOriginSummary = Schema.Struct({
+  status: SilanForkOriginStatus,
+  title: Schema.NullOr(SilanConversationTitle),
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+});
+
 export const SilanConversation = Schema.Struct({
   ...silanRecordFields,
   id: SilanConversationId,
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   mountId: Schema.optionalKey(Schema.NullOr(SilanSpaceMountId)),
   forkedFrom: Schema.optionalKey(Schema.NullOr(SilanConversationForkOrigin)),
+  forkOriginSummary: Schema.optionalKey(Schema.NullOr(SilanConversationForkOriginSummary)),
   createdByPrincipalId: SilanPrincipalId,
   title: Schema.NullOr(SilanConversationTitle),
   messageCount: NonNegativeInt,

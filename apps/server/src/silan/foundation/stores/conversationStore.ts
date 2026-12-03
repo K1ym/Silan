@@ -428,6 +428,18 @@ export function makeConversationStore(
               spaceId: source.spaceId ?? null,
               mountId: inheritedMountId,
               forkedFrom,
+              forkOriginSummary:
+                source.createdByPrincipalId === owner.principalId
+                  ? {
+                      status: source.lifecycle,
+                      title: source.title,
+                      spaceId: source.spaceId ?? null,
+                    }
+                  : {
+                      status: "inaccessible",
+                      title: null,
+                      spaceId: null,
+                    },
               createdByPrincipalId: owner.principalId,
               title: source.title,
               lifecycle: "active",
