@@ -580,13 +580,14 @@ artifact ID `build_bundle` outputs (never by name), checks the tarball version, 
 
 Checklist:
 
-1. Confirm the npm org owns package `t3`.
-2. For `t3`, configure a Trusted Publisher in the npm package settings:
+1. Confirm the npm account or org owns package `@eremion/silan`.
+2. For `@eremion/silan`, configure a Trusted Publisher in the npm package settings:
    - Provider: GitHub Actions
-   - Repository: this repo
-   - Workflow file: `.github/workflows/release.yml`
-   - Environment (if used): match your npm trusted publishing config
-3. Ensure npm account and org policies allow trusted publishing for the package.
+   - Organization or user / repository: `K1ym` / `Silan`
+   - Workflow filename: `release.yml`
+   - Environment: `production` (the `publish_cli` job runs in it)
+3. Ensure npm account and org policies allow trusted publishing for the package. No `NPM_TOKEN`
+   secret is used; delete the old one from the `production` environment once a release publishes.
 4. Create release tag `vX.Y.Z` and push; the workflow publishes the GitHub Release and then the
    launcher with npm dist-tag `latest`.
 5. Nightly runs publish with npm dist-tag `nightly`; preview runs do not publish.

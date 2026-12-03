@@ -1017,38 +1017,17 @@ jobs:
             exit 1
           fi
 
+      # Trusted Publishing: npm exchanges this job's OIDC token (id-token: write above) for a
+      # short-lived publish credential and attaches provenance; no long-lived NPM_TOKEN.
       - name: Publish @eremion/silan to npm
         env:
           DIST_TAG: ${{ needs.preflight.outputs.cli_dist_tag }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
-          RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
         run: |
           set -euo pipefail
-          if [[ -z "${NPM_TOKEN:-}" ]]; then
-            if [[ "$RELEASE_CHANNEL" == "stable" ]]; then
-              echo "::error::NPM_TOKEN secret is not configured in the 'production' environment." >&2
-              exit 1
-            fi
-            echo "::warning::NPM_TOKEN secret is not configured; skipping npm publish for $RELEASE_CHANNEL."
-            exit 0
-          fi
-
-          npmrc="$RUNNER_TEMP/.npmrc"
-          trap 'rm -f "$npmrc"' EXIT
-          printf '//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n' "$NPM_TOKEN" > "$npmrc"
-          chmod 600 "$npmrc"
-
-          extra_args=()
-          if [[ "$IS_PRIVATE_REPO" == "false" ]]; then
-            extra_args+=(--provenance)
-          fi
-
+          npm --version
           npm publish \
-            --userconfig "$npmrc" \
             --access public \
             --tag "$DIST_TAG" \
-            "${extra_args[@]}" \
             ./npm-packages/silan.tgz
 
   # Deploys the hosted static web app to https://app.silan.io (Cloudflare Workers
