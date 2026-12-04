@@ -1628,7 +1628,7 @@ function SilanHerConnectedView({
     conversationTitles,
     focus: search.focus,
     onSelectScope: (nextScope) => {
-      updateUrlSearch({ space: serializeSilanHerScopeFilter(nextScope), focus: null });
+      updateUrlSearch({ space: serializeSilanHerScopeFilter(nextScope) });
     },
     onOpenTopic: openTopic,
   });
