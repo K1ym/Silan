@@ -156,7 +156,7 @@ function formatMcpDisclosureSections(disclosure: BotPromptDisclosureSlice): Read
         `- [${section.objectId}#${section.sectionId}] ${section.heading} (${section.byteLength} B): ${section.preview}`,
     );
     sections.push(
-      `Bot specialty note outline (它的本事; open sections via silan_memory_open):\n${lines.join("\n")}`,
+      `Bot specialty note outline (专长与笔记; open sections via silan_memory_open):\n${lines.join("\n")}`,
     );
   }
   if (disclosure.spaceRulesSections.length > 0) {

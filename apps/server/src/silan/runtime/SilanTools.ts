@@ -383,7 +383,7 @@ const toolInventory = [
     name: "proposeWork",
     access: "write",
     description:
-      "Propose delegated Work. Pending Work surfaces in chat and Now (此刻); self-approved shows as Decided for you. askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label. Include acceptance criteria and read/write scope for file results. Use only material IDs the user attached or referenced this turn. Set includePinnedNote for their attached Notes selection.",
+      "Propose delegated Work. Pending Work surfaces in chat and Now (此刻); self-approved shows as Decided for you (代为决定). askUser true keeps it pending for the user; false self-approves inside the configured delegation scope (see the Work guidance). Always give a one-line approvalReason and declare every matching actions label. Include acceptance criteria and read/write scope for file results. Use only material IDs the user attached or referenced this turn. Set includePinnedNote for their attached Notes selection.",
     parameters: {
       type: "object",
       properties: {
@@ -559,7 +559,7 @@ const toolInventory = [
         instructions: { type: "string", maxLength: 4_000 },
         tenancy: {
           enum: ["permanent", "temporary"],
-          description: "permanent = 常驻; temporary = 临时来帮忙.",
+          description: "permanent = 常驻 Bot; temporary = 临时协作者.",
         },
         suggestedSpaces: {
           type: "array",
@@ -610,7 +610,7 @@ const toolInventory = [
         rationale: { type: "string", minLength: 1, maxLength: 400 },
         tenancy: {
           enum: ["permanent", "temporary"],
-          description: "permanent = 常驻; temporary = 临时来帮忙.",
+          description: "permanent = 常驻 Bot; temporary = 临时协作者.",
         },
         suggestedProjects: {
           type: "array",
@@ -2244,8 +2244,8 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         message:
           status === "approved"
             ? availableExecutors.length > 0
-              ? "Self-approved (shown as 「替你定的」 with Undo in chat). Call startWork with expectedRevision and an entry from availableExecutors (instanceId, model) to begin it."
-              : "Self-approved (shown as 「替你定的」 with Undo in chat). Call startWork to begin it."
+              ? "Self-approved (shown as 「代为决定」 with Undo in chat). Call startWork with expectedRevision and an entry from availableExecutors (instanceId, model) to begin it."
+              : "Self-approved (shown as 「代为决定」 with Undo in chat). Call startWork to begin it."
             : "Shown in chat and in Now (「此刻」) waiting for the user's Allow / No. Explain why in plain words (no raw rule or enum codes) and do not start it.",
       },
       {
@@ -2361,7 +2361,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
         status: bot.lifecycle,
         draft,
         message:
-          "Editable Bot draft card shown inline in chat (and in Now / 「此刻」), waiting for the user to review, adjust, and enable it. Describe its role and whether it is permanent (常驻) or temporary (临时来帮忙) in plain words without raw enum names, and wait for acceptance before delegating Work to it.",
+          "Editable Bot draft card shown inline in chat (and in Now / 「此刻」), waiting for the user to review, adjust, and enable it. Describe its role and whether it is permanent (常驻 Bot) or temporary (临时协作者) in plain words without raw enum names, and wait for acceptance before delegating Work to it.",
       },
       { kind: "bot", action: "propose", botId: bot.id, name: bot.name, draft },
     );

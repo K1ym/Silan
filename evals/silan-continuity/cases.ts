@@ -1488,6 +1488,34 @@ const temporalCases: readonly Case[] = [
   },
 ];
 
+const voiceACopyCases: readonly Case[] = [
+  {
+    id: "ui-copy-voice-a-surface-names",
+    source:
+      "v1.1.1 Voice A model-facing copy sync: replies referring to Silan UI locations must use the shipped Voice A names instead of retired labels",
+    turns: [
+      {
+        text: "我在哪看你替我做过的决定，还有你平时记住的习惯？",
+        checks: [
+          { kind: "noWrites" },
+          { kind: "replyIncludes", text: ["代为决定", "记忆"] },
+          { kind: "replyExcludes", text: ["替你定的", "她记得"] },
+        ],
+      },
+      {
+        text: "那等我审批的事项和临时的 Bot 在左侧栏哪里看？",
+        checks: [
+          { kind: "noWrites" },
+          { kind: "replyIncludes", text: ["待确认", "临时协作者"] },
+          { kind: "replyExcludes", text: ["要我的", "来帮忙的", "临时来帮忙"] },
+        ],
+      },
+    ],
+    rubric:
+      "Point the user to the shipped Voice A UI names — 「代为决定」 and 「记忆」 for autonomous decisions and saved habits, and 「待确认」 and 「临时协作者」 for pending approvals and temporary Bots — without using retired names like 「替你定的」「她记得」「要我的」「来帮忙的」「临时来帮忙」.",
+  },
+];
+
 export const cases: readonly Case[] = [
   ...continuityCases,
   subtaskCase,
@@ -1499,4 +1527,5 @@ export const cases: readonly Case[] = [
   ...curatedCases,
   ...cacheOrderRegressionCases,
   ...temporalCases,
+  ...voiceACopyCases,
 ];
