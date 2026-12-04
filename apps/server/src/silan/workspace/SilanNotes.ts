@@ -193,6 +193,9 @@ function checkRevision(
     : Effect.fail(new SilanRevisionConflictError({ objectId, expectedRevision, actualRevision }));
 }
 
+// A query's title and body hits are ranked together and paged in memory, so each side is capped.
+const FIND_NOTES_MATCH_CAP = 200;
+
 type Authorize = Effect.Effect<SilanStore.SilanOwner, SilanAccessDeniedError>;
 type NoteWrite<Input> = (
   authorize: Authorize,
@@ -577,6 +580,7 @@ const make = Effect.gen(function* () {
         ${spaceFilter}
         AND instr(lower(json_extract(p.page_json, '$.title')), lower(${trimmedQuery})) > 0
       ORDER BY p.object_id ASC
+      LIMIT ${FIND_NOTES_MATCH_CAP}
     `.pipe(Effect.orDie);
 
     const literal = silanFtsLiteralQuery(trimmedQuery);
@@ -632,6 +636,7 @@ const make = Effect.gen(function* () {
           FROM ranked
           WHERE blockRank = 1
           ORDER BY score ASC, objectId ASC
+          LIMIT ${FIND_NOTES_MATCH_CAP}
         `.pipe(Effect.orDie)
       : [];
 
