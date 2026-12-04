@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { SidebarProvider } from "../../../components/ui/sidebar";
 import { ToastProvider } from "../../../components/ui/toast";
 import "~/index.css";
+import { waitForSettledPopup } from "../../../../test/popup";
 import { render } from "../../../../test/render";
 
 const { ENV_ID, CONV_ID, SPACE_SILAN, commandCalls, mockData } = vi.hoisted(() => ({
@@ -132,6 +133,10 @@ function setup(items: SilanAgendaItem[]) {
 vi.mock(import("../../shell/silanShellState"), () => ({
   silanEnvironmentSelectionAtom: () =>
     Atom.make({ status: "ready" as const, modelConfigured: true, environmentId: ENV_ID }),
+  readSilanRouteMemory: () => ({
+    explicitEnvironmentId: undefined,
+    conversationByEnvironment: new Map(),
+  }),
   rememberSilanRouteSelection: () => {},
 }));
 
@@ -372,9 +377,9 @@ describe("SilanHerPage In progress tab", () => {
     const completeBtn = screen.getByRole("button", { name: "Complete Renew passport" });
     await userEvent.click(completeBtn);
 
-    const undoBtn = page.getByRole("button", { name: "Undo" });
-    await expect.element(undoBtn).toBeVisible();
-    await userEvent.click(undoBtn);
+    const undoToast = page.getByRole("dialog");
+    await waitForSettledPopup(undoToast);
+    await userEvent.click(undoToast.getByRole("button", { name: "Undo" }));
 
     await vi.waitFor(() => {
       const mutations = commandCalls.filter(

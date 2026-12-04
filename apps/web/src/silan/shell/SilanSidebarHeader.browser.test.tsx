@@ -9,6 +9,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { SidebarProvider } from "../../components/ui/sidebar";
+import { clickPopupItem } from "../../../test/popup";
 import { render } from "../../../test/render";
 
 const mockState = {
@@ -96,6 +97,10 @@ vi.mock(import("./silanShellState"), () => {
     toggleSilanActivePanel: (panel: NonNullable<typeof mockState.activePanel>) => {
       mockState.activePanel = mockState.activePanel === panel ? null : panel;
     },
+    readSilanRouteMemory: () => ({
+      explicitEnvironmentId: undefined,
+      conversationByEnvironment: new Map(),
+    }),
     rememberSilanRouteSelection: () => {},
     dismissSilanNowDoneItem: () => {},
     focusSilanComposer: () => {},
@@ -276,7 +281,7 @@ describe("SilanSidebarHeader", () => {
 
     await userEvent.click(machineTrigger);
     await expect.element(page.getByRole("menuitem", { name: /VPS/ })).toBeVisible();
-    await userEvent.click(page.getByRole("menuitem", { name: "Connect other devices…" }));
+    await clickPopupItem(page.getByRole("menuitem", { name: "Connect other devices…" }));
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/settings/connections");
     });

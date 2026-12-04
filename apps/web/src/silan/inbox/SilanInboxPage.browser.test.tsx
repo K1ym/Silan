@@ -120,6 +120,10 @@ vi.mock(import("../../components/silan/SilanRightPanelHost"), () => ({
 vi.mock(import("../shell/silanShellState"), () => ({
   silanEnvironmentSelectionAtom: () =>
     Atom.make({ status: "ready" as const, modelConfigured: true, environmentId: ENV_ID }),
+  readSilanRouteMemory: () => ({
+    explicitEnvironmentId: undefined,
+    conversationByEnvironment: new Map(),
+  }),
   rememberSilanRouteSelection: () => {},
 }));
 

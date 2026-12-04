@@ -30,6 +30,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { SidebarProvider } from "../../components/ui/sidebar";
 import { ToastProvider } from "../../components/ui/toast";
 import "~/index.css";
+import { waitForSettledPopup } from "../../../test/popup";
 import { render } from "../../../test/render";
 
 const { ENV_ID, CONV_ID, SPACE_SILAN, SPACE_BILLING, BOT_ARCH, commandCalls, mockData } =
@@ -178,6 +179,10 @@ function setup(overrides: Partial<typeof mockData> = {}) {
 vi.mock(import("../shell/silanShellState"), () => ({
   silanEnvironmentSelectionAtom: () =>
     Atom.make({ status: "ready" as const, modelConfigured: true, environmentId: ENV_ID }),
+  readSilanRouteMemory: () => ({
+    explicitEnvironmentId: undefined,
+    conversationByEnvironment: new Map(),
+  }),
   rememberSilanRouteSelection: () => {},
 }));
 
@@ -500,15 +505,6 @@ async function waitForFocusedRow(memoryId: SilanMemoryId) {
   });
 }
 
-async function waitForSettledDialog(dialog: ReturnType<typeof page.getByRole>) {
-  await expect.element(dialog).toBeVisible();
-  await vi.waitFor(() => {
-    const element = dialog.element();
-    expect(element.hasAttribute("data-starting-style")).toBe(false);
-    expect(element.hasAttribute("data-ending-style")).toBe(false);
-  });
-}
-
 function setupConsolidationFixture() {
   const restId = SilanMemoryRestorationId.make("rest-auto-1");
   const batchId = SilanMemoryConsolidationBatchId.make("batch-tidy-1");
@@ -762,14 +758,14 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
 
     // Cancel does not send undo RPC.
     await userEvent.click(screen.getByRole("button", { name: "Undo" }));
-    await waitForSettledDialog(undoDialog);
+    await waitForSettledPopup(undoDialog);
     await userEvent.click(undoDialog.getByRole("button", { name: "Cancel" }));
     await expect.element(undoDialog).not.toBeInTheDocument();
     expect(commandCalls.filter((c) => c.label === "undoConsolidationBatch")).toHaveLength(0);
 
     // Confirm with undoConflict shows honest conflict naming the conflicting memory.
     await userEvent.click(screen.getByRole("button", { name: "Undo" }));
-    await waitForSettledDialog(undoDialog);
+    await waitForSettledPopup(undoDialog);
     await userEvent.click(undoDialog.getByRole("button", { name: "Confirm undo" }));
     await expect.element(undoDialog).not.toBeInTheDocument();
     await vi.waitFor(() => {
@@ -790,7 +786,7 @@ describe("SilanHerPage keyboard, focus, selection, and provenance", () => {
     // Confirm when server succeeds clears the conflict alert.
     mockData.undoError = null;
     await userEvent.click(screen.getByRole("button", { name: "Undo" }));
-    await waitForSettledDialog(undoDialog);
+    await waitForSettledPopup(undoDialog);
     await userEvent.click(undoDialog.getByRole("button", { name: "Confirm undo" }));
     await expect.element(undoDialog).not.toBeInTheDocument();
     await vi.waitFor(() => {

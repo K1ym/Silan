@@ -28,6 +28,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { SidebarProvider } from "../../components/ui/sidebar";
 import { ToastProvider } from "../../components/ui/toast";
+import { clickPopupItem, waitForSettledPopup } from "../../../test/popup";
 import { render } from "../../../test/render";
 
 const commandCalls: Array<{ readonly label: string; readonly payload: unknown }> = [];
@@ -188,6 +189,10 @@ vi.mock(import("./silanShellState"), () => {
     silanActivePanelAtom: panelAtom,
     setSilanActivePanel: () => {},
     toggleSilanActivePanel: () => {},
+    readSilanRouteMemory: () => ({
+      explicitEnvironmentId: undefined,
+      conversationByEnvironment: new Map(),
+    }),
     rememberSilanRouteSelection: () => {},
     useSilanRememberedConversationId: () => undefined,
     dismissSilanNowDoneItem: () => {},
@@ -245,11 +250,11 @@ describe("SilanSidebarList", () => {
     expect(screen.container.textContent).not.toContain("Casual chats stay here");
 
     await userEvent.click(screen.getByRole("button", { name: "Add bot or group" }));
-    await userEvent.click(page.getByRole("menuitem", { name: "New category" }));
+    await clickPopupItem(page.getByRole("menuitem", { name: "New category" }));
     await expect.element(screen.getByPlaceholder("Category name")).toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: "Add bot or group" }));
-    await userEvent.click(page.getByRole("menuitem", { name: "Draft a Bot…" }));
+    await clickPopupItem(page.getByRole("menuitem", { name: "Draft a Bot…" }));
     expect(screen.router?.state.location.pathname).toBe("/bots");
     expect(screen.router?.state.location.search).toEqual({ flow: "draft" });
   });
@@ -647,8 +652,11 @@ describe("SilanSidebarList", () => {
       );
     });
 
-    await expect.element(page.getByText('Restored space "Mobile Offline Audit"')).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    const restoreToast = page.getByRole("dialog", {
+      name: 'Restored space "Mobile Offline Audit"',
+    });
+    await waitForSettledPopup(restoreToast);
+    await userEvent.click(restoreToast.getByRole("button", { name: "Undo" }));
     await vi.waitFor(() => {
       expect(commandCalls).toContainEqual(
         expect.objectContaining({
@@ -742,7 +750,7 @@ describe("SilanSidebarList", () => {
     );
 
     await userEvent.click(screen.getByRole("button", { name: "More actions for Release Auditor" }));
-    await userEvent.click(page.getByRole("menuitem", { name: "Remove" }));
+    await clickPopupItem(page.getByRole("menuitem", { name: "Remove" }));
 
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/bots");
@@ -762,8 +770,9 @@ describe("SilanSidebarList", () => {
       }),
     );
 
-    await expect.element(page.getByText('Archived Bot "Release Auditor"')).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    const botArchiveToast = page.getByRole("dialog", { name: 'Archived Bot "Release Auditor"' });
+    await waitForSettledPopup(botArchiveToast);
+    await userEvent.click(botArchiveToast.getByRole("button", { name: "Undo" }));
 
     await vi.waitFor(() => {
       expect(commandCalls).toContainEqual(
@@ -784,9 +793,10 @@ describe("SilanSidebarList", () => {
     expect(screen.router?.state.location.pathname).toBe(`/bots/${botId}`);
 
     await userEvent.click(screen.getByRole("button", { name: "More actions for Pricing Sync" }));
-    await userEvent.click(page.getByRole("menuitem", { name: "Archive group" }));
+    await clickPopupItem(page.getByRole("menuitem", { name: "Archive group" }));
 
-    await expect.element(page.getByText('Archived Group "Pricing Sync"')).toBeVisible();
+    const groupArchiveToast = page.getByRole("dialog", { name: 'Archived Group "Pricing Sync"' });
+    await waitForSettledPopup(groupArchiveToast);
     expect(commandCalls).toContainEqual(
       expect.objectContaining({
         label: "silan.mutateBotGroup",
@@ -802,7 +812,7 @@ describe("SilanSidebarList", () => {
       }),
     );
 
-    await userEvent.click(page.getByRole("button", { name: "Undo" }));
+    await userEvent.click(groupArchiveToast.getByRole("button", { name: "Undo" }));
     await vi.waitFor(() => {
       expect(commandCalls).toContainEqual(
         expect.objectContaining({

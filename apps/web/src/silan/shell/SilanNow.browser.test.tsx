@@ -12,6 +12,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { SidebarProvider } from "../../components/ui/sidebar";
+import { waitForSettledPopup } from "../../../test/popup";
 import { render } from "../../../test/render";
 
 const commandCalls: Array<{ readonly label: string; readonly payload: unknown }> = [];
@@ -159,6 +160,10 @@ vi.mock(import("./silanShellState"), () => {
     silanActivePanelAtom: panelAtom,
     setSilanActivePanel: () => {},
     toggleSilanActivePanel: () => {},
+    readSilanRouteMemory: () => ({
+      explicitEnvironmentId: undefined,
+      conversationByEnvironment: new Map(),
+    }),
     rememberSilanRouteSelection: () => {},
     useSilanRememberedConversationId: () => undefined,
     dismissSilanNowDoneItem: (key: string) => {
@@ -403,8 +408,10 @@ describe("SilanNow", () => {
     expect(railTrigger.element().querySelector("[data-silan-rail-badge]")?.textContent).toBe("3");
 
     await userEvent.click(railTrigger);
-    await expect.element(page.getByText("Approve release changelog")).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Allow" }));
+    const nowPopover = page.getByRole("dialog");
+    await waitForSettledPopup(nowPopover);
+    await expect.element(nowPopover.getByText("Approve release changelog")).toBeVisible();
+    await userEvent.click(nowPopover.getByRole("button", { name: "Allow" }));
     await vi.waitFor(() => {
       expect(commandCalls).toHaveLength(1);
       expect(commandCalls[0]?.label).toBe("silan.approveWork");
