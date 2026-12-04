@@ -102,6 +102,7 @@ export const SILAN_WS_METHODS = {
   silanRevokeCredential: "silan.revokeCredential",
   silanListCredentialRequests: "silan.listCredentialRequests",
   silanAnswerCredentialRequest: "silan.answerCredentialRequest",
+  silanReissueCredentialRequest: "silan.reissueCredentialRequest",
   silanAppendUserMessage: "silan.appendUserMessage",
   silanEditAndResendLastMessage: "silan.editAndResendLastMessage",
   silanListQueue: "silan.listQueue",

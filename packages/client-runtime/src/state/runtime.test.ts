@@ -31,6 +31,7 @@ import {
   type SilanCreateCredentialInput,
   type SilanCredentialRequestRecord,
   type SilanCredentialSummary,
+  type SilanReissueCredentialRequestInput,
 } from "@t3tools/contracts/silan/credentials";
 import {
   SilanConversationId,
@@ -494,6 +495,8 @@ it.effect(
 
       const createdInputs: Array<SilanCreateCredentialInput> = [];
       const answeredInputs: Array<SilanAnswerCredentialRequestInput> = [];
+      const reissuedInputs: Array<SilanReissueCredentialRequestInput> = [];
+      const reissuedRequestId = SilanCredentialRequestId.make("req-client-2");
       const pendingRequest: SilanCredentialRequestRecord = {
         id: SilanCredentialRequestId.make("req-client-1"),
         environmentId,
@@ -614,6 +617,20 @@ it.effect(
                 resumedRunId: SilanRunId.make("run-client-2"),
               };
             }),
+          [WS_METHODS.silanReissueCredentialRequest]: (input: SilanReissueCredentialRequestInput) =>
+            Effect.sync(() => {
+              reissuedInputs.push(input);
+              return {
+                request: {
+                  ...pendingRequest,
+                  id: reissuedRequestId,
+                  status: "pending" as const,
+                  credentialId: null,
+                  resolvedAt: null,
+                },
+                deduplicated: false,
+              };
+            }),
         },
       } as unknown as RpcSession.RpcSession;
 
@@ -690,6 +707,14 @@ it.effect(
       expect(answeredInputs).toHaveLength(1);
       expect(answered.outcome).toBe("answered");
       expect(registry.get(pendingAtom)).toEqual([]);
+
+      const reissued = yield* operations.reissueCredentialRequest.run(registry, {
+        environmentId,
+        input: { requestId: pendingRequest.id },
+      });
+      expect(reissuedInputs).toEqual([{ requestId: pendingRequest.id }]);
+      expect(reissued.deduplicated).toBe(false);
+      expect(registry.get(pendingAtom).map((item) => item.id)).toEqual([reissuedRequestId]);
 
       // Mounting credentialsAtom and credentialAuditAtom refreshes automatically on credentialsChanged WS events.
       const credsAtom = operations.credentialsAtom(environmentId);

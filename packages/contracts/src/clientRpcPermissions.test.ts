@@ -103,6 +103,7 @@ it.each([
   WS_METHODS.silanRevokeCredential,
   WS_METHODS.silanListCredentialRequests,
   WS_METHODS.silanAnswerCredentialRequest,
+  WS_METHODS.silanReissueCredentialRequest,
   WS_METHODS.silanAppendUserMessage,
   WS_METHODS.silanEditAndResendLastMessage,
   WS_METHODS.silanListQueue,

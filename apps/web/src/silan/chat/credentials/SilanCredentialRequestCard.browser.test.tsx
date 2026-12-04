@@ -1,5 +1,6 @@
 import { EnvironmentId, IsoDateTime } from "@t3tools/contracts";
 import {
+  SilanCredentialError,
   SilanCredentialId,
   SilanCredentialRequestId,
   type SilanCredentialRequestRecord,
@@ -12,6 +13,7 @@ import {
   SilanScopeId,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
+import * as Cause from "effect/Cause";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -33,6 +35,11 @@ function fakeSecret(prefix: string, body: string): string {
 const mocks = vi.hoisted(() => ({
   answerCalls: [] as Array<unknown>,
   answerResult: null as unknown,
+  reissueCalls: [] as Array<unknown>,
+  reissueExit: null as
+    | { readonly _tag: "Success"; readonly value: unknown }
+    | { readonly _tag: "Failure"; readonly cause: unknown }
+    | null,
 }));
 
 vi.mock("../../../state/silan", () => {
@@ -42,6 +49,11 @@ vi.mock("../../../state/silan", () => {
       answerCredentialRequest: {
         _tag: "answerCredentialRequest",
         label: "silan-answer-credential-request",
+        permissionAtom: () => allowAtom,
+      },
+      reissueCredentialRequest: {
+        _tag: "reissueCredentialRequest",
+        label: "silan-reissue-credential-request",
         permissionAtom: () => allowAtom,
       },
     },
@@ -54,6 +66,10 @@ vi.mock("../../../state/use-atom-command", () => ({
       if (command._tag === "answerCredentialRequest") {
         mocks.answerCalls.push(payload.input);
         return { _tag: "Success" as const, value: mocks.answerResult };
+      }
+      if (command._tag === "reissueCredentialRequest") {
+        mocks.reissueCalls.push(payload.input);
+        return mocks.reissueExit ?? { _tag: "Success" as const, value: {} };
       }
       return { _tag: "Success" as const, value: {} };
     },
@@ -116,6 +132,14 @@ function setup() {
     request: { ...makePendingRequest(), status: "saved" as const },
     outcome: "answered" as const,
     credential: makeSavedCredential(),
+  };
+  mocks.reissueCalls = [];
+  mocks.reissueExit = {
+    _tag: "Success",
+    value: {
+      request: { ...makePendingRequest(), id: SilanCredentialRequestId.make("req-cf-2") },
+      deduplicated: false,
+    },
   };
 }
 
@@ -193,4 +217,41 @@ it("clears the write-only secret input on tab switch, submit, and decline withou
   await expect.element(declineButton).toBeEnabled();
   const secondCall = mocks.answerCalls[1] as { readonly reply: { readonly action: string } };
   expect(secondCall.reply.action).toBe("decline");
+});
+
+it("allows re-requesting a declined credential card and surfaces rate-limit guidance", async () => {
+  setup();
+  const declinedRequest: SilanCredentialRequestRecord = {
+    ...makePendingRequest(),
+    status: "cancelled",
+    resolvedAt: IsoDateTime.make("2026-12-02T12:05:00.000Z"),
+  };
+  const spacesById = new Map([[SPACE_ID, { title: "Cloud Deploy" }]]);
+
+  await using screen = await render(
+    <SilanCredentialRequestCard
+      environmentId={ENV_ID}
+      request={declinedRequest}
+      credentials={[]}
+      spacesById={spacesById}
+    />,
+  );
+
+  const reissueButton = screen.getByRole("button", { name: "Request again" });
+  await expect.element(reissueButton).toBeVisible();
+  await userEvent.click(reissueButton);
+
+  await vi.waitFor(() => {
+    expect(mocks.reissueCalls).toEqual([{ requestId: declinedRequest.id }]);
+  });
+
+  mocks.reissueExit = {
+    _tag: "Failure",
+    cause: Cause.fail(new SilanCredentialError({ reason: "requestRateLimited" })),
+  };
+  await userEvent.click(reissueButton);
+
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Declined twice within 10 minutes. Wait a moment before requesting again.");
 });

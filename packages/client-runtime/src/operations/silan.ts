@@ -806,6 +806,19 @@ export function createSilanOperations<R, E>(
       }),
   });
 
+  const reissueCredentialRequest = createEnvironmentRpcCommand(runtime, {
+    label: "silan-reissue-credential-request",
+    tag: WS_METHODS.silanReissueCredentialRequest,
+    execute: (input, _registry, id) =>
+      requestSilan(id, WS_METHODS.silanReissueCredentialRequest, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        update(registry, target.environmentId, (state) =>
+          upsertSilanCredentialRequest(state, result.request),
+        );
+      }),
+  });
+
   const storeDetectedSecretCommand = createRuntimeCommand(runtime, {
     label: "silan-store-detected-secret",
     execute: Effect.fn("SilanClient.storeDetectedSecret")(function* (
@@ -1464,6 +1477,7 @@ export function createSilanOperations<R, E>(
     conversationCredentialRequestsAtom: (id: EnvironmentId, conversationId: SilanConversationId) =>
       conversationCredentialRequestsFamily(conversationKey(id, conversationId)),
     answerCredentialRequest,
+    reissueCredentialRequest,
     storeDetectedSecret,
     createConversation,
     forkConversation,

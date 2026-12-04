@@ -223,6 +223,17 @@ export const SilanAnswerCredentialRequestResult = Schema.Struct({
 });
 export type SilanAnswerCredentialRequestResult = typeof SilanAnswerCredentialRequestResult.Type;
 
+export const SilanReissueCredentialRequestInput = Schema.Struct({
+  requestId: SilanCredentialRequestId,
+});
+export type SilanReissueCredentialRequestInput = typeof SilanReissueCredentialRequestInput.Type;
+
+export const SilanReissueCredentialRequestResult = Schema.Struct({
+  request: SilanCredentialRequestRecord,
+  deduplicated: Schema.Boolean,
+});
+export type SilanReissueCredentialRequestResult = typeof SilanReissueCredentialRequestResult.Type;
+
 export class SilanCredentialError extends Schema.TaggedError<SilanCredentialError>()(
   "SilanCredentialError",
   {

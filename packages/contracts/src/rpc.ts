@@ -11,6 +11,8 @@ import {
   SilanListCredentialRequestsResult,
   SilanListCredentialsInput,
   SilanListCredentialsResult,
+  SilanReissueCredentialRequestInput,
+  SilanReissueCredentialRequestResult,
   SilanRevokeCredentialInput,
   SilanRevokeCredentialResult,
   SilanRotateCredentialInput,
@@ -2551,6 +2553,12 @@ const WsSilanAnswerCredentialRequestRpc = Rpc.make(WS_METHODS.silanAnswerCredent
   error: SilanCredentialRpcError,
 });
 
+const WsSilanReissueCredentialRequestRpc = Rpc.make(WS_METHODS.silanReissueCredentialRequest, {
+  payload: SilanReissueCredentialRequestInput,
+  success: SilanReissueCredentialRequestResult,
+  error: SilanCredentialRpcError,
+});
+
 const WsSilanAppendUserMessageRpc = Rpc.make(WS_METHODS.silanAppendUserMessage, {
   payload: SilanAppendUserMessageInput,
   success: SilanAppendUserMessageResult,
@@ -2926,6 +2934,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanRevokeCredentialRpc,
   WsSilanListCredentialRequestsRpc,
   WsSilanAnswerCredentialRequestRpc,
+  WsSilanReissueCredentialRequestRpc,
   WsSilanAppendUserMessageRpc,
   WsSilanEditAndResendLastMessageRpc,
   WsSilanListQueueRpc,

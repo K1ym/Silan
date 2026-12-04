@@ -58,13 +58,23 @@ function clearDomSecretInput(input: HTMLInputElement | null): void {
   input.value = "";
 }
 
-function formatCredentialRequestFailure(failure: unknown, gt: ReturnType<typeof useGT>): string {
+function formatCredentialRequestFailure(
+  failure: unknown,
+  gt: ReturnType<typeof useGT>,
+  mode: "answer" | "reissue" = "answer",
+): string {
   if (failure && typeof failure === "object" && "_tag" in failure) {
     if (failure._tag === "SilanAccessDeniedError") {
-      return gt("This connection does not have permission to answer credential requests.");
+      return mode === "reissue"
+        ? gt("This connection does not have permission to request credentials again.")
+        : gt("This connection does not have permission to answer credential requests.");
     }
     if (failure._tag === "SilanCredentialError" && "reason" in failure) {
       switch (failure.reason) {
+        case "requestRateLimited":
+          return gt("Declined twice within 10 minutes. Wait a moment before requesting again.");
+        case "requestNotFound":
+          return gt("This credential request was not found.");
         case "requestExpired":
           return gt("This credential request has expired.");
         case "requestAlreadyResolved":
@@ -80,7 +90,9 @@ function formatCredentialRequestFailure(failure: unknown, gt: ReturnType<typeof 
       }
     }
   }
-  return gt("Could not save the credential. Try again.");
+  return mode === "reissue"
+    ? gt("Could not request this credential again. Try again.")
+    : gt("Could not save the credential. Try again.");
 }
 
 export function SilanCredentialRequestCard({
@@ -164,27 +176,7 @@ export function SilanCredentialRequestCard({
   }
 
   if (displayStatus === "declined") {
-    return (
-      <div
-        data-silan-credential-request-card="declined"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-silan-mist px-3 py-2.25 text-xs leading-5 text-foreground"
-      >
-        <div className="inline-flex min-w-0 flex-wrap items-center gap-1.75">
-          <MinusIcon
-            aria-hidden="true"
-            className="size-3.75 shrink-0 text-muted-foreground"
-            strokeWidth={1.6}
-          />
-          <span className="font-medium">{request.label}</span>
-          <span aria-hidden="true" className="text-muted-foreground">
-            ·
-          </span>
-          <span className="text-muted-foreground">
-            <T>You chose not to share this</T>
-          </span>
-        </div>
-      </div>
-    );
+    return <DeclinedCredentialRequestCard environmentId={environmentId} request={request} />;
   }
 
   if (displayStatus === "expired") {
@@ -220,6 +212,85 @@ export function SilanCredentialRequestCard({
       botName={botName}
       onAnsweredCredential={setAnsweredCredential}
     />
+  );
+}
+
+function DeclinedCredentialRequestCard({
+  environmentId,
+  request,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly request: SilanCredentialRequestRecord;
+}) {
+  const gt = useGT();
+  const inFlightRef = useRef(false);
+  const canReissue = useAtomValue(silan.reissueCredentialRequest.permissionAtom(environmentId));
+  const reissueRequest = useAtomCommand(silan.reissueCredentialRequest, {
+    label: "silan-reissue-credential-request",
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const canTriggerReissue = request.conversationId !== null && request.runId !== null;
+
+  const handleReissue = async () => {
+    if (!canTriggerReissue || !canReissue || submitting || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setSubmitting(true);
+    setErrorMessage(null);
+    const result = await reissueRequest({
+      environmentId,
+      input: { requestId: request.id },
+    });
+    inFlightRef.current = false;
+    setSubmitting(false);
+    if (result._tag === "Failure") {
+      setErrorMessage(
+        formatCredentialRequestFailure(squashAtomCommandFailure(result), gt, "reissue"),
+      );
+    }
+  };
+
+  return (
+    <div
+      data-silan-credential-request-card="declined"
+      className="flex flex-col gap-1.5 rounded-lg bg-silan-mist px-3 py-2.25 text-xs leading-5 text-foreground"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex min-w-0 flex-wrap items-center gap-1.75">
+          <MinusIcon
+            aria-hidden="true"
+            className="size-3.75 shrink-0 text-muted-foreground"
+            strokeWidth={1.6}
+          />
+          <span className="font-medium">{request.label}</span>
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+          <span className="text-muted-foreground">
+            <T>You chose not to share this</T>
+          </span>
+        </div>
+        {canTriggerReissue ? (
+          <InlineButton
+            tone="default"
+            disabled={!canReissue || submitting}
+            onClick={() => void handleReissue()}
+          >
+            {submitting
+              ? gt("Requesting…", { $context: "silan credential request reissue" })
+              : gt("Request again", { $context: "silan credential request reissue" })}
+          </InlineButton>
+        ) : null}
+      </div>
+      {errorMessage ? (
+        <p role="alert" className="text-xs text-destructive-foreground">
+          {errorMessage}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
