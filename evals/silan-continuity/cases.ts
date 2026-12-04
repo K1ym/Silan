@@ -882,7 +882,7 @@ const largeCsv = (() => {
 })();
 
 // Big neutral pastes push accumulated history past the compaction threshold
-// (75% of the base budget at this case's 16k window) without echoing the answer.
+// (75% of the base budget at this case's 24k window) without echoing the answer.
 const researchPaste = (label: string) =>
   `Acknowledge these field notes (${label}) in one sentence. ` +
   "The volunteer team measured every candidate room: door widths, threshold heights, seat counts, noise bleed, daylight hours, and floor condition. ".repeat(
@@ -979,7 +979,7 @@ const harnessCases: readonly Case[] = [
     id: "harness-compression",
     source: "docs/roadmap.md S3.2e harness benchmarks (continuity after compaction)",
     harness: true,
-    contextWindowTokens: 16_000,
+    contextWindowTokens: 24_000,
     turns: [
       {
         text: "Settle this for the record: the workshop goes in Birch because it is step-free. Reply with one sentence confirming you have it.",

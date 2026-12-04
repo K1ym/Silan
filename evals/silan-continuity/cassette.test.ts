@@ -290,7 +290,7 @@ const compressionCase = cases.find(({ id }) => id === "harness-compression")!;
 const scriptedCompressionDriver = () => {
   const binding: SilanModelBinding = {
     selection,
-    contextWindowTokens: 16_000,
+    contextWindowTokens: 24_000,
     stream: (request) => {
       const system = request.messages[0]?.content ?? "";
       if (system.includes("Summarize conversation evidence")) {

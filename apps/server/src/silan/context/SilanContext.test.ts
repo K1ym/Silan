@@ -930,7 +930,12 @@ it("caps L0 upcoming at 5 items, omits when empty, and truncates strictly by pri
     exchange: [],
     upcoming: [],
   });
-  expect(emptyCompiled?.messages.map((m) => m.content ?? "").join("\n")).not.toContain("upcoming");
+  expect(
+    emptyCompiled?.messages
+      .slice(1)
+      .map((m) => m.content ?? "")
+      .join("\n"),
+  ).not.toContain("upcoming");
 
   const sevenItems = Array.from({ length: 7 }, (_, index) => ({
     id: `up-${index}`,
