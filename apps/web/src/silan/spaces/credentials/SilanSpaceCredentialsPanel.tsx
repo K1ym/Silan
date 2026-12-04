@@ -150,7 +150,9 @@ export function SilanSpaceCredentialsTopbarButton({
 }) {
   const gt = useGT();
   const label =
-    activeTotal > 0 ? gt("Credentials ({count})", { count: activeTotal }) : gt("Credentials");
+    activeTotal > 0
+      ? gt("Credentials ({count})", { count: activeTotal })
+      : gt("Credentials", { $context: "silan space credentials panel" });
   const tooltipText = hasAttention
     ? gt("Includes expiring or expired temporary credentials")
     : gt("View credentials available in this space");
@@ -171,7 +173,7 @@ export function SilanSpaceCredentialsTopbarButton({
           >
             <KeyRoundIcon className="size-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span className="hidden sm:inline">
-              <T>Credentials</T>
+              <T context="silan space credentials panel">Credentials</T>
             </span>
             {activeTotal > 0 ? (
               <span className="font-normal text-muted-foreground tabular-nums">{activeTotal}</span>
@@ -409,7 +411,7 @@ export function SilanSpaceCredentialsPanel({
             </span>
           ) : null}
           <h2 className="text-sm font-medium text-foreground">
-            <T>Credentials</T>
+            <T context="silan space credentials panel">Credentials</T>
           </h2>
           {activeTotal > 0 ? (
             <span className="text-xs text-muted-foreground tabular-nums">{activeTotal}</span>
@@ -779,7 +781,7 @@ export function SilanSpaceCredentialsPanel({
           >
             <SheetHeader className="sr-only">
               <SheetTitle>
-                <T>Credentials</T>
+                <T context="silan space credentials panel">Credentials</T>
               </SheetTitle>
             </SheetHeader>
             <div id={panelId} className="flex min-h-0 flex-1 flex-col overflow-hidden">
