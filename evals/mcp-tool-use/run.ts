@@ -53,6 +53,7 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
+import { SilanMemoryToolkit } from "../../apps/server/src/mcp/toolkits/silanMemory/tools.ts";
 import { SilanNotesToolkit } from "../../apps/server/src/mcp/toolkits/silanNotes/tools.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
@@ -320,6 +321,8 @@ export const McpToolUseCase = Schema.Struct({
     /** The Linked environments beta is on, so T3 lists its link tools. */
     linkedEnvironments: Schema.optional(Schema.Boolean),
     ownerNotes: Schema.optional(Schema.Boolean),
+    /** Active Silan Bot thread: T3 exposes silan_memory_search and silan_memory_open. */
+    botMemory: Schema.optional(Schema.Boolean),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
@@ -460,6 +463,7 @@ export const normalizeToolInput = (name: string, input: unknown) => {
 // McpHttpServer advertises each tool's JSON schema, and Claude Code passes the MCP name,
 // description, and schema through unchanged.
 const t3SourceTools: ReadonlyArray<Tool.Any> = [
+  SilanMemoryToolkit,
   SilanNotesToolkit,
   OrchestratorToolkit,
   ThreadToolkit,
@@ -537,12 +541,16 @@ const visibleT3Tools = (options: {
   readonly links?: boolean;
   readonly forge?: boolean;
   readonly ownerNotes?: boolean;
+  readonly botMemory?: boolean;
 }) =>
   t3Tools.filter((tool) => {
-    const notesTool = Object.hasOwn(SilanNotesToolkit.tools, normalizeToolName(tool.name));
+    const bare = normalizeToolName(tool.name);
+    const notesTool = Object.hasOwn(SilanNotesToolkit.tools, bare);
+    const memoryTool = Object.hasOwn(SilanMemoryToolkit.tools, bare);
     if (options.ownerNotes === true) return notesTool;
     return (
       !notesTool &&
+      (!memoryTool || options.botMemory === true) &&
       (options.links === true || !hiddenWhileLinksOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name))
@@ -658,6 +666,7 @@ export const buildBase = (
     readonly links?: boolean;
     readonly forge?: boolean;
     readonly ownerNotes?: boolean;
+    readonly botMemory?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
     readonly nativeSubagent?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
@@ -756,6 +765,7 @@ const buildCodexBase = (
     readonly links?: boolean;
     readonly forge?: boolean;
     readonly ownerNotes?: boolean;
+    readonly botMemory?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
     readonly deviceAccess?: boolean;
     /** false: the thread has no agent browser access, so T3's text leaves the browser out. */
@@ -2969,6 +2979,7 @@ const main = Effect.gen(function* () {
     links: boolean,
     forge: boolean,
     ownerNotes = false,
+    botMemory = false,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -2981,6 +2992,7 @@ const main = Effect.gen(function* () {
               links,
               forge,
               ownerNotes,
+              botMemory,
               deviceAccess,
               browserAccess,
             }),
@@ -2996,6 +3008,7 @@ const main = Effect.gen(function* () {
               links,
               forge,
               ownerNotes,
+              botMemory,
               deviceAccess,
               browserAccess,
             });
@@ -3008,14 +3021,15 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.ownerNotes === true}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.ownerNotes === true}:${setup.botMemory === true}`;
   const base = yield* buildFor("top", true, true, false, true);
-  const bases = new Map<string, Base>([["top:true:true:false:true:false", base]]);
+  const bases = new Map<string, Base>([["top:true:true:false:true:false:false", base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role = "top", device, browser, links, forge, ownerNotes] = key.split(":") as [
+    const [role = "top", device, browser, links, forge, ownerNotes, botMemory] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
+      string,
       string,
       string,
       string,
@@ -3031,6 +3045,7 @@ const main = Effect.gen(function* () {
         links === "true",
         forge === "true",
         ownerNotes === "true",
+        botMemory === "true",
       ),
     );
   }

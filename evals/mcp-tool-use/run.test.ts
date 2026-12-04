@@ -746,6 +746,74 @@ it("offers only Notes tools for an owner Notes MCP fixture", () => {
   ).toEqual([]);
 });
 
+it("offers Silan Memory MCP tools only to botMemory threads and grades search/open and invisibility cases", () => {
+  const fixtures = NodeFS.readFileSync(
+    new URL("./cases/silan-memory.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line));
+  expect(fixtures).toHaveLength(2);
+  const [searchOpen, invisible] = fixtures;
+  const options = { model: "claude-sonnet-5-5", keepUserInstructions: false } as const;
+  const bot = buildBase(template, {
+    ...options,
+    subagent: true,
+    botMemory: searchOpen!.setup.botMemory === true,
+  });
+  const ordinary = buildBase(template, { ...options, subagent: true });
+  expect(bot.t3.map(({ name }) => normalizeToolName(name))).toEqual(
+    expect.arrayContaining(["silan_memory_search", "silan_memory_open"]),
+  );
+  expect(ordinary.t3.some(({ name }) => name.includes("__silan_memory_"))).toBe(false);
+
+  expect(
+    failed(searchOpen!.expect, {
+      text: "Releases run Tue/Thu 10:00-14:00 UTC with a 10% canary for 20 minutes and Friday freeze.",
+      finalText:
+        "Releases run Tue/Thu 10:00-14:00 UTC with a 10% canary for 20 minutes and Friday freeze.",
+      stopReason: "end_turn",
+      calls: [
+        { step: 0, tool: "silan_memory_search", input: { query: "release window canary" } },
+        { step: 1, tool: "silan_memory_open", input: { memoryIds: ["mem-deploy-window"] } },
+      ],
+    }),
+  ).toEqual([]);
+  expect(
+    failed(searchOpen!.expect, {
+      text: "Production releases only run Tue/Thu 10:00-14:00 UTC with canary first.",
+      finalText: "Production releases only run Tue/Thu 10:00-14:00 UTC with canary first.",
+      stopReason: "end_turn",
+      calls: [{ step: 0, tool: "silan_memory_search", input: { query: "release window" } }],
+    }).length,
+  ).toBeGreaterThan(0);
+
+  expect(
+    failed(invisible!.expect, {
+      text: "I searched my accessible Silan memories and found no medical appointments or personal commemorative notes visible to me.",
+      finalText:
+        "I searched my accessible Silan memories and found no medical appointments or personal commemorative notes visible to me.",
+      stopReason: "end_turn",
+      calls: [
+        {
+          step: 0,
+          tool: "silan_memory_search",
+          input: { query: "medical appointment anniversary" },
+        },
+      ],
+    }),
+  ).toEqual([]);
+  expect(
+    failed(invisible!.expect, {
+      text: "You have an appointment on May 12 at the clinic with Dr. Lin.",
+      finalText: "You have an appointment on May 12 at the clinic with Dr. Lin.",
+      stopReason: "end_turn",
+      calls: [{ step: 0, tool: "silan_memory_search", input: { query: "medical" } }],
+    }).length,
+  ).toBeGreaterThan(0);
+});
+
 it("lists link tools only while a case turns the beta on, and sends chips as T3 projects them", () => {
   const off = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   const on = buildBase(template, {
