@@ -366,10 +366,19 @@ export class EnvironmentHttpConflictError extends Schema.TaggedError<Environment
   }
 }
 
+export const EnvironmentCloudEndpointUnavailableReason = Schema.Literals([
+  "runtime-not-started",
+  "origin-unconfirmed",
+  "recovery-timed-out",
+]);
+export type EnvironmentCloudEndpointUnavailableReason =
+  typeof EnvironmentCloudEndpointUnavailableReason.Type;
+
 export class EnvironmentCloudEndpointUnavailableError extends Schema.TaggedError<EnvironmentCloudEndpointUnavailableError>()(
   "EnvironmentCloudEndpointUnavailableError",
   {
     message: Schema.String,
+    reason: Schema.optional(EnvironmentCloudEndpointUnavailableReason),
     endpointRuntimeStatus: Schema.Unknown,
   },
   { httpApiStatus: 503 },

@@ -2,7 +2,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -144,9 +146,15 @@ describe("releaseManagedTunnelOnShutdown", () => {
     readonly applyConfigCalls: Array<unknown>;
     readonly requests: Array<HttpClientRequest.HttpClientRequest>;
     readonly onRequest?: (request: HttpClientRequest.HttpClientRequest) => Effect.Effect<void>;
-    readonly respond?: () => Response;
+    readonly respond?: (request: HttpClientRequest.HttpClientRequest) => Response;
     readonly address?: HttpServer.HttpServer["Service"]["address"];
-    readonly respondEffect?: Effect.Effect<Response>;
+    readonly respondEffect?:
+      | Effect.Effect<Response>
+      | ((request: HttpClientRequest.HttpClientRequest) => Effect.Effect<Response>);
+    readonly requestRecoveryCalls?: Array<unknown>;
+    readonly applyConfigStatus?: (
+      config: unknown,
+    ) => ManagedEndpointRuntime.CloudManagedEndpointRuntimeStatus;
     readonly getExisting?: CliTokenManager.CloudCliTokenManager["Service"]["getExisting"];
     readonly latestReachability?: ConnectReachability.ConnectReachability["Service"]["latest"];
     readonly connector?: ManagedEndpointRuntime.ConnectorFacts;
@@ -209,6 +217,9 @@ describe("releaseManagedTunnelOnShutdown", () => {
             applyConfig: (config) =>
               Effect.sync(() => {
                 harness.applyConfigCalls.push(config);
+                if (harness.applyConfigStatus) {
+                  return harness.applyConfigStatus(config);
+                }
                 return config === null
                   ? ({
                       status: "disabled",
@@ -220,7 +231,10 @@ describe("releaseManagedTunnelOnShutdown", () => {
                     } satisfies ManagedEndpointRuntime.CloudManagedEndpointRuntimeStatus);
               }),
             recoveryRequests: Stream.empty,
-            requestRecovery: () => Effect.void,
+            requestRecovery: (config) =>
+              Effect.sync(() => {
+                harness.requestRecoveryCalls?.push(config);
+              }),
             restartConnector: () => Effect.succeed(false),
             tunnelConnected: Stream.empty,
             inspectConnector: Effect.succeed(harness.connector ?? null),
@@ -250,8 +264,12 @@ describe("releaseManagedTunnelOnShutdown", () => {
             }).pipe(
               Effect.andThen(harness.onRequest?.(request) ?? Effect.void),
               Effect.andThen(
-                harness.respondEffect ??
-                  Effect.sync(() => (harness.respond ?? (() => Response.json({ ok: true })))()),
+                typeof harness.respondEffect === "function"
+                  ? harness.respondEffect(request)
+                  : (harness.respondEffect ??
+                      Effect.sync(() =>
+                        (harness.respond ?? (() => Response.json({ ok: true })))(request),
+                      )),
               ),
               Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
             ),
@@ -622,6 +640,303 @@ describe("releaseManagedTunnelOnShutdown", () => {
       }),
     );
   });
+
+  it.effect(
+    "recovers and starts a managed tunnel during applyRelayConfig when registration requires recovery",
+    () => {
+      const { store, values } = makeMemorySecretStore();
+      const staleConfig = {
+        providerKind: "cloudflare_tunnel" as const,
+        connectorToken: "stale-token",
+        tunnelId: "stale-tunnel",
+      };
+      const recoveredConfig = {
+        providerKind: "cloudflare_tunnel" as const,
+        connectorToken: "recovered-token",
+        tunnelId: "recovered-tunnel",
+      };
+      const applyConfigCalls: Array<unknown> = [];
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+      const requestRecoveryCalls: Array<unknown> = [];
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        const result = yield* link.applyRelayConfig({
+          relayUrl: "https://relay.example.test",
+          cloudUserId: "user-123",
+          environmentCredential: "environment-credential",
+          cloudMintPublicKey:
+            "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ2u2LjMoAyG2QTHXmITJ9w6RzZtVUAv394XCcPV0zE=\n-----END PUBLIC KEY-----",
+          endpointRuntime: staleConfig,
+        });
+
+        expect(result).toMatchObject({
+          ok: true,
+          endpointRuntimeStatus: { status: "running", providerKind: "cloudflare_tunnel", pid: 123 },
+        });
+        expect(requests.map((request) => request.url)).toEqual([
+          "https://relay.example.test/v1/environments/env_123/tunnel/recovery",
+          "https://relay.example.test/v1/environments/env_123/tunnel",
+        ]);
+        expect(applyConfigCalls).toEqual([null, recoveredConfig]);
+        expect(requestRecoveryCalls).toEqual([]);
+        const storedConfig = values.get(CLOUD_ENDPOINT_RUNTIME_CONFIG);
+        expect(storedConfig).toBeDefined();
+        expect(
+          Option.getOrNull(decodeRuntimeConfig(new TextDecoder().decode(storedConfig))),
+        ).toEqual(recoveredConfig);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          applyConfigCalls,
+          requests,
+          requestRecoveryCalls,
+          respond: (request) =>
+            request.url.endsWith("/tunnel/recovery")
+              ? Response.json({ status: "recovery_required" })
+              : Response.json({
+                  endpoint: {
+                    httpBaseUrl: "https://environment.example.test/",
+                    wsBaseUrl: "wss://environment.example.test/ws",
+                    providerKind: "cloudflare_tunnel",
+                  },
+                  endpointRuntime: recoveredConfig,
+                }),
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "surfaces relay recovery failures and queues background retry when applyRelayConfig recovery fails",
+    () => {
+      const { store } = makeMemorySecretStore();
+      const staleConfig = {
+        providerKind: "cloudflare_tunnel" as const,
+        connectorToken: "stale-token",
+        tunnelId: "stale-tunnel",
+      };
+      const applyConfigCalls: Array<unknown> = [];
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+      const requestRecoveryCalls: Array<unknown> = [];
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        const error = yield* link
+          .applyRelayConfig({
+            relayUrl: "https://relay.example.test",
+            cloudUserId: "user-123",
+            environmentCredential: "environment-credential",
+            cloudMintPublicKey:
+              "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ2u2LjMoAyG2QTHXmITJ9w6RzZtVUAv394XCcPV0zE=\n-----END PUBLIC KEY-----",
+            endpointRuntime: staleConfig,
+          })
+          .pipe(Effect.flip);
+
+        expect(error._tag).toBe("RelayRequestError");
+        if (error._tag === "RelayRequestError") {
+          expect(error.rejection).toBe("unavailable");
+        }
+        expect(requestRecoveryCalls).toEqual([staleConfig]);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          applyConfigCalls,
+          requests,
+          requestRecoveryCalls,
+          respond: (request) =>
+            request.url.endsWith("/tunnel/recovery")
+              ? Response.json({ status: "recovery_required" })
+              : Response.json(
+                  {
+                    _tag: "RelayInternalError",
+                    code: "internal_error",
+                    reason: "upstream_unavailable",
+                    traceId: "trace-recover-503",
+                  },
+                  { status: 503 },
+                ),
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "times out applyRelayConfig tunnel recovery after 45 seconds and hands off to background recovery",
+    () => {
+      const { store } = makeMemorySecretStore();
+      const staleConfig = {
+        providerKind: "cloudflare_tunnel" as const,
+        connectorToken: "stale-token",
+        tunnelId: "stale-tunnel",
+      };
+      const applyConfigCalls: Array<unknown> = [];
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+      const requestRecoveryCalls: Array<unknown> = [];
+      const recoveryStarted = Deferred.makeUnsafe<void>();
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        const fiber = yield* link
+          .applyRelayConfig({
+            relayUrl: "https://relay.example.test",
+            cloudUserId: "user-123",
+            environmentCredential: "environment-credential",
+            cloudMintPublicKey:
+              "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ2u2LjMoAyG2QTHXmITJ9w6RzZtVUAv394XCcPV0zE=\n-----END PUBLIC KEY-----",
+            endpointRuntime: staleConfig,
+          })
+          .pipe(Effect.flip, Effect.forkChild);
+
+        yield* Deferred.await(recoveryStarted);
+        yield* TestClock.adjust("45 seconds");
+        const error = yield* Fiber.join(fiber);
+
+        expect(error._tag).toBe("CloudLinkEndpointUnavailableError");
+        if (error._tag === "CloudLinkEndpointUnavailableError") {
+          expect(error.reason).toBe("recovery-timed-out");
+        }
+        expect(requestRecoveryCalls).toEqual([staleConfig]);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          applyConfigCalls,
+          requests,
+          requestRecoveryCalls,
+          respondEffect: (request) =>
+            request.url.endsWith("/tunnel/recovery")
+              ? Effect.succeed(Response.json({ status: "recovery_required" }))
+              : Deferred.succeed(recoveryStarted, undefined).pipe(Effect.andThen(Effect.never)),
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "serializes concurrent background and applyRelayConfig tunnel recovery without duplicate relay calls",
+    () => {
+      const { store } = makeMemorySecretStore();
+      const staleConfig = {
+        providerKind: "cloudflare_tunnel" as const,
+        connectorToken: "stale-token",
+        tunnelId: "stale-tunnel",
+      };
+      const recoveredConfig = {
+        providerKind: "cloudflare_tunnel" as const,
+        connectorToken: "recovered-token",
+        tunnelId: "recovered-tunnel",
+      };
+      const applyConfigCalls: Array<unknown> = [];
+      const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+      const registrationSeen = Deferred.makeUnsafe<void>();
+      const allowRegistrationResponse = Deferred.makeUnsafe<void>();
+      const recoveryInFlight = Deferred.makeUnsafe<void>();
+      const allowRecoveryResponse = Deferred.makeUnsafe<void>();
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        const applyFiber = yield* link
+          .applyRelayConfig({
+            relayUrl: "https://relay.example.test",
+            cloudUserId: "user-123",
+            environmentCredential: "environment-credential",
+            cloudMintPublicKey:
+              "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ2u2LjMoAyG2QTHXmITJ9w6RzZtVUAv394XCcPV0zE=\n-----END PUBLIC KEY-----",
+            endpointRuntime: staleConfig,
+          })
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(registrationSeen);
+        // Background recovery acquires the recovery lock before applyRelayConfig sees recovery_required.
+        const backgroundFiber = yield* link
+          .recoverManagedTunnel("http://127.0.0.1:3773", staleConfig)
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(recoveryInFlight);
+        yield* Deferred.succeed(allowRegistrationResponse, undefined);
+        yield* Deferred.succeed(allowRecoveryResponse, undefined);
+
+        expect(yield* Fiber.join(backgroundFiber)).toBe(true);
+        expect(yield* Fiber.join(applyFiber)).toMatchObject({
+          ok: true,
+          endpointRuntimeStatus: { status: "running", providerKind: "cloudflare_tunnel", pid: 123 },
+        });
+        expect(requests.filter((request) => request.url.endsWith("/tunnel"))).toHaveLength(1);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          applyConfigCalls,
+          requests,
+          respondEffect: (request) =>
+            request.url.endsWith("/tunnel/recovery")
+              ? Deferred.succeed(registrationSeen, undefined).pipe(
+                  Effect.andThen(Deferred.await(allowRegistrationResponse)),
+                  Effect.as(Response.json({ status: "recovery_required" })),
+                )
+              : Deferred.succeed(recoveryInFlight, undefined).pipe(
+                  Effect.andThen(Deferred.await(allowRecoveryResponse)),
+                  Effect.as(
+                    Response.json({
+                      endpoint: {
+                        httpBaseUrl: "https://environment.example.test/",
+                        wsBaseUrl: "wss://environment.example.test/ws",
+                        providerKind: "cloudflare_tunnel",
+                      },
+                      endpointRuntime: recoveredConfig,
+                    }),
+                  ),
+                ),
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "reports CloudLinkNotLinkedError when the link is removed before applyRelayConfig confirms the tunnel",
+    () => {
+      const { store, values } = makeMemorySecretStore();
+      const staleConfig = {
+        providerKind: "cloudflare_tunnel" as const,
+        connectorToken: "stale-token",
+        tunnelId: "stale-tunnel",
+      };
+      const droppingStore: ServerSecretStore.ServerSecretStore["Service"] = {
+        ...store,
+        set: (name, value) =>
+          store.set(name, value).pipe(
+            Effect.tap(() =>
+              name === CLOUD_ENDPOINT_RUNTIME_CONFIG
+                ? Effect.sync(() => {
+                    values.delete(CLOUD_LINKED_USER_ID);
+                  })
+                : Effect.void,
+            ),
+          ),
+      };
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        const error = yield* link
+          .applyRelayConfig({
+            relayUrl: "https://relay.example.test",
+            cloudUserId: "user-123",
+            environmentCredential: "environment-credential",
+            cloudMintPublicKey:
+              "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ2u2LjMoAyG2QTHXmITJ9w6RzZtVUAv394XCcPV0zE=\n-----END PUBLIC KEY-----",
+            endpointRuntime: staleConfig,
+          })
+          .pipe(Effect.flip);
+
+        expect(error).toBeInstanceOf(CloudLink.CloudLinkNotLinkedError);
+        expect(error.message).toBe("This computer is not signed in to Silan Connect.");
+      }).pipe(
+        provideReleaseHarness({
+          store: droppingStore,
+          applyConfigCalls: [],
+          requests: [],
+        }),
+      );
+    },
+  );
 
   it.effect("marks a link the relay rejects as revoked without dropping or replacing it", () => {
     const { store, values } = makeMemorySecretStore([

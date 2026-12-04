@@ -1,4 +1,5 @@
 import {
+  EnvironmentCloudEndpointUnavailableReason,
   type EnvironmentCloudLinkStateResult,
   type EnvironmentCloudPreferencesRequest,
   type EnvironmentCloudRelayConfigResult,
@@ -51,6 +52,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -125,6 +127,8 @@ export const CLOUD_REPLAY_MARKER_PREFIXES = [
   CLOUD_HEALTH_JTI_PREFIX,
 ] as const;
 const MANAGED_ENDPOINT_PROVISION_REQUEST_TIMEOUT = Duration.minutes(2);
+// Strictly below the web client's 60 s CLOUD_LINK_REQUEST_TIMEOUT_MS so applyRelayConfig fails first.
+const MANAGED_ENDPOINT_APPLY_RECOVERY_TIMEOUT = Duration.seconds(45);
 const RELAY_CONFIG_FIELD_MESSAGES = {
   relayUrl: "Relay URL must be a secure absolute HTTPS URL.",
   relayIssuer: "Relay issuer must be a secure absolute HTTPS URL.",
@@ -166,7 +170,7 @@ export class CloudLinkNotLinkedError extends Schema.TaggedError<CloudLinkNotLink
   {},
 ) {
   override get message(): string {
-    return "Link this environment to Silan Connect first.";
+    return "This computer is not signed in to Silan Connect.";
   }
 }
 
@@ -217,17 +221,21 @@ export class CloudLinkTunnelSupersededError extends Schema.TaggedError<CloudLink
   }
 }
 
+const ENDPOINT_UNAVAILABLE_MESSAGES = {
+  "runtime-not-started": "Managed endpoint runtime could not be started.",
+  "origin-unconfirmed": "Managed endpoint origin could not be confirmed.",
+  "recovery-timed-out": "Timed out while recovering the managed endpoint tunnel.",
+} as const;
+
 export class CloudLinkEndpointUnavailableError extends Schema.TaggedError<CloudLinkEndpointUnavailableError>()(
   "CloudLinkEndpointUnavailableError",
   {
-    reason: Schema.Literals(["runtime-not-started", "origin-unconfirmed"]),
+    reason: EnvironmentCloudEndpointUnavailableReason,
     endpointRuntimeStatus: Schema.Unknown,
   },
 ) {
   override get message(): string {
-    return this.reason === "runtime-not-started"
-      ? "Managed endpoint runtime could not be started."
-      : "Managed endpoint origin could not be confirmed.";
+    return ENDPOINT_UNAVAILABLE_MESSAGES[this.reason];
   }
 }
 
@@ -426,6 +434,7 @@ export class CloudLink extends Context.Service<
       | CloudLinkAccountMismatchError
       | CloudLinkEndpointUnavailableError
       | CloudLinkInternalError
+      | CloudLinkNotLinkedError
       | CloudLinkOriginInvalidError
       | CloudLinkRelayConfigInvalidError
       | CloudLinkTunnelSupersededError
@@ -681,10 +690,21 @@ const make = Effect.gen(function* () {
       readonly configJson: string;
       readonly origin: RelayManagedEndpointOrigin;
     },
-    retryRuntimeFailures: boolean,
+    options?: {
+      readonly retryRuntimeFailures?: boolean;
+      readonly onRuntimeUnavailable?: (
+        error: CloudLinkEndpointUnavailableError,
+      ) => Effect.Effect<void>;
+    },
   ) => {
-    const activate = activateManagedTunnel(input);
-    return retryRuntimeFailures
+    const activate = activateManagedTunnel(input).pipe(
+      Effect.tapError((error) =>
+        error._tag === "CloudLinkEndpointUnavailableError" && options?.onRuntimeUnavailable
+          ? options.onRuntimeUnavailable(error)
+          : Effect.void,
+      ),
+    );
+    return options?.retryRuntimeFailures === true
       ? activate.pipe(
           Effect.retry({
             while: (error) =>
@@ -1069,112 +1089,167 @@ const make = Effect.gen(function* () {
         configJson: bytesToString(runtimeConfig.value),
         origin,
       },
-      options?.retryRuntimeFailures === true,
+      { retryRuntimeFailures: options?.retryRuntimeFailures === true },
     );
     return endpointRuntimeStatus === null
       ? { status: "superseded" as const }
       : { status: "ready" as const, endpointRuntimeStatus };
   });
 
-  const recoverManagedTunnel = Effect.fn("environment.cloud.recoverManagedCloudTunnel")(function* (
+  // Serializes synchronous applyRelayConfig recovery against the background recovery stream so both
+  // never provision duplicate tunnels at the relay, without holding withLinkStateLock across HTTP I/O.
+  const tunnelRecoveryLock = yield* Semaphore.make(1);
+  const lastTunnelRecoveryRef = yield* Ref.make<{
+    readonly expectedConfig: RelayManagedEndpointRuntimeConfig;
+    readonly recoveredConfigJson: string;
+    readonly origin: RelayManagedEndpointOrigin;
+  } | null>(null);
+
+  const recoverManagedTunnelWithStatus = Effect.fn("environment.cloud.recoverManagedCloudTunnel")(
+    function* (
+      localOrigin: string,
+      expectedConfig?: RelayManagedEndpointRuntimeConfig,
+      options?: {
+        readonly retryRuntimeFailures?: boolean;
+        readonly reuseMatchingRecovery?: boolean;
+        readonly onRuntimeUnavailable?: (
+          error: CloudLinkEndpointUnavailableError,
+        ) => Effect.Effect<void>;
+      },
+    ) {
+      const [runtimeConfig, relayUrl, cloudUserId, environmentCredential] = yield* Effect.all([
+        secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG),
+        secrets.get(RELAY_URL_SECRET),
+        secrets.get(CLOUD_LINKED_USER_ID),
+        secrets.get(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
+      ]);
+      if (
+        Option.isNone(runtimeConfig) ||
+        Option.isNone(relayUrl) ||
+        Option.isNone(cloudUserId) ||
+        Option.isNone(environmentCredential)
+      ) {
+        return { status: "not_linked" as const };
+      }
+
+      const parsedOrigin = yield* Effect.try({
+        try: () => parseManagedEndpointLocalOrigin(localOrigin),
+        catch: () => new CloudLinkOriginInvalidError({ origin: "local" }),
+      });
+      const origin = parsedOrigin.origin;
+      const runtimeConfigJson = bytesToString(runtimeConfig.value);
+
+      if (expectedConfig !== undefined) {
+        const current = Option.getOrNull(decodeRuntimeConfig(runtimeConfigJson));
+        if (current === null || !managedEndpointRuntimeConfigsMatch(current, expectedConfig)) {
+          if (options?.reuseMatchingRecovery === true && current !== null) {
+            const lastRecovery = yield* Ref.get(lastTunnelRecoveryRef);
+            if (
+              lastRecovery !== null &&
+              managedEndpointRuntimeConfigsMatch(lastRecovery.expectedConfig, expectedConfig) &&
+              lastRecovery.recoveredConfigJson === runtimeConfigJson &&
+              lastRecovery.origin.localHttpHost === origin.localHttpHost &&
+              lastRecovery.origin.localHttpPort === origin.localHttpPort
+            ) {
+              const status = yield* activateManagedTunnelWithRetry(
+                {
+                  config: current,
+                  configJson: runtimeConfigJson,
+                  origin,
+                },
+                options,
+              );
+              return status === null
+                ? { status: "superseded" as const }
+                : { status: "ready" as const, endpointRuntimeStatus: status };
+            }
+          }
+          return { status: "superseded" as const };
+        }
+      }
+
+      const environmentId = yield* environment.getEnvironmentId;
+      const relayUrlValue = bytesToString(relayUrl.value);
+      const cloudUserIdValue = bytesToString(cloudUserId.value);
+      const proof = yield* makeManagedTunnelRecoveryProof({
+        action: "recover",
+        environmentId,
+        cloudUserId: cloudUserIdValue,
+        relayUrl: relayUrlValue,
+        origin,
+      });
+      const credential = bytesToString(environmentCredential.value);
+      const recovered = yield* relayClientRequest({
+        url: `${relayUrlValue}/v1/environments/${encodeURIComponent(environmentId)}/tunnel`,
+        token: credential,
+        payload: {
+          cloudUserId: cloudUserIdValue,
+          origin,
+          proof,
+        },
+        schema: RelayManagedEndpointRecoveryResponse,
+        timeout: MANAGED_ENDPOINT_PROVISION_REQUEST_TIMEOUT,
+      }).pipe(
+        Effect.tapError((error) =>
+          error.rejection === "unauthorized" ? markLinkRevoked(credential, error) : Effect.void,
+        ),
+      );
+      if (recovered.endpointRuntime.providerKind !== "cloudflare_tunnel") {
+        return yield* new CloudLinkInternalError({ operation: "unsupported-recovered-tunnel" });
+      }
+
+      const encoded = yield* encodeEndpointRuntimeConfigJson(recovered.endpointRuntime).pipe(
+        Effect.mapError(
+          (cause) => new CloudLinkInternalError({ operation: "persist-recovered-tunnel", cause }),
+        ),
+      );
+      const stored = yield* endpointRuntime.withLinkStateLock(
+        Effect.gen(function* () {
+          const currentConfig = yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG);
+          if (
+            Option.isNone(currentConfig) ||
+            bytesToString(currentConfig.value) !== runtimeConfigJson
+          ) {
+            return false;
+          }
+          yield* secrets.set(CLOUD_ENDPOINT_RUNTIME_CONFIG, stringToBytes(encoded));
+          yield* secrets.remove(CLOUD_ENDPOINT_CONFIRMED_ORIGIN);
+          yield* secrets.remove(CLOUD_LINK_REVOKED);
+          return true;
+        }),
+      );
+      if (!stored) return { status: "superseded" as const };
+      const previousConfig = Option.getOrNull(decodeRuntimeConfig(runtimeConfigJson));
+      if (previousConfig !== null) {
+        yield* Ref.set(lastTunnelRecoveryRef, {
+          expectedConfig: previousConfig,
+          recoveredConfigJson: encoded,
+          origin,
+        });
+      }
+      const status = yield* activateManagedTunnelWithRetry(
+        {
+          config: recovered.endpointRuntime,
+          configJson: encoded,
+          origin,
+        },
+        options,
+      );
+      return status === null
+        ? { status: "superseded" as const }
+        : { status: "ready" as const, endpointRuntimeStatus: status };
+    },
+    tunnelRecoveryLock.withPermits(1),
+  );
+
+  const recoverManagedTunnel = (
     localOrigin: string,
     expectedConfig?: RelayManagedEndpointRuntimeConfig,
     options?: { readonly retryRuntimeFailures?: boolean },
-  ) {
-    const [runtimeConfig, relayUrl, cloudUserId, environmentCredential] = yield* Effect.all([
-      secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG),
-      secrets.get(RELAY_URL_SECRET),
-      secrets.get(CLOUD_LINKED_USER_ID),
-      secrets.get(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
-    ]);
-    if (
-      Option.isNone(runtimeConfig) ||
-      Option.isNone(relayUrl) ||
-      Option.isNone(cloudUserId) ||
-      Option.isNone(environmentCredential)
-    ) {
-      return false;
-    }
-    if (expectedConfig !== undefined) {
-      const current = Option.getOrNull(decodeRuntimeConfig(bytesToString(runtimeConfig.value)));
-      if (
-        current === null ||
-        current.providerKind !== expectedConfig.providerKind ||
-        current.connectorToken !== expectedConfig.connectorToken ||
-        current.tunnelId !== expectedConfig.tunnelId ||
-        current.tunnelName !== expectedConfig.tunnelName
-      ) {
-        return false;
-      }
-    }
-
-    const parsedOrigin = yield* Effect.try({
-      try: () => parseManagedEndpointLocalOrigin(localOrigin),
-      catch: () => new CloudLinkOriginInvalidError({ origin: "local" }),
-    });
-
-    const environmentId = yield* environment.getEnvironmentId;
-    const relayUrlValue = bytesToString(relayUrl.value);
-    const cloudUserIdValue = bytesToString(cloudUserId.value);
-    const origin = parsedOrigin.origin;
-    const proof = yield* makeManagedTunnelRecoveryProof({
-      action: "recover",
-      environmentId,
-      cloudUserId: cloudUserIdValue,
-      relayUrl: relayUrlValue,
-      origin,
-    });
-    const credential = bytesToString(environmentCredential.value);
-    const recovered = yield* relayClientRequest({
-      url: `${relayUrlValue}/v1/environments/${encodeURIComponent(environmentId)}/tunnel`,
-      token: credential,
-      payload: {
-        cloudUserId: cloudUserIdValue,
-        origin,
-        proof,
-      },
-      schema: RelayManagedEndpointRecoveryResponse,
-      timeout: MANAGED_ENDPOINT_PROVISION_REQUEST_TIMEOUT,
-    }).pipe(
-      Effect.tapError((error) =>
-        error.rejection === "unauthorized" ? markLinkRevoked(credential, error) : Effect.void,
-      ),
+  ) =>
+    recoverManagedTunnelWithStatus(localOrigin, expectedConfig, options).pipe(
+      Effect.map((outcome) => outcome.status === "ready"),
     );
-    if (recovered.endpointRuntime.providerKind !== "cloudflare_tunnel") {
-      return yield* new CloudLinkInternalError({ operation: "unsupported-recovered-tunnel" });
-    }
-
-    const encoded = yield* encodeEndpointRuntimeConfigJson(recovered.endpointRuntime).pipe(
-      Effect.mapError(
-        (cause) => new CloudLinkInternalError({ operation: "persist-recovered-tunnel", cause }),
-      ),
-    );
-    const stored = yield* endpointRuntime.withLinkStateLock(
-      Effect.gen(function* () {
-        const currentConfig = yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG);
-        if (
-          Option.isNone(currentConfig) ||
-          bytesToString(currentConfig.value) !== bytesToString(runtimeConfig.value)
-        ) {
-          return false;
-        }
-        yield* secrets.set(CLOUD_ENDPOINT_RUNTIME_CONFIG, stringToBytes(encoded));
-        yield* secrets.remove(CLOUD_ENDPOINT_CONFIRMED_ORIGIN);
-        yield* secrets.remove(CLOUD_LINK_REVOKED);
-        return true;
-      }),
-    );
-    if (!stored) return false;
-    const status = yield* activateManagedTunnelWithRetry(
-      {
-        config: recovered.endpointRuntime,
-        configJson: encoded,
-        origin,
-      },
-      options?.retryRuntimeFailures === true,
-    );
-    return status !== null;
-  });
 
   const applyRelayConfig = Effect.fn("environment.cloud.relayConfig")(
     function* (payload: RelayEnvironmentConfigRequest) {
@@ -1184,31 +1259,84 @@ const make = Effect.gen(function* () {
         if (typeof address === "string" || !("port" in address)) {
           return yield* new CloudLinkInternalError({ operation: "resolve-server-origin" });
         }
-        const registration = yield* registerManagedTunnelRecovery(
-          `http://${loopbackUrlHostForAddress(address)}:${address.port}`,
-        ).pipe(
-          Effect.retry({
-            times: 2,
-            while: (error) =>
-              shouldRetryCloudLink(error) && error._tag !== "CloudLinkEndpointUnavailableError",
-          }),
+        const localOrigin = `http://${loopbackUrlHostForAddress(address)}:${address.port}`;
+        const pendingRecoveryConfigRef = yield* Ref.make<RelayManagedEndpointRuntimeConfig | null>(
+          null,
         );
-        if (registration.status === "superseded") {
-          return yield* new CloudLinkTunnelSupersededError({});
-        }
-        if (registration.status === "recovery_required") {
-          yield* endpointRuntime.requestRecovery(registration.config);
-        }
-        if (registration.status !== "ready") {
+        const lastRuntimeUnavailableRef = yield* Ref.make<CloudLinkEndpointUnavailableError | null>(
+          null,
+        );
+
+        const confirmed = yield* Effect.gen(function* () {
+          const registration = yield* registerManagedTunnelRecovery(localOrigin).pipe(
+            Effect.retry({
+              times: 2,
+              while: (error) =>
+                shouldRetryCloudLink(error) && error._tag !== "CloudLinkEndpointUnavailableError",
+            }),
+          );
+          switch (registration.status) {
+            case "ready":
+              return {
+                ok: true,
+                endpointRuntimeStatus: registration.endpointRuntimeStatus,
+              } satisfies EnvironmentCloudRelayConfigResult;
+            case "superseded":
+              return yield* new CloudLinkTunnelSupersededError({});
+            case "not_linked":
+              return yield* new CloudLinkNotLinkedError({});
+            case "revoked":
+              return yield* new CloudLinkEndpointUnavailableError({
+                reason: "origin-unconfirmed",
+                endpointRuntimeStatus: { status: "disabled" },
+              });
+            case "recovery_required": {
+              yield* Ref.set(pendingRecoveryConfigRef, registration.config);
+              const recovered = yield* recoverManagedTunnelWithStatus(
+                localOrigin,
+                registration.config,
+                {
+                  retryRuntimeFailures: true,
+                  reuseMatchingRecovery: true,
+                  onRuntimeUnavailable: (error) => Ref.set(lastRuntimeUnavailableRef, error),
+                },
+              ).pipe(
+                Effect.tapError((error) =>
+                  shouldRetryCloudLink(error) && error._tag !== "CloudLinkEndpointUnavailableError"
+                    ? endpointRuntime.requestRecovery(registration.config)
+                    : Effect.void,
+                ),
+              );
+              switch (recovered.status) {
+                case "ready":
+                  return {
+                    ok: true,
+                    endpointRuntimeStatus: recovered.endpointRuntimeStatus,
+                  } satisfies EnvironmentCloudRelayConfigResult;
+                case "superseded":
+                  return yield* new CloudLinkTunnelSupersededError({});
+                case "not_linked":
+                  return yield* new CloudLinkNotLinkedError({});
+              }
+            }
+          }
+        }).pipe(Effect.timeoutOption(MANAGED_ENDPOINT_APPLY_RECOVERY_TIMEOUT));
+
+        if (Option.isNone(confirmed)) {
+          const runtimeError = yield* Ref.get(lastRuntimeUnavailableRef);
+          if (runtimeError !== null) {
+            return yield* runtimeError;
+          }
+          const pendingRecoveryConfig = yield* Ref.get(pendingRecoveryConfigRef);
+          if (pendingRecoveryConfig !== null) {
+            yield* endpointRuntime.requestRecovery(pendingRecoveryConfig);
+          }
           return yield* new CloudLinkEndpointUnavailableError({
-            reason: "origin-unconfirmed",
+            reason: "recovery-timed-out",
             endpointRuntimeStatus: { status: "disabled" },
           });
         }
-        return {
-          ok: true,
-          endpointRuntimeStatus: registration.endpointRuntimeStatus,
-        } satisfies EnvironmentCloudRelayConfigResult;
+        return confirmed.value;
       }
       return result;
     },

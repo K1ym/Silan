@@ -244,16 +244,16 @@ const ensureRelayClientAvailable = Effect.fn("linkEnvironment.ensureRelayClientA
   },
 );
 
-const isEnvironmentCloudApiError = Schema.is(
-  Schema.Union([
-    EnvironmentHttpBadRequestError,
-    EnvironmentHttpUnauthorizedError,
-    EnvironmentHttpForbiddenError,
-    EnvironmentHttpConflictError,
-    EnvironmentHttpInternalServerError,
-    EnvironmentCloudEndpointUnavailableError,
-  ]),
-);
+const EnvironmentCloudApiErrorSchema = Schema.Union([
+  EnvironmentHttpBadRequestError,
+  EnvironmentHttpUnauthorizedError,
+  EnvironmentHttpForbiddenError,
+  EnvironmentHttpConflictError,
+  EnvironmentHttpInternalServerError,
+  EnvironmentCloudEndpointUnavailableError,
+]);
+type EnvironmentCloudApiError = typeof EnvironmentCloudApiErrorSchema.Type;
+const isEnvironmentCloudApiError = Schema.is(EnvironmentCloudApiErrorSchema);
 
 function decodedRelayClientError(message: string) {
   return (cause: ManagedRelay.ManagedRelayClientError) => {
@@ -268,7 +268,7 @@ function decodedRelayClientError(message: string) {
   };
 }
 
-function findEnvironmentCloudApiError(cause: unknown): { readonly message: string } | null {
+function findEnvironmentCloudApiError(cause: unknown): EnvironmentCloudApiError | null {
   if (isEnvironmentCloudApiError(cause)) {
     return cause;
   }
@@ -276,6 +276,54 @@ function findEnvironmentCloudApiError(cause: unknown): { readonly message: strin
     return null;
   }
   return "cause" in cause ? findEnvironmentCloudApiError(cause.cause) : null;
+}
+
+function localizedEnvironmentCloudApiErrorMessage(error: EnvironmentCloudApiError): string | null {
+  if (error._tag === "EnvironmentCloudEndpointUnavailableError") {
+    const reason =
+      error.reason ??
+      (error.message === "Managed endpoint runtime could not be started."
+        ? "runtime-not-started"
+        : error.message === "Timed out while recovering the managed endpoint tunnel."
+          ? "recovery-timed-out"
+          : error.message === "Managed endpoint origin could not be confirmed."
+            ? "origin-unconfirmed"
+            : undefined);
+    switch (reason) {
+      case "origin-unconfirmed":
+        return m(
+          msg(
+            "Could not establish a secure connection right now. Check your network and try again.",
+          ),
+        );
+      case "recovery-timed-out":
+        return m(
+          msg(
+            "Timed out while re-establishing the secure connection. Check your network and try again.",
+          ),
+        );
+      case "runtime-not-started":
+        return m(
+          msg(
+            "Could not start the secure connection component on this computer. Check whether security software blocked it, then try again.",
+          ),
+        );
+    }
+  }
+  if (
+    error._tag === "EnvironmentHttpBadRequestError" &&
+    (error.message === "This computer is not signed in to Silan Connect." ||
+      error.message === "Link this environment to Silan Connect first.")
+  ) {
+    return m(msg("This computer is not signed in to Silan Connect. Sign in and try again."));
+  }
+  if (
+    error._tag === "EnvironmentHttpConflictError" &&
+    error.message === "The managed tunnel configuration changed during registration."
+  ) {
+    return m(msg("The secure connection configuration changed while setting up. Try again."));
+  }
+  return null;
 }
 
 /** `msg()` sentences: the failure alone, and the same failure followed by the server's `{detail}`. */
@@ -286,10 +334,15 @@ interface EnvironmentFailureCopy {
 
 const environmentApiError = (copy: EnvironmentFailureCopy) => (cause: unknown) => {
   const environmentError = findEnvironmentCloudApiError(cause);
+  if (environmentError) {
+    const localized = localizedEnvironmentCloudApiErrorMessage(environmentError);
+    return new CloudEnvironmentLinkError({
+      message: localized ?? m(copy.withDetail, { detail: environmentError.message }),
+      cause,
+    });
+  }
   return new CloudEnvironmentLinkError({
-    message: environmentError
-      ? m(copy.withDetail, { detail: environmentError.message })
-      : m(copy.message),
+    message: m(copy.message),
     cause,
   });
 };
@@ -658,8 +711,8 @@ export const linkEnvironmentToCloud: (input: {
           }),
       },
       {
-        message: msg("Could not configure environment relay access."),
-        withDetail: msg("Could not configure environment relay access: {detail}"),
+        message: msg("Could not set up the secure connection on this computer. Try again."),
+        withDetail: msg("Could not set up the secure connection on this computer: {detail}"),
       },
     );
 

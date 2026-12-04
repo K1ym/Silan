@@ -193,13 +193,17 @@ function ConfiguredConnectOnboardingDialog() {
     // for the save, so a failed save cannot leave the machine reachable without approval.
     if (requireDeviceApproval && !deviceApprovalRequired) {
       setIsApplying(true);
-      const saved = await new Promise<boolean>((resolve) =>
-        updatePrimarySettings(
-          { requireConnectDeviceApproval: true },
-          { onSaved: () => resolve(true), onFailed: () => resolve(false) },
-        ),
-      );
-      setIsApplying(false);
+      let saved = false;
+      try {
+        saved = await new Promise<boolean>((resolve) =>
+          updatePrimarySettings(
+            { requireConnectDeviceApproval: true },
+            { onSaved: () => resolve(true), onFailed: () => resolve(false) },
+          ),
+        );
+      } finally {
+        setIsApplying(false);
+      }
       if (!saved) return;
     }
     if (!canPublishOnEnvironment(primaryEnvironmentId)) {
@@ -213,11 +217,15 @@ function ConfiguredConnectOnboardingDialog() {
       return;
     }
     setIsApplying(true);
-    const ok = await controller.reconcileCloudState({
-      managedTunnel: exposeEnvironment,
-      publish: false,
-    });
-    setIsApplying(false);
+    let ok = false;
+    try {
+      ok = await controller.reconcileCloudState({
+        managedTunnel: exposeEnvironment,
+        publish: false,
+      });
+    } finally {
+      setIsApplying(false);
+    }
     if (!ok) return;
     toastManager.add({
       type: "success",

@@ -602,4 +602,116 @@ describe("web cloud link environment client", () => {
       expect(relayClientInstallDialog.fail).toHaveBeenCalledExactlyOnceWith(error.message);
     }),
   );
+
+  it.effect.each([
+    {
+      name: "origin-unconfirmed reason",
+      status: 503,
+      body: {
+        _tag: "EnvironmentCloudEndpointUnavailableError",
+        message: "Managed endpoint origin could not be confirmed.",
+        reason: "origin-unconfirmed",
+        endpointRuntimeStatus: { status: "disabled" },
+      },
+      expectedMessage:
+        "Could not establish a secure connection right now. Check your network and try again.",
+    },
+    {
+      name: "legacy origin-unconfirmed response without reason",
+      status: 503,
+      body: {
+        _tag: "EnvironmentCloudEndpointUnavailableError",
+        message: "Managed endpoint origin could not be confirmed.",
+        endpointRuntimeStatus: { status: "disabled" },
+      },
+      expectedMessage:
+        "Could not establish a secure connection right now. Check your network and try again.",
+    },
+    {
+      name: "recovery-timed-out reason",
+      status: 503,
+      body: {
+        _tag: "EnvironmentCloudEndpointUnavailableError",
+        message: "Timed out while recovering the managed endpoint tunnel.",
+        reason: "recovery-timed-out",
+        endpointRuntimeStatus: { status: "disabled" },
+      },
+      expectedMessage:
+        "Timed out while re-establishing the secure connection. Check your network and try again.",
+    },
+    {
+      name: "not-linked 400 error",
+      status: 400,
+      body: {
+        _tag: "EnvironmentHttpBadRequestError",
+        message: "This computer is not signed in to Silan Connect.",
+      },
+      expectedMessage: "This computer is not signed in to Silan Connect. Sign in and try again.",
+    },
+  ])("maps relay-config $name to user-facing copy", ({ status, body, expectedMessage }) =>
+    Effect.gen(function* () {
+      const fetchMock = vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "https://relay.example.test/v1/client/environment-link-challenges") {
+          return Promise.resolve(
+            Response.json({ challenge: "challenge-1", expiresAt: "2026-12-01T00:00:00Z" }),
+          );
+        }
+        if (url === "http://127.0.0.1:3000/api/connect/link-proof") {
+          return Promise.resolve(Response.json("signed-link-proof"));
+        }
+        if (url === "https://relay.example.test/v1/client/environment-links") {
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              environmentId: TARGET.environmentId,
+              relayIssuer: "https://relay.example.test",
+              cloudUserId: "user-1",
+              environmentCredential: "cred-1",
+              cloudMintPublicKey: "mint-pub",
+              endpoint: {
+                providerKind: "cloudflare_tunnel",
+                httpBaseUrl: "https://env-1.relay.example.test",
+                wsBaseUrl: "wss://env-1.relay.example.test",
+              },
+              endpointRuntime: {
+                providerKind: "cloudflare_tunnel",
+                connectorToken: "token-1",
+                tunnelId: "tunnel-1",
+                tunnelName: "env-1",
+              },
+            }),
+          );
+        }
+        if (url === "http://127.0.0.1:3000/api/connect/relay-config") {
+          return Promise.resolve(Response.json(body, { status }));
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("window", {
+        location: { origin: "t3code://app" },
+        desktopBridge: {
+          getLocalEnvironmentBearerToken: vi.fn().mockResolvedValue("desktop-bearer-token"),
+        } as unknown as DesktopBridge,
+      });
+
+      const error = yield* withServices(
+        linkEnvironmentToCloud({
+          target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+          clerkToken: "clerk-token",
+        }),
+        {
+          status: {
+            status: "available",
+            executablePath: "/managed/cloudflared",
+            source: "managed",
+            version: "2026.10.4",
+          },
+        },
+      ).pipe(Effect.flip);
+
+      expect(error.message).toBe(expectedMessage);
+    }),
+  );
 });

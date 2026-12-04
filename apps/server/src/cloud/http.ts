@@ -99,6 +99,7 @@ const toHttpErrorOrUnavailable = <A, R>(
         Effect.fail(
           new EnvironmentCloudEndpointUnavailableError({
             message: error.message,
+            reason: error.reason,
             endpointRuntimeStatus: error.endpointRuntimeStatus,
           }),
         ),
