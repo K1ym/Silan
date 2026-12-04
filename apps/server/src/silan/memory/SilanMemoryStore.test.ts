@@ -1813,7 +1813,7 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
   );
 
   it.effect(
-    "tracks memory transitions on revise and retract-then-record, leaves reason null without quote, exposes latest in getMany only, and cascades on forget",
+    "tracks memory transitions on revise and retract-then-record, leaves userSaid null for non-conversation edits, truncates to 240 chars, exposes latest in getMany only, and cascades on forget",
     () =>
       Effect.gen(function* () {
         const store = yield* SilanMemoryStore;
@@ -1842,7 +1842,7 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
         const openedV1 = yield* store.getMany(owner, { memoryIds: [v1.id], actor, now: t1 });
         assert.isUndefined(openedV1.entries[0]?.latestTransition);
 
-        // 2. Revise with no transitionReason and no new evidenceQuote leaves reason null (never reuses v1's quote).
+        // 2. Non-conversation/manual revise (no transitionUserSaid) leaves userSaid null even if evidenceQuote exists.
         const v2 = yield* store.revise(owner, {
           memoryId: v1.id,
           expectedRevision: v1.revision,
@@ -1857,43 +1857,38 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
             lineageId: v1.lineageId,
             fromMemoryId: v1.id,
             fromSummary: "我不吃辣",
-            reason: null,
+            userSaid: null,
             changedAt: t2,
           },
         ]);
 
-        // 3. Second revise with explicit user-quoted reason records a second transition; getMany surfaces only the latest.
+        // 3. Second revise with server-captured user message trims and caps at 240 chars; getMany surfaces only the latest.
+        const longPrefix = "  最近开始能吃点辣了，在四川待了半年。";
+        const longMessage = `${longPrefix}${"补充说明".repeat(80)}  `;
         const v3 = yield* store.revise(owner, {
           memoryId: v2.id,
           expectedRevision: v2.revision,
           summary: "最近开始能吃点辣了",
           body: "最近开始能吃点辣了，在四川待了半年",
-          evidenceQuote: "最近开始能吃点辣了，在四川待了半年",
-          transitionReason: "在四川待了半年",
+          evidenceQuote: "最近开始能吃点辣了",
+          transitionUserSaid: longMessage,
           now: t3,
         });
         const transitionsAfterV3 = yield* store.listTransitions(owner, { lineageId: v1.lineageId });
         assert.equal(transitionsAfterV3.length, 2);
-        assert.deepStrictEqual(transitionsAfterV3[1], {
-          memoryId: v3.id,
-          lineageId: v1.lineageId,
-          fromMemoryId: v2.id,
-          fromSummary: "偶尔能吃微辣",
-          reason: "在四川待了半年",
-          changedAt: t3,
-        });
+        const latestV3 = transitionsAfterV3[1]!;
+        assert.equal(latestV3.memoryId, v3.id);
+        assert.equal(latestV3.fromMemoryId, v2.id);
+        assert.equal(latestV3.fromSummary, "偶尔能吃微辣");
+        assert.equal(latestV3.changedAt, t3);
+        assert.isNotNull(latestV3.userSaid);
+        assert.isAtMost(latestV3.userSaid!.length, 240);
+        assert.isTrue(latestV3.userSaid!.startsWith("最近开始能吃点辣了，在四川待了半年。"));
 
         const openedV3 = yield* store.getMany(owner, { memoryIds: [v3.id], actor, now: t3 });
-        assert.deepStrictEqual(openedV3.entries[0]?.latestTransition, {
-          memoryId: v3.id,
-          lineageId: v1.lineageId,
-          fromMemoryId: v2.id,
-          fromSummary: "偶尔能吃微辣",
-          reason: "在四川待了半年",
-          changedAt: t3,
-        });
+        assert.deepStrictEqual(openedV3.entries[0]?.latestTransition, latestV3);
 
-        // 4. L0/L1 disclosure and searchDetailed omit prior summary/reason, exposing only a changedAt marker for transitioned lineages.
+        // 4. L0/L1 disclosure and searchDetailed omit prior summary/userSaid, exposing only a changedAt marker for transitioned lineages.
         const unchanged = yield* store.record(owner, {
           scope: { kind: "global" },
           kind: "preference",
@@ -1920,7 +1915,7 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
         assert.equal(unchangedHits.length, 1);
         assert.isFalse(Object.hasOwn(unchangedHits[0]!, "changedAt"));
 
-        // 5. Retract + record with replacesMemoryId records a transition; active target is rejected.
+        // 5. Retract + record with replacesMemoryId records userSaid from current turn; active target is rejected.
         const drinkOld = yield* store.record(owner, {
           scope: { kind: "global" },
           kind: "preference",
@@ -1956,7 +1951,7 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
           summary: "改喝热拿铁",
           body: "最近胃不太舒服，改喝热拿铁",
           replacesMemoryId: drinkOld.id,
-          evidenceQuote: "最近胃不太舒服，改喝热拿铁",
+          transitionUserSaid: "最近胃不太舒服，把只喝美式撤掉，改喝热拿铁。",
           now: t4,
         });
         const openedDrink = yield* store.getMany(owner, {
@@ -1969,7 +1964,7 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
           lineageId: drinkNew.lineageId,
           fromMemoryId: drinkOld.id,
           fromSummary: "只喝美式",
-          reason: "最近胃不太舒服，改喝热拿铁",
+          userSaid: "最近胃不太舒服，把只喝美式撤掉，改喝热拿铁。",
           changedAt: t4,
         });
 

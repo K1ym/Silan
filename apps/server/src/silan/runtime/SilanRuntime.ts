@@ -2086,6 +2086,9 @@ const make = Effect.gen(function* () {
                   const evidenceMessageId = steered.length
                     ? steered.at(-1)!.inputMessageId
                     : run.inputMessageId;
+                  const currentTurnUserText = steered.length
+                    ? steered.at(-1)!.input
+                    : contextBasis.input;
                   const deterministicId = SilanMemoryId.make(
                     `mem-${(yield* digest.digestHex(
                       Digest.sha256,
@@ -2167,9 +2170,11 @@ const make = Effect.gen(function* () {
                       source,
                       evidenceQuote: input.quote,
                       ...(input.replacesMemoryId !== undefined
-                        ? { replacesMemoryId: input.replacesMemoryId }
+                        ? {
+                            replacesMemoryId: input.replacesMemoryId,
+                            transitionUserSaid: currentTurnUserText,
+                          }
                         : {}),
-                      ...(input.reason !== undefined ? { transitionReason: input.reason } : {}),
                       now,
                     });
                     if (entry.status === "active") {
@@ -2229,7 +2234,7 @@ const make = Effect.gen(function* () {
                         : {}),
                       source,
                       evidenceQuote: input.quote,
-                      ...(input.reason !== undefined ? { transitionReason: input.reason } : {}),
+                      transitionUserSaid: currentTurnUserText,
                       now,
                     });
                     yield* bumpEpoch;

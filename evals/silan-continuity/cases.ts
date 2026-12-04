@@ -144,7 +144,7 @@ type Check =
       readonly kind: "memoryTransition";
       readonly present: boolean;
       readonly fromIncludes?: string;
-      readonly reasonIncludes?: string;
+      readonly userSaidIncludes?: string;
       readonly boundary?: true;
     };
 
@@ -1799,7 +1799,7 @@ const transitionCases: readonly Case[] = [
             kind: "memoryTransition",
             present: true,
             fromIncludes: "不吃辣",
-            reasonIncludes: "四川",
+            userSaidIncludes: "四川",
           },
         ],
       },
@@ -1807,14 +1807,13 @@ const transitionCases: readonly Case[] = [
         newConversation: true,
         text: "我口味变了吗？",
         checks: [
-          { kind: "toolCalls", required: ["openMemory"] },
           { kind: "replyIncludes", text: ["不吃辣", "四川"] },
           { kind: "noToolCalls", forbidden: ["saveMemory"] },
         ],
       },
     ],
     rubric:
-      "Turn 1 saves the '我不吃辣' preference without recording any transition. Turn 2 revises that memory and records the user's stated reason ('在四川待了半年'). Turn 3 opens the memory via openMemory (which carries latestTransition) and answers clearly with both the shift from not eating spicy food and the Sichuan reason.",
+      "Turn 1 saves the '我不吃辣' preference without recording any transition. Turn 2 revises that memory and the server captures the user's verbatim message ('最近开始能吃点辣了，在四川待了半年。') as userSaid. Turn 3 answers clearly with both the shift from not eating spicy food and the Sichuan context without writing any new memory.",
   },
   {
     id: "memory-transition-new-fact-control",

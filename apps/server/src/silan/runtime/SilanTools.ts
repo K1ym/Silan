@@ -39,7 +39,6 @@ import {
   SILAN_MEMORY_BODY_MAX_LENGTH,
   SILAN_MEMORY_GRANT_REASON_MAX_LENGTH,
   SILAN_MEMORY_SUMMARY_MAX_LENGTH,
-  SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH,
   SILAN_WORK_MAX_GRANTED_MEMORIES,
   SilanMemoryEntryKind,
   type SilanMemoryEntry,
@@ -372,13 +371,6 @@ const toolInventory = [
           maxItems: 6,
         },
         temporal: temporalParameterJsonSchema,
-        reason: {
-          type: "string",
-          minLength: 1,
-          maxLength: SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH,
-          description:
-            "Revise only: exact user quote of why it changed (cause/experience), not the new state; omit if unstated.",
-        },
         replacesMemoryId: idProperty,
         memoryId: idProperty,
         expectedRevision: revisionProperty,
@@ -1503,9 +1495,6 @@ const SaveMemoryArguments = Schema.Struct({
     Schema.Array(Schema.NonEmptyString.check(Schema.isMaxLength(48))).check(Schema.isMaxLength(6)),
   ),
   temporal: Schema.optionalKey(SaveMemoryTemporalSchema),
-  reason: Schema.optionalKey(
-    Schema.NonEmptyString.check(Schema.isMaxLength(SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH)),
-  ),
   replacesMemoryId: Schema.optionalKey(SilanMemoryId),
   memoryId: Schema.optionalKey(SilanMemoryId),
   expectedRevision: Schema.optionalKey(SilanRevision),
@@ -1526,7 +1515,6 @@ export type SilanSaveMemoryActionInput =
       readonly tags?: ReadonlyArray<string> | undefined;
       readonly temporal?: Exclude<SaveMemoryTemporalArg, null> | undefined;
       readonly replacesMemoryId?: SilanMemoryId | undefined;
-      readonly reason?: string | undefined;
     }
   | {
       readonly action: "revise";
@@ -1542,7 +1530,6 @@ export type SilanSaveMemoryActionInput =
       readonly inferenceCategory?: SilanInferenceCategory | undefined;
       readonly tags?: ReadonlyArray<string> | undefined;
       readonly temporal?: SaveMemoryTemporalArg | undefined;
-      readonly reason?: string | undefined;
     }
   | {
       readonly action: "retract";
@@ -2845,8 +2832,8 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
               ? {
                   latestTransition: {
                     from: latestTransition.fromSummary,
-                    ...(latestTransition.reason !== null
-                      ? { reason: latestTransition.reason }
+                    ...(latestTransition.userSaid !== null
+                      ? { userSaid: latestTransition.userSaid }
                       : {}),
                     changedAt: latestTransition.changedAt,
                   },
@@ -2965,15 +2952,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           "No active Space in this conversation; use scope 'global' or 'conversation'.",
         );
       }
-      if (
-        args.replacesMemoryId !== undefined &&
-        args.reason !== undefined &&
-        (args.reason.trim().length === 0 || !actions.userEvidence.text.includes(args.reason))
-      ) {
-        return invalid(
-          "reason must be an exact excerpt of 1 to 240 characters from the current user message; omit it if the user did not state why.",
-        );
-      }
       actionInput = {
         action: "record",
         quote: args.quote,
@@ -2991,22 +2969,11 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           ? { temporal: args.temporal }
           : {}),
         ...(args.replacesMemoryId !== undefined ? { replacesMemoryId: args.replacesMemoryId } : {}),
-        ...(args.replacesMemoryId !== undefined && args.reason !== undefined
-          ? { reason: args.reason }
-          : {}),
       };
     } else if (args.action === "revise") {
       const text = args.text?.trim();
       if (!args.memoryId || args.expectedRevision === undefined || !text) {
         return invalid("revise requires memoryId, expectedRevision, and text.");
-      }
-      if (
-        args.reason !== undefined &&
-        (args.reason.trim().length === 0 || !actions.userEvidence.text.includes(args.reason))
-      ) {
-        return invalid(
-          "reason must be an exact excerpt of 1 to 240 characters from the current user message; omit it if the user did not state why.",
-        );
       }
       if (args.inferenceCategory !== undefined && args.origin && args.origin !== "silanInferred") {
         return invalid("inferenceCategory is only valid when origin is silanInferred.");
@@ -3049,7 +3016,6 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
           : {}),
         ...(args.tags ? { tags: args.tags.map((tag) => tag.trim()).filter(Boolean) } : {}),
         ...(args.temporal !== undefined ? { temporal: args.temporal } : {}),
-        ...(args.reason !== undefined ? { reason: args.reason } : {}),
       };
     } else if (args.action === "retract") {
       if (!args.memoryId || args.expectedRevision === undefined) {

@@ -1198,7 +1198,7 @@ it.effect(
 );
 
 it.effect(
-  "records revision reason grounded in user message, omits transitions from L0/L1, and returns latestTransition in openMemory",
+  "records server-captured userSaid on revise, marks only changed entries in L1, and returns latestTransition in openMemory",
   () => {
     const requests: SilanModelRequest[] = [];
     const observedTools: Array<Record<string, unknown> | undefined> = [];
@@ -1218,32 +1218,16 @@ it.effect(
 
       if (lastUser?.content === reviseMsg) {
         if (parsedTool === undefined) {
-          // First try a fabricated reason not present in the user's message — must be rejected.
+          // Even when the model quotes only the new state, the server captures the full turn message as userSaid.
           return toolReply(
             "saveMemory",
             {
               action: "revise",
               memoryId: originalId,
               expectedRevision: 1,
-              quote: "最近开始能吃点辣了，在四川待了半年",
-              text: "最近开始能吃点辣了",
-              reason: "用户自己编造的原因",
-            },
-            "revise-bad-reason",
-          );
-        }
-        if (parsedTool.error === "invalidArguments") {
-          // Retry with exact excerpt from user message.
-          return toolReply(
-            "saveMemory",
-            {
-              action: "revise",
-              memoryId: originalId,
-              expectedRevision: 1,
-              quote: "最近开始能吃点辣了，在四川待了半年",
+              quote: "最近开始能吃点辣了",
               summary: "最近开始能吃点辣了",
               text: "最近开始能吃点辣了",
-              reason: "在四川待了半年",
             },
             "revise-ok",
           );
@@ -1303,9 +1287,7 @@ it.effect(
       });
       yield* runtime.drain("foreground");
 
-      // Grounding guard rejected fabricated reason and accepted exact quote.
-      assert.equal(observedTools[1]?.error, "invalidArguments");
-      assert.equal(observedTools[2]?.memoryId, revisedId);
+      assert.equal(observedTools[1]?.memoryId, revisedId);
 
       // Start a fresh conversation and ask whether taste changed.
       const conv2 = yield* service.createConversation(owner, {
@@ -1321,7 +1303,7 @@ it.effect(
       });
       yield* runtime.drain("foreground");
 
-      // L0 and L1 system messages must NOT carry latestTransition or the old superseded summary/reason.
+      // L0 and L1 system messages must NOT carry latestTransition or the old superseded summary/userSaid.
       // L1 marks only transitioned entries with `| changed` and leaves un-transitioned entries verbatim.
       const askRequest = requests[beforeAskRequestIndex]!;
       const systemMessages = askRequest.messages
@@ -1347,13 +1329,13 @@ it.effect(
       assert.isDefined(revisedL1Line);
       assert.include(revisedL1Line!, "| changed] 最近开始能吃点辣了");
 
-      // L2 openMemory tool result carries latestTransition with from, reason, and changedAt.
+      // L2 openMemory tool result carries latestTransition with from, server-captured userSaid, and changedAt.
       const openResult = observedTools.at(-1) as {
         entries?: ReadonlyArray<{
           readonly id: string;
           readonly latestTransition?: {
             readonly from: string;
-            readonly reason?: string;
+            readonly userSaid?: string;
             readonly changedAt: string;
           };
         }>;
@@ -1361,8 +1343,26 @@ it.effect(
       assert.equal(openResult.entries?.length, 1);
       assert.equal(openResult.entries?.[0]?.id, revisedId);
       assert.equal(openResult.entries?.[0]?.latestTransition?.from, "我不吃辣");
-      assert.equal(openResult.entries?.[0]?.latestTransition?.reason, "在四川待了半年");
+      assert.equal(openResult.entries?.[0]?.latestTransition?.userSaid, reviseMsg);
       assert.isString(openResult.entries?.[0]?.latestTransition?.changedAt);
+
+      // Non-conversation UI/manual revise via SilanService leaves userSaid null.
+      const manual = yield* service.mutateMemoryEntry(owner, {
+        commandId: CommandId.make("trans-manual-revise"),
+        change: {
+          action: "revise",
+          memoryId: unchanged.id,
+          expectedRevision: unchanged.revision,
+          body: "改用矮轴机械键盘写代码",
+        },
+      });
+      const manualTransitions = yield* memoryStore.listTransitions(memOwner, {
+        lineageId: unchanged.lineageId,
+      });
+      assert.equal(manualTransitions.length, 1);
+      assert.equal(manualTransitions[0]?.memoryId, manual.entry?.id);
+      assert.equal(manualTransitions[0]?.fromSummary, "习惯用机械键盘写代码");
+      assert.isNull(manualTransitions[0]?.userSaid);
     }).pipe(Effect.provide(driver));
   },
 );

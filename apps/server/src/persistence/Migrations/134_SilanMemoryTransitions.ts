@@ -12,7 +12,7 @@ export default Effect.gen(function* () {
       lineage_id TEXT NOT NULL,
       from_memory_id TEXT,
       from_summary TEXT NOT NULL,
-      reason TEXT,
+      user_said TEXT,
       changed_at TEXT NOT NULL,
       PRIMARY KEY (environment_id, owner_scope, memory_id),
       FOREIGN KEY (environment_id, owner_scope, memory_id)

@@ -21,7 +21,7 @@ import {
   decomposeScope,
   entryFromRow,
   normalizeEvidenceQuote,
-  normalizeTransitionReason,
+  normalizeTransitionUserSaid,
   sameScope,
   scopeFromRow,
   validateKindAndRule,
@@ -187,10 +187,7 @@ export function makeMemoryStoreMutations(
 
       yield* insertEntryRow(entry);
       if (replacedRow !== undefined) {
-        const reason =
-          input.transitionReason !== undefined
-            ? normalizeTransitionReason(input.transitionReason)
-            : normalizeTransitionReason(input.evidenceQuote);
+        const userSaid = normalizeTransitionUserSaid(input.transitionUserSaid);
         yield* insertTransitionRow(
           owner,
           decodeTransition({
@@ -198,7 +195,7 @@ export function makeMemoryStoreMutations(
             lineageId: entry.lineageId,
             fromMemoryId: SilanMemoryId.make(replacedRow.id),
             fromSummary: replacedRow.summary,
-            reason,
+            userSaid,
             changedAt: IsoDateTime.make(now),
           }),
         );
@@ -324,10 +321,7 @@ export function makeMemoryStoreMutations(
         onPreRemoval?.({ kind: "entry", owner, action: "supersede", row: previousRow });
       }
       yield* insertEntryRow(nextEntry);
-      const transitionReason =
-        input.transitionReason !== undefined
-          ? normalizeTransitionReason(input.transitionReason)
-          : normalizeTransitionReason(input.evidenceQuote);
+      const userSaid = normalizeTransitionUserSaid(input.transitionUserSaid);
       yield* insertTransitionRow(
         owner,
         decodeTransition({
@@ -335,7 +329,7 @@ export function makeMemoryStoreMutations(
           lineageId: nextEntry.lineageId,
           fromMemoryId: previous.id,
           fromSummary: previous.summary,
-          reason: transitionReason,
+          userSaid,
           changedAt: IsoDateTime.make(now),
         }),
       );

@@ -298,10 +298,10 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
     yield* sql`
       INSERT INTO silan_memory_transitions (
         environment_id, owner_scope, memory_id, lineage_id,
-        from_memory_id, from_summary, reason, changed_at
+        from_memory_id, from_summary, user_said, changed_at
       ) VALUES (
         ${owner.environmentId}, ${owner.ownerScope}, ${transition.memoryId}, ${transition.lineageId},
-        ${transition.fromMemoryId}, ${transition.fromSummary}, ${transition.reason}, ${transition.changedAt}
+        ${transition.fromMemoryId}, ${transition.fromSummary}, ${transition.userSaid}, ${transition.changedAt}
       )
     `.pipe(Effect.orDie);
   });
@@ -318,7 +318,7 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
         t.lineage_id AS lineageId,
         t.from_memory_id AS fromMemoryId,
         t.from_summary AS fromSummary,
-        t.reason,
+        t.user_said AS userSaid,
         t.changed_at AS changedAt
       FROM silan_memory_transitions t
       JOIN silan_memory_entries e
@@ -340,7 +340,7 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
     return latest;
   });
 
-  // Index-only date lookup for L1 markers; never reads prior summary or reason.
+  // Index-only date lookup for L1 markers; never reads prior summary or user_said.
   const loadLatestTransitionDatesByLineages = Effect.fnUntraced(function* (
     owner: SilanMemoryOwner,
     lineageIds: ReadonlyArray<SilanMemoryId>,

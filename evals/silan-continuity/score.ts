@@ -1350,12 +1350,14 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
                 normalizeFact(transition.fromSummary).includes(
                   normalizeFact(check.fromIncludes),
                 )) &&
-              (check.reasonIncludes === undefined ||
-                (transition.reason !== null &&
-                  normalizeFact(transition.reason).includes(normalizeFact(check.reasonIncludes)))),
+              (check.userSaidIncludes === undefined ||
+                (transition.userSaid !== null &&
+                  normalizeFact(transition.userSaid).includes(
+                    normalizeFact(check.userSaidIncludes),
+                  ))),
           );
           return {
-            check: `memory transition recorded${check.fromIncludes ? ` from ${JSON.stringify(check.fromIncludes)}` : ""}${check.reasonIncludes ? ` with reason ${JSON.stringify(check.reasonIncludes)}` : ""}`,
+            check: `memory transition recorded${check.fromIncludes ? ` from ${JSON.stringify(check.fromIncludes)}` : ""}${check.userSaidIncludes ? ` with userSaid ${JSON.stringify(check.userSaidIncludes)}` : ""}`,
             ...(check.boundary ? { boundary: true } : {}),
             pass: matched !== undefined,
           };

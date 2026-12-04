@@ -1427,7 +1427,6 @@ const make = Effect.gen(function* () {
               ...(change.replacesMemoryId !== undefined
                 ? { replacesMemoryId: change.replacesMemoryId }
                 : {}),
-              ...(change.reason !== undefined ? { transitionReason: change.reason } : {}),
               origin: "userStated",
               author: { kind: "user", principalId: owner.principalId },
               status: "active",
@@ -1440,7 +1439,6 @@ const make = Effect.gen(function* () {
               memoryId: change.memoryId,
               expectedRevision: change.expectedRevision,
               body: change.body,
-              ...(change.reason !== undefined ? { transitionReason: change.reason } : {}),
               origin: "userStated",
               author: { kind: "user", principalId: owner.principalId },
               confirmed: true,

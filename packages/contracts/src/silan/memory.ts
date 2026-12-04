@@ -40,7 +40,7 @@ const SilanMemoryRefId = TrimmedNonEmptyString.check(wellFormedUnicode, Schema.i
 export const SILAN_MEMORY_SUMMARY_MAX_LENGTH = 80;
 export const SILAN_MEMORY_BODY_MAX_LENGTH = 2_000;
 export const SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH = 1_000;
-export const SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH = 240;
+export const SILAN_MEMORY_TRANSITION_USER_SAID_MAX_LENGTH = 240;
 export const SILAN_MEMORY_PINNED_LIMIT = 8;
 export const SILAN_MEMORY_GRANT_REASON_MAX_LENGTH = 160;
 export const SILAN_WORK_MAX_GRANTED_MEMORIES = 8;
@@ -192,18 +192,18 @@ export const SilanMemoryEvidenceQuote = TrimmedNonEmptyString.check(
 );
 export type SilanMemoryEvidenceQuote = typeof SilanMemoryEvidenceQuote.Type;
 
-export const SilanMemoryTransitionReason = TrimmedNonEmptyString.check(
+export const SilanMemoryTransitionUserSaid = TrimmedNonEmptyString.check(
   wellFormedUnicode,
-  Schema.isMaxLength(SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH),
+  Schema.isMaxLength(SILAN_MEMORY_TRANSITION_USER_SAID_MAX_LENGTH),
 );
-export type SilanMemoryTransitionReason = typeof SilanMemoryTransitionReason.Type;
+export type SilanMemoryTransitionUserSaid = typeof SilanMemoryTransitionUserSaid.Type;
 
 export const SilanMemoryTransition = Schema.Struct({
   memoryId: SilanMemoryId,
   lineageId: SilanMemoryId,
   fromMemoryId: Schema.NullOr(SilanMemoryId),
   fromSummary: SilanMemorySummary,
-  reason: Schema.NullOr(SilanMemoryTransitionReason),
+  userSaid: Schema.NullOr(SilanMemoryTransitionUserSaid),
   changedAt: IsoDateTime,
 });
 export type SilanMemoryTransition = typeof SilanMemoryTransition.Type;
@@ -572,13 +572,11 @@ export const SilanMemoryEntryChange = Schema.Union([
     sensitivity: Schema.optionalKey(SilanMemorySensitivity),
     pinned: Schema.optionalKey(Schema.Boolean),
     replacesMemoryId: Schema.optionalKey(SilanMemoryId),
-    reason: Schema.optionalKey(SilanMemoryTransitionReason),
   }),
   Schema.Struct({
     action: Schema.Literal("revise"),
     ...memoryEntryTarget,
     body: SilanMemoryBody,
-    reason: Schema.optionalKey(SilanMemoryTransitionReason),
   }),
   Schema.Struct({
     action: Schema.Literals(["confirm", "pause", "resume", "retract", "forget"]),

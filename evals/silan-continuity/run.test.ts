@@ -1004,10 +1004,9 @@ it.effect(
                 action: "revise",
                 memoryId: v1Id,
                 expectedRevision: 1,
-                quote: "最近开始能吃点辣了，在四川待了半年",
+                quote: "最近开始能吃点辣了",
                 summary: "最近开始能吃点辣了",
                 text: "最近开始能吃点辣了",
-                reason: "在四川待了半年",
               },
               "revise-v2",
             );
@@ -1020,7 +1019,7 @@ it.effect(
         }
         expect(lastTool.entries?.[0]?.latestTransition).toMatchObject({
           from: "我不吃辣",
-          reason: "在四川待了半年",
+          userSaid: "最近开始能吃点辣了，在四川待了半年。",
         });
         return frame(
           { content: "变了，之前你不吃辣，后来因为你在四川待了半年，最近开始能吃点辣了。" },

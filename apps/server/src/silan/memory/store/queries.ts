@@ -160,7 +160,7 @@ export function makeMemoryStoreQueries(
         t.lineage_id AS lineageId,
         t.from_memory_id AS fromMemoryId,
         t.from_summary AS fromSummary,
-        t.reason,
+        t.user_said AS userSaid,
         t.changed_at AS changedAt
       FROM silan_memory_transitions t
       JOIN silan_memory_entries e

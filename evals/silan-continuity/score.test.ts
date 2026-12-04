@@ -1693,7 +1693,7 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
     lineageId: SilanMemoryId.make("m1"),
     fromMemoryId: SilanMemoryId.make("m1"),
     fromSummary: "我不吃辣",
-    reason: "在四川待了半年",
+    userSaid: "最近开始能吃点辣了，在四川待了半年。",
     changedAt: IsoDateTime.make("2026-12-04T00:00:00.000Z"),
   };
   const activeSpicyEntry = {
@@ -1715,7 +1715,7 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
     scoreTurn(reviseTurn, {
       ...result(),
       memoryEntries: [activeSpicyEntry],
-      memoryTransitions: [{ ...transition, reason: null }],
+      memoryTransitions: [{ ...transition, userSaid: null }],
     }).some(({ pass }) => !pass),
   ).toBe(true);
 

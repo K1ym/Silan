@@ -16,7 +16,7 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import {
   SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH,
-  SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH,
+  SILAN_MEMORY_TRANSITION_USER_SAID_MAX_LENGTH,
   SilanMemoryEntry,
   SilanMemorySuppression,
   SilanMemoryTransition,
@@ -122,7 +122,7 @@ export interface SilanRecordMemoryEntryInput {
   readonly conflictWithId?: SilanMemoryId | null | undefined;
   readonly consolidationBatchId?: string | null | undefined;
   readonly replacesMemoryId?: SilanMemoryId | undefined;
-  readonly transitionReason?: string | null | undefined;
+  readonly transitionUserSaid?: string | null | undefined;
   readonly now?: string | undefined;
 }
 
@@ -148,7 +148,7 @@ export interface SilanReviseMemoryEntryInput {
   readonly source?: SilanMemorySource | null | undefined;
   readonly supportingSources?: ReadonlyArray<SilanMemorySource> | null | undefined;
   readonly evidenceQuote?: string | null | undefined;
-  readonly transitionReason?: string | null | undefined;
+  readonly transitionUserSaid?: string | null | undefined;
   readonly reference?: SilanMemoryEntryReference | null | undefined;
   readonly expiresAt?: string | null | undefined;
   readonly now?: string | undefined;
@@ -324,7 +324,7 @@ export interface TransitionRow {
   readonly lineageId: string;
   readonly fromMemoryId: string | null;
   readonly fromSummary: string;
-  readonly reason: string | null;
+  readonly userSaid: string | null;
   readonly changedAt: string;
 }
 
@@ -574,7 +574,7 @@ export function transitionFromRow(row: TransitionRow): SilanMemoryTransition {
     lineageId: SilanMemoryId.make(row.lineageId),
     fromMemoryId: row.fromMemoryId === null ? null : SilanMemoryId.make(row.fromMemoryId),
     fromSummary: row.fromSummary,
-    reason: row.reason,
+    userSaid: row.userSaid,
     changedAt: IsoDateTime.make(row.changedAt),
   });
 }
@@ -587,12 +587,12 @@ export function normalizeEvidenceQuote(value: string | null | undefined): string
   return summarizeSilanMemoryBody(trimmed, SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH);
 }
 
-export function normalizeTransitionReason(value: string | null | undefined): string | null {
+export function normalizeTransitionUserSaid(value: string | null | undefined): string | null {
   if (value === undefined || value === null) return null;
   const trimmed = value.trim();
   if (trimmed.length === 0) return null;
-  if (trimmed.length <= SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH) return trimmed;
-  return summarizeSilanMemoryBody(trimmed, SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH);
+  if (trimmed.length <= SILAN_MEMORY_TRANSITION_USER_SAID_MAX_LENGTH) return trimmed;
+  return summarizeSilanMemoryBody(trimmed, SILAN_MEMORY_TRANSITION_USER_SAID_MAX_LENGTH);
 }
 
 export function sameScope(a: SilanMemoryScope, b: SilanMemoryScope): boolean {

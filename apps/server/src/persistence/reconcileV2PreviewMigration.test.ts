@@ -1286,10 +1286,10 @@ it.effect(
       yield* sql`
         INSERT INTO silan_memory_transitions (
           environment_id, owner_scope, memory_id, lineage_id,
-          from_memory_id, from_summary, reason, changed_at
+          from_memory_id, from_summary, user_said, changed_at
         ) VALUES (
           'env', 'owner', 'mem-v2', 'mem-v1',
-          'mem-v1', '不吃辣', '在四川待了半年', ${ts}
+          'mem-v1', '不吃辣', '最近开始能吃点辣了，在四川待了半年。', ${ts}
         )
       `;
       yield* sql`
