@@ -84,6 +84,8 @@ const SILAN_OUTPUT_TOKENS = 8_192;
 const SILAN_MEMORY_L0_WORKING_RULES_LIMIT = 12;
 const SILAN_MEMORY_L0_PINNED_LIMIT = 8;
 const SILAN_MEMORY_L0_UPCOMING_LIMIT = 5;
+const SILAN_UPCOMING_GUIDANCE =
+  "When the user mentions a plan whose time overlaps an item in upcoming, point out the overlap in one short sentence; otherwise don't bring these up unless asked.";
 const SILAN_CONTEXT_CREDENTIALS_LIMIT = 24;
 
 export const silanExchangeBudget = (window = SILAN_DEFAULT_WINDOW) =>
@@ -557,6 +559,7 @@ function turnContextMessage(context: {
   readonly conversation: ConversationContext | undefined;
   readonly clock?: SilanTurnClockContext | undefined;
   readonly upcoming?: ReadonlyArray<SerializedUpcomingItem> | undefined;
+  readonly upcomingGuidance?: string | undefined;
   readonly memoryL1?: SerializedMemoryL1 | undefined;
   readonly recalledUnderstanding?: ReadonlyArray<SerializedUnderstanding> | undefined;
   readonly recalledMemories?: ReadonlyArray<SerializedMemory> | undefined;
@@ -720,6 +723,7 @@ export function compileSilanContext(options: {
       conversation: options.conversation,
       clock: options.clock,
       upcoming: l0Upcoming.length ? l0Upcoming : undefined,
+      upcomingGuidance: l0Upcoming.length ? SILAN_UPCOMING_GUIDANCE : undefined,
       memoryL1: buildMemoryL1(),
       recalledUnderstanding: recalled,
       recalledMemories: memories,

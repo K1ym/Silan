@@ -1163,13 +1163,16 @@ it.effect(
       );
       assert.isAbove(userIdx, 1);
       assert.isFalse((stableMessage?.content ?? "").includes('"upcoming"'));
+      assert.isFalse((stableMessage?.content ?? "").includes('"upcomingGuidance"'));
       const turnContextMsg = messages[userIdx - 1];
       assert.equal(turnContextMsg?.role, "system");
       const parsedTurn = JSON.parse(turnContextMsg?.content ?? "{}") as {
         upcoming?: ReadonlyArray<Record<string, unknown>>;
+        upcomingGuidance?: string;
         userEvidence?: { current?: string };
       };
       assert.isString(parsedTurn.userEvidence?.current);
+      assert.include(parsedTurn.upcomingGuidance ?? "", "overlaps");
       assert.deepStrictEqual(parsedTurn.upcoming, [
         {
           id: globalOverdue.id,

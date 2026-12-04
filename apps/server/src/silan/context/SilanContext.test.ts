@@ -864,6 +864,7 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
     '"weekday"',
     '"timeZone"',
     '"upcoming"',
+    '"upcomingGuidance"',
     '"memoryL1"',
     '"attachedTextSnapshots"',
     '"noteReference"',
@@ -915,6 +916,7 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
     nowSurface: { selfState: { localTimeOfDay: "上午 09:35" } },
     continuingPartialReply: true,
   });
+  expect(parsedTurnB.upcomingGuidance).toEqual(expect.stringContaining("overlaps"));
   expect(parsedTurnB.memoryL1).toBeDefined();
   expect(parsedTurnB.userEvidence).toBeDefined();
   expect(parsedTurnB.recoveredActions).toBeDefined();
@@ -930,12 +932,12 @@ it("caps L0 upcoming at 5 items, omits when empty, and truncates strictly by pri
     exchange: [],
     upcoming: [],
   });
-  expect(
-    emptyCompiled?.messages
-      .slice(1)
-      .map((m) => m.content ?? "")
-      .join("\n"),
-  ).not.toContain("upcoming");
+  const emptyNonSystem = emptyCompiled?.messages
+    .slice(1)
+    .map((m) => m.content ?? "")
+    .join("\n");
+  expect(emptyNonSystem).not.toContain("upcoming");
+  expect(emptyNonSystem).not.toContain("upcomingGuidance");
 
   const sevenItems = Array.from({ length: 7 }, (_, index) => ({
     id: `up-${index}`,
@@ -958,8 +960,10 @@ it("caps L0 upcoming at 5 items, omits when empty, and truncates strictly by pri
   const largeStable = JSON.parse(large?.messages[1]?.content ?? "{}") as Record<string, unknown>;
   const largeTurn = JSON.parse(large?.messages[2]?.content ?? "{}") as {
     upcoming?: ReadonlyArray<{ id: string }>;
+    upcomingGuidance?: string;
   };
   expect(largeStable.upcoming).toBeUndefined();
+  expect(largeStable.upcomingGuidance).toBeUndefined();
   expect(largeTurn.upcoming?.map((item) => item.id)).toEqual([
     "up-0",
     "up-1",
@@ -967,6 +971,7 @@ it("caps L0 upcoming at 5 items, omits when empty, and truncates strictly by pri
     "up-3",
     "up-4",
   ]);
+  expect(largeTurn.upcomingGuidance).toEqual(expect.stringContaining("overlaps"));
 
   // 32k window has a 320-token L0 budget; prio-4-tiny would fit after prio-2, so dropping it proves strict priority truncation.
   const tight = compileSilanContext({
@@ -982,7 +987,7 @@ it("caps L0 upcoming at 5 items, omits when empty, and truncates strictly by pri
           id: "pin-big",
           scope: "global",
           kind: "preference",
-          text: "x".repeat(550),
+          text: "x".repeat(420),
         },
       ],
     },
@@ -1021,7 +1026,10 @@ it("caps L0 upcoming at 5 items, omits when empty, and truncates strictly by pri
   const tightStable = JSON.parse(tight?.messages[1]?.content ?? "{}") as Record<string, unknown>;
   const tightTurn = JSON.parse(tight?.messages[2]?.content ?? "{}") as {
     upcoming?: ReadonlyArray<{ id: string }>;
+    upcomingGuidance?: string;
   };
   expect(tightStable.upcoming).toBeUndefined();
+  expect(tightStable.upcomingGuidance).toBeUndefined();
   expect(tightTurn.upcoming?.map((item) => item.id)).toEqual(["prio-1", "prio-2"]);
+  expect(tightTurn.upcomingGuidance).toEqual(expect.stringContaining("overlaps"));
 });
