@@ -1407,6 +1407,37 @@ it("consumes credentialRequestUpdated events into state and selects pending requ
   expect(mergeSilanCredentialRequests(baseline, [], true)).toBe(baseline);
   const merged = mergeSilanCredentialRequests(afterSaved, [pendingReq], true);
   expect(merged.credentialRequests.get(pendingReq.id)?.status).toBe("saved");
+
+  // credentialsChanged bumps credentialSequence for matching env and ignores stale sequences.
+  const afterCredChanged = applySilanEvent(afterSaved, {
+    type: "credentialsChanged",
+    sequence: 4,
+    environmentId,
+    ownerScope,
+    credentialId: SilanCredentialId.make("cred-1"),
+    action: "rotated",
+  });
+  expect(afterCredChanged.afterSequence).toBe(4);
+  expect(afterCredChanged.credentialSequence).toBe(4);
+  expect(
+    applySilanEvent(afterCredChanged, {
+      type: "credentialsChanged",
+      sequence: 4,
+      environmentId,
+      ownerScope,
+      action: "revoked",
+    }),
+  ).toBe(afterCredChanged);
+  // Reconnect reset when already connected (generation > 0) bumps credentialSequence so atoms refresh.
+  const afterReset = applySilanEvent(afterCredChanged, {
+    type: "snapshot",
+    sequence: 10,
+    environmentId,
+    ownerScope,
+    reset: true,
+  });
+  expect(afterReset.generation).toBe(2);
+  expect(afterReset.credentialSequence).toBe(10);
 });
 
 it("refreshes forkOriginSummary at equal revision and merges aroundMessageId pages cleanly", () => {

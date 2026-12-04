@@ -161,6 +161,7 @@ export interface SilanState {
   readonly spaceSequence: number | undefined;
   readonly memorySequence: number | undefined;
   readonly understandingSequence: number | undefined;
+  readonly credentialSequence: number | undefined;
   readonly credentialRequestSequence: number | undefined;
   readonly lastReminderFiredBatch: SilanReminderFiredBatch | null;
   readonly lastReminderResolved: SilanReminderResolvedEvent | null;
@@ -178,6 +179,7 @@ export const emptySilanState: SilanState = {
   spaceSequence: undefined,
   memorySequence: undefined,
   understandingSequence: undefined,
+  credentialSequence: undefined,
   credentialRequestSequence: undefined,
   lastReminderFiredBatch: null,
   lastReminderResolved: null,
@@ -496,6 +498,7 @@ export function applySilanEvent(
     ...emptySilanState,
     generation: state.generation + 1,
     afterSequence: event.sequence,
+    ...(state.generation > 0 ? { credentialSequence: event.sequence } : {}),
   });
   // The resume marker arrives before replay. Only a fresh paged baseline can skip to its sequence.
   if (event.type === "snapshot") return event.reset ? reset() : state;
@@ -550,6 +553,9 @@ export function applySilanEvent(
       afterSequence: event.sequence,
       credentialRequestSequence: event.sequence,
     };
+  }
+  if (event.type === "credentialsChanged") {
+    return { ...next, afterSequence: event.sequence, credentialSequence: event.sequence };
   }
   if (event.type === "queueUpdated") {
     return {

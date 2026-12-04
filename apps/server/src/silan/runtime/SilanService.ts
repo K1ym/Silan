@@ -35,6 +35,7 @@ import {
 import {
   SilanCredentialError,
   SilanCredentialRequestId,
+  type SilanCredentialId,
   type SilanAnswerCredentialRequestInput,
   type SilanAnswerCredentialRequestOutcome,
   type SilanAnswerCredentialRequestResult,
@@ -600,6 +601,16 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanAnswerCredentialRequestInput,
     ) => Effect.Effect<SilanAnswerCredentialRequestResult, SilanCredentialRpcError>;
+    readonly reissueCredentialRequest: (
+      caller: SilanStore.SilanCaller,
+      requestId: SilanCredentialRequestId,
+    ) => Effect.Effect<
+      {
+        readonly request: SilanCredentialRequestRecord;
+        readonly deduplicated: boolean;
+      },
+      SilanCredentialRpcError
+    >;
     readonly expirePendingCredentialRequests: (
       caller: SilanStore.SilanCaller,
       cutoff?: IsoDateTime,
@@ -2488,6 +2499,27 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const publishCredentialsChanged = Effect.fn("SilanService.publishCredentialsChanged")(function* (
+    owner: SilanStore.SilanOwner,
+    change?: {
+      readonly credentialId?: SilanCredentialId | undefined;
+      readonly action?: "created" | "updated" | "rotated" | "revoked" | "purged" | undefined;
+    },
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const sequence = yield* store
+      .nextScopeEventSequence(owner, now)
+      .pipe(Effect.catchTags({ SqlError: Effect.die }));
+    yield* publishLiveEvent({
+      type: "credentialsChanged",
+      environmentId: owner.environmentId,
+      ownerScope: owner.ownerScope,
+      sequence,
+      ...(change?.credentialId === undefined ? {} : { credentialId: change.credentialId }),
+      ...(change?.action === undefined ? {} : { action: change.action }),
+    });
+  });
+
   const buildContinuationItem = (
     request: SilanCredentialRequestRecord,
     outcome: SilanAnswerCredentialRequestOutcome,
@@ -2769,21 +2801,41 @@ const make = Effect.gen(function* () {
     }),
     createCredential: Effect.fn("SilanService.createCredential")(function* (caller, input) {
       const owner = yield* actions.authorizeClient(caller);
-      return yield* credentials.create(owner, input);
+      const result = yield* credentials.create(owner, input);
+      yield* publishCredentialsChanged(owner, {
+        credentialId: result.credential.id,
+        action: "created",
+      });
+      return result;
     }),
     rotateCredential: Effect.fn("SilanService.rotateCredential")(function* (caller, input) {
       const owner = yield* actions.authorizeClient(caller);
-      return yield* credentials.rotate(owner, input);
+      const result = yield* credentials.rotate(owner, input);
+      yield* publishCredentialsChanged(owner, {
+        credentialId: result.credential.id,
+        action: "rotated",
+      });
+      return result;
     }),
     updateCredentialScope: Effect.fn("SilanService.updateCredentialScope")(
       function* (caller, input) {
         const owner = yield* actions.authorizeClient(caller);
-        return yield* credentials.updateScope(owner, input);
+        const result = yield* credentials.updateScope(owner, input);
+        yield* publishCredentialsChanged(owner, {
+          credentialId: result.credential.id,
+          action: "updated",
+        });
+        return result;
       },
     ),
     revokeCredential: Effect.fn("SilanService.revokeCredential")(function* (caller, input) {
       const owner = yield* actions.authorizeClient(caller);
-      return yield* credentials.revoke(owner, input);
+      const result = yield* credentials.revoke(owner, input);
+      yield* publishCredentialsChanged(owner, {
+        credentialId: result.credentialId,
+        action: result.purged ? "purged" : "revoked",
+      });
+      return result;
     }),
     listCredentialRequests: Effect.fn("SilanService.listCredentialRequests")(
       function* (caller, input) {
@@ -2810,6 +2862,15 @@ const make = Effect.gen(function* () {
         });
         if (resolved.transitioned) {
           yield* publishCredentialRequestUpdated(owner, resolved.request);
+          if (
+            resolved.credential !== undefined &&
+            (input.reply.action === "saveNew" || input.reply.action === "externalRef")
+          ) {
+            yield* publishCredentialsChanged(owner, {
+              credentialId: resolved.credential.id,
+              action: "created",
+            });
+          }
         }
         let resumedRunId: SilanRunId | undefined;
         if (
@@ -2832,6 +2893,17 @@ const make = Effect.gen(function* () {
           ...(resolved.credential === undefined ? {} : { credential: resolved.credential }),
           ...(resumedRunId === undefined ? {} : { resumedRunId }),
         };
+      },
+      (effect) => gate.withPermit(Effect.uninterruptible(effect)),
+    ),
+    reissueCredentialRequest: Effect.fn("SilanService.reissueCredentialRequest")(
+      function* (caller, requestId) {
+        const owner = yield* actions.authorizeClient(caller);
+        const created = yield* credentials.reissueDeclinedRequest(owner, requestId);
+        if (!created.deduplicated) {
+          yield* publishCredentialRequestUpdated(owner, created.request);
+        }
+        return created;
       },
       (effect) => gate.withPermit(Effect.uninterruptible(effect)),
     ),

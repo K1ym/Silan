@@ -259,6 +259,9 @@ export function createSilanOperations<R, E>(
   const generationAtom = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.generation),
   );
+  const credentialSequence = Atom.family((id: EnvironmentId) =>
+    Atom.map(stateAtom(id), (state) => state.credentialSequence),
+  );
   // Keep every multi-argument lookup on a flat string-keyed Atom.family so V8 GC
   // cannot collect intermediate WeakRef closures while leaf atoms stay mounted.
   const conversationKey = (id: EnvironmentId, conversationId: SilanConversationId) =>
@@ -485,6 +488,8 @@ export function createSilanOperations<R, E>(
         return Effect.never;
       }
       get(sessions.sessionStateValueAtom(id));
+      get(credentialsStreamSyncAtom(id));
+      get(credentialSequence(id));
       return runPanelQuery(get.registry, id, WS_METHODS.silanListCredentials, {
         scopeMode: "all",
         includeRevoked: true,
@@ -502,6 +507,8 @@ export function createSilanOperations<R, E>(
         return Effect.never;
       }
       get(sessions.sessionStateValueAtom(id));
+      get(credentialsStreamSyncAtom(id));
+      get(credentialSequence(id));
       return runPanelQuery(get.registry, id, WS_METHODS.silanListCredentialAudit, {
         credentialId,
         limit: 50,
@@ -965,6 +972,15 @@ export function createSilanOperations<R, E>(
           Stream.catchCause((cause) => Stream.succeed(Cause.squash(cause))),
         ),
       );
+    }),
+  );
+
+  // Separate from `stateAtom` readers so `credentialsChanged` updates cannot unmount `streamAtom`.
+  const credentialsStreamSyncAtom = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): boolean => {
+      if (get(accessAtom(id)) !== "ready") return false;
+      get.mount(streamAtom(id));
+      return true;
     }),
   );
 

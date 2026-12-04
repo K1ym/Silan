@@ -1,4 +1,5 @@
 import {
+  SilanCredentialId,
   SilanCredentialRequestId,
   SilanCredentialRequestRecord,
   SilanCredentialServiceKind,
@@ -1153,6 +1154,14 @@ export const SilanStreamEvent = Schema.Union([
     type: Schema.Literal("credentialRequestUpdated"),
     ...streamPosition,
     request: SilanCredentialRequestRecord,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("credentialsChanged"),
+    ...streamPosition,
+    credentialId: Schema.optionalKey(SilanCredentialId),
+    action: Schema.optionalKey(
+      Schema.Literals(["created", "updated", "rotated", "revoked", "purged"]),
+    ),
   }),
 ]);
 export type SilanStreamEvent = typeof SilanStreamEvent.Type;

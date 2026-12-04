@@ -27,11 +27,13 @@ import {
 } from "@t3tools/contracts/silan/protocol";
 import { SilanWorkId } from "@t3tools/contracts/silan/work";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -929,6 +931,196 @@ describe("Silan credentials in chat (Slice 2)", () => {
         for (const secret of [botSaveSecret, botExistingSecret, foreignBetaSecret]) {
           assert.notInclude(safeSurfaces, secret);
         }
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "emits typed credentialsChanged WS events on create, update, rotate, revoke, purge, and saveNew request answers, and supports reissuing declined requests with rate limiting",
+    () => {
+      const secretV1 = fakeSecret("ghp_", "WsPushInitialSecret11111111111111111111111");
+      const secretV2 = fakeSecret("ghp_", "WsPushRotatedSecret22222222222222222222222");
+      const secretChat = fakeSecret("cfut_", "WsPushChatSavedSecret33333333333333333333");
+      const requests: Array<SilanModelRequest> = [];
+      const observedToolResults: Array<Record<string, unknown> | undefined> = [];
+
+      const layer = makeTestLayer({
+        stream: (request) => {
+          requests.push(request);
+          const step = requests.length - 1;
+          const lastTool = request.messages.findLast((message) => message.role === "tool");
+          observedToolResults.push(
+            lastTool ? (JSON.parse(lastTool.content) as Record<string, unknown>) : undefined,
+          );
+          if (step === 0) {
+            return toolReply(
+              "requestCredential",
+              {
+                label: "Cloudflare Push Token",
+                reason: "Deploy edge worker",
+                serviceKind: "cloudflare",
+                scope: "global",
+              },
+              "req-ws-push-1",
+            );
+          }
+          return reply("Done.");
+        },
+      });
+
+      return Effect.gen(function* () {
+        yield* registerOwner();
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const { spaceA } = yield* createSpaces(service);
+
+        const streamReady = yield* Deferred.make<void>();
+        const events = yield* Queue.unbounded<SilanStreamEvent>();
+        yield* service.subscribe(owner, {}).pipe(
+          Stream.runForEach((event) =>
+            event.type === "snapshot"
+              ? Deferred.succeed(streamReady, undefined).pipe(Effect.asVoid)
+              : Queue.offer(events, event).pipe(Effect.asVoid),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(streamReady);
+
+        // 1. Create, update, rotate, revoke, and purge each emit credentialsChanged.
+        const created = yield* service.createCredential(owner, {
+          name: "WS Push Token",
+          slug: "ws-push-token",
+          serviceKind: "github",
+          source: { kind: "local", value: secretV1 },
+        });
+        const evCreate = yield* Queue.take(events);
+        assert.equal(evCreate.type, "credentialsChanged");
+        if (evCreate.type === "credentialsChanged") {
+          assert.equal(evCreate.credentialId, created.credential.id);
+          assert.equal(evCreate.action, "created");
+        }
+
+        yield* service.updateCredentialScope(owner, {
+          credentialId: created.credential.id,
+          spaceId: spaceA,
+        });
+        const evUpdate = yield* Queue.take(events);
+        assert.equal(evUpdate.type, "credentialsChanged");
+        if (evUpdate.type === "credentialsChanged") {
+          assert.equal(evUpdate.credentialId, created.credential.id);
+          assert.equal(evUpdate.action, "updated");
+        }
+
+        yield* service.rotateCredential(owner, {
+          credentialId: created.credential.id,
+          source: { kind: "local", value: secretV2 },
+        });
+        const evRotate = yield* Queue.take(events);
+        assert.equal(evRotate.type, "credentialsChanged");
+        if (evRotate.type === "credentialsChanged") {
+          assert.equal(evRotate.credentialId, created.credential.id);
+          assert.equal(evRotate.action, "rotated");
+        }
+
+        yield* service.revokeCredential(owner, { credentialId: created.credential.id });
+        const evRevoke = yield* Queue.take(events);
+        assert.equal(evRevoke.type, "credentialsChanged");
+        if (evRevoke.type === "credentialsChanged") {
+          assert.equal(evRevoke.credentialId, created.credential.id);
+          assert.equal(evRevoke.action, "revoked");
+        }
+
+        yield* service.revokeCredential(owner, {
+          credentialId: created.credential.id,
+          purge: true,
+        });
+        const evPurge = yield* Queue.take(events);
+        assert.equal(evPurge.type, "credentialsChanged");
+        if (evPurge.type === "credentialsChanged") {
+          assert.equal(evPurge.credentialId, created.credential.id);
+          assert.equal(evPurge.action, "purged");
+        }
+
+        // 2. Chat request -> decline -> reissueCredentialRequest -> decline -> rate-limited -> after 10m -> saveNew emits credentialsChanged.
+        const convId = SilanConversationId.make("conv-cred-reissue-ws");
+        yield* service.createConversation(owner, {
+          commandId: CommandId.make("create-conv-reissue-ws"),
+          conversationId: convId,
+          initialMessage: { content: "Deploy worker", runRequest: { materials: [] } },
+        });
+        yield* runtime.drain("foreground");
+        const req1Id = SilanCredentialRequestId.make(String(observedToolResults[1]?.requestId));
+
+        yield* service.answerCredentialRequest(owner, {
+          commandId: CommandId.make("decline-reissue-1"),
+          requestId: req1Id,
+          reply: { action: "decline" },
+        });
+        yield* runtime.drain("foreground");
+
+        const reissued = yield* service.reissueCredentialRequest(owner, req1Id);
+        assert.equal(reissued.deduplicated, false);
+        assert.notEqual(reissued.request.id, req1Id);
+        assert.equal(reissued.request.status, "pending");
+
+        yield* service.answerCredentialRequest(owner, {
+          commandId: CommandId.make("decline-reissue-2"),
+          requestId: reissued.request.id,
+          reply: { action: "decline" },
+        });
+        yield* runtime.drain("foreground");
+
+        const rateLimitedErr = yield* service
+          .reissueCredentialRequest(owner, reissued.request.id)
+          .pipe(Effect.flip);
+        assert.equal(rateLimitedErr._tag, "SilanCredentialError");
+        if (rateLimitedErr._tag === "SilanCredentialError") {
+          assert.equal(rateLimitedErr.reason, "requestRateLimited");
+        }
+
+        yield* TestClock.adjust("10 minutes");
+        const reissuedAfterCooldown = yield* service.reissueCredentialRequest(
+          owner,
+          reissued.request.id,
+        );
+        assert.notEqual(reissuedAfterCooldown.request.id, reissued.request.id);
+
+        const saved = yield* service.answerCredentialRequest(owner, {
+          commandId: CommandId.make("answer-reissued-save"),
+          requestId: reissuedAfterCooldown.request.id,
+          reply: {
+            action: "saveNew",
+            secret: secretChat,
+            name: "Cloudflare Push",
+            scope: "global",
+            saveMode: "vault",
+          },
+        });
+        assert.equal(saved.outcome, "answered");
+        assert.isDefined(saved.credential);
+
+        // Wait deterministically for both credentialRequestUpdated(saved) and credentialsChanged(created).
+        let sawSavedRequest = false;
+        let sawCreatedCred = false;
+        while (!sawSavedRequest || !sawCreatedCred) {
+          const ev = yield* Queue.take(events);
+          if (
+            ev.type === "credentialRequestUpdated" &&
+            ev.request.id === reissuedAfterCooldown.request.id &&
+            ev.request.status === "saved"
+          ) {
+            sawSavedRequest = true;
+          }
+          if (
+            ev.type === "credentialsChanged" &&
+            ev.credentialId === saved.credential?.id &&
+            ev.action === "created"
+          ) {
+            sawCreatedCred = true;
+          }
+        }
+        assert.isTrue(sawSavedRequest);
+        assert.isTrue(sawCreatedCred);
       }).pipe(Effect.provide(layer));
     },
   );

@@ -198,6 +198,7 @@ function mapCredentialError(
     case "requestNotFound":
     case "requestAlreadyResolved":
     case "requestExpired":
+    case "requestRateLimited":
       return fail("unavailable");
   }
 }

@@ -238,6 +238,7 @@ export class SilanCredentialError extends Schema.TaggedError<SilanCredentialErro
       "requestNotFound",
       "requestAlreadyResolved",
       "requestExpired",
+      "requestRateLimited",
     ]),
   },
 ) {
@@ -265,6 +266,8 @@ export class SilanCredentialError extends Schema.TaggedError<SilanCredentialErro
         return "The credential request has already been answered.";
       case "requestExpired":
         return "The credential request has expired.";
+      case "requestRateLimited":
+        return "This credential request was recently declined too many times. Please wait before requesting it again.";
     }
   }
 }

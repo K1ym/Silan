@@ -1278,7 +1278,40 @@ const make = Effect.gen(function* () {
     return row;
   });
 
-  const createCredentialRequest = Effect.fn("SilanCredentials.createCredentialRequest")(function* (
+  const CREDENTIAL_REQUEST_DECLINE_WINDOW_MS = 10 * 60 * 1000;
+  const CREDENTIAL_REQUEST_MAX_DECLINES_IN_WINDOW = 2;
+
+  const countRecentDeclines = Effect.fnUntraced(function* (
+    owner: SilanOwner,
+    input: {
+      readonly conversationId: SilanConversationId;
+      readonly label: string;
+      readonly serviceKind: SilanCredentialServiceKind | null;
+    },
+    now: IsoDateTime,
+  ) {
+    const windowStartIso = IsoDateTime.make(
+      DateTime.formatIso(
+        DateTime.makeUnsafe(
+          DateTime.toEpochMillis(DateTime.makeUnsafe(now)) - CREDENTIAL_REQUEST_DECLINE_WINDOW_MS,
+        ),
+      ),
+    );
+    const [row] = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count
+      FROM silan_credential_requests
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND conversation_id = ${input.conversationId}
+        AND status = 'cancelled'
+        AND lower(trim(label)) = ${input.label.toLowerCase()}
+        AND coalesce(service_kind, '') = ${input.serviceKind ?? ""}
+        AND COALESCE(resolved_at, created_at) > ${windowStartIso}
+    `.pipe(Effect.orDie);
+    return row?.count ?? 0;
+  });
+
+  const createCredentialRequestUnlocked = Effect.fnUntraced(function* (
     owner: SilanOwner,
     input: SilanCreateCredentialRequestInput,
   ): Effect.fn.Return<SilanCreateCredentialRequestResult, SilanCredentialError> {
@@ -1321,7 +1354,26 @@ const make = Effect.gen(function* () {
       };
     }
 
-    const requestId = input.requestId ?? SilanCredentialRequestId.make(yield* nextId("req"));
+    const recentDeclines = yield* countRecentDeclines(
+      owner,
+      { conversationId: input.conversationId, label, serviceKind },
+      now,
+    );
+    if (recentDeclines >= CREDENTIAL_REQUEST_MAX_DECLINES_IN_WINDOW) {
+      return yield* fail("requestRateLimited");
+    }
+
+    let requestId: SilanCredentialRequestId;
+    if (input.requestId !== undefined) {
+      const existingById = yield* readRequestRow(owner, input.requestId);
+      requestId =
+        existingById?.status === "cancelled"
+          ? SilanCredentialRequestId.make(yield* nextId("req"))
+          : input.requestId;
+    } else {
+      requestId = SilanCredentialRequestId.make(yield* nextId("req"));
+    }
+
     yield* sql
       .withTransaction(
         Effect.gen(function* () {
@@ -1352,6 +1404,43 @@ const make = Effect.gen(function* () {
       request: toRequestRecord(owner, row, { kind: "silan" }),
       deduplicated: false,
     };
+  });
+
+  const createCredentialRequest = Effect.fn("SilanCredentials.createCredentialRequest")(
+    (owner: SilanOwner, input: SilanCreateCredentialRequestInput) =>
+      createCredentialRequestUnlocked(owner, input),
+    gate.withPermit,
+  );
+
+  const reissueDeclinedRequest = Effect.fn("SilanCredentials.reissueDeclinedRequest")(function* (
+    owner: SilanOwner,
+    requestId: SilanCredentialRequestId,
+    options: { readonly autoContinue?: boolean | undefined } = {},
+  ): Effect.fn.Return<SilanCreateCredentialRequestResult, SilanCredentialError> {
+    const existing = yield* readRequestRow(owner, requestId);
+    if (!existing) return yield* fail("requestNotFound");
+    if (existing.status !== "cancelled") return yield* fail("requestAlreadyResolved");
+    if (existing.conversationId.length === 0 || existing.runId === null) {
+      return yield* fail("invalidInput");
+    }
+    return yield* createCredentialRequestUnlocked(owner, {
+      conversationId: SilanConversationId.make(existing.conversationId),
+      runId: SilanRunId.make(existing.runId),
+      spaceId: existing.spaceId === null ? null : SilanSpaceId.make(existing.spaceId),
+      label: existing.label,
+      reason: existing.reason,
+      ...(existing.serviceKind === null
+        ? {}
+        : { serviceKind: existing.serviceKind as SilanCredentialServiceKind }),
+      ...(existing.suggestedName === null ? {} : { suggestedName: existing.suggestedName }),
+      ...(existing.suggestedEnvVar === null
+        ? {}
+        : { suggestedEnvVar: existing.suggestedEnvVar as SilanCredentialEnvVarName }),
+      suggestedScope: existing.suggestedScope as SilanCredentialRequestScope,
+      saveMode: existing.saveMode as SilanCredentialRequestSaveMode,
+      ...(existing.url === null ? {} : { url: existing.url }),
+      autoContinue: options.autoContinue ?? true,
+    });
   }, gate.withPermit);
 
   const getCredentialRequest = Effect.fn("SilanCredentials.getCredentialRequest")(function* (
@@ -1774,6 +1863,7 @@ const make = Effect.gen(function* () {
     readSecretsForRedaction,
     upsertBridgedSecretRequest,
     createCredentialRequest,
+    reissueDeclinedRequest,
     getCredentialRequest,
     expirePendingRequests,
     expireAllPendingRequests,

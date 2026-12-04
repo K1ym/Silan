@@ -559,6 +559,9 @@ it.effect(
       const snapshotGate = yield* Deferred.make<void>();
       const liveEvents = yield* Queue.unbounded<SilanStreamEvent>();
       let listCalls = 0;
+      let credentialListCalls = 0;
+      let credentialAuditCalls = 0;
+      let credentialLabel = savedCredential.name;
       const rpcSession = {
         initialConfig: Effect.succeed(config),
         client: {
@@ -576,6 +579,16 @@ it.effect(
               ),
               Stream.concat(Stream.fromQueue(liveEvents)),
             ),
+          [WS_METHODS.silanListCredentials]: () =>
+            Effect.sync(() => {
+              credentialListCalls += 1;
+              return { credentials: [{ ...savedCredential, name: credentialLabel }] };
+            }),
+          [WS_METHODS.silanListCredentialAudit]: () =>
+            Effect.sync(() => {
+              credentialAuditCalls += 1;
+              return { entries: [] };
+            }),
           [WS_METHODS.silanListCredentialRequests]: () =>
             Effect.sync(() => {
               listCalls += 1;
@@ -677,6 +690,51 @@ it.effect(
       expect(answeredInputs).toHaveLength(1);
       expect(answered.outcome).toBe("answered");
       expect(registry.get(pendingAtom)).toEqual([]);
+
+      // Mounting credentialsAtom and credentialAuditAtom refreshes automatically on credentialsChanged WS events.
+      const credsAtom = operations.credentialsAtom(environmentId);
+      const auditAtom = operations.credentialAuditAtom(environmentId, savedCredential.id);
+      registry.mount(credsAtom);
+      registry.mount(auditAtom);
+      const credsStream = AtomRegistry.toStream(registry, credsAtom);
+      const auditStream = AtomRegistry.toStream(registry, auditAtom);
+
+      yield* credsStream.pipe(
+        Stream.filter((res) => AsyncResult.isSuccess(res)),
+        Stream.runHead,
+      );
+      yield* auditStream.pipe(
+        Stream.filter((res) => AsyncResult.isSuccess(res)),
+        Stream.runHead,
+      );
+      const initialCredCalls = credentialListCalls;
+      const initialAuditCalls = credentialAuditCalls;
+
+      credentialLabel = "GitHub Token (Rotated)";
+      yield* Queue.offer(liveEvents, {
+        type: "credentialsChanged",
+        environmentId,
+        ownerScope,
+        sequence: 3,
+        credentialId: savedCredential.id,
+        action: "rotated",
+      });
+      yield* credsStream.pipe(
+        Stream.filter(
+          (res) =>
+            AsyncResult.isSuccess(res) &&
+            res.value.credentials[0]?.name === "GitHub Token (Rotated)",
+        ),
+        Stream.runHead,
+      );
+      yield* auditStream.pipe(
+        Stream.filter(
+          (res) => AsyncResult.isSuccess(res) && credentialAuditCalls > initialAuditCalls,
+        ),
+        Stream.runHead,
+      );
+      expect(credentialListCalls).toBeGreaterThan(initialCredCalls);
+      expect(credentialAuditCalls).toBeGreaterThan(initialAuditCalls);
     }),
 );
 

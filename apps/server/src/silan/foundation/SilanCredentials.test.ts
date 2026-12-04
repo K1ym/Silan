@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   IsoDateTime,
   SecretProviderId,
@@ -11,6 +12,7 @@ import {
 import {
   SilanConversationId,
   SilanPrincipalId,
+  SilanRunId,
   SilanScopeId,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
@@ -21,6 +23,7 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -560,6 +563,142 @@ describe("SilanCredentials", () => {
         const convDeleted = yield* creds.purgeConversationRequests(owner, convId);
         assert.strictEqual(convDeleted, 2);
         assert.deepStrictEqual(yield* sql`SELECT request_id FROM silan_credential_requests`, []);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "allows re-requesting a declined credential with a new id while preserving old records, and rate-limits after 2 declines within 10 minutes",
+    () =>
+      Effect.gen(function* () {
+        yield* seedSpaces;
+        const creds = yield* SilanCredentials.SilanCredentials;
+        const convA = SilanConversationId.make("conv-decline-retry-a");
+        const convB = SilanConversationId.make("conv-decline-retry-b");
+        const runA = SilanRunId.make("run-decline-retry-a");
+        const runB = SilanRunId.make("run-decline-retry-b");
+        const t0 = Date.parse("2026-12-04T00:00:00.000Z");
+        yield* TestClock.setTime(t0);
+
+        // 1. Create and decline first request.
+        const first = yield* creds.createCredentialRequest(owner, {
+          conversationId: convA,
+          runId: runA,
+          spaceId: spaceA,
+          label: "GitHub Deploy Token",
+          reason: "Push release branch",
+          serviceKind: "github",
+          suggestedScope: "space",
+        });
+        assert.strictEqual(first.deduplicated, false);
+
+        const decline1 = yield* creds.resolveCredentialRequest(owner, {
+          commandId: CommandId.make("cmd-decline-1"),
+          requestId: first.request.id,
+          reply: { action: "decline" },
+        });
+        assert.strictEqual(decline1.outcome, "declined");
+        assert.strictEqual(decline1.request.status, "cancelled");
+
+        // 2. Re-requesting the declined demand generates a new id and preserves the old record.
+        const second = yield* creds.reissueDeclinedRequest(owner, first.request.id);
+        assert.strictEqual(second.deduplicated, false);
+        assert.notStrictEqual(second.request.id, first.request.id);
+        assert.strictEqual(second.request.status, "pending");
+        assert.strictEqual(second.request.autoContinue, true);
+
+        const listedAfterReissue = yield* creds.listCredentialRequests(owner, {
+          conversationId: convA,
+        });
+        assert.strictEqual(listedAfterReissue.length, 2);
+        assert.strictEqual(
+          listedAfterReissue.find((r) => r.id === first.request.id)?.status,
+          "cancelled",
+        );
+        assert.strictEqual(
+          listedAfterReissue.find((r) => r.id === second.request.id)?.status,
+          "pending",
+        );
+
+        // 3. Decline the 2nd request 2 minutes later -> 2 declines in 10 min window.
+        yield* TestClock.adjust("2 minutes");
+        const decline2 = yield* creds.resolveCredentialRequest(owner, {
+          commandId: CommandId.make("cmd-decline-2"),
+          requestId: second.request.id,
+          reply: { action: "decline" },
+        });
+        assert.strictEqual(decline2.outcome, "declined");
+
+        // 4. 3rd request within 10 minutes is blocked by anti-spam rate limit (both create & reissue).
+        yield* TestClock.adjust("7 minutes"); // t0 + 9 min
+        const blockedCreate = yield* creds
+          .createCredentialRequest(owner, {
+            conversationId: convA,
+            runId: runA,
+            spaceId: spaceA,
+            label: "  github deploy token  ",
+            reason: "Try again too soon",
+            serviceKind: "github",
+            suggestedScope: "space",
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(blockedCreate.reason, "requestRateLimited");
+
+        const blockedReissue = yield* creds
+          .reissueDeclinedRequest(owner, second.request.id)
+          .pipe(Effect.flip);
+        assert.strictEqual(blockedReissue.reason, "requestRateLimited");
+
+        // 5. Different demand in same conversation and same demand in different conversation are unaffected.
+        const diffDemand = yield* creds.createCredentialRequest(owner, {
+          conversationId: convA,
+          runId: runA,
+          spaceId: spaceA,
+          label: "Cloudflare API Token",
+          reason: "Deploy worker",
+          serviceKind: "cloudflare",
+          suggestedScope: "space",
+        });
+        assert.strictEqual(diffDemand.request.status, "pending");
+
+        const diffConv = yield* creds.createCredentialRequest(owner, {
+          conversationId: convB,
+          runId: runB,
+          spaceId: spaceA,
+          label: "GitHub Deploy Token",
+          reason: "Push release branch in another conversation",
+          serviceKind: "github",
+          suggestedScope: "space",
+        });
+        assert.strictEqual(diffConv.request.status, "pending");
+
+        // 6. Once 10 minutes pass after the 1st decline (t0 + 10m), only 1 decline remains in window -> allowed again.
+        yield* TestClock.adjust("1 minute"); // t0 + 10 min
+        const third = yield* creds.createCredentialRequest(owner, {
+          requestId: second.request.id,
+          conversationId: convA,
+          runId: runA,
+          spaceId: spaceA,
+          label: "GitHub Deploy Token",
+          reason: "User asked to try again",
+          serviceKind: "github",
+          suggestedScope: "space",
+        });
+        assert.strictEqual(third.deduplicated, false);
+        assert.notStrictEqual(third.request.id, first.request.id);
+        assert.notStrictEqual(third.request.id, second.request.id);
+        assert.strictEqual(third.request.status, "pending");
+
+        const allConvA = yield* creds.listCredentialRequests(owner, { conversationId: convA });
+        assert.strictEqual(
+          allConvA.filter((r) => r.label === "GitHub Deploy Token" && r.status === "cancelled")
+            .length,
+          2,
+        );
+        assert.strictEqual(
+          allConvA.filter((r) => r.label === "GitHub Deploy Token" && r.status === "pending")
+            .length,
+          1,
+        );
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
