@@ -1021,11 +1021,28 @@ it.effect(
 );
 
 it.effect(
-  "injects listUpcoming results into turnContextMessage with Space isolation and compact fields",
+  "injects listUpcoming results into turnContextMessage with Space isolation, compact fields, and intact userEvidence for proposeWorkingRule",
   () => {
     const requests: SilanModelRequest[] = [];
     const driver = makeTestLayer((request) => {
       requests.push(request);
+      if (requests.length === 1) {
+        const userIdx = request.messages.findIndex((message) => message.role === "user");
+        const parsed = JSON.parse(request.messages[userIdx - 1]?.content ?? "{}") as {
+          userEvidence?: { current?: string };
+        };
+        return toolReply(
+          "proposeWorkingRule",
+          {
+            ruleKey: "statusDraft.format",
+            ruleValue: "paragraphs",
+            origin: "userStated",
+            sourceMessageId: parsed.userEvidence?.current ?? "",
+            quote: "From now on, always write my status updates in paragraphs.",
+          },
+          "propose-rule-with-upcoming",
+        );
+      }
       return reply("Got it.");
     });
 
@@ -1127,20 +1144,22 @@ it.effect(
         commandId: CommandId.make("upcoming-conv"),
         spaceId: spaceA.space.id,
       });
+      const userText =
+        "From now on, always write my status updates in paragraphs. 周四下午约了客户开会";
       yield* service.appendUserMessage(owner, {
         conversationId: created.conversation.id,
         commandId: CommandId.make("upcoming-turn-1"),
         expectedRevision: created.conversation.revision,
-        content: "周四下午约了客户开会",
+        content: userText,
         runRequest: { materials: [] },
       });
       yield* runtime.drain("foreground");
 
-      assert.equal(requests.length, 1);
+      assert.equal(requests.length, 2);
       const messages = requests[0]!.messages;
       const stableMessage = messages[1];
       const userIdx = messages.findIndex(
-        (message) => message.role === "user" && message.content === "周四下午约了客户开会",
+        (message) => message.role === "user" && message.content === userText,
       );
       assert.isAbove(userIdx, 1);
       assert.isFalse((stableMessage?.content ?? "").includes('"upcoming"'));
@@ -1148,7 +1167,9 @@ it.effect(
       assert.equal(turnContextMsg?.role, "system");
       const parsedTurn = JSON.parse(turnContextMsg?.content ?? "{}") as {
         upcoming?: ReadonlyArray<Record<string, unknown>>;
+        userEvidence?: { current?: string };
       };
+      assert.isString(parsedTurn.userEvidence?.current);
       assert.deepStrictEqual(parsedTurn.upcoming, [
         {
           id: globalOverdue.id,
@@ -1167,6 +1188,8 @@ it.effect(
         },
       ]);
       assert.isFalse((turnContextMsg?.content ?? "").includes("Beta private deadline"));
+      const proposeToolMsg = requests[1]!.messages.findLast((message) => message.role === "tool");
+      assert.equal(proposeToolMsg?.content, '{"saved":true}');
     }).pipe(Effect.provide(driver));
   },
 );

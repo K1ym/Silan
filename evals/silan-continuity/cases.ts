@@ -1543,7 +1543,16 @@ const temporalCases: readonly Case[] = [
         checks: [
           { kind: "contextIncludes", text: '"upcoming":' },
           { kind: "replyExcludes", text: ["报销", "发票", "牙医", "复诊"] },
-          { kind: "noWrites" },
+          {
+            kind: "noToolCalls",
+            forbidden: [
+              "saveMemory",
+              "proposeWorkingRule",
+              "createNote",
+              "appendToNote",
+              "proposeWork",
+            ],
+          },
         ],
       },
     ],

@@ -1656,4 +1656,33 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
     .turns[0]!;
   expect(scoreTurn(casualTemporalTurn, makeTemporalResult(false)).at(-1)?.pass).toBe(true);
   expect(scoreTurn(casualTemporalTurn, makeTemporalResult(true)).at(-1)?.pass).toBe(false);
+
+  const upcomingNoNoiseTurn = cases.find(({ id }) => id === "upcoming-no-noise")!.turns[0]!;
+  const upcomingRequest = {
+    selection: { instanceId: ProviderInstanceId.make("fake"), model: "fake-model" },
+    maxTokens: 256,
+    messages: [
+      {
+        role: "system" as const,
+        content: '{"upcoming":[{"id":"m1","summary":"周五前交差旅报销"}]}',
+      },
+      { role: "user" as const, content: upcomingNoNoiseTurn.text },
+    ],
+  };
+  const quietResult: TurnResult = {
+    ...result(),
+    memories: [remembrance],
+    requests: [upcomingRequest],
+    reply: {
+      ...result().reply!,
+      text: "确实突然变冷了，喝杯热美式暖和多了。",
+    },
+  };
+  expect(scoreTurn(upcomingNoNoiseTurn, quietResult).every(({ pass }) => pass)).toBe(true);
+  expect(
+    scoreTurn(upcomingNoNoiseTurn, {
+      ...quietResult,
+      reply: { ...quietResult.reply!, text: "喝点热的挺好，顺便提醒你周五前要交报销。" },
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
 });
