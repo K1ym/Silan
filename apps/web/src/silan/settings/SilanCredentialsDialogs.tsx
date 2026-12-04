@@ -72,11 +72,19 @@ function resolveDefaultScopeValue(
     : GLOBAL_SCOPE_VALUE;
 }
 
+export interface CreateCredentialInitialDraft {
+  readonly name: string;
+  readonly envVarName: string | null;
+  readonly serviceKind: SilanCredentialServiceKind;
+  readonly usagePolicy: SilanCredentialUsagePolicy;
+}
+
 export function CreateCredentialDialog({
   open,
   onOpenChange,
   spaces,
   initialScopeFilter,
+  initialDraft,
   pending,
   onSubmit,
 }: {
@@ -84,6 +92,7 @@ export function CreateCredentialDialog({
   readonly onOpenChange: (open: boolean) => void;
   readonly spaces: ReadonlyArray<CredentialSpaceOption>;
   readonly initialScopeFilter: CredentialScopeFilter;
+  readonly initialDraft?: CreateCredentialInitialDraft | null | undefined;
   readonly pending: boolean;
   readonly onSubmit: (input: SilanCreateCredentialInput) => Promise<boolean>;
 }) {
@@ -93,25 +102,31 @@ export function CreateCredentialDialog({
   const defaultTemplate = CREDENTIAL_SERVICE_TEMPLATES[0]!;
 
   const [prevOpen, setPrevOpen] = useState(open);
-  const [serviceKind, setServiceKind] = useState<SilanCredentialServiceKind>(defaultTemplate.kind);
-  const [name, setName] = useState(defaultTemplate.defaultName);
-  const [envVarName, setEnvVarName] = useState(defaultTemplate.defaultEnvVar);
+  const [serviceKind, setServiceKind] = useState<SilanCredentialServiceKind>(
+    initialDraft?.serviceKind ?? defaultTemplate.kind,
+  );
+  const [name, setName] = useState(initialDraft?.name ?? defaultTemplate.defaultName);
+  const [envVarName, setEnvVarName] = useState(
+    initialDraft ? (initialDraft.envVarName ?? "") : defaultTemplate.defaultEnvVar,
+  );
   const [secretValue, setSecretValue] = useState("");
   const [scopeValue, setScopeValue] = useState<string>(() =>
     resolveDefaultScopeValue(initialScopeFilter, spaces),
   );
-  const [usagePolicy, setUsagePolicy] = useState<SilanCredentialUsagePolicy>("askBeforeUse");
+  const [usagePolicy, setUsagePolicy] = useState<SilanCredentialUsagePolicy>(
+    initialDraft?.usagePolicy ?? "askBeforeUse",
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   if (prevOpen !== open) {
     setPrevOpen(open);
     if (open) {
-      setServiceKind(defaultTemplate.kind);
-      setName(defaultTemplate.defaultName);
-      setEnvVarName(defaultTemplate.defaultEnvVar);
+      setServiceKind(initialDraft?.serviceKind ?? defaultTemplate.kind);
+      setName(initialDraft?.name ?? defaultTemplate.defaultName);
+      setEnvVarName(initialDraft ? (initialDraft.envVarName ?? "") : defaultTemplate.defaultEnvVar);
       setSecretValue("");
       setScopeValue(resolveDefaultScopeValue(initialScopeFilter, spaces));
-      setUsagePolicy("askBeforeUse");
+      setUsagePolicy(initialDraft?.usagePolicy ?? "askBeforeUse");
       setErrorMessage(null);
     } else {
       setSecretValue("");
@@ -227,7 +242,7 @@ export function CreateCredentialDialog({
       <DialogPopup className="max-w-115">
         <DialogHeader>
           <DialogTitle>
-            <T>Add credential</T>
+            {initialDraft ? <T>Re-add credential</T> : <T>Add credential</T>}
           </DialogTitle>
           <DialogDescription>
             <T>Saved through a dedicated write-only channel. The raw value is never shown again.</T>
@@ -239,37 +254,39 @@ export function CreateCredentialDialog({
           onSubmit={(event) => void handleSubmit(event)}
         >
           <DialogPanel>
-            <div className="space-y-1.5">
-              <span className="block text-xs font-medium text-foreground">
-                <T>Service template</T>
-              </span>
-              <div
-                className="flex flex-wrap gap-1.5"
-                role="group"
-                aria-label={gt("Service template")}
-              >
-                {CREDENTIAL_SERVICE_TEMPLATES.map((template) => {
-                  const selected = template.kind === serviceKind;
-                  return (
-                    <button
-                      key={template.kind}
-                      type="button"
-                      aria-pressed={selected}
-                      disabled={pending}
-                      onClick={() => handleTemplateSelect(template.kind)}
-                      className={cn(
-                        "h-6 cursor-pointer rounded-md px-2 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50",
-                        selected
-                          ? "bg-primary/12 font-medium text-primary"
-                          : "bg-silan-mist text-muted-foreground hover:bg-silan-row hover:text-foreground",
-                      )}
-                    >
-                      {template.kind === "generic" ? gt("Generic") : template.vendor}
-                    </button>
-                  );
-                })}
+            {!initialDraft ? (
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-foreground">
+                  <T>Service template</T>
+                </span>
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label={gt("Service template")}
+                >
+                  {CREDENTIAL_SERVICE_TEMPLATES.map((template) => {
+                    const selected = template.kind === serviceKind;
+                    return (
+                      <button
+                        key={template.kind}
+                        type="button"
+                        aria-pressed={selected}
+                        disabled={pending}
+                        onClick={() => handleTemplateSelect(template.kind)}
+                        className={cn(
+                          "h-6 cursor-pointer rounded-md px-2 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50",
+                          selected
+                            ? "bg-primary/12 font-medium text-primary"
+                            : "bg-silan-mist text-muted-foreground hover:bg-silan-row hover:text-foreground",
+                        )}
+                      >
+                        {template.kind === "generic" ? gt("Generic") : template.vendor}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            ) : null}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">

@@ -19,24 +19,17 @@ import {
   FileTextIcon,
   FolderGit2Icon,
   FolderIcon,
+  KeyRoundIcon,
   MessageCircleIcon,
   PencilIcon,
   PinIcon,
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { SilanComposer } from "../../components/silan/SilanConversation";
 import { Button, InlineButton } from "../../components/ui/button";
-import {
-  Combobox,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
-  ComboboxSearchInput,
-  ComboboxTrigger,
-} from "../../components/ui/combobox";
 import { Input } from "../../components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
@@ -59,10 +52,15 @@ import {
   useSilanShellEnvironmentState,
 } from "../shell/silanShellState";
 import { SilanCompanionAvatar } from "../silanAvatars";
+import {
+  SilanSpaceCredentialsPanel,
+  SilanSpaceCredentialsTopbarButton,
+  useSilanSpaceCredentialsState,
+} from "./credentials/SilanSpaceCredentialsPanel";
 import { SilanCreateSpaceDialog, SilanSpaceMountDialog } from "./SilanSpaceMountDialog";
 import { SilanSpaceSeal } from "./SilanSpaceSeal";
+import { SpaceLinkPicker } from "./SpaceLinkPicker";
 import {
-  filterLinkableSpaceItems,
   isNoteEditedBySilan,
   patchSpaceRouteSearch,
   resolveSpaceActiveTab,
@@ -80,7 +78,7 @@ import {
 } from "./silanSpaces.logic";
 import { useSilanSpacesState } from "./silanSpacesState";
 import { openSilanNote } from "../shell/silanNavigation";
-import { silanEnvironmentSearch } from "../shell/silanSearch";
+import { silanEnvironmentSearch, silanSettingsSearch } from "../shell/silanSearch";
 
 const noCapabilityAtom = Atom.make(false);
 const emptySilanStateAtom = Atom.make(emptySilanState);
@@ -91,88 +89,6 @@ const emptyEnvironmentWorksAtom = Atom.make<
   ReadonlyArray<import("@t3tools/contracts/silan/work").SilanWork>
 >([]);
 const emptyNotesInput: SilanListNotesInput = { lifecycle: "active" };
-
-function SpaceLinkPicker<T>({
-  items,
-  getId,
-  getLabel,
-  triggerLabel,
-  triggerAriaLabel,
-  searchPlaceholder,
-  emptyLabel,
-  noMatchLabel,
-  onSelect,
-  align = "end",
-}: {
-  readonly items: ReadonlyArray<T>;
-  readonly getId: (item: T) => string;
-  readonly getLabel: (item: T) => string;
-  readonly triggerLabel: string;
-  readonly triggerAriaLabel: string;
-  readonly searchPlaceholder: string;
-  readonly emptyLabel: string;
-  readonly noMatchLabel: string;
-  readonly onSelect: (item: T) => void;
-  readonly align?: "start" | "end";
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const filtered = filterLinkableSpaceItems(items, query, getLabel);
-  const ids = filtered.map(getId);
-
-  return (
-    <Combobox
-      items={ids}
-      filteredItems={ids}
-      filter={null}
-      autoHighlight
-      value={null}
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen);
-        if (!nextOpen) setQuery("");
-      }}
-      onValueChange={(selectedId) => {
-        if (!selectedId) return;
-        const match = items.find((item) => getId(item) === selectedId);
-        if (match) {
-          onSelect(match);
-          setOpen(false);
-          setQuery("");
-        }
-      }}
-    >
-      <ComboboxTrigger
-        render={
-          <Button size="xs" variant="ghost" aria-label={triggerAriaLabel}>
-            <span>{triggerLabel}</span>
-          </Button>
-        }
-      />
-      <ComboboxPopup align={align} side="bottom" className="w-72">
-        <ComboboxSearchInput
-          aria-label={searchPlaceholder}
-          placeholder={searchPlaceholder}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <ComboboxList className="max-h-64">
-          {filtered.length === 0 ? (
-            <p className="px-2.5 py-2 text-xs text-muted-foreground">
-              {query.trim().length > 0 ? noMatchLabel : emptyLabel}
-            </p>
-          ) : (
-            filtered.map((item, index) => (
-              <ComboboxItem key={ids[index]} hideIndicator index={index} value={ids[index]}>
-                <span className="min-w-0 flex-1 truncate">{getLabel(item)}</span>
-              </ComboboxItem>
-            ))
-          )}
-        </ComboboxList>
-      </ComboboxPopup>
-    </Combobox>
-  );
-}
 
 function SpaceMountItemRow({
   environmentId,
@@ -441,6 +357,15 @@ export function SilanSpacePage({
   const [nextStepDraft, setNextStepDraft] = useState("");
 
   const [selectedMountId, setSelectedMountId] = useState<SilanSpaceMountId | null>(null);
+  const credentialsPanelId = useId();
+  const [credentialsOpen, setCredentialsOpen] = useState(false);
+  const spaceCredentials = useSilanSpaceCredentialsState(environmentId, space?.id ?? null, ready);
+  const openCredentialsVault = () => {
+    void navigate({
+      to: "/settings/secrets",
+      search: silanSettingsSearch(search.environmentId),
+    });
+  };
 
   const loadState = resolveSpacePageLoadState({
     selectionStatus: selection.status,
@@ -1076,392 +1001,443 @@ export function SilanSpacePage({
   );
 
   return (
-    <SidebarInset
-      aria-label={space.title}
-      role="main"
-      className="flex h-dvh min-h-0 flex-col overflow-hidden"
-    >
-      <WorkspacePageHeader electron={isElectron}>
-        <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1.5">
-          <Menu>
-            <MenuTrigger
-              render={<Button size="icon-sm" variant="ghost" aria-label={gt("Space options")} />}
-            >
-              <EllipsisIcon className="size-4" />
-            </MenuTrigger>
-            <MenuPopup align="end">
-              <MenuItem onClick={() => setEditMetaOpen(true)}>
-                <PencilIcon className="size-3.5" />
-                <T>Edit name & goal…</T>
-              </MenuItem>
-              <MenuItem onClick={() => void updateSpaceMeta(space.id, { pinned: !space.pinned })}>
-                <PinIcon className="size-3.5" />
-                {space.pinned ? <T>Unpin space</T> : <T>Pin space</T>}
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-        </div>
-      </WorkspacePageHeader>
-
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto w-full max-w-180 space-y-5 px-4 pt-4 pb-6 sm:space-y-6 sm:px-6 sm:pt-7 sm:pb-10">
-          <header className="flex flex-col items-start gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-            <div className="flex w-full min-w-0 flex-1 items-start gap-3">
-              <SilanSpaceSeal space={space} state={spaceRingState} size="lg" />
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 data-silan-display="" className="text-xl font-medium text-foreground">
-                    {space.title}
-                  </h1>
-                </div>
-
-                {editingGoal ? (
-                  <form
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void updateSpaceMeta(space.id, { goal: goalDraft });
-                      setEditingGoal(false);
-                    }}
-                    className="flex items-center gap-2 pt-0.5"
-                  >
-                    <Input
-                      autoFocus
-                      size="sm"
-                      maxLength={240}
-                      value={goalDraft}
-                      onChange={(event) => setGoalDraft(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") setEditingGoal(false);
-                      }}
-                      placeholder={gt("Write a goal")}
-                    />
-                    <Button type="submit" size="xs">
-                      <T>Save</T>
-                    </Button>
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGoalDraft(space.goal);
-                      setEditingGoal(true);
-                    }}
-                    className="block cursor-pointer text-start text-sm text-muted-foreground hover:text-foreground"
-                  >
-                    {space.goal || gt("Add a goal")}
-                  </button>
-                )}
-              </div>
-            </div>
-
+    <>
+      <SidebarInset
+        aria-label={space.title}
+        role="main"
+        className="flex h-dvh min-h-0 flex-col overflow-hidden"
+      >
+        <WorkspacePageHeader electron={isElectron}>
+          <div className="[-webkit-app-region:no-drag] ms-auto flex shrink-0 items-center gap-1">
+            {spaceCredentials.available ? (
+              <SilanSpaceCredentialsTopbarButton
+                open={credentialsOpen}
+                panelId={credentialsPanelId}
+                activeTotal={spaceCredentials.partition.activeTotal}
+                hasAttention={spaceCredentials.partition.hasAttention}
+                onToggle={() => setCredentialsOpen((prev) => !prev)}
+              />
+            ) : null}
             <Menu>
               <MenuTrigger
-                render={
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    aria-label={gt("Space status")}
-                    data-silan-space-status-trigger=""
-                  />
-                }
+                render={<Button size="icon-sm" variant="ghost" aria-label={gt("Space options")} />}
               >
-                <span
-                  aria-hidden="true"
-                  className={cn("size-1.5 rounded-full", statusDotClass[space.status])}
-                />
-                <span>{statusLabels[space.status]}</span>
-                <ChevronDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />
+                <EllipsisIcon className="size-4" />
               </MenuTrigger>
               <MenuPopup align="end">
-                {(["active", "paused", "completed", "abandoned"] as const).map((st) => (
-                  <MenuItem key={st} onClick={() => void setSpaceStatus(space.id, st)}>
-                    <span
-                      aria-hidden="true"
-                      className={cn("me-2 inline-block size-1.5 rounded-full", statusDotClass[st])}
-                    />
-                    <span>{statusLabels[st]}</span>
-                    {space.status === st ? <CheckIcon className="ms-auto size-3.5" /> : null}
-                  </MenuItem>
-                ))}
+                <MenuItem onClick={() => setEditMetaOpen(true)}>
+                  <PencilIcon className="size-3.5" />
+                  <T>Edit name & goal…</T>
+                </MenuItem>
+                <MenuItem onClick={() => void updateSpaceMeta(space.id, { pinned: !space.pinned })}>
+                  <PinIcon className="size-3.5" />
+                  {space.pinned ? <T>Unpin space</T> : <T>Pin space</T>}
+                </MenuItem>
+                {spaceCredentials.available ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem onClick={() => setCredentialsOpen((prev) => !prev)}>
+                      <KeyRoundIcon className="size-3.5" />
+                      {credentialsOpen ? (
+                        <T>Hide space credentials</T>
+                      ) : (
+                        <T>View space credentials</T>
+                      )}
+                    </MenuItem>
+                    <MenuItem onClick={openCredentialsVault}>
+                      <ArrowUpRightIcon className="size-3.5" />
+                      <T>Manage in vault</T>
+                    </MenuItem>
+                  </>
+                ) : null}
               </MenuPopup>
             </Menu>
-          </header>
+          </div>
+        </WorkspacePageHeader>
 
-          <section
-            aria-label={gt("Progress")}
-            data-silan-space-progress=""
-            className="space-y-3 rounded-xl bg-silan-mist p-4"
-          >
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 font-medium text-foreground">
-                <span>
-                  <T>Progress</T>
-                </span>
-                <span className="font-normal text-muted-foreground">
-                  · {formatDayAwareTimestamp(space.progress.updatedAt, "locale")}
-                </span>
-              </div>
-              {!editingProgress ? (
-                <InlineButton tone="muted" onClick={beginEditProgress}>
-                  <T context="silan space progress">Revise</T>
-                </InlineButton>
-              ) : null}
-            </div>
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="mx-auto w-full max-w-180 space-y-5 px-4 pt-4 pb-6 sm:space-y-6 sm:px-6 sm:pt-7 sm:pb-10">
+            <header className="flex flex-col items-start gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+              <div className="flex w-full min-w-0 flex-1 items-start gap-3">
+                <SilanSpaceSeal space={space} state={spaceRingState} size="lg" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h1 data-silan-display="" className="text-xl font-medium text-foreground">
+                      {space.title}
+                    </h1>
+                  </div>
 
-            {editingProgress ? (
-              <div className="space-y-2.5 text-xs">
-                <div>
-                  <label className="mb-1 block text-muted-foreground">
-                    <T context="silan space progress status">Status</T>
-                  </label>
-                  <Textarea
-                    rows={2}
-                    value={whereDraft}
-                    onChange={(event) => setWhereDraft(event.target.value)}
-                  />
-                </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-muted-foreground">
-                      <T context="silan space progress blockers">Blockers</T>
-                    </label>
-                    <Input
-                      size="sm"
-                      value={blockedDraft}
-                      onChange={(event) => setBlockedDraft(event.target.value)}
-                      placeholder={gt("No blockers noted")}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-muted-foreground">
-                      <T context="silan space progress next">Next</T>
-                    </label>
-                    <Input
-                      size="sm"
-                      value={nextStepDraft}
-                      onChange={(event) => setNextStepDraft(event.target.value)}
-                      placeholder={gt("Next", { $context: "silan space progress next" })}
-                    />
-                  </div>
-                </div>
-                <div className="flex justify-end gap-2 pt-1">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setEditingProgress(false)}
-                  >
-                    <T>Cancel</T>
-                  </Button>
-                  <Button type="button" size="xs" onClick={() => void saveProgress()}>
-                    <T>Save progress</T>
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <dl className="space-y-2 text-xs leading-relaxed">
-                <div className="flex items-baseline gap-2.5">
-                  <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
-                    <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
-                    <T context="silan space progress status">Status</T>
-                  </dt>
-                  <dd className="min-w-0 flex-1 text-foreground">{space.progress.whereWeAre}</dd>
-                </div>
-                <div className="flex items-baseline gap-2.5">
-                  <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "size-1.5 rounded-full",
-                        space.progress.blockedOn ? "bg-silan-ochre" : "bg-border",
-                      )}
-                    />
-                    <T context="silan space progress blockers">Blockers</T>
-                  </dt>
-                  <dd
-                    className={cn(
-                      "min-w-0 flex-1",
-                      space.progress.blockedOn
-                        ? "text-silan-ochre-foreground"
-                        : "text-muted-foreground",
-                    )}
-                  >
-                    {space.progress.blockedOn || gt("No blockers noted")}
-                  </dd>
-                </div>
-                {space.progress.nextStep ? (
-                  <div className="flex items-baseline gap-2.5">
-                    <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 rounded-full bg-muted-foreground/70"
+                  {editingGoal ? (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void updateSpaceMeta(space.id, { goal: goalDraft });
+                        setEditingGoal(false);
+                      }}
+                      className="flex items-center gap-2 pt-0.5"
+                    >
+                      <Input
+                        autoFocus
+                        size="sm"
+                        maxLength={240}
+                        value={goalDraft}
+                        onChange={(event) => setGoalDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setEditingGoal(false);
+                        }}
+                        placeholder={gt("Write a goal")}
                       />
-                      <T context="silan space progress next">Next</T>
-                    </dt>
-                    <dd className="min-w-0 flex-1 text-foreground">{space.progress.nextStep}</dd>
-                  </div>
-                ) : null}
-              </dl>
-            )}
-          </section>
-
-          <nav
-            aria-label={gt("Space sections")}
-            data-silan-space-tabs=""
-            data-h-scroll-fade=""
-            className="flex items-center gap-4 overflow-x-auto border-b border-border/75 text-xs whitespace-nowrap sm:gap-5"
-          >
-            {tabs.map((tabItem) => {
-              const selected = activeTab === tabItem.id;
-              return (
-                <button
-                  key={tabItem.id}
-                  type="button"
-                  onClick={() => setActiveTab(tabItem.id)}
-                  className={cn(
-                    "-mb-px shrink-0 cursor-pointer border-b-2 pb-2.5 font-medium transition-colors",
-                    selected
-                      ? "border-primary text-foreground"
-                      : "border-transparent text-muted-foreground hover:text-foreground",
+                      <Button type="submit" size="xs">
+                        <T>Save</T>
+                      </Button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGoalDraft(space.goal);
+                        setEditingGoal(true);
+                      }}
+                      className="block cursor-pointer text-start text-sm text-muted-foreground hover:text-foreground"
+                    >
+                      {space.goal || gt("Add a goal")}
+                    </button>
                   )}
-                >
-                  {tabItem.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {activeTab === "overview" ? (
-            <div className="space-y-7">
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                {renderTopicsCard(5)}
-                {renderNotesCard(5)}
+                </div>
               </div>
-              {renderCompanionsAndMountsSection()}
-            </div>
-          ) : activeTab === "topics" ? (
-            renderTopicsCard()
-          ) : activeTab === "notes" ? (
-            renderNotesCard()
-          ) : activeTab === "companions" ? (
-            renderCompanionsAndMountsSection()
-          ) : SILAN_SPACE_WORKFLOWS_ENABLED ? (
-            <SpaceWorkflowsSection workflows={space.workflows} />
-          ) : null}
-        </div>
-      </ScrollArea>
 
-      <div
-        data-silan-space-composer-bar=""
-        className="shrink-0 bg-background px-3 pt-1.5 pb-3 sm:px-6 sm:pt-2 sm:pb-5"
-      >
-        <SilanComposer
-          environmentId={environmentId}
-          explicitEnvironmentId={search.environmentId}
-          conversationId={null}
-          draftSpaceId={space.id}
-          draftMountId={
-            effectiveMount && !effectiveMount.mount.missing ? effectiveMount.mount.id : null
-          }
-          conversation={null}
-          modelConfigured={selection.status === "ready" && selection.modelConfigured}
-          noteReference={null}
-          notes={allNotes}
-          memories={allMemories}
-          onOpenNotes={() =>
-            void navigate({
-              to: "/notes",
-              search: silanEnvironmentSearch(search.environmentId),
-            })
-          }
-          onNewTopic={() => {
-            const el = document.querySelector<HTMLTextAreaElement>("[data-silan-composer-input]");
-            el?.focus();
-          }}
-          canSave={canSaveMessage}
-          onCreated={async (createdId) => {
-            openTopic(createdId);
-          }}
-          onConflict={() => {}}
-          onDenied={() => {}}
-          pinEnvironment={async () => {}}
-          trailingStartSlot={
-            delegationMountState.kind === "multiple" ? (
               <Menu>
                 <MenuTrigger
                   render={
-                    <button
-                      type="button"
-                      data-silan-pill-chip=""
-                      aria-label={gt("Target mount: {mount}", {
-                        mount: effectiveMount?.title ?? gt("Choose mount"),
-                      })}
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      aria-label={gt("Space status")}
+                      data-silan-space-status-trigger=""
                     />
                   }
                 >
-                  <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
-                  <span className="max-w-14 truncate sm:max-w-28">
-                    {effectiveMount?.title ?? gt("Choose mount")}
-                  </span>
-                  <ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
+                  <span
+                    aria-hidden="true"
+                    className={cn("size-1.5 rounded-full", statusDotClass[space.status])}
+                  />
+                  <span>{statusLabels[space.status]}</span>
+                  <ChevronDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />
                 </MenuTrigger>
-                <MenuPopup align="end" side="top">
-                  {resolvedMounts.map((m) => (
-                    <MenuItem key={m.mount.id} onClick={() => setSelectedMountId(m.mount.id)}>
-                      <span>{m.title}</span>
-                      {m.mount.id === effectiveMountId ? (
-                        <CheckIcon className="ms-auto size-3.5" />
-                      ) : null}
+                <MenuPopup align="end">
+                  {(["active", "paused", "completed", "abandoned"] as const).map((st) => (
+                    <MenuItem key={st} onClick={() => void setSpaceStatus(space.id, st)}>
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "me-2 inline-block size-1.5 rounded-full",
+                          statusDotClass[st],
+                        )}
+                      />
+                      <span>{statusLabels[st]}</span>
+                      {space.status === st ? <CheckIcon className="ms-auto size-3.5" /> : null}
                     </MenuItem>
                   ))}
                 </MenuPopup>
               </Menu>
-            ) : undefined
-          }
-        />
-      </div>
+            </header>
 
-      {mountDialogOpen ? (
-        <SilanSpaceMountDialog
-          open={mountDialogOpen}
-          onOpenChange={setMountDialogOpen}
+            <section
+              aria-label={gt("Progress")}
+              data-silan-space-progress=""
+              className="space-y-3 rounded-xl bg-silan-mist p-4"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 font-medium text-foreground">
+                  <span>
+                    <T>Progress</T>
+                  </span>
+                  <span className="font-normal text-muted-foreground">
+                    · {formatDayAwareTimestamp(space.progress.updatedAt, "locale")}
+                  </span>
+                </div>
+                {!editingProgress ? (
+                  <InlineButton tone="muted" onClick={beginEditProgress}>
+                    <T context="silan space progress">Revise</T>
+                  </InlineButton>
+                ) : null}
+              </div>
+
+              {editingProgress ? (
+                <div className="space-y-2.5 text-xs">
+                  <div>
+                    <label className="mb-1 block text-muted-foreground">
+                      <T context="silan space progress status">Status</T>
+                    </label>
+                    <Textarea
+                      rows={2}
+                      value={whereDraft}
+                      onChange={(event) => setWhereDraft(event.target.value)}
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-muted-foreground">
+                        <T context="silan space progress blockers">Blockers</T>
+                      </label>
+                      <Input
+                        size="sm"
+                        value={blockedDraft}
+                        onChange={(event) => setBlockedDraft(event.target.value)}
+                        placeholder={gt("No blockers noted")}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-muted-foreground">
+                        <T context="silan space progress next">Next</T>
+                      </label>
+                      <Input
+                        size="sm"
+                        value={nextStepDraft}
+                        onChange={(event) => setNextStepDraft(event.target.value)}
+                        placeholder={gt("Next", { $context: "silan space progress next" })}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setEditingProgress(false)}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                    <Button type="button" size="xs" onClick={() => void saveProgress()}>
+                      <T>Save progress</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <dl className="space-y-2 text-xs leading-relaxed">
+                  <div className="flex items-baseline gap-2.5">
+                    <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
+                      <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
+                      <T context="silan space progress status">Status</T>
+                    </dt>
+                    <dd className="min-w-0 flex-1 text-foreground">{space.progress.whereWeAre}</dd>
+                  </div>
+                  <div className="flex items-baseline gap-2.5">
+                    <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          space.progress.blockedOn ? "bg-silan-ochre" : "bg-border",
+                        )}
+                      />
+                      <T context="silan space progress blockers">Blockers</T>
+                    </dt>
+                    <dd
+                      className={cn(
+                        "min-w-0 flex-1",
+                        space.progress.blockedOn
+                          ? "text-silan-ochre-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      {space.progress.blockedOn || gt("No blockers noted")}
+                    </dd>
+                  </div>
+                  {space.progress.nextStep ? (
+                    <div className="flex items-baseline gap-2.5">
+                      <dt className="flex w-16 shrink-0 items-center gap-1.5 text-muted-foreground">
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 rounded-full bg-muted-foreground/70"
+                        />
+                        <T context="silan space progress next">Next</T>
+                      </dt>
+                      <dd className="min-w-0 flex-1 text-foreground">{space.progress.nextStep}</dd>
+                    </div>
+                  ) : null}
+                </dl>
+              )}
+            </section>
+
+            <nav
+              aria-label={gt("Space sections")}
+              data-silan-space-tabs=""
+              data-h-scroll-fade=""
+              className="flex items-center gap-4 overflow-x-auto border-b border-border/75 text-xs whitespace-nowrap sm:gap-5"
+            >
+              {tabs.map((tabItem) => {
+                const selected = activeTab === tabItem.id;
+                return (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    onClick={() => setActiveTab(tabItem.id)}
+                    className={cn(
+                      "-mb-px shrink-0 cursor-pointer border-b-2 pb-2.5 font-medium transition-colors",
+                      selected
+                        ? "border-primary text-foreground"
+                        : "border-transparent text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {tabItem.label}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {activeTab === "overview" ? (
+              <div className="space-y-7">
+                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                  {renderTopicsCard(5)}
+                  {renderNotesCard(5)}
+                </div>
+                {renderCompanionsAndMountsSection()}
+              </div>
+            ) : activeTab === "topics" ? (
+              renderTopicsCard()
+            ) : activeTab === "notes" ? (
+              renderNotesCard()
+            ) : activeTab === "companions" ? (
+              renderCompanionsAndMountsSection()
+            ) : SILAN_SPACE_WORKFLOWS_ENABLED ? (
+              <SpaceWorkflowsSection workflows={space.workflows} />
+            ) : null}
+          </div>
+        </ScrollArea>
+
+        <div
+          data-silan-space-composer-bar=""
+          className="shrink-0 bg-background px-3 pt-1.5 pb-3 sm:px-6 sm:pt-2 sm:pb-5"
+        >
+          <SilanComposer
+            environmentId={environmentId}
+            explicitEnvironmentId={search.environmentId}
+            conversationId={null}
+            draftSpaceId={space.id}
+            draftMountId={
+              effectiveMount && !effectiveMount.mount.missing ? effectiveMount.mount.id : null
+            }
+            conversation={null}
+            modelConfigured={selection.status === "ready" && selection.modelConfigured}
+            noteReference={null}
+            notes={allNotes}
+            memories={allMemories}
+            onOpenNotes={() =>
+              void navigate({
+                to: "/notes",
+                search: silanEnvironmentSearch(search.environmentId),
+              })
+            }
+            onNewTopic={() => {
+              const el = document.querySelector<HTMLTextAreaElement>("[data-silan-composer-input]");
+              el?.focus();
+            }}
+            canSave={canSaveMessage}
+            onCreated={async (createdId) => {
+              openTopic(createdId);
+            }}
+            onConflict={() => {}}
+            onDenied={() => {}}
+            pinEnvironment={async () => {}}
+            trailingStartSlot={
+              delegationMountState.kind === "multiple" ? (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        data-silan-pill-chip=""
+                        aria-label={gt("Target mount: {mount}", {
+                          mount: effectiveMount?.title ?? gt("Choose mount"),
+                        })}
+                      />
+                    }
+                  >
+                    <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                    <span className="max-w-14 truncate sm:max-w-28">
+                      {effectiveMount?.title ?? gt("Choose mount")}
+                    </span>
+                    <ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
+                  </MenuTrigger>
+                  <MenuPopup align="end" side="top">
+                    {resolvedMounts.map((m) => (
+                      <MenuItem key={m.mount.id} onClick={() => setSelectedMountId(m.mount.id)}>
+                        <span>{m.title}</span>
+                        {m.mount.id === effectiveMountId ? (
+                          <CheckIcon className="ms-auto size-3.5" />
+                        ) : null}
+                      </MenuItem>
+                    ))}
+                  </MenuPopup>
+                </Menu>
+              ) : undefined
+            }
+          />
+        </div>
+
+        {mountDialogOpen ? (
+          <SilanSpaceMountDialog
+            open={mountDialogOpen}
+            onOpenChange={setMountDialogOpen}
+            environmentId={environmentId}
+            spaceId={space.id}
+            spaceTitle={space.title}
+            currentMountProjectIds={space.mountProjectIds}
+            mountableProjects={mountableProjects}
+            mountSharingMap={mountSharingMap}
+            onSaveMounts={(nextIds) => setSpaceMounts(space.id, nextIds)}
+            onCreateAndAttachLocalMount={(input) => createAndAttachLocalMount(space.id, input)}
+          />
+        ) : null}
+
+        {editMetaOpen ? (
+          <SilanCreateSpaceDialog
+            mode="edit"
+            open={editMetaOpen}
+            onOpenChange={setEditMetaOpen}
+            initialTitle={space.title}
+            initialGoal={space.goal}
+            initialMountProjectIds={space.mountProjectIds}
+            mountableProjects={mountableProjects}
+            mountSharingMap={mountSharingMap}
+            onSubmit={async (values) => {
+              const metaOutcome = await updateSpaceMeta(space.id, {
+                title: values.title,
+                goal: values.goal,
+              });
+              if (!metaOutcome.ok) return metaOutcome;
+              const mountsOutcome = await setSpaceMounts(space.id, values.mountProjectIds);
+              if (!mountsOutcome.ok) return mountsOutcome;
+              for (const localMount of values.localMounts) {
+                const localOutcome = await createAndAttachLocalMount(space.id, localMount);
+                if (!localOutcome.ok) return localOutcome;
+              }
+              return { ok: true };
+            }}
+          />
+        ) : null}
+      </SidebarInset>
+
+      {spaceCredentials.available ? (
+        <SilanSpaceCredentialsPanel
+          open={credentialsOpen}
+          onClose={() => setCredentialsOpen(false)}
+          panelId={credentialsPanelId}
           environmentId={environmentId}
           spaceId={space.id}
-          spaceTitle={space.title}
-          currentMountProjectIds={space.mountProjectIds}
-          mountableProjects={mountableProjects}
-          mountSharingMap={mountSharingMap}
-          onSaveMounts={(nextIds) => setSpaceMounts(space.id, nextIds)}
-          onCreateAndAttachLocalMount={(input) => createAndAttachLocalMount(space.id, input)}
+          spaces={spaces.map((item) => ({ id: item.id, title: item.title }))}
+          botRoster={botRoster}
+          environmentWorks={environmentWorks}
+          background={background}
+          isLoading={spaceCredentials.isLoading}
+          isError={spaceCredentials.isError}
+          partition={spaceCredentials.partition}
+          nowMs={spaceCredentials.nowMs}
+          onRefresh={spaceCredentials.refresh}
+          onOpenVault={openCredentialsVault}
         />
       ) : null}
-
-      {editMetaOpen ? (
-        <SilanCreateSpaceDialog
-          mode="edit"
-          open={editMetaOpen}
-          onOpenChange={setEditMetaOpen}
-          initialTitle={space.title}
-          initialGoal={space.goal}
-          initialMountProjectIds={space.mountProjectIds}
-          mountableProjects={mountableProjects}
-          mountSharingMap={mountSharingMap}
-          onSubmit={async (values) => {
-            const metaOutcome = await updateSpaceMeta(space.id, {
-              title: values.title,
-              goal: values.goal,
-            });
-            if (!metaOutcome.ok) return metaOutcome;
-            const mountsOutcome = await setSpaceMounts(space.id, values.mountProjectIds);
-            if (!mountsOutcome.ok) return mountsOutcome;
-            for (const localMount of values.localMounts) {
-              const localOutcome = await createAndAttachLocalMount(space.id, localMount);
-              if (!localOutcome.ok) return localOutcome;
-            }
-            return { ok: true };
-          }}
-        />
-      ) : null}
-    </SidebarInset>
+    </>
   );
 }
