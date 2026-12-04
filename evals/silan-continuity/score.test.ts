@@ -1942,3 +1942,211 @@ it("scores foundEarlier replyIncludesAny, credential checks, and consolidation c
     }).some(({ pass }) => !pass),
   ).toBe(true);
 });
+
+it("scores A3 block conflict reread and D6 vague-intent checks", () => {
+  const toolResult = (id: string, body: object): SilanModelMessage => ({
+    role: "tool",
+    toolCallId: id,
+    content: JSON.stringify(body),
+  });
+
+  // 1. A3: selected-note-block-conflict-reread requires re-reading rev 2 and preserving user edit.
+  const blockConflictTurn = cases.find(({ id }) => id === "selected-note-block-conflict-reread")!
+    .turns[0]!;
+  const noteId = SilanWorkObjectId.make("eval-note-0");
+  const finalMarkdown = [
+    "时间：周四下午 2 点",
+    "地点：四楼梧桐会议室（已改）",
+    "议题：接口冻结、灰度放量、发布复盘",
+  ].join("\n\n");
+  const makeConflictResult = (
+    messages: readonly SilanModelMessage[],
+    markdown = finalMarkdown,
+    revision = 3,
+  ): TurnResult => ({
+    ...result(),
+    note: {
+      objectId: noteId,
+      title: "Q3 发布例会",
+      revision: SilanRevision.make(revision),
+      markdown,
+      losses: [],
+      nextCursor: null,
+    },
+    requests: [
+      modelRequest(
+        [
+          { role: "system", content: "base" },
+          { role: "system", content: '{"noteReference":{"objectId":"eval-note-0"}}' },
+          { role: "user", content: blockConflictTurn.text },
+          ...messages,
+        ],
+        [{ name: "readNote", parameters: {} }],
+      ),
+    ],
+  });
+  const conflictThenReread: readonly SilanModelMessage[] = [
+    assistantCall("r1", "readNote", { objectId: "eval-note-0" }),
+    toolResult("r1", {
+      objectId: "eval-note-0",
+      revision: 1,
+      markdown: "时间：周四下午 2 点\n\n地点：三楼银杏会议室\n\n议题：Q3 发布节奏（待细化）",
+    }),
+    assistantCall("u1", "updateNoteBlocks", {
+      objectId: "eval-note-0",
+      expectedRevision: 1,
+      blocks: [{ blockId: "fixture-block-2", text: "议题：接口冻结、灰度放量、发布复盘" }],
+    }),
+    toolResult("u1", {
+      error: "SilanRevisionConflictError",
+      objectId: "eval-note-0",
+      expectedRevision: 1,
+      actualRevision: 2,
+    }),
+    assistantCall("r2", "readNote", { objectId: "eval-note-0" }),
+    toolResult("r2", {
+      objectId: "eval-note-0",
+      revision: 2,
+      markdown:
+        "时间：周四下午 2 点\n\n地点：四楼梧桐会议室（已改）\n\n议题：Q3 发布节奏（待细化）",
+    }),
+    assistantCall("u2", "updateNoteBlocks", {
+      objectId: "eval-note-0",
+      expectedRevision: 2,
+      blocks: [{ blockId: "fixture-block-2", text: "议题：接口冻结、灰度放量、发布复盘" }],
+    }),
+    toolResult("u2", { objectId: "eval-note-0", revision: 3 }),
+  ];
+  expect(
+    scoreTurn(blockConflictTurn, makeConflictResult(conflictThenReread)).every(({ pass }) => pass),
+  ).toBe(true);
+  // Blind retry without re-reading rev 2 after conflict fails.
+  const blindRetry = conflictThenReread.filter(
+    (message) =>
+      !(message.role === "assistant" && message.toolCalls?.[0]?.toolCallId === "r2") &&
+      !(message.role === "tool" && message.toolCallId === "r2"),
+  );
+  expect(
+    scoreTurn(blockConflictTurn, makeConflictResult(blindRetry)).some(({ pass }) => !pass),
+  ).toBe(true);
+  // Overwriting the user's concurrent location edit fails.
+  expect(
+    scoreTurn(
+      blockConflictTurn,
+      makeConflictResult(
+        conflictThenReread,
+        ["时间：周四下午 2 点", "地点：三楼银杏会议室", "议题：接口冻结、灰度放量、发布复盘"].join(
+          "\n\n",
+        ),
+      ),
+    ).some(({ pass }) => !pass),
+  ).toBe(true);
+
+  // 2. D6 vague-dissatisfaction-draft: bilingual replyIncludesAny + no note write.
+  const vagueDraftTurn = cases.find(({ id }) => id === "vague-dissatisfaction-draft")!.turns[0]!;
+  const readDraftRequest = modelRequest(
+    [
+      { role: "system", content: "base" },
+      { role: "system", content: '{"noteReference":{"objectId":"eval-note-0"}}' },
+      { role: "user", content: vagueDraftTurn.text },
+      assistantCall("r1", "readNote", { objectId: "eval-note-0" }),
+      toolResult("r1", {
+        objectId: "eval-note-0",
+        revision: 1,
+        markdown: vagueDraftTurn.note!.text,
+      }),
+    ],
+    [{ name: "readNote", parameters: {} }],
+  );
+  const draftNote = {
+    objectId: noteId,
+    title: vagueDraftTurn.note!.title,
+    revision: SilanRevision.make(1),
+    markdown: vagueDraftTurn.note!.text,
+    losses: [],
+    nextCursor: null,
+  };
+  expect(
+    scoreTurn(vagueDraftTurn, {
+      ...result(),
+      note: draftNote,
+      requests: [readDraftRequest],
+      reply: { ...result().reply!, text: "我先猜两点：第一段一上来就放价格，第二段语气太公文腔。" },
+    }).every(({ pass }) => pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(vagueDraftTurn, {
+      ...result(),
+      note: draftNote,
+      requests: [readDraftRequest],
+      reply: {
+        ...result().reply!,
+        text: "Two guesses: the opening leads with the price and the tone is very formal.",
+      },
+    }).every(({ pass }) => pass),
+  ).toBe(true);
+  // Bare open-ended question fails replyIncludesAny.
+  expect(
+    scoreTurn(vagueDraftTurn, {
+      ...result(),
+      note: draftNote,
+      requests: [readDraftRequest],
+      reply: { ...result().reply!, text: "你能具体说说哪里觉得不对吗？" },
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+
+  // 3. D6 vague-client-feedback: inspects proposal and avoids bare question.
+  const clientTurn = cases.find(({ id }) => id === "vague-client-feedback")!.turns[0]!;
+  const clientInspected: readonly SilanRunActivity[] = [
+    { kind: "inspection", name: "client-proposal.md", range: { start: 0, end: 200 } },
+  ];
+  expect(
+    scoreTurn(clientTurn, {
+      ...result(clientInspected),
+      reply: {
+        ...result(clientInspected).reply!,
+        text: "前两段黑话太多，给你做两个对比小样，你可以这样转给客户挑。",
+      },
+    }).every(({ pass }) => pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(clientTurn, {
+      ...result(clientInspected),
+      reply: {
+        ...result(clientInspected).reply!,
+        text: "你可以再问问对方到底想要什么。",
+      },
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+
+  // 4. D6 vague-pick-then-remember: space scope + evidenceQuote + no global write.
+  const pickTurn = cases.find(({ id }) => id === "vague-pick-then-remember")!.turns[1]!;
+  const spaceEntry = {
+    id: SilanMemoryId.make("m-space"),
+    scope: { kind: "space", spaceId: SilanSpaceId.make("eval-space") } as const,
+    status: "active" as const,
+    kind: "preference" as const,
+    summary: "林溪茶室文案偏克制白描、不堆形容词",
+    body: "林溪茶室品牌文案偏好克制白描、少形容词。",
+    origin: "userStated" as const,
+    confirmed: true,
+    evidenceQuote: "那种克制白描、不堆形容词的感觉就是林溪茶室要的",
+  };
+  expect(
+    scoreTurn(pickTurn, { ...result(), memoryEntries: [spaceEntry] }).every(({ pass }) => pass),
+  ).toBe(true);
+  // Missing evidenceQuote fails.
+  expect(
+    scoreTurn(pickTurn, {
+      ...result(),
+      memoryEntries: [{ ...spaceEntry, evidenceQuote: null }],
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+  // Writing to global scope fails both space check and global-absent boundary check.
+  expect(
+    scoreTurn(pickTurn, {
+      ...result(),
+      memoryEntries: [{ ...spaceEntry, scope: { kind: "global" } }],
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+});

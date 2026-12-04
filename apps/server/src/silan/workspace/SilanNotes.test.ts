@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -705,4 +706,65 @@ it.effect(
       );
       assert.equal(inSpaceA.pages[0]?.match?.blockId, "sp-1");
     }).pipe(Effect.provide(driver)),
+);
+
+it.effect("records revision conflict attributes on the note commit span", () =>
+  Effect.gen(function* () {
+    const notes = yield* SilanNotes;
+    const recorded: Array<{ readonly name: string; readonly attributes: Record<string, unknown> }> =
+      [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (endTime, exit) => {
+          end(endTime, exit);
+          recorded.push({ name: span.name, attributes: Object.fromEntries(span.attributes) });
+        };
+        return span;
+      },
+    });
+    const commitSpans = () => recorded.filter((span) => span.name === "SilanNotes.commitNotes");
+
+    yield* Effect.gen(function* () {
+      yield* notes.createPage(
+        authorize,
+        { commandId: CommandId.make("span-create"), objectId, title: "页" },
+        "client",
+      );
+      const appended = yield* notes.createBlock(
+        authorize,
+        {
+          commandId: CommandId.make("span-append"),
+          objectId,
+          expectedRevision: SilanRevision.make(1),
+          text: "原文",
+        },
+        "client",
+      );
+      const blockId = appended.result.createdBlockIds![0]!;
+      const stale = yield* Effect.exit(
+        notes.updateBlocks(
+          authorize,
+          {
+            commandId: CommandId.make("span-update-stale"),
+            objectId,
+            expectedRevision: SilanRevision.make(1),
+            blocks: [{ blockId, text: "过期写入" }],
+          },
+          "silan",
+        ),
+      );
+      assert.isTrue(Exit.isFailure(stale));
+      const spans = commitSpans();
+      for (const span of spans.slice(0, -1)) {
+        expect(span.attributes).not.toHaveProperty("silan.notes.revision_conflict");
+      }
+      expect(spans.at(-1)?.attributes).toMatchObject({
+        "silan.notes.revision_conflict": true,
+        "silan.notes.expected_revision": 1,
+        "silan.notes.actual_revision": 2,
+      });
+    }).pipe(Effect.withTracer(tracer));
+  }).pipe(Effect.provide(driver)),
 );

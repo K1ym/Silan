@@ -19,6 +19,7 @@ import {
   type SilanConversation,
   type SilanWorkingRuleKey,
 } from "@t3tools/contracts/silan/domain";
+import { SilanNoteBlockId } from "@t3tools/contracts/silan/notes";
 import type {
   SilanModelError,
   SilanModelMessage,
@@ -621,6 +622,29 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       const note = input.note;
       const objectId = SilanWorkObjectId.make(`eval-note-${index}`);
       if (note) {
+        const blocks = note.blocks?.length
+          ? note.blocks.map((text, blockIndex) => ({
+              action: "put" as const,
+              block: {
+                id: `fixture-block-${blockIndex}`,
+                parent_id: null,
+                order: blockIndex + 1,
+                kind: "text" as const,
+                content: [{ text }],
+              },
+            }))
+          : [
+              {
+                action: "put" as const,
+                block: {
+                  id: "fixture-opening",
+                  parent_id: null,
+                  order: 1,
+                  kind: "text" as const,
+                  content: [{ text: note.text }],
+                },
+              },
+            ];
         yield* service.mutateNotes(owner, {
           commandId: CommandId.make(`note-${index}`),
           mutations: [
@@ -628,24 +652,14 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
               action: "create",
               objectId,
               title: note.title,
-              blocks: [
-                {
-                  action: "put",
-                  block: {
-                    id: "fixture-opening",
-                    parent_id: null,
-                    order: 1,
-                    kind: "text",
-                    content: [{ text: note.text }],
-                  },
-                },
-              ],
+              blocks,
             },
           ],
         });
       }
       const concurrentEdit = note?.concurrentEdit;
-      if (concurrentEdit) {
+      const concurrentBlockEdit = note?.concurrentBlockEdit;
+      if (concurrentEdit || concurrentBlockEdit) {
         beforeModel = (request) => {
           const latest = request.messages.at(-1);
           if (
@@ -655,12 +669,29 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           )
             return Effect.void;
           beforeModel = undefined;
+          if (concurrentBlockEdit) {
+            return service
+              .updateNoteBlocks(owner, {
+                commandId: CommandId.make(`note-edit-${index}`),
+                objectId,
+                expectedRevision: SilanRevision.make(1),
+                blocks: [
+                  {
+                    blockId: SilanNoteBlockId.make(
+                      `fixture-block-${concurrentBlockEdit.blockIndex}`,
+                    ),
+                    text: concurrentBlockEdit.text,
+                  },
+                ],
+              })
+              .pipe(Effect.orDie, Effect.asVoid);
+          }
           return service
             .createNoteBlock(owner, {
               commandId: CommandId.make(`note-edit-${index}`),
               objectId,
               expectedRevision: SilanRevision.make(1),
-              text: concurrentEdit,
+              text: concurrentEdit!,
             })
             .pipe(Effect.orDie, Effect.asVoid);
         };
@@ -804,7 +835,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       const memoryTransitions = yield* memoryStore.listTransitions(memOwner);
       const suppressions = yield* memoryStore.listSuppressions(memOwner, { mode: "block" });
       const memoryEntries = allListed.entries.map(
-        ({ id, scope, status, kind, summary, body, origin, confirmed }) => ({
+        ({ id, scope, status, kind, summary, body, origin, confirmed, evidenceQuote }) => ({
           id,
           scope,
           status,
@@ -813,6 +844,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           body,
           origin,
           confirmed,
+          ...(evidenceQuote === null ? {} : { evidenceQuote }),
         }),
       );
       const workingRuleKeySet = new Set<string>(silanWorkingRuleKeys);

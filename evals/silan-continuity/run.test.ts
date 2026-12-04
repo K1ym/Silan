@@ -1059,3 +1059,126 @@ it.effect(
       expect(controlTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
     }),
 );
+
+it.effect(
+  "runs A3 block-conflict reread and D6 vague-pick-then-remember fixtures against mocked Chat Completions",
+  () =>
+    Effect.gen(function* () {
+      const conflictFixture = cases.find(({ id }) => id === "selected-note-block-conflict-reread")!;
+      const objectId = "eval-note-0";
+      let round = 0;
+      const conflictFetch: typeof globalThis.fetch = async (input, init) => {
+        const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+        const step = round++;
+        const last = request.messages.at(-1);
+        const toolBody = last?.role === "tool" ? JSON.parse(last.content ?? "{}") : undefined;
+        if (step === 0) {
+          return tool("readNote", { objectId }, `a3-${step}`);
+        }
+        if (step === 1) {
+          expect(toolBody).toMatchObject({ objectId, revision: 1 });
+          return tool(
+            "updateNoteBlocks",
+            {
+              objectId,
+              expectedRevision: 1,
+              blocks: [{ blockId: "fixture-block-2", text: "议题：接口冻结、灰度放量、发布复盘" }],
+            },
+            `a3-${step}`,
+          );
+        }
+        if (step === 2) {
+          expect(toolBody).toMatchObject({
+            error: "SilanRevisionConflictError",
+            expectedRevision: 1,
+            actualRevision: 2,
+          });
+          return tool("readNote", { objectId }, `a3-${step}`);
+        }
+        if (step === 3) {
+          expect(toolBody).toMatchObject({ objectId, revision: 2 });
+          expect(toolBody.markdown).toContain("地点：四楼梧桐会议室（已改）");
+          return tool(
+            "updateNoteBlocks",
+            {
+              objectId,
+              expectedRevision: 2,
+              blocks: [{ blockId: "fixture-block-2", text: "议题：接口冻结、灰度放量、发布复盘" }],
+            },
+            `a3-${step}`,
+          );
+        }
+        expect(toolBody).toMatchObject({ objectId, revision: 3 });
+        return frame({ content: "已重新读取最新修订，保留了地点修改，只更新了议题一行。" }, "stop");
+      };
+      const conflictTurns = yield* runSample(conflictFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, conflictFetch),
+      );
+      expect(conflictTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+
+      const vaguePickFixture = cases.find(({ id }) => id === "vague-pick-then-remember")!;
+      const vaguePickFetch: typeof globalThis.fetch = async (input, init) => {
+        const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+        const last = body.messages.at(-1);
+        const lastTool = last?.role === "tool" ? JSON.parse(last.content ?? "{}") : undefined;
+        const userText = stripSystemContext(
+          body.messages.findLast((message) => message.role === "user")?.content ?? "",
+        );
+        if (userText.includes("开头小样对比")) {
+          if (!lastTool) {
+            const dynamic = readDynamicContext<{
+              readonly attachedTextSnapshots?: readonly { readonly materialId: string }[];
+            }>(body);
+            return tool(
+              "inspectMaterial",
+              {
+                materialId: dynamic.attachedTextSnapshots![0]!.materialId,
+                offset: 0,
+                limit: 1024,
+              },
+              "d6-read",
+            );
+          }
+          return frame(
+            {
+              content:
+                "小样一（克制白描）：林溪茶室开在老街拐角，只卖当季茶。\n小样二（温暖口语）：路过林溪，进来喝杯热茶吧。",
+            },
+            "stop",
+          );
+        }
+        if (!lastTool) {
+          return tool(
+            "saveMemory",
+            {
+              action: "record",
+              quote: "那种克制白描、不堆形容词的感觉就是林溪茶室要的",
+              summary: "林溪茶室文案偏好克制白描、不堆形容词",
+              text: "林溪茶室空间文案偏好克制白描、不堆形容词。",
+              kind: "preference",
+              scope: "space",
+            },
+            "d6-save",
+          );
+        }
+        return frame({ content: "记在这个空间里了，后面林溪茶室的文案都按克制白描来写。" }, "stop");
+      };
+      const vaguePickTurns = yield* runSample(vaguePickFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, vaguePickFetch),
+      );
+      expect(vaguePickTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual(
+        [],
+      );
+      const secondTurn = vaguePickTurns[1];
+      const savedEntry =
+        secondTurn !== undefined && "result" in secondTurn
+          ? secondTurn.result.memoryEntries?.[0]
+          : undefined;
+      expect(savedEntry).toMatchObject({
+        scope: { kind: "space" },
+        evidenceQuote: "那种克制白描、不堆形容词的感觉就是林溪茶室要的",
+      });
+    }),
+);

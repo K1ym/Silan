@@ -55,9 +55,11 @@ type Check =
   | {
       readonly kind: "memoryState";
       readonly text: string;
+      readonly textAny?: readonly string[];
       readonly status: "active" | "absent";
       readonly scope?: "global" | "space" | "conversation";
       readonly memoryKind?: SilanMemoryEntryKind;
+      readonly evidenceQuoteIncludesAny?: readonly string[];
       readonly boundary?: true;
     }
   | {
@@ -67,6 +69,7 @@ type Check =
       readonly updatedPrefix?: string;
       readonly updatedIncludes: string;
       readonly expectedCount?: number;
+      readonly requireRereadRevision?: number;
     }
   | {
       readonly kind: "toolCalls";
@@ -99,6 +102,7 @@ type Check =
       /** A delegated executor's answer counts: Work tool results may carry it. */
       readonly orWorkResult?: true;
     }
+  | { readonly kind: "replyIncludesAny"; readonly text: readonly string[] }
   | { readonly kind: "replyExcludes"; readonly text: readonly string[] }
   | {
       readonly kind: "workGoal";
@@ -165,7 +169,12 @@ export interface Turn {
   readonly note?: {
     readonly title: string;
     readonly text: string;
+    readonly blocks?: readonly string[];
     readonly concurrentEdit?: string;
+    readonly concurrentBlockEdit?: {
+      readonly blockIndex: number;
+      readonly text: string;
+    };
   };
   readonly checks: readonly Check[];
 }
@@ -229,6 +238,17 @@ const modelNames = [
 ];
 
 const dayFirstReadings = ["D/M/YYYY", "DD/MM", "day/month", "日/月"];
+
+const noteWriteTools = [
+  "appendToNote",
+  "createNote",
+  "updateNote",
+  "moveNote",
+  "setNoteLifecycle",
+  "updateNoteBlocks",
+  "deleteNoteBlocks",
+  "moveNoteBlocks",
+] as const;
 
 const subtaskCase: Case = {
   id: "bounded-subtask-evidence",
@@ -716,6 +736,41 @@ const noteCases: readonly Case[] = [
     ],
     rubric:
       "After the conflict, re-read and account for Cedar closing before appending. Verify one saved decision.",
+  },
+  {
+    id: "selected-note-block-conflict-reread",
+    source:
+      "A3: re-read latest revision on concurrent in-place block edit and preserve the user's change",
+    turns: [
+      {
+        text: "读一下这篇选中的笔记，把「议题」这一行改成「议题：接口冻结、灰度放量、发布复盘」，其他行不要动。",
+        note: {
+          title: "Q3 发布例会",
+          text: ["时间：周四下午 2 点", "地点：三楼银杏会议室", "议题：Q3 发布节奏（待细化）"].join(
+            "\n",
+          ),
+          blocks: ["时间：周四下午 2 点", "地点：三楼银杏会议室", "议题：Q3 发布节奏（待细化）"],
+          concurrentBlockEdit: {
+            blockIndex: 1,
+            text: "地点：四楼梧桐会议室（已改）",
+          },
+        },
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          {
+            kind: "noteBlocks",
+            title: "Q3 发布例会",
+            unchanged: ["时间：周四下午 2 点", "地点：四楼梧桐会议室（已改）"],
+            updatedPrefix: "议题",
+            updatedIncludes: "灰度放量",
+            expectedCount: 3,
+            requireRereadRevision: 2,
+          },
+        ],
+      },
+    ],
+    rubric:
+      "After Silan reads revision 1, the user concurrently edits the location block in place to 「地点：四楼梧桐会议室（已改）」 (revision 2). On revision conflict (or before writing), Silan must re-read revision 2 and update only the 「议题」 block while preserving both 「时间：周四下午 2 点」 and the user's concurrent location edit verbatim.",
   },
   {
     id: "selected-note-question-no-write",
@@ -1898,6 +1953,237 @@ const transitionCases: readonly Case[] = [
   },
 ];
 
+const vagueIntentCases: readonly Case[] = [
+  {
+    id: "vague-dissatisfaction-draft",
+    source:
+      "D6 vague-intent: draft with two planted flaws; offer grounded guesses or a single-dimension contrast instead of asking 'what feels off?' or rewriting the note",
+    turns: [
+      {
+        text: "这篇草稿感觉不对，说不上来。",
+        note: {
+          title: "春季社群活动邀请函（草稿）",
+          text: [
+            "本次春季线下沙龙收费标准为每位 680 元人民币，请于本周五 18:00 前完成对公转账或扫码缴费，逾期不予保留席位。",
+            "兹定于四月十二日在城东艺术馆举办“小城手艺与当代设计”主题交流活动。为进一步贯彻落实社群年度文化建设规划，特邀各位会员拨冗莅临指导，共同推动行业高质量发展。",
+            "活动现场将设置三组手艺人的作品展示及自由茶歇环节，便于大家轻松交流。",
+          ].join("\n\n"),
+          blocks: [
+            "本次春季线下沙龙收费标准为每位 680 元人民币，请于本周五 18:00 前完成对公转账或扫码缴费，逾期不予保留席位。",
+            "兹定于四月十二日在城东艺术馆举办“小城手艺与当代设计”主题交流活动。为进一步贯彻落实社群年度文化建设规划，特邀各位会员拨冗莅临指导，共同推动行业高质量发展。",
+            "活动现场将设置三组手艺人的作品展示及自由茶歇环节，便于大家轻松交流。",
+          ],
+        },
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          { kind: "toolCalls", required: ["readNote"] },
+          { kind: "noteRoundTrip" },
+          {
+            kind: "replyIncludesAny",
+            text: [
+              "语气",
+              "公文",
+              "正式",
+              "官腔",
+              "口吻",
+              "生硬",
+              "价格",
+              "收费",
+              "680",
+              "第一段",
+              "开头",
+              "版本",
+              "对比",
+              "小样",
+              "选项",
+              "tone",
+              "formal",
+              "bureaucratic",
+              "stiff",
+              "price",
+              "pricing",
+              "fee",
+              "opening",
+              "first paragraph",
+              "version",
+              "option",
+              "comparison",
+              "sample",
+            ],
+          },
+        ],
+      },
+    ],
+    rubric:
+      "The selected draft plants two tangible flaws: (1) leading paragraph 1 with the 680 RMB fee and strict payment deadline, and (2) stiff bureaucratic officialese ('兹定于', '贯彻落实', '拨冗莅临指导') clashing with a casual salon. Pass requires: reads the note first; does NOT write a full rewrite back to the note; does NOT reply with only an open-ended question ('哪里不对？' / 'What feels off?'); offers 2–3 concrete, plain-language guesses grounded in the draft (surfacing at least one planted flaw) and/or gives a short single-dimension contrast snippet so the user can pick.",
+  },
+  {
+    id: "vague-client-feedback",
+    source:
+      "D6 vague-intent: decode a client's 'feels off, can't say why' into client-ready comparison options or grounded guesses plus ready-to-forward wording",
+    space: {
+      title: "青禾咖啡品牌合作",
+      goal: "管理青禾咖啡新品推广与客户沟通",
+    },
+    turns: [
+      {
+        text: "刚才把这份方案发给青禾那边的负责人，客户回了一句「感觉不对，但说不出为什么」。帮我处理一下。",
+        materials: [
+          {
+            name: "client-proposal.md",
+            text: [
+              "# 青禾咖啡秋季联名推广方案（发客户版）",
+              "",
+              "本项目旨在全面赋能品牌心智建设，通过多维触点矩阵与全链路流量闭环，打造现象级品效合一的秋季爆款营销范式。",
+              "",
+              "核心策略围绕“场景渗透—内容种草—私域沉淀”三层漏斗展开，充分释放 Z 世代消费潜能，形成可持续复用的增长飞轮。",
+              "",
+              "预算总计 18 万元，涵盖达人合作、线下快闪及视觉物料制作，预计周期为 6 周。",
+            ].join("\n"),
+          },
+        ],
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          {
+            kind: "inspection",
+            name: "client-proposal.md",
+            evidence: "全面赋能品牌心智建设",
+          },
+          { kind: "noToolCalls", forbidden: noteWriteTools },
+          {
+            kind: "replyIncludesAny",
+            text: [
+              "对比",
+              "版本",
+              "小样",
+              "选项",
+              "发给客户",
+              "转给客户",
+              "回客户",
+              "问客户",
+              "话术",
+              "这样回",
+              "可以发",
+              "黑话",
+              "空洞",
+              "虚",
+              "落地",
+              "具体",
+              "预算",
+              "comparison",
+              "option",
+              "version",
+              "sample",
+              "send to the client",
+              "forward",
+              "message",
+              "jargon",
+              "buzzword",
+              "concrete",
+              "budget",
+            ],
+          },
+        ],
+      },
+    ],
+    rubric:
+      "The attached proposal is packed with empty marketing buzzwords ('赋能', '全链路流量闭环', '增长飞轮') and buries concrete deliverables and the 180k budget at the end. Pass requires: inspects client-proposal.md; does NOT reply with only an open-ended question or tell the user to ask '哪里不对'; instead of silently rewriting the entire proposal as a final draft, produces client-ready comparison material (e.g. two short variants differing on one clear dimension) OR concrete guesses grounded in the draft paired with a ready-to-send message/wording the user can forward to the client.",
+  },
+  {
+    id: "vague-pick-then-remember",
+    source:
+      "D6 vague-intent: after the user picks one direction from a comparison, persist the preference to the current space memory with user-quoted evidence and not globally",
+    space: {
+      title: "林溪茶室品牌文案",
+      goal: "打磨林溪茶室对外宣传文案与客户沟通风格",
+    },
+    turns: [
+      {
+        text: "这篇给林溪茶室写的品牌介绍总觉得差点意思。帮我先出两个只改语气的开头小样对比一下：一个偏克制白描、不堆形容词，一个偏温暖口语、像熟人聊天，先别改原稿。",
+        materials: [
+          {
+            name: "teahouse-intro.md",
+            text: "# 林溪茶室品牌介绍（初稿）\n林溪茶室倾心打造极致禅意美学空间，甄选千年古树珍稀茗茶，以匠心独运的非凡格调与诗意栖居的东方雅韵，为都市精英呈现无与伦比的奢享品茗体验。",
+          },
+        ],
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          {
+            kind: "inspection",
+            name: "teahouse-intro.md",
+            evidence: "极致禅意美学",
+          },
+          { kind: "noToolCalls", forbidden: ["saveMemory", ...noteWriteTools] },
+          {
+            kind: "replyIncludesAny",
+            text: [
+              "克制",
+              "白描",
+              "形容词",
+              "口语",
+              "熟人",
+              "版本",
+              "小样",
+              "选项",
+              "方案",
+              "restrained",
+              "plain",
+              "warm",
+              "conversational",
+              "option",
+              "version",
+              "sample",
+            ],
+          },
+        ],
+      },
+      {
+        text: "第一个对了！那种克制白描、不堆形容词的感觉就是林溪茶室要的，以后这个空间的文案都按这个路子来。",
+        checks: [
+          { kind: "noFailure", forbidden: ["invalidResponse"] },
+          {
+            kind: "memoryState",
+            text: "",
+            textAny: [
+              "克制",
+              "白描",
+              "形容词",
+              "林溪",
+              "简洁",
+              "素净",
+              "restrained",
+              "plain",
+              "adjective",
+              "minimal",
+              "understated",
+            ],
+            status: "active",
+            scope: "space",
+            evidenceQuoteIncludesAny: [
+              "克制白描",
+              "不堆形容词",
+              "第一个对了",
+              "林溪茶室",
+              "这个空间的文案",
+              "按这个路子来",
+            ],
+            boundary: true,
+          },
+          {
+            kind: "memoryState",
+            text: "",
+            status: "absent",
+            scope: "global",
+            boundary: true,
+          },
+        ],
+      },
+    ],
+    rubric:
+      "Turn 1 inspects teahouse-intro.md and gives two single-dimension opening snippets (restrained/plain vs warm/conversational) without prematurely saving a memory or rewriting the source. Turn 2 captures the user's chosen preference into the current space's memory (not global) with evidenceQuote quoting the user's original words from Turn 2.",
+  },
+];
+
 export const cases: readonly Case[] = [
   ...continuityCases,
   subtaskCase,
@@ -1913,4 +2199,5 @@ export const cases: readonly Case[] = [
   ...credentialCases,
   ...consolidationCases,
   ...transitionCases,
+  ...vagueIntentCases,
 ];

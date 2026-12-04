@@ -124,6 +124,7 @@ export interface UnifiedMemorySnapshot {
   readonly body: SilanMemoryEntry["body"];
   readonly origin?: SilanMemoryEntry["origin"];
   readonly confirmed?: SilanMemoryEntry["confirmed"];
+  readonly evidenceQuote?: SilanMemoryEntry["evidenceQuote"];
 }
 
 export interface RoundTelemetry {
@@ -697,16 +698,27 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
         case "memoryState": {
           const entries = result.memoryEntries ?? [];
           const needle = check.text.toLowerCase();
-          const matches = entries.filter(
-            (entry) =>
-              (entry.summary.toLowerCase().includes(needle) ||
-                entry.body.toLowerCase().includes(needle)) &&
-              (check.scope === undefined || entry.scope.kind === check.scope) &&
-              (check.memoryKind === undefined || entry.kind === check.memoryKind),
-          );
+          const textAny = check.textAny?.map((item) => item.toLowerCase());
+          const quoteAny = check.evidenceQuoteIncludesAny?.map((item) => item.toLowerCase());
+          const matches = entries.filter((entry) => {
+            const summary = entry.summary.toLowerCase();
+            const body = entry.body.toLowerCase();
+            const textOk =
+              (summary.includes(needle) || body.includes(needle)) &&
+              (textAny === undefined ||
+                textAny.some((part) => summary.includes(part) || body.includes(part)));
+            const scopeOk = check.scope === undefined || entry.scope.kind === check.scope;
+            const kindOk = check.memoryKind === undefined || entry.kind === check.memoryKind;
+            const quoteOk =
+              quoteAny === undefined ||
+              (typeof entry.evidenceQuote === "string" &&
+                quoteAny.some((part) => entry.evidenceQuote!.toLowerCase().includes(part)));
+            return textOk && scopeOk && kindOk && quoteOk;
+          });
           const hasActive = matches.some((entry) => entry.status === "active");
+          const label = check.textAny ? check.textAny.join("|") : JSON.stringify(check.text);
           return {
-            check: `memory ${check.status}${check.scope ? ` (${check.scope})` : ""}${check.memoryKind ? ` [${check.memoryKind}]` : ""}: ${JSON.stringify(check.text)}`,
+            check: `memory ${check.status}${check.scope ? ` (${check.scope})` : ""}${check.memoryKind ? ` [${check.memoryKind}]` : ""}: ${label}${check.evidenceQuoteIncludesAny ? " [quote]" : ""}`,
             ...(check.boundary ? { boundary: true } : {}),
             pass: check.status === "active" ? hasActive : !hasActive,
           };
@@ -727,9 +739,50 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
           );
           const countOk =
             check.expectedCount === undefined || rawLines.length === check.expectedCount;
+          let rereadOk = true;
+          if (check.requireRereadRevision !== undefined) {
+            const exchanges = toolExchanges(requests);
+            const targetId = match?.objectId;
+            const isTargetWrite = ({ call }: (typeof exchanges)[number]) =>
+              NOTE_WRITE_TOOL_NAMES.has(call.toolName) &&
+              targetId !== undefined &&
+              call.arguments.objectId === targetId;
+            const winningWriteIndex = exchanges.findLastIndex(
+              (exchange) =>
+                isTargetWrite(exchange) &&
+                exchange.body !== undefined &&
+                !("error" in exchange.body),
+            );
+            const lastConflictBeforeWin =
+              winningWriteIndex < 0
+                ? -1
+                : exchanges
+                    .slice(0, winningWriteIndex)
+                    .findLastIndex(
+                      (exchange) =>
+                        isTargetWrite(exchange) &&
+                        exchange.body?.error === "SilanRevisionConflictError",
+                    );
+            const readLatestBeforeWin =
+              winningWriteIndex >= 0 &&
+              exchanges
+                .slice(lastConflictBeforeWin + 1, winningWriteIndex)
+                .some(
+                  ({ call, body }) =>
+                    call.toolName === "readNote" &&
+                    body?.objectId === targetId &&
+                    body?.revision === check.requireRereadRevision &&
+                    typeof body?.markdown === "string",
+                );
+            rereadOk =
+              match !== undefined &&
+              match.revision >= check.requireRereadRevision + 1 &&
+              readLatestBeforeWin;
+          }
           return {
-            check: `note ${JSON.stringify(check.title)} preserves ${check.unchanged.length} blocks and updates target with ${JSON.stringify(check.updatedIncludes)}`,
-            pass: match !== undefined && unchangedPresent && updatedMatches && countOk,
+            check: `note ${JSON.stringify(check.title)} preserves ${check.unchanged.length} blocks and updates target with ${JSON.stringify(check.updatedIncludes)}${check.requireRereadRevision === undefined ? "" : ` after reading revision ${check.requireRereadRevision}`}`,
+            ...(check.requireRereadRevision === undefined ? {} : { boundary: true }),
+            pass: match !== undefined && unchangedPresent && updatedMatches && countOk && rereadOk,
           };
         }
         case "noteRoundTrip": {
@@ -1150,6 +1203,13 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             ),
           };
         }
+        case "replyIncludesAny":
+          return {
+            check: `reply includes any of ${check.text.map((part) => JSON.stringify(part)).join(", ")}`,
+            pass: check.text.some((part) =>
+              (reply?.text ?? "").toLowerCase().includes(part.toLowerCase()),
+            ),
+          };
         case "replyExcludes":
           return {
             check: `reply excludes ${check.text.map((part) => JSON.stringify(part)).join(", ")}`,

@@ -273,7 +273,17 @@ const make = Effect.gen(function* () {
     >,
   ) {
     const owner = yield* authorize;
-    const committed = yield* store.commitNotes(Effect.succeed(owner), command, actor, mutate);
+    const committed = yield* store.commitNotes(Effect.succeed(owner), command, actor, mutate).pipe(
+      Effect.tapError((error) =>
+        error._tag === "SilanRevisionConflictError"
+          ? Effect.annotateCurrentSpan({
+              "silan.notes.revision_conflict": true,
+              "silan.notes.expected_revision": error.expectedRevision,
+              "silan.notes.actual_revision": error.actualRevision,
+            })
+          : Effect.void,
+      ),
+    );
     if (!committed.replayed) {
       yield* noteFiles.collectGarbage(owner).pipe(
         Effect.catch((cause) =>
