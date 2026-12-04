@@ -1896,11 +1896,11 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
         // 4. L0/L1 disclosure and searchDetailed do not carry transition fields.
         const disclosure = yield* store.loadDisclosureContext(owner, { query: "吃辣", now: t3 });
         assert.equal(disclosure.pinned.length, 1);
-        assert.isFalse("latestTransition" in (disclosure.pinned[0] as Record<string, unknown>));
+        assert.isFalse(Object.hasOwn(disclosure.pinned[0]!, "latestTransition"));
         const searchHits = yield* store.searchDetailed(owner, { query: "吃辣", actor, now: t3 });
         assert.equal(searchHits.length, 1);
-        assert.isFalse("latestTransition" in (searchHits[0]! as Record<string, unknown>));
-        assert.isFalse("latestTransition" in (searchHits[0]!.entry as Record<string, unknown>));
+        assert.isFalse(Object.hasOwn(searchHits[0]!, "latestTransition"));
+        assert.isFalse(Object.hasOwn(searchHits[0]!.entry, "latestTransition"));
 
         // 5. Retract + record with replacesMemoryId records a transition; active target is rejected.
         const drinkOld = yield* store.record(owner, {
