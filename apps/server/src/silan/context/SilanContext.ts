@@ -450,6 +450,7 @@ export interface SilanMemoryL1CatalogEntry {
   readonly kind: SilanMemoryEntryKind;
   readonly updatedAt: string;
   readonly summary: string;
+  readonly changedAt?: string | undefined;
 }
 
 export interface SilanMemoryL1NoteSection {
@@ -515,7 +516,8 @@ type SerializedMemoryL1 = {
 export function formatMemoryCatalogLine(entry: SilanMemoryL1CatalogEntry): string {
   const match = /^\d{4}-(\d{2}-\d{2})/u.exec(entry.updatedAt);
   const date = match?.[1] ?? "--";
-  return `[${entry.id} | ${entry.scope} | ${entry.kind} | ${date}] ${entry.summary}`;
+  const changed = entry.changedAt !== undefined ? " | changed" : "";
+  return `[${entry.id} | ${entry.scope} | ${entry.kind} | ${date}${changed}] ${entry.summary}`;
 }
 
 function formatL1Hint(truncatedCount: number): string {

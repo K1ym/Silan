@@ -527,6 +527,12 @@ it("packs L0 pinned/rules/spaceCard and L1 compact catalog with note sections an
   expect(formatMemoryCatalogLine(catalog[0]!)).toBe(
     `[m-0 | space:${spaceId} | fact | 11-24] ${catalog[0]!.summary}`,
   );
+  expect(
+    formatMemoryCatalogLine({
+      ...catalog[0]!,
+      changedAt: "2026-11-24T10:00:00.000Z",
+    }),
+  ).toBe(`[m-0 | space:${spaceId} | fact | 11-24 | changed] ${catalog[0]!.summary}`);
 
   const disclosure = {
     pinned,

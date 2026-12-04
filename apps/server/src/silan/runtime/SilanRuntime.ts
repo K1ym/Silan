@@ -1130,13 +1130,17 @@ const make = Effect.gen(function* () {
               },
             }
           : {}),
-        catalog: disclosure.catalog.map((entry) => ({
-          id: entry.id,
-          scope: UnifiedMemoryStore.formatMemoryScopeLabel(entry.scope),
-          kind: entry.kind,
-          updatedAt: entry.updatedAt,
-          summary: entry.summary,
-        })),
+        catalog: disclosure.catalog.map((entry) => {
+          const changedAt = disclosure.catalogChangedAt.get(entry.lineageId);
+          return {
+            id: entry.id,
+            scope: UnifiedMemoryStore.formatMemoryScopeLabel(entry.scope),
+            kind: entry.kind,
+            updatedAt: entry.updatedAt,
+            summary: entry.summary,
+            ...(changedAt !== undefined ? { changedAt } : {}),
+          };
+        }),
         totalCatalogCount: disclosure.totalCatalogCount,
         noteSections: disclosure.noteSections,
         botMemoryCounts: disclosure.botMemoryCounts,

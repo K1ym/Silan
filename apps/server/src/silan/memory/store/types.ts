@@ -202,6 +202,7 @@ export interface SilanMemorySearchHit {
   readonly crossSpace: boolean;
   readonly spaceId: SilanSpaceId | null;
   readonly spaceTitle: string | null;
+  readonly changedAt?: string | undefined;
 }
 
 export interface SilanMemoryEvidenceRecord {
@@ -244,6 +245,7 @@ export interface SilanMemoryDisclosureSnapshot {
   readonly workingDefaults: ReadonlyArray<SilanWorkingDefault>;
   readonly workingRuleEntries: ReadonlyArray<SilanMemoryEntry>;
   readonly catalog: ReadonlyArray<SilanMemoryEntry>;
+  readonly catalogChangedAt: ReadonlyMap<SilanMemoryId, string>;
   readonly totalCatalogCount: number;
   readonly noteSections: ReadonlyArray<SilanMemoryDisclosureNoteSection>;
   readonly botMemoryCounts: ReadonlyArray<{ readonly botId: SilanBotId; readonly count: number }>;

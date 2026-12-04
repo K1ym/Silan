@@ -113,6 +113,7 @@ export function makeMemoryStoreDisclosure(
     silanScopeSql,
     loadCurrentRow,
     loadLatestTransitionsByLineages,
+    loadLatestTransitionDatesByLineages,
     enrichActor,
     loadSpaceMemberBots,
     loadSpaceTitles,
@@ -364,6 +365,7 @@ export function makeMemoryStoreDisclosure(
         workingDefaults: [],
         workingRuleEntries: [],
         catalog: [],
+        catalogChangedAt: new Map(),
         totalCatalogCount: 0,
         noteSections: [],
         botMemoryCounts: [],
@@ -590,6 +592,10 @@ export function makeMemoryStoreDisclosure(
     const catalog = [...candidatesById.values()]
       .toSorted(compareRankedMemories)
       .map((item) => item.entry);
+    const catalogChangedAt = yield* loadLatestTransitionDatesByLineages(
+      owner,
+      catalog.map((entry) => entry.lineageId),
+    );
 
     const noteFilters = [];
     if (spaceId !== null) {
@@ -658,6 +664,7 @@ export function makeMemoryStoreDisclosure(
       workingDefaults,
       workingRuleEntries,
       catalog,
+      catalogChangedAt,
       totalCatalogCount: Math.max(catalog.length, countRow?.total ?? 0),
       noteSections,
       botMemoryCounts: botCountRows.map((row) => ({

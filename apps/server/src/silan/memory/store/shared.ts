@@ -340,6 +340,24 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
     return latest;
   });
 
+  // Index-only date lookup for L1 markers; never reads prior summary or reason.
+  const loadLatestTransitionDatesByLineages = Effect.fnUntraced(function* (
+    owner: SilanMemoryOwner,
+    lineageIds: ReadonlyArray<SilanMemoryId>,
+  ) {
+    const unique = [...new Set(lineageIds)];
+    if (unique.length === 0) return new Map<SilanMemoryId, string>();
+    const rows = yield* sql<{ readonly lineageId: string; readonly changedAt: string }>`
+      SELECT lineage_id AS lineageId, max(changed_at) AS changedAt
+      FROM silan_memory_transitions
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND lineage_id IN ${sql.in(unique)}
+      GROUP BY lineage_id
+    `.pipe(Effect.orDie);
+    return new Map(rows.map((row) => [SilanMemoryId.make(row.lineageId), row.changedAt]));
+  });
+
   const loadCurrentRow = Effect.fnUntraced(function* (
     owner: SilanMemoryOwner,
     memoryId: SilanMemoryId,
@@ -616,6 +634,7 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
     insertEntryRow,
     insertTransitionRow,
     loadLatestTransitionsByLineages,
+    loadLatestTransitionDatesByLineages,
     loadCurrentRow,
     requireMutableRow,
     enrichActor,

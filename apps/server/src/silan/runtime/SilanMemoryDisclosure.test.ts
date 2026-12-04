@@ -1283,6 +1283,15 @@ it.effect(
         evidenceQuote: "我不吃辣",
         now: "2026-12-01T00:00:00.000Z",
       });
+      const unchanged = yield* memoryStore.record(memOwner, {
+        scope: { kind: "global" },
+        kind: "preference",
+        origin: "userStated",
+        author: { kind: "user", principalId: conv1.conversation.createdByPrincipalId },
+        summary: "习惯用机械键盘写代码",
+        body: "习惯用静音红轴机械键盘写代码",
+        now: "2026-12-01T00:00:00.000Z",
+      });
       originalId = initial.id;
 
       yield* service.appendUserMessage(owner, {
@@ -1313,6 +1322,7 @@ it.effect(
       yield* runtime.drain("foreground");
 
       // L0 and L1 system messages must NOT carry latestTransition or the old superseded summary/reason.
+      // L1 marks only transitioned entries with `| changed` and leaves un-transitioned entries verbatim.
       const askRequest = requests[beforeAskRequestIndex]!;
       const systemMessages = askRequest.messages
         .filter((message) => message.role === "system")
@@ -1323,6 +1333,19 @@ it.effect(
       assert.isFalse(systemMessages.includes("latestTransition"));
       assert.isFalse(systemMessages.includes("在四川待了半年"));
       assert.isFalse(systemMessages.includes("我不吃辣"));
+      const turnSystemMsg = askRequest.messages
+        .filter((message) => message.role === "system")
+        .slice(1)
+        .map((message) => JSON.parse(message.content) as { memoryL1?: { entries?: string[] } })
+        .find((payload) => payload.memoryL1?.entries !== undefined);
+      const l1Entries = turnSystemMsg?.memoryL1?.entries ?? [];
+      assert.include(
+        l1Entries,
+        `[${unchanged.id} | global | preference | 12-01] 习惯用机械键盘写代码`,
+      );
+      const revisedL1Line = l1Entries.find((line) => line.startsWith(`[${revisedId} |`));
+      assert.isDefined(revisedL1Line);
+      assert.include(revisedL1Line!, "| changed] 最近开始能吃点辣了");
 
       // L2 openMemory tool result carries latestTransition with from, reason, and changedAt.
       const openResult = observedTools.at(-1) as {

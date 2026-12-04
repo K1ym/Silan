@@ -353,7 +353,7 @@ const toolInventory = [
     name: "saveMemory",
     access: "write",
     description:
-      "Record, revise, retract, or block a memory. Requires an exact quote from the current user message. On revise, pass optional reason quoting why if stated (omit if none). Use scope space (or current spaceId) for Space-specific facts, global for cross-Space preferences, or conversation for topic-local notes. Attach optional temporal fields (dueAt, startAt, endAt, fuzzyWhen, nextStep, recurrence) for deadlines, schedules, or ongoing commitments; omit remindAt unless the user explicitly asks to be reminded. Sensitive inferences and third-party claims must set inferenceCategory and are saved privately as candidates. Never write memory IDs or inline citation markers in your reply.",
+      "Record, revise, retract, or block a memory. Requires an exact quote from the current user message. Use scope space (or current spaceId) for Space-specific facts, global for cross-Space preferences, or conversation for topic-local notes. Attach optional temporal fields (dueAt, startAt, endAt, fuzzyWhen, nextStep, recurrence) for deadlines, schedules, or ongoing commitments; omit remindAt unless the user explicitly asks to be reminded. Sensitive inferences and third-party claims must set inferenceCategory and are saved privately as candidates. Never write memory IDs or inline citation markers in your reply.",
     parameters: {
       type: "object",
       properties: {
@@ -376,6 +376,8 @@ const toolInventory = [
           type: "string",
           minLength: 1,
           maxLength: SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH,
+          description:
+            "Revise only: exact user quote of why it changed (cause/experience), not the new state; omit if unstated.",
         },
         replacesMemoryId: idProperty,
         memoryId: idProperty,
@@ -2779,12 +2781,13 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
     const hits = result.success;
     return respond(
       {
-        entries: hits.map(({ entry, score, crossSpace, spaceId, spaceTitle }) => ({
+        entries: hits.map(({ entry, score, crossSpace, spaceId, spaceTitle, changedAt }) => ({
           id: entry.id,
           scope: formatMemoryScopeLabel(entry.scope),
           kind: entry.kind,
           updated: entry.updatedAt.slice(0, 10),
           summary: entry.summary,
+          ...(changedAt !== undefined ? { changed: changedAt.slice(0, 10) } : {}),
           ...(entry.pinned ? { pinned: true } : {}),
           ...(entry.origin === "botObserved" ? { origin: entry.origin } : {}),
           ...(spaceId ? { spaceId } : {}),

@@ -56,6 +56,7 @@ export function makeMemoryStoreQueries(
     suppressionGuard,
     silanScopeSql,
     loadCurrentRow,
+    loadLatestTransitionDatesByLineages,
     enrichActor,
     loadSpaceTitles,
   } = shared;
@@ -285,9 +286,14 @@ export function makeMemoryStoreQueries(
       .map(({ entry }) => entrySpaceId(entry.scope))
       .filter((id): id is NonNullable<typeof id> => id !== null);
     const spaceTitles = yield* loadSpaceTitles(owner, spaceIdsToResolve);
+    const transitionDates = yield* loadLatestTransitionDatesByLineages(
+      owner,
+      ranked.map(({ entry }) => entry.lineageId),
+    );
 
     return ranked.map(({ entry, score }) => {
       const spaceId = entrySpaceId(entry.scope);
+      const changedAt = transitionDates.get(entry.lineageId);
       return {
         entry,
         score,
@@ -295,6 +301,7 @@ export function makeMemoryStoreQueries(
           effectiveActor?.kind === "silan" ? isEntryCrossSpace(entry, currentSpaceId) : false,
         spaceId,
         spaceTitle: spaceId ? (spaceTitles.get(spaceId) ?? null) : null,
+        ...(changedAt !== undefined ? { changedAt } : {}),
       };
     });
   });

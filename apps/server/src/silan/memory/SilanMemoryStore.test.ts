@@ -1893,14 +1893,32 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
           changedAt: t3,
         });
 
-        // 4. L0/L1 disclosure and searchDetailed do not carry transition fields.
+        // 4. L0/L1 disclosure and searchDetailed omit prior summary/reason, exposing only a changedAt marker for transitioned lineages.
+        const unchanged = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "preference",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          summary: "习惯用机械键盘",
+          body: "习惯用静音红轴机械键盘",
+          now: t1,
+        });
         const disclosure = yield* store.loadDisclosureContext(owner, { query: "吃辣", now: t3 });
         assert.equal(disclosure.pinned.length, 1);
         assert.isFalse(Object.hasOwn(disclosure.pinned[0]!, "latestTransition"));
+        assert.isFalse(disclosure.catalogChangedAt.has(unchanged.lineageId));
         const searchHits = yield* store.searchDetailed(owner, { query: "吃辣", actor, now: t3 });
         assert.equal(searchHits.length, 1);
         assert.isFalse(Object.hasOwn(searchHits[0]!, "latestTransition"));
         assert.isFalse(Object.hasOwn(searchHits[0]!.entry, "latestTransition"));
+        assert.equal(searchHits[0]!.changedAt, t3);
+        const unchangedHits = yield* store.searchDetailed(owner, {
+          query: "机械键盘",
+          actor,
+          now: t3,
+        });
+        assert.equal(unchangedHits.length, 1);
+        assert.isFalse(Object.hasOwn(unchangedHits[0]!, "changedAt"));
 
         // 5. Retract + record with replacesMemoryId records a transition; active target is rejected.
         const drinkOld = yield* store.record(owner, {
