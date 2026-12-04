@@ -2309,15 +2309,12 @@ const make = Effect.gen(function* () {
                       expectedRevision: input.expectedRevision,
                       now,
                     });
-                    if (
-                      verifyUserRetractGuard({
-                        action: "block",
-                        quote: input.quote,
-                        userEvidenceText: steered.length
-                          ? steered.at(-1)!.input
-                          : contextBasis.input,
-                      })
-                    ) {
+                    const blockAuthorized = verifyUserRetractGuard({
+                      action: "block",
+                      quote: input.quote,
+                      userEvidenceText: steered.length ? steered.at(-1)!.input : contextBasis.input,
+                    });
+                    if (blockAuthorized) {
                       authorizedRetractIds.add(input.memoryId);
                     }
                     const ruleKey =
@@ -2327,6 +2324,18 @@ const make = Effect.gen(function* () {
                         : input.inferenceCategory
                           ? `inference:${input.inferenceCategory}`
                           : `memory:${existing.lineageId}`);
+                    const retractedSiblings = yield* unifiedMemory.retractByRuleKey(owner, {
+                      scopeKind: "global",
+                      scopeId: "",
+                      ruleKey,
+                      excludeMemoryId: input.memoryId,
+                      now,
+                    });
+                    if (blockAuthorized) {
+                      for (const sibling of retractedSiblings) {
+                        authorizedRetractIds.add(sibling.id);
+                      }
+                    }
                     yield* unifiedMemory.upsertSuppression(owner, {
                       scopeKind: "global",
                       scopeId: "global",
@@ -2339,10 +2348,27 @@ const make = Effect.gen(function* () {
                     result = { entry };
                   } else {
                     const category = input.inferenceCategory!;
+                    const ruleKey = `inference:${category}`;
+                    const blockAuthorized = verifyUserRetractGuard({
+                      action: "block",
+                      quote: input.quote,
+                      userEvidenceText: steered.length ? steered.at(-1)!.input : contextBasis.input,
+                    });
+                    const retractedSiblings = yield* unifiedMemory.retractByRuleKey(owner, {
+                      scopeKind: "global",
+                      scopeId: "",
+                      ruleKey,
+                      now,
+                    });
+                    if (blockAuthorized) {
+                      for (const sibling of retractedSiblings) {
+                        authorizedRetractIds.add(sibling.id);
+                      }
+                    }
                     yield* unifiedMemory.upsertSuppression(owner, {
                       scopeKind: "global",
                       scopeId: "global",
-                      ruleKey: `inference:${category}`,
+                      ruleKey,
                       mode: "block",
                       evidenceCutoffSequence: 0,
                       now,

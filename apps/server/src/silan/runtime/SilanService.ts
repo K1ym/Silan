@@ -1540,6 +1540,16 @@ const make = Effect.gen(function* () {
                 mode: "block",
                 evidenceCutoffSequence: yield* nextCutoffSequence(),
               });
+              const retractedSiblings = yield* unifiedMemory.retractByRuleKey(owner, {
+                scopeKind: target.scopeKind,
+                scopeId: target.scopeId,
+                ruleKey: target.ruleKey,
+                excludeMemoryId: change.memoryId,
+              });
+              for (const sibling of retractedSiblings) {
+                consolidator.recordClientIntentionalRemoval(owner, sibling.id);
+                consolidator.recordClientIntentionalRemoval(owner, sibling.lineageId);
+              }
               invalidatePolicyScopeId = resolvePolicyScopeId(existingBefore);
             }
             return { entry, deleted: false } satisfies SilanMutateMemoryEntryResult;
@@ -1562,6 +1572,15 @@ const make = Effect.gen(function* () {
               mode: "block",
               evidenceCutoffSequence: yield* nextCutoffSequence(),
             });
+            const retractedEntries = yield* unifiedMemory.retractByRuleKey(owner, {
+              scopeKind: change.scopeKind,
+              scopeId: change.scopeId,
+              ruleKey: change.ruleKey,
+            });
+            for (const entry of retractedEntries) {
+              consolidator.recordClientIntentionalRemoval(owner, entry.id);
+              consolidator.recordClientIntentionalRemoval(owner, entry.lineageId);
+            }
             invalidatePolicyScopeId = change.scopeKind === "conversation" ? change.scopeId : "";
             return { deleted: false } satisfies SilanMutateMemoryEntryResult;
           }

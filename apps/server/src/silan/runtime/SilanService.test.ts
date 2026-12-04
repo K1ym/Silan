@@ -5332,6 +5332,125 @@ it.effect(
   },
 );
 
+it.effect(
+  "blocking a workingRule retracts all active entries for the same ruleKey across covered scopes and clears L0 workingDefaults",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* SilanService.SilanService;
+      const unified = yield* UnifiedMemoryStore;
+      yield* registerOwner();
+
+      const conv1 = yield* service.createConversation(owner, {
+        commandId: CommandId.make("block-multi-conv-1"),
+      });
+      const conv2 = yield* service.createConversation(owner, {
+        commandId: CommandId.make("block-multi-conv-2"),
+      });
+      const memOwner = {
+        environmentId,
+        ownerScope: conv1.conversation.ownerScope,
+      };
+      const now = "2026-12-04T00:00:00.000Z";
+
+      const globalRule = yield* unified.record(memOwner, {
+        scope: { kind: "global" },
+        conversationId: conv1.conversation.id,
+        kind: "workingRule",
+        origin: "userStated",
+        author: { kind: "silan" },
+        status: "active",
+        confirmed: false,
+        body: "statusDraft.format = paragraphs",
+        ruleKey: "statusDraft.format",
+        ruleValue: "paragraphs",
+        contextUse: "privateDefault",
+        now,
+      });
+      const conv1Rule = yield* unified.record(memOwner, {
+        scope: { kind: "conversation", conversationId: conv1.conversation.id },
+        kind: "workingRule",
+        origin: "silanInferred",
+        author: { kind: "silan" },
+        status: "active",
+        confirmed: false,
+        body: "statusDraft.format = paragraphs",
+        ruleKey: "statusDraft.format",
+        ruleValue: "paragraphs",
+        contextUse: "onRequest",
+        now,
+      });
+      const conv2Rule = yield* unified.record(memOwner, {
+        scope: { kind: "conversation", conversationId: conv2.conversation.id },
+        kind: "workingRule",
+        origin: "silanInferred",
+        author: { kind: "silan" },
+        status: "active",
+        confirmed: false,
+        body: "statusDraft.format = bullets",
+        ruleKey: "statusDraft.format",
+        ruleValue: "bullets",
+        contextUse: "onRequest",
+        now,
+      });
+      const unrelatedRule = yield* unified.record(memOwner, {
+        scope: { kind: "global" },
+        conversationId: conv1.conversation.id,
+        kind: "workingRule",
+        origin: "userStated",
+        author: { kind: "silan" },
+        status: "active",
+        confirmed: false,
+        body: "reply.format = bullets",
+        ruleKey: "reply.format",
+        ruleValue: "bullets",
+        contextUse: "privateDefault",
+        now,
+      });
+
+      yield* service.mutateMemoryEntry(owner, {
+        commandId: CommandId.make("block-multi-rule"),
+        change: {
+          action: "block",
+          memoryId: globalRule.id,
+          expectedRevision: globalRule.revision,
+        },
+      });
+
+      const activeRules = (yield* unified.list(memOwner, {
+        kinds: ["workingRule"],
+        statuses: ["active"],
+        limit: 50,
+      })).entries;
+      assert.deepStrictEqual(
+        activeRules.filter((entry) => entry.ruleKey === "statusDraft.format"),
+        [],
+      );
+      assert.deepStrictEqual(
+        activeRules.map((entry) => entry.id),
+        [unrelatedRule.id],
+      );
+      assert.equal((yield* unified.get(memOwner, conv1Rule.id))?.status, "retracted");
+      assert.equal((yield* unified.get(memOwner, conv2Rule.id))?.status, "retracted");
+
+      for (const conversationId of [conv1.conversation.id, conv2.conversation.id]) {
+        const disclosure = yield* unified.loadDisclosureContext(memOwner, {
+          conversationId,
+          now,
+        });
+        assert.isFalse(
+          disclosure.workingDefaults.some(
+            (item) => item.artifact === "statusDraft" && item.dimension === "format",
+          ),
+        );
+        assert.isTrue(
+          disclosure.workingDefaults.some(
+            (item) => item.artifact === "reply" && item.dimension === "format",
+          ),
+        );
+      }
+    }).pipe(Effect.provide(memoryLayer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
+);
+
 const isNoteMutation = Schema.is(SilanMutateNotesInput);
 const decodeNoteMutation = Schema.decodeUnknownSync(SilanMutateNotesInput);
 const encodeNotePage = Schema.encodeSync(SilanGetNoteResult);

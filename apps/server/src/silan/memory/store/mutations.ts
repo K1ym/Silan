@@ -5,6 +5,7 @@ import {
   SILAN_MEMORY_PINNED_LIMIT,
   deriveSilanMemorySensitivity,
   summarizeSilanMemoryBody,
+  type SilanMemoryEntry,
   type SilanMemoryScope,
   type SilanMemoryStatus,
   type SilanMemorySuppressionScopeKind,
@@ -489,6 +490,62 @@ export function makeMemoryStoreMutations(
     (effect) => sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
   );
 
+  const retractByRuleKey = Effect.fn("SilanMemoryStore.retractByRuleKey")(
+    function* (
+      owner: SilanMemoryOwner,
+      input: {
+        readonly scopeKind: SilanMemorySuppressionScopeKind;
+        readonly scopeId: string;
+        readonly ruleKey: string;
+        readonly excludeMemoryId?: SilanMemoryId | undefined;
+        readonly now?: string | undefined;
+      },
+    ) {
+      const scopeFilter =
+        input.scopeKind === "global"
+          ? sql``
+          : input.scopeKind === "space"
+            ? sql`AND e.space_id = ${input.scopeId}`
+            : sql`AND e.scope_kind = 'conversation' AND e.conversation_id = ${input.scopeId}`;
+      const rows = yield* sql<EntryRow>`
+        SELECT ${columns}
+        FROM silan_memory_entries AS e
+        WHERE e.environment_id = ${owner.environmentId}
+          AND e.owner_scope = ${owner.ownerScope}
+          AND e.status IN ('active', 'paused', 'candidate')
+          AND coalesce(e.rule_key, 'inference:' || e.inference_category) = ${input.ruleKey}
+          ${input.excludeMemoryId === undefined ? sql`` : sql`AND e.memory_id <> ${input.excludeMemoryId}`}
+          ${scopeFilter}
+        ORDER BY e.position ASC
+      `.pipe(Effect.orDie);
+      if (rows.length === 0) return [] as ReadonlyArray<SilanMemoryEntry>;
+      const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
+      const retracted: Array<SilanMemoryEntry> = [];
+      for (const row of rows) {
+        onPreRemoval?.({ kind: "entry", owner, action: "retract", row });
+        const nextRevision = SilanRevision.make(row.revision + 1);
+        yield* sql`
+          UPDATE silan_memory_entries
+          SET status = 'retracted', pinned = 0, valid_until = ${now}, revision = ${nextRevision}, updated_at = ${now}
+          WHERE position = ${row.position}
+        `.pipe(Effect.orDie);
+        yield* removeFts(row.position);
+        retracted.push(
+          entryFromRow({
+            ...row,
+            status: "retracted",
+            pinned: 0,
+            validUntil: now,
+            revision: nextRevision,
+            updatedAt: now,
+          }),
+        );
+      }
+      return retracted as ReadonlyArray<SilanMemoryEntry>;
+    },
+    (effect) => sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
+  );
+
   const setPinned = Effect.fn("SilanMemoryStore.setPinned")(
     function* (
       owner: SilanMemoryOwner,
@@ -702,6 +759,7 @@ export function makeMemoryStoreMutations(
     pause,
     resume,
     retract,
+    retractByRuleKey,
     setPinned,
     setScope,
     forget,
