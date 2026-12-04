@@ -299,7 +299,7 @@ function localizedEnvironmentCloudApiErrorMessage(error: EnvironmentCloudApiErro
       case "recovery-timed-out":
         return m(
           msg(
-            "Timed out while re-establishing the secure connection. Check your network and try again.",
+            "The secure connection is still being rebuilt in the background. Try again in a minute or two.",
           ),
         );
       case "runtime-not-started":

@@ -637,7 +637,7 @@ describe("web cloud link environment client", () => {
         endpointRuntimeStatus: { status: "disabled" },
       },
       expectedMessage:
-        "Timed out while re-establishing the secure connection. Check your network and try again.",
+        "The secure connection is still being rebuilt in the background. Try again in a minute or two.",
     },
     {
       name: "not-linked 400 error",

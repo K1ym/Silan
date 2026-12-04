@@ -1510,7 +1510,7 @@
   "f5ee3f225face3de": "The secure connection component is still unavailable after setup.",
   "3a89b4f7d4aa76ca": "{message}: {detail}",
   "3133863bfc079080": "Could not establish a secure connection right now. Check your network and try again.",
-  "63bf82f604bb75aa": "Timed out while re-establishing the secure connection. Check your network and try again.",
+  "7c301c63bd2dae62": "The secure connection is still being rebuilt in the background. Try again in a minute or two.",
   "02e2b22c73507f2d": "Could not start the secure connection component on this computer. Check whether security software blocked it, then try again.",
   "74cf80e3b8131d7f": "This computer is not signed in to Silan Connect. Sign in and try again.",
   "400474374dded638": "The secure connection configuration changed while setting up. Try again.",
