@@ -320,6 +320,21 @@ const make = Effect.gen(function* () {
     return hydrateMountRows(rows)[0];
   });
 
+  const findMountByProjectId = Effect.fn("SilanSpaces.findMountByProjectId")(function* (
+    owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
+    projectId: ProjectId,
+  ) {
+    const rows = yield* sql<MountRow>`
+      SELECT ${mountColumns} FROM silan_space_mounts
+      WHERE ${scoped(owner)} AND kind = 'project' AND project_id = ${projectId}
+      ORDER BY (needs_relink = 0 AND workspace_root IS NOT NULL AND length(trim(workspace_root)) > 0) DESC,
+        is_default DESC, sort_order ASC, created_at ASC, mount_id ASC
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    if (rows.length === 0) return undefined;
+    return hydrateMountRows(rows)[0];
+  });
+
   const resolveSpaceMount = Effect.fn("SilanSpaces.resolveSpaceMount")(function* (
     owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
     input: {
@@ -907,20 +922,44 @@ const make = Effect.gen(function* () {
     if (isReservedSilanWorkProject(projectId, owner.environmentId)) {
       return yield* new SilanSpaceError({ reason: "reservedProject" });
     }
+    const existingMount = yield* findMountByProjectId(owner, projectId);
+    if (existingMount && !existingMount.missing && existingMount.workspaceRoot !== null) {
+      const hasPersistedGit =
+        existingMount.repoRoot != null ||
+        existingMount.currentBranch != null ||
+        existingMount.defaultBranch != null;
+      const git = hasPersistedGit
+        ? {
+            repoRoot: existingMount.repoRoot ?? null,
+            currentBranch: existingMount.currentBranch ?? null,
+            defaultBranch: existingMount.defaultBranch ?? null,
+          }
+        : yield* probeGitMetadata(existingMount.workspaceRoot);
+      return {
+        projectId: existingMount.projectId,
+        workspaceRoot: existingMount.workspaceRoot,
+        repoTitle:
+          existingMount.repoTitle ?? fallbackTitleFromWorkspaceRoot(existingMount.workspaceRoot),
+        ...git,
+      } satisfies PreparedMountTarget;
+    }
     if (!execution?.available.projects) {
       return yield* new SilanSpaceError({ reason: "projectFailed" });
     }
-    const found = yield* execution
-      .getProject(projectId)
+    const projects = yield* execution
+      .listProjects()
       .pipe(
         Effect.mapError(
           (err) => new SilanSpaceError({ reason: "projectFailed", detail: err.message }),
         ),
       );
-    if (Option.isNone(found) || found.value.deletedAt !== null) {
+    const found = projects.find(
+      (project) => project.id === projectId && project.deletedAt === null,
+    );
+    if (!found) {
       return yield* new SilanSpaceError({ reason: "projectNotFound" });
     }
-    const workspaceRoot = found.value.workspaceRoot.trim();
+    const workspaceRoot = found.workspaceRoot.trim();
     if (workspaceRoot.length === 0) {
       return yield* new SilanSpaceError({
         reason: "invalidWorkspace",
@@ -929,9 +968,9 @@ const make = Effect.gen(function* () {
     }
     const git = yield* probeGitMetadata(workspaceRoot);
     return {
-      projectId: found.value.id,
+      projectId: found.id,
       workspaceRoot,
-      repoTitle: found.value.title,
+      repoTitle: found.title,
       ...git,
     } satisfies PreparedMountTarget;
   });
@@ -1043,23 +1082,42 @@ const make = Effect.gen(function* () {
               repoTitle: project.title,
             })),
             Effect.catchTags({
-              SilanExecutionProjectConflictError: (conflict) =>
-                execution.getProject(conflict.conflictingProjectId).pipe(
-                  Effect.orElseSucceed(() => Option.none<Project>()),
-                  Effect.map((found) =>
-                    Option.isSome(found) && found.value.deletedAt === null
-                      ? {
-                          projectId: found.value.id,
-                          workspaceRoot: found.value.workspaceRoot,
-                          repoTitle: found.value.title,
-                        }
-                      : {
-                          projectId: conflict.conflictingProjectId,
-                          workspaceRoot: normalizedRoot,
-                          repoTitle,
-                        },
-                  ),
-                ),
+              // Inline conflict handler shares prepareLocalWorkspaceTarget's enclosing span.
+              SilanExecutionProjectConflictError: Effect.fnUntraced(function* (conflict) {
+                const existingMount = yield* findMountByProjectId(
+                  owner,
+                  conflict.conflictingProjectId,
+                );
+                if (
+                  existingMount &&
+                  !existingMount.missing &&
+                  existingMount.workspaceRoot !== null
+                ) {
+                  return {
+                    projectId: existingMount.projectId,
+                    workspaceRoot: existingMount.workspaceRoot,
+                    repoTitle: existingMount.repoTitle ?? repoTitle,
+                  };
+                }
+                const projects = yield* execution
+                  .listProjects()
+                  .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Project>));
+                const found = projects.find(
+                  (project) =>
+                    project.id === conflict.conflictingProjectId && project.deletedAt === null,
+                );
+                return found
+                  ? {
+                      projectId: found.id,
+                      workspaceRoot: found.workspaceRoot,
+                      repoTitle: found.title,
+                    }
+                  : {
+                      projectId: conflict.conflictingProjectId,
+                      workspaceRoot: normalizedRoot,
+                      repoTitle,
+                    };
+              }),
               SilanExecutionError: (err) => Effect.fail(mapBootstrapProjectError(err)),
             }),
           );
@@ -1321,6 +1379,7 @@ const make = Effect.gen(function* () {
     mutate,
     listSpaceMounts,
     getMountById,
+    findMountByProjectId,
     resolveSpaceMount,
     listMountableProjects,
     mutateMount,

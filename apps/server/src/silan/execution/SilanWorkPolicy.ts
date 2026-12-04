@@ -443,15 +443,28 @@ const make = Effect.gen(function* () {
           return yield* sandboxError();
         }
       } else {
-        if (!execution?.available.projects || !execution.available.gitWorktrees) {
-          return yield* sandboxError();
+        const mount = spaces
+          ? yield* spaces.findMountByProjectId(owner, targetProjectId)
+          : undefined;
+        if (mount) {
+          if (mount.missing || mount.workspaceRoot === null) {
+            return yield* fail("mountMissing");
+          }
+          targetWorkspaceRoot = mount.workspaceRoot;
+          if (!execution?.available.gitWorktrees) {
+            return yield* sandboxError();
+          }
+        } else {
+          if (!execution?.available.projects || !execution.available.gitWorktrees) {
+            return yield* sandboxError();
+          }
+          const projects = yield* execution.listProjects().pipe(Effect.mapError(sandboxError));
+          const project = projects.find(
+            (entry) => entry.id === targetProjectId && entry.deletedAt === null,
+          );
+          if (!project) return yield* fail("invalidScope");
+          targetWorkspaceRoot = project.workspaceRoot;
         }
-        const projectOption = yield* execution
-          .getProject(targetProjectId)
-          .pipe(Effect.mapError(sandboxError));
-        const project = Option.getOrUndefined(projectOption);
-        if (!project) return yield* fail("invalidScope");
-        targetWorkspaceRoot = project.workspaceRoot;
       }
 
       const suffix = (yield* random.uuidV4()).replaceAll("-", "").slice(0, 12);
@@ -802,14 +815,28 @@ const make = Effect.gen(function* () {
               return yield* fail("mountRequired");
             }
             if (proposal.projectId !== undefined) {
-              if (!execution?.available.projects) return yield* sandboxError();
-              const projectOption = yield* execution
-                .getProject(proposal.projectId)
-                .pipe(Effect.mapError(() => fail("invalidScope")));
-              const project = Option.getOrUndefined(projectOption);
-              if (!project || project.deletedAt !== null) return yield* fail("invalidScope");
-              resolvedProjectId = project.id;
-              targetWorkspaceRoot = project.workspaceRoot;
+              const mount = spaces
+                ? yield* spaces.findMountByProjectId(owner, proposal.projectId)
+                : undefined;
+              if (mount) {
+                if (mount.missing || mount.workspaceRoot === null) {
+                  return yield* fail("mountMissing");
+                }
+                resolvedMountId = mount.id;
+                resolvedProjectId = mount.projectId;
+                targetWorkspaceRoot = mount.workspaceRoot;
+              } else {
+                if (!execution?.available.projects) return yield* sandboxError();
+                const projects = yield* execution
+                  .listProjects()
+                  .pipe(Effect.mapError(() => fail("invalidScope")));
+                const project = projects.find(
+                  (entry) => entry.id === proposal.projectId && entry.deletedAt === null,
+                );
+                if (!project) return yield* fail("invalidScope");
+                resolvedProjectId = project.id;
+                targetWorkspaceRoot = project.workspaceRoot;
+              }
             }
           }
         }

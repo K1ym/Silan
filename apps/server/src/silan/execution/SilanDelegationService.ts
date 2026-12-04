@@ -1664,11 +1664,34 @@ const make = Effect.gen(function* () {
                     })
                   : mount.projectId;
             } else {
-              const existingProject = yield* execution.getProject(work.resource.projectId);
-              if (Option.isNone(existingProject)) {
-                return yield* fail("invalidScope");
+              const workProjectId = work.resource.projectId;
+              const mount = spaces
+                ? yield* spaces.findMountByProjectId(owner, workProjectId)
+                : undefined;
+              if (mount && !mount.missing && mount.workspaceRoot !== null) {
+                targetProjectId =
+                  execution.available.projects &&
+                  Object.hasOwn(execution, "ensureExecutionProject") &&
+                  execution.ensureExecutionProject
+                    ? yield* execution.ensureExecutionProject({
+                        commandId: CommandId.make(
+                          `silan-work:mount-project:${delegation.threadId}`,
+                        ),
+                        projectId: mount.projectId,
+                        workspaceRoot: mount.workspaceRoot,
+                        title: mount.label ?? mount.repoTitle ?? path.basename(mount.workspaceRoot),
+                      })
+                    : mount.projectId;
+              } else {
+                const projects = yield* execution.listProjects();
+                const existingProject = projects.find(
+                  (project) => project.id === workProjectId && project.deletedAt === null,
+                );
+                if (!existingProject) {
+                  return yield* fail("invalidScope");
+                }
+                targetProjectId = existingProject.id;
               }
-              targetProjectId = existingProject.value.id;
             }
           } else {
             const workspaceRoot = path.dirname(work.resource.directory);

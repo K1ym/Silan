@@ -2925,10 +2925,42 @@ it.effect(
         missing: false,
       });
 
-      // Reading mounts never calls execution.getProject.
+      // Reading mounts and reusing an already-mounted projectId in another Space never calls execution.getProject.
       const fetched = yield* spaces.get(spaceOwner, { spaceId: space.id });
       expect(fetched.mounts).toHaveLength(1);
       expect(fetched.mounts[0]?.workspaceRoot).toBe(expectedRealRoot);
+      const mountedProjectId = mounted.result.mount!.projectId;
+      const byProject = yield* spaces.findMountByProjectId(spaceOwner, mountedProjectId);
+      expect(byProject).toMatchObject({
+        projectId: mountedProjectId,
+        workspaceRoot: expectedRealRoot,
+        currentBranch: "feat/own-paths",
+        defaultBranch: "main",
+      });
+      const secondSpace = (yield* spaces.mutate(
+        Effect.succeed(spaceOwner),
+        {
+          commandId: CommandId.make("own-space-2"),
+          change: { action: "create", title: "Own Paths 2", goal: "Reuse persisted mount" },
+        },
+        "client",
+      )).result.space;
+      const reattached = yield* spaces.mutateMount(Effect.succeed(spaceOwner), {
+        commandId: CommandId.make("own-reattach"),
+        change: {
+          action: "attachProject",
+          spaceId: secondSpace.id,
+          projectId: mountedProjectId,
+        },
+      });
+      expect(reattached.result.mount).toMatchObject({
+        projectId: mountedProjectId,
+        workspaceRoot: expectedRealRoot,
+        repoTitle: "My Repo",
+        repoRoot: expectedRealRoot,
+        currentBranch: "feat/own-paths",
+        defaultBranch: "main",
+      });
       expect(getProjectCalls).toBe(0);
 
       // Simulate a pre-128 migrated row whose project was gone (workspace_root NULL, needs_relink 1).

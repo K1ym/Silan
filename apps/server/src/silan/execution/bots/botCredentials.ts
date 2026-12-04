@@ -13,7 +13,7 @@ import type {
   SilanCredentialApprovalDisclosure,
   SilanCredentialBinding,
 } from "@t3tools/contracts/silan/credentials";
-import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import type { SilanSpaceId, SilanSpaceMountId } from "@t3tools/contracts/silan/domain";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -159,6 +159,45 @@ const resolveBotLaunchCredentials = Effect.fn("SilanBotService.resolveBotLaunchC
   },
 );
 
+export const resolveUnspacedBotProjectTarget = Effect.fn(
+  "SilanBotService.resolveUnspacedBotProjectTarget",
+)(function* (
+  deps: Pick<SilanBotDeps, "spaces" | "execution">,
+  owner: SilanOwner,
+  projectId: ProjectId | undefined,
+) {
+  if (projectId === undefined) return yield* fail("projectNotFound");
+  const mount = deps.spaces ? yield* deps.spaces.findMountByProjectId(owner, projectId) : undefined;
+  if (mount) {
+    if (mount.missing || mount.workspaceRoot === null) {
+      return yield* fail("mountMissing");
+    }
+    return {
+      projectId: mount.projectId,
+      mountId: mount.id,
+      projectTitle: mount.label ?? mount.repoTitle ?? mount.workspaceRoot,
+      workspaceRoot: mount.workspaceRoot,
+      repoRoot: mount.repoRoot,
+      baseRef: mount.currentBranch ?? mount.defaultBranch,
+    };
+  }
+  const execution = deps.execution;
+  if (!execution?.available.projects) return yield* fail("providerUnavailable");
+  const projects = yield* execution
+    .listProjects()
+    .pipe(Effect.mapError(() => fail("projectNotFound")));
+  const project = projects.find((entry) => entry.id === projectId && entry.deletedAt === null);
+  if (!project) return yield* fail("projectNotFound");
+  return {
+    projectId: project.id,
+    mountId: null,
+    projectTitle: project.title,
+    workspaceRoot: project.workspaceRoot,
+    repoRoot: undefined,
+    baseRef: undefined,
+  };
+});
+
 export const executeBotThreadLaunch = Effect.fn("SilanBotService.executeBotThreadLaunch")(
   function* (
     deps: Pick<SilanBotDeps, "sql" | "execution" | "credentials">,
@@ -170,6 +209,7 @@ export const executeBotThreadLaunch = Effect.fn("SilanBotService.executeBotThrea
       readonly effectiveRunner: SilanBotRunner;
       readonly resolvedProjectId: ProjectId;
       readonly resolvedSpaceId: SilanSpaceId | null;
+      readonly resolvedMountId: SilanSpaceMountId | null;
       readonly resolvedWorkspaceRoot: string | undefined;
       readonly resolvedProjectTitle: string;
       readonly discussionOnly: boolean;
@@ -187,7 +227,7 @@ export const executeBotThreadLaunch = Effect.fn("SilanBotService.executeBotThrea
       Effect.gen(function* () {
         const targetProjectId =
           !input.discussionOnly &&
-          input.resolvedSpaceId !== null &&
+          (input.resolvedSpaceId !== null || input.resolvedMountId !== null) &&
           input.resolvedWorkspaceRoot !== undefined &&
           execution.available.projects &&
           Object.hasOwn(execution, "ensureExecutionProject") &&

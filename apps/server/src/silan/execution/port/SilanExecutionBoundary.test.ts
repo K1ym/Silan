@@ -126,14 +126,9 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-const LEGACY_SERVER_GET_PROJECT_ALLOWLIST = new Set<string>([
-  "execution/SilanDelegationService.ts",
-  "execution/SilanWorkPolicy.ts",
-  "execution/bots/botGroups.ts",
-  "foundation/SilanSpaces.ts",
-]);
+const LEGACY_SERVER_GET_PROJECT_ALLOWLIST = new Set<string>();
 
-it.effect("ratchets T3 getProject bridge calls across silan business modules (shrink-only)", () =>
+it.effect("forbids T3 getProject bridge calls across silan business modules (cap 0)", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -146,7 +141,7 @@ it.effect("ratchets T3 getProject bridge calls across silan business modules (sh
     for (const filePath of businessFiles) {
       const rel = toPosix(path.relative(silanDir, filePath));
       const source = yield* fs.readFileString(filePath);
-      if (!/\.getProject\s*\(/.test(source)) continue;
+      if (!/\bgetProject\s*\(/.test(source)) continue;
       if (LEGACY_SERVER_GET_PROJECT_ALLOWLIST.has(rel)) {
         matchedAllowlist.add(rel);
       } else {

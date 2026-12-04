@@ -46,6 +46,7 @@ import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
 import {
   executeBotThreadLaunch,
   releaseBotThreadLease,
+  resolveUnspacedBotProjectTarget,
   validateBotLaunchCredentials,
 } from "./botCredentials.ts";
 import type { SilanBotGovernance } from "./botGovernance.ts";
@@ -381,6 +382,7 @@ export function makeBotGroups(
         let resolvedMountWorkspaceRoot: string | undefined;
         let resolvedMountTitle: string | undefined;
         let resolvedMountRepoRoot: string | null | undefined;
+        let resolvedMountBaseRef: string | null | undefined;
         let discussionOnly = false;
 
         if (targetSpaceId !== null) {
@@ -433,6 +435,7 @@ export function makeBotGroups(
             resolvedMountTitle =
               resolved.mount.label ?? resolved.mount.repoTitle ?? resolved.mount.workspaceRoot;
             resolvedMountRepoRoot = resolved.mount.repoRoot;
+            resolvedMountBaseRef = resolved.mount.currentBranch ?? resolved.mount.defaultBranch;
           }
         } else {
           if (input.mountId !== undefined) return yield* fail("crossSpaceForbidden");
@@ -484,15 +487,13 @@ export function makeBotGroups(
             projectTitle = resolvedMountTitle ?? projectTitle;
             projectWorkspaceRoot = resolvedMountWorkspaceRoot;
           } else {
-            if (!execution.available.projects) return yield* fail("providerUnavailable");
-            if (resolvedProjectId === undefined) return yield* fail("projectNotFound");
-            const projectOption = yield* execution
-              .getProject(resolvedProjectId)
-              .pipe(Effect.mapError(() => fail("projectNotFound")));
-            const project = Option.getOrUndefined(projectOption);
-            if (!project || project.deletedAt !== null) return yield* fail("projectNotFound");
-            projectTitle = project.title;
-            projectWorkspaceRoot = project.workspaceRoot;
+            const target = yield* resolveUnspacedBotProjectTarget(deps, owner, resolvedProjectId);
+            resolvedProjectId = target.projectId;
+            resolvedMountId = target.mountId;
+            projectTitle = target.projectTitle;
+            projectWorkspaceRoot = target.workspaceRoot;
+            resolvedMountRepoRoot = target.repoRoot;
+            resolvedMountBaseRef = target.baseRef;
           }
         }
 
@@ -710,13 +711,15 @@ export function makeBotGroups(
           workspaceStrategy = { type: "existing_worktree", worktreePath: workspace.directory };
         } else if (
           verdict.plan.requiresIsolatedWorktree &&
-          execution.available.gitWorkflow &&
-          projectWorkspaceRoot
+          projectWorkspaceRoot &&
+          (execution.available.gitWorkflow || resolvedMountBaseRef != null)
         ) {
-          const currentBranch = yield* execution
-            .getCurrentBranch(projectWorkspaceRoot)
-            .pipe(Effect.orElseSucceed(() => null));
-          const baseRef = input.baseRef ?? currentBranch ?? "HEAD";
+          const currentBranch = execution.available.gitWorkflow
+            ? yield* execution
+                .getCurrentBranch(projectWorkspaceRoot)
+                .pipe(Effect.orElseSucceed(() => null))
+            : null;
+          const baseRef = input.baseRef ?? currentBranch ?? resolvedMountBaseRef ?? "HEAD";
           workspaceStrategy = {
             type: "worktree",
             baseRef,
@@ -944,6 +947,7 @@ export function makeBotGroups(
           effectiveRunner: launchInput.effectiveRunner,
           resolvedProjectId: launchInput.resolvedProjectId,
           resolvedSpaceId: launchInput.resolvedSpaceId,
+          resolvedMountId: launchInput.resolvedMountId,
           resolvedWorkspaceRoot: launchInput.resolvedWorkspaceRoot,
           resolvedProjectTitle: launchInput.resolvedProjectTitle,
           discussionOnly: launchInput.discussionOnly,
