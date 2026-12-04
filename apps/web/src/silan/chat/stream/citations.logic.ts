@@ -224,6 +224,8 @@ export function resolveTurnCitations(input: {
         continue;
       }
       if (use.memoryId === undefined) continue;
+      // Injected L0/L1 entries were only in context, not used; showing them would cite every pinned item.
+      if (!isHighSignalMemoryUse(use) && use.accessKind !== "searched") continue;
       const key = `memory:${use.memoryId}`;
       if (seen.has(key)) continue;
       const liveMemory = memoriesById.get(use.memoryId);

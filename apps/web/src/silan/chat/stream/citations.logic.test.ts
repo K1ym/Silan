@@ -112,7 +112,7 @@ function makeMemoryEntry(
 }
 
 describe("resolveTurnCitations", () => {
-  it("renders L2, L1, and L0 memoryUses ordered by priority, deduplicating by memoryId while keeping L1 notes out", () => {
+  it("renders high-signal and searched memoryUses ordered by priority, skipping injected L0/L1 context", () => {
     const liveSpaceAMem = makeMemoryEntry("mem-space-a", "Checkout latency budget is 150ms p99");
     const noteId = SilanWorkObjectId.make("note-rules");
     const bgNoteId = SilanWorkObjectId.make("note-index");
@@ -120,7 +120,7 @@ describe("resolveTurnCitations", () => {
     const bgNote = makeNotePage(bgNoteId, "Background Index");
 
     const run = makeRun([
-      // L0 and L1 memories surface alongside L2, ordered after high-signal entries.
+      // Injected L0/L1 context is not evidence of use and stays out of the citation strip.
       {
         memoryId: SilanMemoryId.make("mem-l0-rule"),
         memoryRevision: SilanRevision.make(1),
@@ -130,7 +130,7 @@ describe("resolveTurnCitations", () => {
         origin: "userStated",
         kind: "workingRule",
       },
-      // Duplicate L0 entry for a memory also opened at L2 -> L2 entry and quote win.
+      // Injected L0 entry for a memory also opened at L2 -> the L2 entry and quote win.
       {
         memoryId: liveSpaceAMem.id,
         memoryRevision: SilanRevision.make(1),
@@ -218,8 +218,6 @@ describe("resolveTurnCitations", () => {
       SilanMemoryId.make("mem-cross-b"),
       SilanMemoryId.make("mem-space-a"),
       SilanMemoryId.make("mem-l1-search"),
-      SilanMemoryId.make("mem-l1-bg"),
-      SilanMemoryId.make("mem-l0-rule"),
     ]);
     expect(memoryEntities[0]?.canPause).toBe(false);
     expect(memoryEntities[0]?.spaceScope).toEqual({
@@ -230,8 +228,6 @@ describe("resolveTurnCitations", () => {
     expect(memoryEntities[1]?.canPause).toBe(true);
     expect(memoryEntities[1]?.quote).toBe("Checkout latency budget is strictly 150ms p99");
     expect(memoryEntities[2]?.origin).toBe("silanInferred");
-    expect(memoryEntities[3]?.quote).toBe("Background catalog entry");
-    expect(memoryEntities[4]?.quote).toBe("Keep replies concise");
 
     const noteEntities = entities.filter((entity) => entity.kind === "note");
     expect(noteEntities.map((entity) => entity.objectId)).toEqual([noteId]);
