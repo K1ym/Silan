@@ -9,8 +9,13 @@ import type {
   SilanBotId,
   SilanBotThreadAssignment,
 } from "@t3tools/contracts/silan/bots";
-import type { SilanConversationId, SilanRevision } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanConversationId,
+  SilanMemoryId,
+  SilanRevision,
+} from "@t3tools/contracts/silan/domain";
 import type { SilanDelegationAskRule } from "@t3tools/contracts/silan/delegation";
+import type { SilanAgendaItem } from "@t3tools/contracts/silan/temporal";
 import type {
   SilanWork,
   SilanWorkId,
@@ -195,11 +200,27 @@ export interface SilanNowDoneItem {
   readonly jumpTarget: SilanNowJumpTarget | null;
 }
 
+export interface SilanNowReminderItem {
+  readonly key: string;
+  readonly memoryId: SilanMemoryId;
+  readonly lineageId: SilanMemoryId;
+  readonly summary: string;
+  readonly nextStep: string | null;
+  readonly spaceTitle: string | null;
+  readonly dueAt: string | null;
+  readonly startAt: string | null;
+  readonly allDay: boolean;
+  readonly overdue: boolean;
+  readonly fired: boolean;
+  readonly sortMs: number;
+}
+
 export type SilanNowState =
   | { readonly kind: "off"; readonly lastSyncedAt: string | null }
   | { readonly kind: "wait"; readonly items: ReadonlyArray<SilanNowWaitItem> }
   | { readonly kind: "err"; readonly items: ReadonlyArray<SilanNowErrorItem> }
   | { readonly kind: "work"; readonly items: ReadonlyArray<SilanNowWorkItem> }
+  | { readonly kind: "reminder"; readonly items: ReadonlyArray<SilanNowReminderItem> }
   | { readonly kind: "done"; readonly item: SilanNowDoneItem }
   | { readonly kind: "idle" };
 
@@ -306,7 +327,7 @@ function resolveWorkProgressFact(
 
 /**
  * Resolves the single environment-scoped `Now` card state.
- * Priority: `off` > `wait` > `err` > `work` > `done` > `idle`.
+ * Priority: `off` > `wait` > `err` > `work` > `reminder` > `done` > `idle`.
  * Deduplicates across Bot decisions, Silan Works, and T3 thread shells by `workId` and `threadId`.
  */
 export function resolveSilanNowState(input: {
@@ -319,6 +340,7 @@ export function resolveSilanNowState(input: {
   readonly bots?: ReadonlyArray<SilanNowBotInput>;
   readonly botDecisions?: ReadonlyArray<SilanNowBotDecisionInput>;
   readonly credentialRequests?: ReadonlyArray<SilanCredentialRequestRecord>;
+  readonly agendaItems?: ReadonlyArray<SilanAgendaItem>;
   readonly threadAssignments?: ReadonlyArray<SilanNowThreadAssignmentInput>;
   readonly delegatedUnderParentKeys?: ReadonlySet<string>;
   readonly dismissedDoneKeys?: ReadonlySet<string>;
@@ -890,6 +912,40 @@ export function resolveSilanNowState(input: {
   if (workItems.length > 0) {
     workItems.sort((left, right) => right.startedAtMs - left.startedAtMs);
     return { kind: "work", items: workItems };
+  }
+
+  const reminderItems: SilanNowReminderItem[] = [];
+  for (const agendaItem of input.agendaItems ?? []) {
+    const { entry, temporal, spaceTitle } = agendaItem;
+    if (temporal.timeStatus !== "todo" && temporal.timeStatus !== "in_progress") continue;
+    const refIso = temporal.dueAt ?? temporal.endAt ?? temporal.startAt;
+    const refMs = parseMs(refIso);
+    const derivedOverdue = temporal.overdue || (refMs > 0 && refMs < nowMs);
+    const fired = temporal.reminderState === "fired";
+    if (!fired && !(derivedOverdue && temporal.reminderState !== "snoozed")) continue;
+    const sortMs = parseMs(temporal.lastFiredAt ?? temporal.sortAt ?? temporal.updatedAt) || nowMs;
+    reminderItems.push({
+      key: `reminder:${temporal.lineageId}`,
+      memoryId: entry.id,
+      lineageId: temporal.lineageId,
+      summary: entry.summary,
+      nextStep: temporal.nextStep,
+      spaceTitle: spaceTitle ?? null,
+      dueAt: temporal.dueAt,
+      startAt: temporal.startAt,
+      allDay: temporal.allDay,
+      overdue: derivedOverdue,
+      fired,
+      sortMs,
+    });
+  }
+
+  if (reminderItems.length > 0) {
+    reminderItems.sort((left, right) => {
+      if (left.fired !== right.fired) return left.fired ? -1 : 1;
+      return left.sortMs - right.sortMs;
+    });
+    return { kind: "reminder", items: reminderItems };
   }
 
   if (doneItems.length > 0) {

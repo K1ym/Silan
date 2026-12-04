@@ -1,5 +1,12 @@
 // @effect-diagnostics globalDate:off -- Unit tests pass explicit local calendar Dates to Now resolution and today-bound helpers.
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import { SilanBotDecisionId, SilanBotId } from "@t3tools/contracts/silan/bots";
 import {
   SilanCredentialRequestId,
@@ -8,11 +15,13 @@ import {
 import {
   SilanConversationId,
   SilanExperienceId,
+  SilanMemoryId,
   SilanPrincipalId,
   SilanRevision,
   SilanRunId,
   SilanScopeId,
 } from "@t3tools/contracts/silan/domain";
+import type { SilanAgendaItem } from "@t3tools/contracts/silan/temporal";
 import { type SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -653,5 +662,145 @@ describe("silanNow", () => {
       credentialRequests: requests,
     });
     expect(facts.waitingCount).toBe(3);
+  });
+
+  it("surfaces fired and overdue reminders in Now below work and above done, skipping snoozed overdue items", () => {
+    const now = new Date("2026-12-04T10:00:00.000Z");
+    const makeAgenda = (overrides: {
+      readonly id: string;
+      readonly summary: string;
+      readonly nextStep?: string | null;
+      readonly dueAt?: string | null;
+      readonly reminderState?: SilanAgendaItem["temporal"]["reminderState"];
+      readonly overdue?: boolean;
+      readonly timeStatus?: SilanAgendaItem["temporal"]["timeStatus"];
+      readonly lastFiredAt?: string | null;
+    }): SilanAgendaItem => {
+      const memId = SilanMemoryId.make(overrides.id.padEnd(32, "0"));
+      return {
+        entry: {
+          id: memId,
+          lineageId: memId,
+          environmentId: EnvironmentId.make("env-1"),
+          ownerScope: SilanScopeId.make("owner"),
+          revision: SilanRevision.make(1),
+          scope: { kind: "global" },
+          conversationId: null,
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId: SilanPrincipalId.make("owner") },
+          status: "active",
+          sensitivity: "standard",
+          confirmed: true,
+          pinned: false,
+          summary: overrides.summary,
+          body: overrides.summary,
+          source: null,
+          evidenceQuote: null,
+          reference: null,
+          validFrom: "2026-11-28T00:00:00.000Z",
+          validUntil: null,
+          expiresAt: null,
+          supersededBy: null,
+          conflictWithId: null,
+          consolidationBatchId: null,
+          hitCount: 0,
+          lastUsedAt: null,
+          createdAt: "2026-11-28T00:00:00.000Z",
+          updatedAt: "2026-11-28T00:00:00.000Z",
+        },
+        temporal: {
+          lineageId: memId,
+          timeStatus: overrides.timeStatus ?? "todo",
+          startAt: null,
+          endAt: null,
+          dueAt: overrides.dueAt ? IsoDateTime.make(overrides.dueAt) : null,
+          allDay: true,
+          timezone: "UTC",
+          fuzzyWhen: null,
+          recurrence: null,
+          nextStep: overrides.nextStep ?? null,
+          remindAt: null,
+          snoozedUntil: null,
+          nextRemindAt: null,
+          reminderState: overrides.reminderState ?? "none",
+          lastFiredAt: overrides.lastFiredAt ? IsoDateTime.make(overrides.lastFiredAt) : null,
+          completedAt: null,
+          occurrenceIndex: 0,
+          migratedFromSpaceId: null,
+          sortAt: overrides.dueAt ? IsoDateTime.make(overrides.dueAt) : null,
+          updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+          overdue: overrides.overdue ?? false,
+        },
+        spaceTitle: null,
+      };
+    };
+
+    const overdueItem = makeAgenda({
+      id: "overdue",
+      summary: "Submit expense report",
+      dueAt: "2026-12-02T23:59:59.000Z",
+      overdue: true,
+    });
+    const firedItem = makeAgenda({
+      id: "fired",
+      summary: "Renew passport",
+      nextStep: "Book morning slot",
+      dueAt: "2026-12-03T23:59:59.000Z",
+      reminderState: "fired",
+      lastFiredAt: "2026-12-04T09:00:00.000Z",
+      overdue: true,
+    });
+    const snoozedOverdue = makeAgenda({
+      id: "snoozed",
+      summary: "Snoozed overdue task",
+      dueAt: "2026-12-01T23:59:59.000Z",
+      reminderState: "snoozed",
+      overdue: true,
+    });
+    const futureItem = makeAgenda({
+      id: "future",
+      summary: "Dentist next week",
+      dueAt: "2026-12-10T14:00:00.000Z",
+      overdue: false,
+    });
+
+    const reminderState = resolveSilanNowState({
+      now,
+      threads: [],
+      agendaItems: [overdueItem, firedItem, snoozedOverdue, futureItem],
+    });
+    expect(reminderState.kind).toBe("reminder");
+    if (reminderState.kind !== "reminder") return;
+    expect(reminderState.items.map((item) => item.summary)).toEqual([
+      "Renew passport",
+      "Submit expense report",
+    ]);
+    expect(reminderState.items[0]?.fired).toBe(true);
+    expect(reminderState.items[0]?.nextStep).toBe("Book morning slot");
+
+    // Higher-priority work still outranks reminder.
+    const workingThread = makeThread({
+      latestRun: {
+        runId: RunId.make("run-1"),
+        status: "running",
+        startedAt: "2026-12-04T09:50:00.000Z",
+        completedAt: null,
+      },
+    });
+    const workState = resolveSilanNowState({
+      now,
+      threads: [workingThread],
+      agendaItems: [firedItem],
+    });
+    expect(workState.kind).toBe("work");
+
+    // When no reminders are due, falls back cleanly to idle.
+    const idleState = resolveSilanNowState({
+      now,
+      threads: [],
+      agendaItems: [snoozedOverdue, futureItem],
+    });
+    expect(idleState.kind).toBe("idle");
   });
 });

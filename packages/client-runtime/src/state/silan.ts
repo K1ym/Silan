@@ -8,10 +8,15 @@ import {
   type SilanConversation,
   type SilanConversationId,
   type SilanConversationMessage,
+  type SilanMemoryId,
   type SilanMessageId,
   type SilanQueuedMessage,
   type SilanRunId,
 } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanMemoryReminderPayload,
+  SilanMemoryReminderResolution,
+} from "@t3tools/contracts/silan/temporal";
 import type { SilanWork, SilanWorkId, SilanWorkProgress } from "@t3tools/contracts/silan/work";
 import {
   isSilanRunRetryable,
@@ -136,6 +141,18 @@ interface SilanDetail {
   readonly cursor: SilanListMessagesResult["nextCursor"] | undefined;
 }
 
+export interface SilanReminderFiredBatch {
+  readonly sequence: number;
+  readonly reminders: ReadonlyArray<SilanMemoryReminderPayload>;
+}
+
+export interface SilanReminderResolvedEvent {
+  readonly sequence: number;
+  readonly lineageId: SilanMemoryId;
+  readonly memoryId?: SilanMemoryId;
+  readonly resolution: SilanMemoryReminderResolution;
+}
+
 export interface SilanState {
   readonly afterSequence: number | undefined;
   readonly generation: number;
@@ -145,6 +162,8 @@ export interface SilanState {
   readonly memorySequence: number | undefined;
   readonly understandingSequence: number | undefined;
   readonly credentialRequestSequence: number | undefined;
+  readonly lastReminderFiredBatch: SilanReminderFiredBatch | null;
+  readonly lastReminderResolved: SilanReminderResolvedEvent | null;
   readonly credentialRequests: ReadonlyMap<SilanCredentialRequestId, SilanCredentialRequestRecord>;
   readonly conversations: ReadonlyArray<SilanConversation>;
   readonly conversationCursor: SilanListConversationsResult["nextCursor"] | undefined;
@@ -160,6 +179,8 @@ export const emptySilanState: SilanState = {
   memorySequence: undefined,
   understandingSequence: undefined,
   credentialRequestSequence: undefined,
+  lastReminderFiredBatch: null,
+  lastReminderResolved: null,
   credentialRequests: new Map(),
   conversations: [],
   conversationCursor: undefined,
@@ -493,13 +514,32 @@ export function applySilanEvent(
   if (event.type === "workChanged") {
     return { ...next, afterSequence: event.sequence, workSequence: event.sequence };
   }
-  if (
-    event.type === "memoryChanged" ||
-    event.type === "memoryRestored" ||
-    event.type === "memoryReminderFired" ||
-    event.type === "memoryReminderResolved"
-  ) {
+  if (event.type === "memoryChanged" || event.type === "memoryRestored") {
     return { ...next, afterSequence: event.sequence, memorySequence: event.sequence };
+  }
+  if (event.type === "memoryReminderFired") {
+    return {
+      ...next,
+      afterSequence: event.sequence,
+      memorySequence: event.sequence,
+      lastReminderFiredBatch: {
+        sequence: event.sequence,
+        reminders: event.reminders,
+      },
+    };
+  }
+  if (event.type === "memoryReminderResolved") {
+    return {
+      ...next,
+      afterSequence: event.sequence,
+      memorySequence: event.sequence,
+      lastReminderResolved: {
+        sequence: event.sequence,
+        lineageId: event.lineageId,
+        ...(event.memoryId === undefined ? {} : { memoryId: event.memoryId }),
+        resolution: event.resolution,
+      },
+    };
   }
   if (event.type === "understandingChanged") {
     return { ...next, afterSequence: event.sequence, understandingSequence: event.sequence };

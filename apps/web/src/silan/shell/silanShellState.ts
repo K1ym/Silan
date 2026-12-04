@@ -24,7 +24,9 @@ import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
+import { silanNowAgendaQueryAtom } from "../her/inProgress/silanTemporalQueries";
 import { isSilanCompanionPath } from "./silanCompanionNavigation";
 
 export const silanEnvironmentSelectionAtom = Atom.family(
@@ -123,6 +125,7 @@ const lastSyncedAtAtom = Atom.family((environmentId: EnvironmentId) => {
 });
 
 const noLastSyncedAtAtom = Atom.make<string | null>(null);
+const noCapabilityAtom = Atom.make(false);
 const emptyWorksAtom = Atom.make(
   AsyncResult.initial<{ readonly works: ReadonlyArray<SilanWork> }>(),
 );
@@ -222,6 +225,16 @@ export function useSilanShellEnvironmentState() {
       ? silan.pendingCredentialRequestsAtom(environmentId)
       : emptyPendingCredentialRequestsAtom,
   );
+  const memorySupported = useAtomValue(
+    environmentReady && typeof silan.memoryCapability === "function"
+      ? silan.memoryCapability(environmentId)
+      : noCapabilityAtom,
+  );
+  const nowAgendaQuery = useEnvironmentQuery(
+    environmentReady && memorySupported
+      ? silanNowAgendaQueryAtom({ environmentId, input: { environmentId } })
+      : null,
+  );
 
   const activeWorks: ReadonlyArray<SilanWork> = AsyncResult.isSuccess(activeWorkResult)
     ? activeWorkResult.value.works
@@ -274,6 +287,7 @@ export function useSilanShellEnvironmentState() {
     ...(bots === undefined ? {} : { bots }),
     ...(botDecisions === undefined ? {} : { botDecisions }),
     credentialRequests: pendingCredentialRequests,
+    ...(nowAgendaQuery.data?.items ? { agendaItems: nowAgendaQuery.data.items } : {}),
     ...(threadAssignments === undefined ? {} : { threadAssignments }),
     delegatedUnderParentKeys,
     dismissedDoneKeys,

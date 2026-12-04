@@ -1885,6 +1885,13 @@ button[data-silan-fchip]:hover,
   padding: 11px 12px 12px 12px;
 }
 
+[data-silan-now-card="reminder"] {
+  background: var(--silan-paper);
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1.25px var(--color-silan-ochre);
+  padding: 11px 12px 12px 12px;
+}
+
 [data-silan-now="idle"] [data-silan-now-card="paper"] {
   padding: 11px 12px 12px 12px;
 }
@@ -1897,7 +1904,8 @@ button[data-silan-fchip]:hover,
 }
 
 [data-silan-now-flower="idle"],
-[data-silan-now-flower="off"] {
+[data-silan-now-flower="off"],
+[data-silan-now-flower="reminder"] {
   width: 56px;
   height: 56px;
   inset-inline-end: -14px;
@@ -2042,6 +2050,14 @@ button[data-silan-fchip]:hover,
 
 [data-silan-now-dot][data-active] {
   background: var(--silan-white);
+}
+
+[data-silan-now-dot="paper"] {
+  background: color-mix(in srgb, var(--muted-foreground) 32%, transparent);
+}
+
+[data-silan-now-dot="paper"][data-active] {
+  background: var(--color-silan-ochre);
 }
 
 [data-silan-rail-badge] {

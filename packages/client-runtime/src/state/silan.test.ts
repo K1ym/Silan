@@ -1,4 +1,4 @@
-import { EnvironmentId, UnknownUnionMember } from "@t3tools/contracts";
+import { EnvironmentId, IsoDateTime, UnknownUnionMember } from "@t3tools/contracts";
 import {
   SilanCredentialId,
   SilanCredentialRequestId,
@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/silan/credentials";
 import {
   SilanConversationId,
+  SilanMemoryId,
   SilanMessageId,
   SilanQueuedMessageId,
   SilanRunId,
@@ -1487,5 +1488,71 @@ it("refreshes forkOriginSummary at equal revision and merges aroundMessageId pag
   expect(withOverlapAround.details.get(id)?.cursor).toEqual({
     ordinal: 6,
     messageId: message(6).id,
+  });
+});
+
+it("records memoryReminderFired batches and memoryReminderResolved events while bumping memorySequence", () => {
+  const memId = SilanMemoryId.make("a".repeat(32));
+  const baseline = applyEvent(
+    emptySilanState,
+    { ...snapshot, reset: true, sequence: 1 },
+    environmentId,
+  );
+  const afterFired = applyEvent(
+    baseline,
+    {
+      type: "memoryReminderFired",
+      environmentId,
+      sequence: 2,
+      reminders: [
+        {
+          memoryId: memId,
+          lineageId: memId,
+          summary: "Renew passport",
+          body: "Renew passport before trip",
+          scope: { kind: "global" },
+          spaceTitle: null,
+          conversationId: null,
+          timeStatus: "todo",
+          startAt: null,
+          endAt: null,
+          dueAt: IsoDateTime.make("2026-12-01T23:59:59.000Z"),
+          allDay: true,
+          timezone: "UTC",
+          fuzzyWhen: null,
+          nextStep: "Book morning slot",
+          remindAt: IsoDateTime.make("2026-12-01T09:00:00.000Z"),
+          snoozedUntil: null,
+          firedAt: IsoDateTime.make("2026-12-02T09:00:00.000Z"),
+          overdue: true,
+          hasRecurrence: false,
+        },
+      ],
+    },
+    environmentId,
+  );
+  expect(afterFired.memorySequence).toBe(2);
+  expect(afterFired.lastReminderFiredBatch?.sequence).toBe(2);
+  expect(afterFired.lastReminderFiredBatch?.reminders).toHaveLength(1);
+  expect(afterFired.lastReminderFiredBatch?.reminders[0]?.lineageId).toBe(memId);
+
+  const afterResolved = applyEvent(
+    afterFired,
+    {
+      type: "memoryReminderResolved",
+      environmentId,
+      sequence: 3,
+      lineageId: memId,
+      memoryId: memId,
+      resolution: "done",
+    },
+    environmentId,
+  );
+  expect(afterResolved.memorySequence).toBe(3);
+  expect(afterResolved.lastReminderResolved).toEqual({
+    sequence: 3,
+    lineageId: memId,
+    memoryId: memId,
+    resolution: "done",
   });
 });

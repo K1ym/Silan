@@ -1236,6 +1236,14 @@ export function createSilanOperations<R, E>(
   const memorySequence = Atom.family((id: EnvironmentId) =>
     Atom.map(stateAtom(id), (state) => state.memorySequence),
   );
+  // Separate from `stateAtom` readers so stream events do not unmount `streamAtom`.
+  const memoryReminderSyncAtom = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): boolean => {
+      if (!get(memoryCapability(id)) || get(accessAtom(id)) !== "ready") return false;
+      get.mount(streamAtom(id));
+      return true;
+    }),
+  );
   const memoryEntriesFamily = Atom.family((key: string) => {
     const [id, params] = JSON.parse(key) as [EnvironmentId, SilanListMemoryEntriesInput];
     return runtime.atom((get) => {
@@ -1431,6 +1439,7 @@ export function createSilanOperations<R, E>(
     mutateSpace,
     mutateSpaceMount,
     memoryCapability,
+    memoryReminderSyncAtom,
     memoryEntriesAtom: (id: EnvironmentId, params: SilanListMemoryEntriesInput = {}) =>
       memoryEntriesFamily(JSON.stringify([id, params])),
     mutateMemoryEntry,

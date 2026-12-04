@@ -22,12 +22,10 @@ import {
   type SilanMemorySensitivity,
   type SilanMemorySuppression,
 } from "@t3tools/contracts/silan/memory";
-import type { SilanWork } from "@t3tools/contracts/silan/work";
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import {
-  ArrowUpRightIcon,
   CheckIcon,
   ChevronRightIcon,
   CircleHelpIcon,
@@ -63,7 +61,11 @@ import {
   SilanHerRestoreBanner,
   formatConsolidationBatchSummary,
 } from "./SilanHerConsolidationTab";
+import { SilanHerDecidedWorksSection } from "./SilanHerDecidedWorksSection";
 import { SilanHerDetailPanel } from "./SilanHerDetailPanel";
+import { SilanHerInProgressTab } from "./inProgress/SilanHerInProgressTab";
+import { SilanInProgressDetailPanel } from "./inProgress/SilanInProgressDetailPanel";
+import { useSilanInProgressController } from "./inProgress/useSilanInProgressController";
 import {
   SilanHerBatchBar,
   SilanHerMoveScopeDialog,
@@ -94,7 +96,6 @@ import {
   resolveBatchActionTargets,
   resolveSilanHerDefaultRecordScope,
   resolveSilanHerKeyAction,
-  resolveSilanWorkTimestamp,
   serializeSilanHerScopeFilter,
   toggleBatchSelectionId,
   type SilanHerConsoleFilters,
@@ -247,11 +248,13 @@ function SilanHerConnectedView({
   });
 
   const activeTab: SilanHerTab =
-    search.tab === "tidy"
-      ? "tidy"
-      : search.tab === "decided" || search.tab === "done"
-        ? "decided"
-        : "about";
+    search.tab === "inProgress" || search.tab === "upcoming"
+      ? "inProgress"
+      : search.tab === "tidy"
+        ? "tidy"
+        : search.tab === "decided" || search.tab === "done"
+          ? "decided"
+          : "about";
   const scopeFilter: SilanHerScopeFilter = parseSilanHerScopeFilter(search.space);
 
   const [kindFilter, setKindFilter] = useState<SilanHerKindFilter>("all");
@@ -1616,6 +1619,19 @@ function SilanHerConnectedView({
     scope: scopeFilter,
     searchQuery,
   });
+  const inProgress = useSilanInProgressController({
+    environmentId,
+    activeTab,
+    scopeFilter,
+    spaces,
+    globalLabel,
+    conversationTitles,
+    focus: search.focus,
+    onSelectScope: (nextScope) => {
+      updateUrlSearch({ space: serializeSilanHerScopeFilter(nextScope), focus: null });
+    },
+    onOpenTopic: openTopic,
+  });
 
   return (
     <div
@@ -1738,6 +1754,30 @@ function SilanHerConnectedView({
                       onClick={() => updateUrlSearch({ tab: "about" })}
                     >
                       <T context="silan her tab">About you</T>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      data-silan-her-tab=""
+                      aria-selected={activeTab === "inProgress"}
+                      onClick={() => updateUrlSearch({ tab: "inProgress" })}
+                    >
+                      <span>
+                        <T context="silan her tab">In progress</T>
+                      </span>
+                      {inProgress.activeCount > 0 ? (
+                        <span className="text-2xs text-muted-foreground tabular-nums">
+                          {inProgress.activeCount}
+                        </span>
+                      ) : null}
+                      {inProgress.hasAttention ? (
+                        <span
+                          data-silan-her-tab-dot=""
+                          aria-label={gt("Overdue items or due reminders", {
+                            $context: "silan her in progress tab dot",
+                          })}
+                        />
+                      ) : null}
                     </button>
                     <button
                       type="button"
@@ -2823,6 +2863,8 @@ function SilanHerConnectedView({
                       ) : null}
                     </>
                   )
+                ) : activeTab === "inProgress" ? (
+                  <SilanHerInProgressTab {...inProgress.tabProps} />
                 ) : activeTab === "tidy" ? (
                   <SilanHerConsolidationTab
                     explicitEnvironmentId={explicitEnvironmentId}
@@ -2909,7 +2951,9 @@ function SilanHerConnectedView({
       </div>
 
       {/* Right Provenance & Bot Grants Side Paper */}
-      {detailVisible && detailEntry !== null ? (
+      {activeTab === "inProgress" && inProgress.detailPanelProps !== null ? (
+        <SilanInProgressDetailPanel {...inProgress.detailPanelProps} />
+      ) : activeTab !== "inProgress" && detailVisible && detailEntry !== null ? (
         <SilanHerDetailPanel
           environmentId={environmentId}
           entry={detailEntry}
@@ -2969,117 +3013,5 @@ function SilanHerConnectedView({
         onConfirm={() => void handleConfirmUndoBatch()}
       />
     </div>
-  );
-}
-
-function SilanHerDecidedWorksSection({
-  works,
-  spacesById,
-  conversationTitles,
-  globalLabel,
-  canRevoke,
-  busyKey,
-  onOpenTopic,
-  onRevoke,
-}: {
-  readonly works: ReadonlyArray<SilanWork>;
-  readonly spacesById: ReadonlyMap<SilanSpaceId, { readonly title: string }>;
-  readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
-  readonly globalLabel: string;
-  readonly canRevoke: boolean;
-  readonly busyKey: string | null;
-  readonly onOpenTopic: (conversationId: SilanConversationId) => void;
-  readonly onRevoke: (work: SilanWork) => Promise<void>;
-}) {
-  const gt = useGT();
-  if (works.length === 0) {
-    return (
-      <div className="flex flex-col items-center gap-2 py-12 text-center text-sm text-muted-foreground">
-        <p>
-          <T>No autonomous decisions recorded yet.</T>
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <section className="mb-7">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-xs font-medium text-muted-foreground tabular-nums">
-          {gt("Autonomous decisions · {count}", {
-            count: works.length,
-            $context: "silan her calls heading",
-          })}
-        </h2>
-      </div>
-      <div className="flex flex-col gap-0.5">
-        {works.map((work) => {
-          const spaceTitle = work.spaceId
-            ? (spacesById.get(work.spaceId)?.title ?? globalLabel)
-            : globalLabel;
-          const topicTitle = conversationTitles.get(work.conversationId) ?? null;
-          const dateLabel = formatShortSilanMonthDay(resolveSilanWorkTimestamp(work));
-          const isRevoked = work.status === "revoked";
-          const canUndo = canRevoke && work.status === "approved" && work.delegation === undefined;
-          return (
-            <div key={work.id} data-silan-her-row="">
-              <div className="min-w-0 flex-1">
-                <div
-                  className={cn(
-                    "text-sm leading-5.5 text-foreground",
-                    isRevoked && "text-muted-foreground line-through",
-                  )}
-                >
-                  {work.title}
-                </div>
-                <div className="mt-0.75 flex flex-wrap items-center gap-1.25 text-xs text-muted-foreground tabular-nums">
-                  <span>{spaceTitle}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{dateLabel}</span>
-                  {topicTitle ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{topicTitle}</span>
-                    </>
-                  ) : null}
-                  {isRevoked ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        <T context="silan her call status">Revoked</T>
-                      </span>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {canUndo ? (
-                  <Button
-                    type="button"
-                    variant="ghost-muted"
-                    size="compact"
-                    disabled={busyKey !== null}
-                    onClick={() => void onRevoke(work)}
-                  >
-                    <T context="silan her call action">Undo</T>
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="primary-text"
-                  size="compact"
-                  onClick={() => onOpenTopic(work.conversationId)}
-                >
-                  <span>
-                    <T>Open topic</T>
-                  </span>
-                  <ArrowUpRightIcon aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </section>
   );
 }

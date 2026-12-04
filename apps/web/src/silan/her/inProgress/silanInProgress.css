@@ -1,0 +1,300 @@
+/* Time-aware memory ("进行中" / In progress) agenda list & minimalist month calendar styles.
+   Follows DESIGN.md (silan-white, 400/500 weights, 150ms motion, restrained ochre for overdue/reminders). */
+
+[data-silan-in-progress-seg] {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--silan-side-panel);
+  padding: 3px;
+  border-radius: 0.625rem;
+  box-shadow: inset 0 0 0 1px var(--silan-side-border);
+}
+
+[data-silan-in-progress-seg-btn] {
+  height: 1.5rem;
+  padding-inline: 0.5625rem;
+  border: 0;
+  border-radius: 0.4375rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 400;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-in-progress-seg-btn]:hover {
+  color: var(--foreground);
+}
+
+[data-silan-in-progress-seg-btn]:active {
+  transform: scale(0.97);
+}
+
+[data-silan-in-progress-seg-btn][aria-pressed="true"] {
+  background: var(--silan-paper);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--silan-paper-border);
+}
+
+/* Circular completion checkbox */
+[data-silan-agenda-check] {
+  width: 1.0625rem;
+  height: 1.0625rem;
+  margin-top: 0.1875rem;
+  border-radius: 9999px;
+  border: 1.5px solid var(--border);
+  background: transparent;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  color: transparent;
+  transition:
+    border-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    transform var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-agenda-check]:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+[data-silan-agenda-check]:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+[data-silan-agenda-check]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+[data-silan-agenda-check][data-overdue="true"] {
+  border-color: var(--color-silan-ochre);
+}
+
+[data-silan-agenda-check][data-done="true"] {
+  border-color: var(--color-silan-ok);
+  background: var(--color-silan-ok);
+  color: var(--silan-white);
+}
+
+/* Inline date bar ("补个日期") inside a row — single mist layer over paper */
+[data-silan-agenda-inline-date] {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  border-radius: 0.5rem;
+  background: var(--color-silan-mist);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  animation: silan-her-pop-in var(--silan-dur-enter, 150ms)
+    var(--silan-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+[data-silan-agenda-input] {
+  height: 1.75rem;
+  padding-inline: 0.5rem;
+  border-radius: 0.4375rem;
+  border: 1px solid var(--silan-paper-border);
+  background: var(--silan-paper);
+  color: var(--foreground);
+  font-size: 0.75rem;
+  outline: none;
+}
+
+[data-silan-agenda-input]:focus {
+  border-color: var(--primary);
+}
+
+/* Collapsible finished section toggle */
+[data-silan-agenda-fold] {
+  width: 100%;
+  height: 2.125rem;
+  padding-inline: 0.5rem;
+  margin-inline: -0.5rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out),
+    color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-agenda-fold]:hover {
+  background: var(--color-silan-row);
+  color: var(--foreground);
+}
+
+[data-silan-agenda-fold-chev] {
+  transition: transform var(--silan-dur-drawer, 160ms) var(--silan-ease-drawer, ease-out);
+}
+
+[data-silan-agenda-fold][aria-expanded="true"] [data-silan-agenda-fold-chev] {
+  transform: rotate(90deg);
+}
+
+/* Minimalist Month Calendar */
+[data-silan-cal-grid] {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-top: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+[data-silan-cal-dow] {
+  padding: 0.4375rem 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+  background: var(--silan-side-panel);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+[data-silan-cal-cell] {
+  min-height: 5.125rem;
+  padding: 0.375rem 0.375rem 0.5rem;
+  background: var(--silan-paper);
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.1875rem;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--silan-dur-press, 120ms) var(--silan-ease-out, ease-out);
+}
+
+[data-silan-cal-cell]:hover {
+  background: var(--color-silan-mist);
+}
+
+[data-silan-cal-cell][data-selected="true"] {
+  background: var(--silan-her-cobalt-soft);
+}
+
+[data-silan-cal-num] {
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--foreground);
+}
+
+[data-silan-cal-cell][data-muted="true"] [data-silan-cal-num] {
+  color: var(--muted-foreground);
+  opacity: 0.55;
+}
+
+[data-silan-cal-cell][data-today="true"] [data-silan-cal-num] {
+  background: var(--silan-action);
+  color: var(--silan-action-foreground);
+  font-weight: 500;
+}
+
+[data-silan-cal-ev-list] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-silan-cal-ev] {
+  font-size: 0.6875rem;
+  line-height: 0.9375rem;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 4px;
+  border-radius: 0.25rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: var(--color-silan-mist);
+}
+
+[data-silan-cal-ev][data-overdue="true"] {
+  color: var(--color-silan-ochre-foreground);
+  background: var(--silan-her-ochre-soft);
+}
+
+[data-silan-cal-dot] {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: var(--primary);
+}
+
+[data-silan-cal-dot="ochre"] {
+  background: var(--color-silan-ochre);
+}
+
+[data-silan-cal-dot="commemorative"] {
+  background: transparent;
+  border: 1.25px solid var(--muted-foreground);
+}
+
+@media (max-width: 639px) {
+  [data-silan-cal-cell] {
+    min-height: 3.625rem;
+    padding: 0.3125rem 0.25rem;
+  }
+
+  [data-silan-cal-ev-text] {
+    display: none;
+  }
+
+  [data-silan-cal-ev] {
+    padding: 0;
+    background: transparent;
+    width: auto;
+  }
+
+  [data-silan-cal-ev-list] {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 3px;
+    padding-inline-start: 0.25rem;
+    margin-top: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-silan-in-progress-seg-btn],
+  [data-silan-agenda-check],
+  [data-silan-agenda-fold],
+  [data-silan-agenda-fold-chev],
+  [data-silan-cal-cell] {
+    transition: none;
+  }
+
+  [data-silan-agenda-inline-date] {
+    animation: none;
+  }
+}
