@@ -38,6 +38,36 @@ export function isHighSignalMemoryUse(use: SilanRunMemoryUse): boolean {
   );
 }
 
+function memoryUseCitationPriority(use: SilanRunMemoryUse): number {
+  if (use.accessKind === "written") return 0;
+  if (use.accessKind === "grantedToBot") return 1;
+  if (use.layer === "L2" && use.crossSpace === true) return 2;
+  if (use.layer === "L2") return 3;
+  if (use.crossSpace === true) return 4;
+  if (use.accessKind === "searched") return 5;
+  if (use.layer === "L1") return 6;
+  return 7;
+}
+
+export const CITATION_GROUP_COLLAPSE_LIMIT = 3;
+
+export function partitionCitationGroupEntities<T>(
+  entities: ReadonlyArray<T>,
+  expanded: boolean,
+  limit: number = CITATION_GROUP_COLLAPSE_LIMIT,
+): {
+  readonly visible: ReadonlyArray<T>;
+  readonly overflowCount: number;
+} {
+  if (expanded || entities.length <= limit) {
+    return { visible: entities, overflowCount: 0 };
+  }
+  return {
+    visible: entities.slice(0, limit),
+    overflowCount: entities.length - limit,
+  };
+}
+
 export function startsNewDay(previous: string | undefined, current: string) {
   return (
     previous === undefined || new Date(previous).toDateString() !== new Date(current).toDateString()
@@ -180,9 +210,12 @@ export function resolveTurnCitations(input: {
   const memoryUses = input.run.memoryUses;
   if (memoryUses !== undefined && memoryUses.length > 0) {
     const memoriesById = new Map(input.memories.map((memory) => [memory.id, memory] as const));
-    for (const use of memoryUses) {
-      if (!isHighSignalMemoryUse(use)) continue;
+    const orderedUses = memoryUses.toSorted(
+      (left, right) => memoryUseCitationPriority(left) - memoryUseCitationPriority(right),
+    );
+    for (const use of orderedUses) {
       if (use.noteObjectId !== undefined && use.memoryId === undefined) {
+        if (!isHighSignalMemoryUse(use)) continue;
         addNote(
           use.noteObjectId,
           "referencedNote",

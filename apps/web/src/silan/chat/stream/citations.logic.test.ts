@@ -16,7 +16,11 @@ import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveTurnCitations } from "./citations.logic";
+import {
+  CITATION_GROUP_COLLAPSE_LIMIT,
+  partitionCitationGroupEntities,
+  resolveTurnCitations,
+} from "./citations.logic";
 
 const envId = EnvironmentId.make("env-cit");
 const scopeId = SilanScopeId.make("owner");
@@ -108,13 +112,15 @@ function makeMemoryEntry(
 }
 
 describe("resolveTurnCitations", () => {
-  it("renders high-signal memoryUses (L2, cross-space, written, grantedToBot) and skips L0/L1 background noise", () => {
+  it("renders L2, L1, and L0 memoryUses ordered by priority, deduplicating by memoryId while keeping L1 notes out", () => {
     const liveSpaceAMem = makeMemoryEntry("mem-space-a", "Checkout latency budget is 150ms p99");
     const noteId = SilanWorkObjectId.make("note-rules");
+    const bgNoteId = SilanWorkObjectId.make("note-index");
     const note = makeNotePage(noteId, "Checkout Rules");
+    const bgNote = makeNotePage(bgNoteId, "Background Index");
 
     const run = makeRun([
-      // Background L0 and L1 injections must not flood the reply citation strip.
+      // L0 and L1 memories surface alongside L2, ordered after high-signal entries.
       {
         memoryId: SilanMemoryId.make("mem-l0-rule"),
         memoryRevision: SilanRevision.make(1),
@@ -123,6 +129,16 @@ describe("resolveTurnCitations", () => {
         summary: "Keep replies concise",
         origin: "userStated",
         kind: "workingRule",
+      },
+      // Duplicate L0 entry for a memory also opened at L2 -> L2 entry and quote win.
+      {
+        memoryId: liveSpaceAMem.id,
+        memoryRevision: SilanRevision.make(1),
+        layer: "L0",
+        accessKind: "injected",
+        summary: "Checkout latency budget is 150ms p99",
+        origin: "userStated",
+        kind: "fact",
       },
       {
         memoryId: SilanMemoryId.make("mem-l1-bg"),
@@ -133,7 +149,16 @@ describe("resolveTurnCitations", () => {
         origin: "userStated",
         kind: "fact",
       },
-      // L2 opened memory present in legacy memories list -> pauseable.
+      {
+        memoryId: SilanMemoryId.make("mem-l1-search"),
+        memoryRevision: SilanRevision.make(1),
+        layer: "L1",
+        accessKind: "searched",
+        summary: "Matched checkout error index",
+        origin: "silanInferred",
+        kind: "fact",
+      },
+      // L2 opened memory present in live memories list -> pauseable, keeps L2 quote.
       {
         memoryId: liveSpaceAMem.id,
         memoryRevision: SilanRevision.make(1),
@@ -144,7 +169,7 @@ describe("resolveTurnCitations", () => {
         origin: "userStated",
         kind: "fact",
       },
-      // Cross-space memory not in legacy memories list -> renders cleanly with space scope and canPause=false.
+      // Cross-space memory not in live memories list -> renders cleanly with space scope and canPause=false.
       {
         memoryId: SilanMemoryId.make("mem-cross-b"),
         memoryRevision: SilanRevision.make(2),
@@ -159,7 +184,13 @@ describe("resolveTurnCitations", () => {
         sourceSpaceTitle: "Billing",
         createdAt: IsoDateTime.make("2026-11-25T12:00:00.000Z"),
       },
-      // L2 opened note section -> surfaces note citation.
+      // L1 injected note section stays out of Checked note; L2 opened note section surfaces.
+      {
+        noteObjectId: bgNoteId,
+        noteSectionId: "sec-bg",
+        layer: "L1",
+        accessKind: "injected",
+      },
       {
         noteObjectId: noteId,
         noteSectionId: "sec-1",
@@ -172,7 +203,7 @@ describe("resolveTurnCitations", () => {
       message: baseMessage,
       run,
       replyText: "Unrelated reply body that does not quote any memory text verbatim.",
-      notes: [note],
+      notes: [note, bgNote],
       memories: [liveSpaceAMem],
       bots: [],
       conversationTitles: new Map([[convId, "Checkout audit"]]),
@@ -184,19 +215,44 @@ describe("resolveTurnCitations", () => {
 
     const memoryEntities = entities.filter((entity) => entity.kind === "memory");
     expect(memoryEntities.map((entity) => entity.memoryId)).toEqual([
-      SilanMemoryId.make("mem-space-a"),
       SilanMemoryId.make("mem-cross-b"),
+      SilanMemoryId.make("mem-space-a"),
+      SilanMemoryId.make("mem-l1-search"),
+      SilanMemoryId.make("mem-l1-bg"),
+      SilanMemoryId.make("mem-l0-rule"),
     ]);
-    expect(memoryEntities[0]?.canPause).toBe(true);
-    expect(memoryEntities[1]?.canPause).toBe(false);
-    expect(memoryEntities[1]?.spaceScope).toEqual({
+    expect(memoryEntities[0]?.canPause).toBe(false);
+    expect(memoryEntities[0]?.spaceScope).toEqual({
       kind: "space",
       spaceId: spaceBId,
       title: "Billing",
     });
+    expect(memoryEntities[1]?.canPause).toBe(true);
+    expect(memoryEntities[1]?.quote).toBe("Checkout latency budget is strictly 150ms p99");
+    expect(memoryEntities[2]?.origin).toBe("silanInferred");
+    expect(memoryEntities[3]?.quote).toBe("Background catalog entry");
+    expect(memoryEntities[4]?.quote).toBe("Keep replies concise");
 
     const noteEntities = entities.filter((entity) => entity.kind === "note");
     expect(noteEntities.map((entity) => entity.objectId)).toEqual([noteId]);
+  });
+
+  it("collapses citation groups beyond the limit with +N overflow and expands all on toggle", () => {
+    const items = ["a", "b", "c", "d", "e"];
+    expect(
+      partitionCitationGroupEntities(items.slice(0, CITATION_GROUP_COLLAPSE_LIMIT), false),
+    ).toEqual({
+      visible: ["a", "b", "c"],
+      overflowCount: 0,
+    });
+    expect(partitionCitationGroupEntities(items, false)).toEqual({
+      visible: ["a", "b", "c"],
+      overflowCount: 2,
+    });
+    expect(partitionCitationGroupEntities(items, true)).toEqual({
+      visible: items,
+      overflowCount: 0,
+    });
   });
 
   it("degrades gracefully on legacy runs without memoryUses and never guesses by substring matching", () => {

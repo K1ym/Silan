@@ -56,7 +56,11 @@ import { SilanRecoveryCard } from "../thinking/WorkApproval";
 import { SILAN_CREDENTIAL_REMARK_PLUGINS } from "../credentials/remarkCredentialReferences";
 import { SilanCredentialRefChip } from "../credentials/SilanCredentialRefChip";
 import { emptyActiveTools, emptyLiveReasoning, emptyRunText } from "../state";
-import { resolveTurnCitations } from "./citations.logic";
+import {
+  CITATION_GROUP_COLLAPSE_LIMIT,
+  partitionCitationGroupEntities,
+  resolveTurnCitations,
+} from "./citations.logic";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { ForkMessage } from "./ForkMessage";
 import { resolveSilanFailureActionTarget } from "./runRecovery.logic";
@@ -290,19 +294,15 @@ export function SilanResponse({
       {citationGroups.length > 0 ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
           {citationGroups.map((group) => (
-            <div key={group.kind} className="inline-flex flex-wrap items-center gap-1.5">
-              <span>{citationActionLabels[group.kind]}</span>
-              {group.entities.map((entity) => (
-                <SilanEntityChip
-                  key={entity.key}
-                  entity={entity}
-                  onOpenEntity={onOpenEntity}
-                  onClearNoteReference={onClearNoteReference}
-                  onPauseEntity={onPauseEntity}
-                  pauseState={getEntityPauseState?.(entity)}
-                />
-              ))}
-            </div>
+            <CitationGroupRow
+              key={group.kind}
+              label={citationActionLabels[group.kind]}
+              entities={group.entities}
+              onOpenEntity={onOpenEntity}
+              onClearNoteReference={onClearNoteReference}
+              onPauseEntity={onPauseEntity}
+              getEntityPauseState={getEntityPauseState}
+            />
           ))}
         </div>
       ) : null}
@@ -716,6 +716,64 @@ function SilanResponseText({
             </div>
           ) : null}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+function CitationGroupRow({
+  label,
+  entities,
+  onOpenEntity,
+  onClearNoteReference,
+  onPauseEntity,
+  getEntityPauseState,
+}: {
+  readonly label: string;
+  readonly entities: ReadonlyArray<SilanCitationEntity>;
+  readonly onOpenEntity: (entity: SilanCitationEntity) => void;
+  readonly onClearNoteReference: (entity: Extract<SilanCitationEntity, { kind: "note" }>) => void;
+  readonly onPauseEntity: (entity: SilanCitationEntity, action: "pause" | "resume") => void;
+  readonly getEntityPauseState?:
+    | ((entity: SilanCitationEntity) => SilanEntityPauseState | undefined)
+    | undefined;
+}) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const { visible, overflowCount } = partitionCitationGroupEntities(entities, expanded);
+  const canCollapse = expanded && entities.length > CITATION_GROUP_COLLAPSE_LIMIT;
+
+  return (
+    <div className="inline-flex flex-wrap items-center gap-1.5">
+      <span>{label}</span>
+      {visible.map((entity) => (
+        <SilanEntityChip
+          key={entity.key}
+          entity={entity}
+          onOpenEntity={onOpenEntity}
+          onClearNoteReference={onClearNoteReference}
+          onPauseEntity={onPauseEntity}
+          pauseState={getEntityPauseState?.(entity)}
+        />
+      ))}
+      {overflowCount > 0 ? (
+        <InlineButton
+          tone="muted"
+          aria-expanded={false}
+          aria-label={gt("Show {count} more", {
+            count: overflowCount,
+            $context: "silan reply citations expand",
+          })}
+          onClick={() => setExpanded(true)}
+        >
+          <span data-silan-mono="" className="tabular-nums">
+            +{overflowCount}
+          </span>
+        </InlineButton>
+      ) : canCollapse ? (
+        <InlineButton tone="muted" aria-expanded={true} onClick={() => setExpanded(false)}>
+          {gt("Collapse", { $context: "silan reply citations collapse" })}
+        </InlineButton>
       ) : null}
     </div>
   );
