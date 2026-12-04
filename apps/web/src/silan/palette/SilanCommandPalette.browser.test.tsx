@@ -24,7 +24,8 @@ import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { waitForSettledPopup } from "../../../test/popup";
+import { act, render } from "../../../test/render";
 import { openCommandPalette } from "../../commandPaletteBus";
 import { CommandPalette } from "../../components/CommandPalette";
 import { useCommandPaletteStore } from "../../commandPaletteStore";
@@ -394,6 +395,18 @@ function setup() {
   ];
 }
 
+async function openPalette(options: { readonly query?: string } = {}) {
+  const palette = page.getByTestId("command-palette");
+  await expect.element(palette).not.toBeInTheDocument();
+  await act(() => openCommandPalette(options));
+  await waitForSettledPopup(palette);
+  const input = page.getByPlaceholder("Search…");
+  await expect.element(input).toBeVisible();
+  await expect.element(input).toHaveValue(options.query ?? "");
+  await expect.element(input).toHaveFocus();
+  return input;
+}
+
 describe("SilanCommandPalette", () => {
   it("cycles scopes with Tab, moves current topic to a Space, creates a Space, and opens a Note in Right Panel on Mod+Enter", async () => {
     setup();
@@ -401,9 +414,7 @@ describe("SilanCommandPalette", () => {
       router: "/silan",
     });
 
-    openCommandPalette({});
-    const input = page.getByPlaceholder("Search…");
-    await expect.element(input).toHaveFocus();
+    await openPalette();
 
     // Tab cycles scope from All -> Spaces, Shift+Tab cycles back to All
     await userEvent.keyboard("{Tab}");
@@ -416,31 +427,30 @@ describe("SilanCommandPalette", () => {
       .toHaveAttribute("aria-selected", "true");
 
     // Enter 2nd-level Move-to-Space flow, verify Backspace returns, then move topic into ESP32 Desk Display
-    await page.getByRole("option", { name: /Move current topic to space/i }).click();
+    await userEvent.click(page.getByRole("option", { name: /Move current topic to space/i }));
     const moveInput = page.getByPlaceholder("Choose or create a space…");
     await expect.element(moveInput).toHaveFocus();
     await userEvent.keyboard("{Backspace}");
     await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
 
-    await page.getByRole("option", { name: /Move current topic to space/i }).click();
-    await page.getByRole("option", { name: /ESP32 Desk Display/ }).click();
+    await userEvent.click(page.getByRole("option", { name: /Move current topic to space/i }));
+    await expect.element(moveInput).toHaveFocus();
+    await userEvent.click(page.getByRole("option", { name: /ESP32 Desk Display/ }));
     await vi.waitFor(() => {
       expect(commandCalls.some((call) => call.label === "silan-set-conversation-space")).toBe(true);
       expect(useCommandPaletteStore.getState().open).toBe(false);
     });
 
     // Reopen with prefilled query -> Create space directly from query
-    openCommandPalette({ query: "Release Hub" });
-    await page.getByRole("option", { name: /New space/i }).click();
+    await openPalette({ query: "Release Hub" });
+    await userEvent.click(page.getByRole("option", { name: /New space/i }));
     await vi.waitFor(() => {
       expect(commandCalls.some((call) => call.label === "silan-mutate-space")).toBe(true);
       expect(useCommandPaletteStore.getState().open).toBe(false);
     });
 
     // Reopen -> filter to Notes via Tab x3 -> press Control+Enter to open Note in Right Panel
-    openCommandPalette({ query: "Launch Walkthrough" });
-    const reopenInput = page.getByPlaceholder("Search…");
-    await expect.element(reopenInput).toHaveFocus();
+    await openPalette({ query: "Launch Walkthrough" });
     await userEvent.keyboard("{Tab}{Tab}{Tab}");
     await expect
       .element(page.getByRole("tab", { name: "Notes" }))
@@ -464,7 +474,30 @@ describe("SilanCommandPalette", () => {
     });
   });
 
-  it("returns to search on Escape in submodes, searches groups/Inbox/Remembers/New topic, and preserves shell explicitEnvironmentId", async () => {
+  it("returns to search on Escape in submodes without closing the palette", async () => {
+    setup();
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>, {
+      router: "/settings/appearance",
+    });
+
+    await openPalette();
+
+    // Esc in Move-to-space submode returns to search without closing
+    await userEvent.click(page.getByRole("option", { name: /Move current topic to space/i }));
+    await expect.element(page.getByPlaceholder("Choose or create a space…")).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+
+    // Esc in New-space submode returns to search without closing
+    await userEvent.click(page.getByRole("option", { name: /New space/i }));
+    await expect.element(page.getByPlaceholder("Space name")).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+  });
+
+  it("searches groups/Inbox/Remembers/New topic and preserves shell explicitEnvironmentId", async () => {
     setup();
     const remoteId = EnvironmentId.make("env-remote");
     mockState.explicitEnvironmentId = remoteId;
@@ -472,48 +505,33 @@ describe("SilanCommandPalette", () => {
       router: "/settings/appearance",
     });
 
-    openCommandPalette({});
-    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
-
-    // Esc in Move-to-space submode returns to search without closing
-    await page.getByRole("option", { name: /Move current topic to space/i }).click();
-    await expect.element(page.getByPlaceholder("Choose or create a space…")).toHaveFocus();
-    await userEvent.keyboard("{Escape}");
-    expect(useCommandPaletteStore.getState().open).toBe(true);
-    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
-
-    // Esc in New-space submode returns to search without closing
-    await page.getByRole("option", { name: /New space/i }).click();
-    await expect.element(page.getByPlaceholder("Space name")).toHaveFocus();
-    await userEvent.keyboard("{Escape}");
-    expect(useCommandPaletteStore.getState().open).toBe(true);
-    await expect.element(page.getByPlaceholder("Search…")).toHaveFocus();
-
     // Selecting a group navigates with shell.explicitEnvironmentId even from /settings/appearance
-    await userEvent.fill(page.getByPlaceholder("Search…"), "Launch War Room");
-    await page.getByRole("option", { name: /^Launch War Room/ }).click();
+    const searchInput = await openPalette();
+    await userEvent.fill(searchInput, "Launch War Room");
+    await expect.element(searchInput).toHaveValue("Launch War Room");
+    await userEvent.click(page.getByRole("option", { name: /^Launch War Room/ }));
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe(`/groups/${GROUP_ID}`);
       expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });
     });
 
-    // Searching Inbox and Remembers navigates with shell.explicitEnvironmentId
-    openCommandPalette({ query: "inbox" });
-    await page.getByRole("option", { name: /Pending/i }).click();
+    // Searching Inbox, Remembers, and New topic navigates with shell.explicitEnvironmentId
+    await openPalette({ query: "inbox" });
+    await userEvent.click(page.getByRole("option", { name: /Pending/i }));
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/inbox");
       expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });
     });
 
-    openCommandPalette({ query: "remembers" });
-    await page.getByRole("option", { name: /^Memory/i }).click();
+    await openPalette({ query: "remembers" });
+    await userEvent.click(page.getByRole("option", { name: /^Memory/i }));
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/her");
       expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });
     });
 
-    openCommandPalette({ query: "new topic" });
-    await page.getByRole("option", { name: /^New topic/i }).click();
+    await openPalette({ query: "new topic" });
+    await userEvent.click(page.getByRole("option", { name: /^New topic/i }));
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/");
       expect(screen.router?.state.location.search).toEqual({ environmentId: remoteId });

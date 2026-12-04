@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { waitForSettledPopup } from "../../../test/popup";
 import { render } from "../../../test/render";
 import { FeedbackDialog } from "./FeedbackDialog";
 import type { FeedbackTransport } from "./feedbackDialogStore";
@@ -74,20 +75,11 @@ function FeedbackHarness({
   );
 }
 
-async function waitForSettledDialog(dialog: ReturnType<typeof page.getByRole>) {
-  await expect.element(dialog).toBeVisible();
-  await vi.waitFor(() => {
-    const element = dialog.element();
-    expect(element.hasAttribute("data-starting-style")).toBe(false);
-    expect(element.hasAttribute("data-ending-style")).toBe(false);
-  });
-}
-
 async function openFeedbackDialog(screen: Awaited<ReturnType<typeof render>>) {
   const triggerButton = screen.getByRole("button", { name: "Open feedback" });
-  await triggerButton.click();
+  await userEvent.click(triggerButton);
   const dialog = page.getByRole("dialog", { name: "Send feedback" });
-  await waitForSettledDialog(dialog);
+  await waitForSettledPopup(dialog);
   const detailsInput = dialog.getByLabelText("Details");
   await expect.element(detailsInput).toBeVisible();
   await expect.element(detailsInput).toHaveFocus();
@@ -101,6 +93,7 @@ describe("FeedbackDialog", () => {
 
     await using screen = await render(
       <FeedbackHarness transport={{ loadDiagnosticsPreview, submit }} />,
+      { router: false /* FeedbackDialog does not use router hooks */ },
     );
 
     const { dialog } = await openFeedbackDialog(screen);
@@ -130,6 +123,7 @@ describe("FeedbackDialog", () => {
 
     await using screen = await render(
       <FeedbackHarness transport={{ loadDiagnosticsPreview, submit }} />,
+      { router: false /* FeedbackDialog does not use router hooks */ },
     );
 
     const { triggerButton, dialog, detailsInput } = await openFeedbackDialog(screen);
@@ -138,9 +132,9 @@ describe("FeedbackDialog", () => {
     const suggestionRadio = dialog.getByRole("radio", { name: "Suggestion" });
     const contactInput = dialog.getByLabelText("Contact (optional)");
 
-    await diagCheckbox.click();
+    await userEvent.click(diagCheckbox);
     await expect.element(diagCheckbox).toBeChecked();
-    await suggestionRadio.click();
+    await userEvent.click(suggestionRadio);
     await expect.element(suggestionRadio).toBeChecked();
     await userEvent.fill(detailsInput, "Please support keyboard navigation.");
     await expect.element(detailsInput).toHaveValue("Please support keyboard navigation.");
@@ -148,7 +142,7 @@ describe("FeedbackDialog", () => {
     await expect.element(contactInput).toHaveValue("user@example.com");
     await expect.element(sendButton).toBeEnabled();
 
-    await sendButton.click();
+    await userEvent.click(sendButton);
 
     // Submitting state locks form controls and shows Sending…
     await expect.element(dialog.getByRole("button", { name: "Sending…" })).toBeDisabled();
@@ -165,7 +159,9 @@ describe("FeedbackDialog", () => {
     await expect.element(dialog.getByText("Feedback received")).toBeVisible();
 
     // Clicking Done closes the dialog and restores focus to the triggering button.
-    await dialog.getByRole("button", { name: "Done" }).click();
+    const doneButton = dialog.getByRole("button", { name: "Done" });
+    await expect.element(doneButton).toBeEnabled();
+    await userEvent.click(doneButton);
     await expect.element(dialog).not.toBeInTheDocument();
     await expect.element(triggerButton).toHaveFocus();
   });
@@ -188,6 +184,7 @@ describe("FeedbackDialog", () => {
           submit,
         }}
       />,
+      { router: false /* FeedbackDialog does not use router hooks */ },
     );
 
     const { triggerButton, dialog, detailsInput } = await openFeedbackDialog(screen);

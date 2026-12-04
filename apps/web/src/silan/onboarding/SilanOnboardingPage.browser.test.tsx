@@ -12,6 +12,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { finishRunningAnimations } from "../../../test/popup";
 import { render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
@@ -192,6 +193,7 @@ async function mountOnboarding(
 }
 
 async function connectAnthropicInSetup(screen: Awaited<ReturnType<typeof render>>, apiKey: string) {
+  finishRunningAnimations(screen.container);
   const anthropicButton = screen.getByRole("button", { name: "Anthropic" });
   const apiKeyInput = screen.getByLabelText("API key");
   const connectButton = screen.getByRole("button", { name: "Connect & fetch models" });
@@ -259,19 +261,24 @@ it("expands Layer 2 to import more models, tests connection, and finishes on Ent
   await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledOnce());
   await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
 
-  // Expand Layer 2 once auto-save releases the busy state.
+  // Wait for auto-save to finish (`Enter chat` replaces `Saving…`) before expanding Layer 2.
+  const enterChatButton = screen.getByRole("button", { name: "Enter chat" });
+  await expect.element(enterChatButton).toBeEnabled();
   const editButton = screen.getByRole("button", { name: "Edit connection or import more models" });
   await expect.element(editButton).toBeEnabled();
   await userEvent.click(editButton);
   const haikuCheckbox = screen.getByRole("checkbox", { name: "claude-haiku-5-5" });
   await expect.element(haikuCheckbox).toBeEnabled();
   await userEvent.click(haikuCheckbox);
+  await expect.element(haikuCheckbox).toHaveAttribute("aria-checked", "true");
   await expect.element(screen.getByText("(2 imported)")).toBeInTheDocument();
+  await expect.element(screen.getByText(/Connected ·/)).not.toBeInTheDocument();
 
   const testButton = screen.getByRole("button", { name: "Test connection" });
   await expect.element(testButton).toBeEnabled();
   await userEvent.click(testButton);
   await vi.waitFor(() => expect(state.listSilanModels).toHaveBeenCalledTimes(2));
+  await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
   await expect.element(testButton).toBeEnabled();
   expect(state.listSilanModels).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -285,7 +292,6 @@ it("expands Layer 2 to import more models, tests connection, and finishes on Ent
     }),
   );
 
-  const enterChatButton = screen.getByRole("button", { name: "Enter chat" });
   await expect.element(enterChatButton).toBeEnabled();
   await userEvent.click(enterChatButton);
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
@@ -367,6 +373,7 @@ it("keeps fetched models and Layer 2 open when auto-save updates serverConfig.se
 
   await vi.waitFor(() => expect(state.updateSilanModel).toHaveBeenCalledOnce());
   await expect.element(screen.getByText(/Connected ·/)).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Enter chat" })).toBeEnabled();
 
   const editButton = screen.getByRole("button", { name: "Edit connection or import more models" });
   await expect.element(editButton).toBeEnabled();
@@ -412,6 +419,7 @@ it("shows Back to Settings on a configured cover reopened from Settings and retu
   await expect
     .element(screen.getByRole("heading", { name: "Set up Silan model" }))
     .toBeInTheDocument();
+  finishRunningAnimations(screen.container);
   const setupBackButton = screen.getByRole("button", { name: "Back to Settings" });
   await expect.element(setupBackButton).toBeVisible();
   await userEvent.click(setupBackButton);

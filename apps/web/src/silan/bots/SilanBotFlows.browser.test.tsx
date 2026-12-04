@@ -33,6 +33,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { useSilanQueueStore } from "../../components/silan/silanQueueStore";
 import { SidebarProvider } from "../../components/ui/sidebar";
 import { ToastProvider } from "../../components/ui/toast";
+import { clickPopupItem, waitForSettledPopup } from "../../../test/popup";
 import { render } from "../../../test/render";
 import { silan } from "../../state/silan";
 import { CreateBotDialog, SilanBotsLandingPage } from "./BotFlows";
@@ -205,6 +206,10 @@ vi.mock("../shell/silanShellState", async () => {
     silanActivePanelAtom: panelAtom,
     setSilanActivePanel: () => {},
     toggleSilanActivePanel: () => {},
+    readSilanRouteMemory: () => ({
+      explicitEnvironmentId: undefined,
+      conversationByEnvironment: new Map(),
+    }),
     rememberSilanRouteSelection: () => {},
     useSilanRememberedConversationId: () => undefined,
     dismissSilanNowDoneItem: () => {},
@@ -519,27 +524,9 @@ vi.mock("../../state/use-orchestration-command", () => ({
   },
 }));
 
-async function setup() {
+async function setup(width = 1280, height = 900) {
   mockState.reset();
-  await page.viewport(1280, 900);
-}
-
-async function waitForSettledPopup(locator: ReturnType<typeof page.getByRole>) {
-  await expect.element(locator).toBeVisible();
-  await vi.waitFor(() => {
-    const element = locator.element();
-    expect(element.hasAttribute("data-starting-style")).toBe(false);
-    expect(element.hasAttribute("data-ending-style")).toBe(false);
-  });
-}
-
-async function clickPopupItem(item: ReturnType<typeof page.getByRole>) {
-  await expect.element(item).toBeVisible();
-  await vi.waitFor(() => {
-    const popup = item.element().closest('[data-slot="menu-popup"], [data-slot="select-popup"]');
-    expect(popup?.hasAttribute("data-starting-style") ?? false).toBe(false);
-  });
-  await userEvent.click(item);
+  await page.viewport(width, height);
 }
 
 async function submitComposerText(composer: HTMLTextAreaElement, text: string) {
@@ -632,7 +619,7 @@ describe("SilanBotFlows browser interactions", () => {
     });
   });
 
-  it("validates blank mode without placeholders, adds a 0-mount research space without duplicates, and hides category for temporary Bots", async () => {
+  it("validates blank mode without placeholders and adds a 0-mount research space without duplicates", async () => {
     await setup();
     const onCreated = vi.fn();
 
@@ -674,16 +661,6 @@ describe("SilanBotFlows browser interactions", () => {
       .element(page.getByRole("button", { name: "+ Join space" }))
       .not.toBeInTheDocument();
 
-    // Expand Tier 3 and verify switching to Helping out hides Category.
-    await userEvent.click(page.getByRole("button", { name: "Tenancy, category & instructions" }));
-    await expect.element(page.getByRole("combobox", { name: "Category" })).toBeVisible();
-    await userEvent.click(page.getByRole("combobox", { name: "Tenancy" }));
-    await clickPopupItem(page.getByRole("option", { name: "Temporary" }));
-    await expect.element(page.getByRole("combobox", { name: "Category" })).not.toBeInTheDocument();
-    // Switch back to Permanent Bot so both spaces submit.
-    await userEvent.click(page.getByRole("combobox", { name: "Tenancy" }));
-    await clickPopupItem(page.getByRole("option", { name: "Permanent Bot" }));
-
     await userEvent.click(createButton);
 
     await vi.waitFor(() => {
@@ -701,6 +678,67 @@ describe("SilanBotFlows browser interactions", () => {
             { spaceId: SPACE_SILAN, role: "member", access: "workspaceWrite" },
             { spaceId: SPACE_RESEARCH, role: "member", access: "workspaceWrite" },
           ],
+        },
+      },
+    });
+  });
+
+  it("hides category for temporary Bots and restores it when switching back to permanent", async () => {
+    await setup();
+    const onCreated = vi.fn();
+
+    await using _screen = await render(
+      <CreateBotDialog
+        open
+        onOpenChange={() => {}}
+        environmentId={ENV_ID}
+        categories={[]}
+        providerEntries={SAMPLE_PROVIDER_ENTRIES}
+        initialTab="blank"
+        initialSpaceId={SPACE_SILAN}
+        onCreated={onCreated}
+      />,
+      { router: "/bots" },
+    );
+
+    await waitForSettledPopup(page.getByRole("dialog"));
+    await userEvent.fill(page.getByLabelText("Name"), "Schema Guard");
+    await userEvent.fill(
+      page.getByLabelText("Specialty"),
+      "Audits SQLite migrations and rollback safety",
+    );
+
+    // Expand Tier 3 and verify switching to Temporary hides Category.
+    await userEvent.click(page.getByRole("button", { name: "Tenancy, category & instructions" }));
+    const categorySelect = page.getByRole("combobox", { name: "Category" });
+    const tenancySelect = page.getByRole("combobox", { name: "Tenancy" });
+    await expect.element(categorySelect).toBeVisible();
+
+    await userEvent.click(tenancySelect);
+    await clickPopupItem(page.getByRole("option", { name: "Temporary" }));
+    await expect.element(categorySelect).not.toBeInTheDocument();
+    await expect.element(tenancySelect).toHaveAttribute("aria-expanded", "false");
+    await expect.element(page.getByRole("option", { name: "Temporary" })).not.toBeInTheDocument();
+
+    // Switch back to Permanent Bot and verify Category returns before submitting.
+    await userEvent.click(tenancySelect);
+    await clickPopupItem(page.getByRole("option", { name: "Permanent Bot" }));
+    await expect.element(categorySelect).toBeVisible();
+    await expect.element(tenancySelect).toHaveAttribute("aria-expanded", "false");
+
+    await userEvent.click(page.getByRole("button", { name: "Create Bot" }));
+
+    await vi.waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("bot-created");
+    });
+    const mutateCall = mockState.calls.find((c) => c.label === silanBots.mutateBot.label);
+    expect(mutateCall?.value).toMatchObject({
+      environmentId: ENV_ID,
+      input: {
+        change: {
+          action: "create",
+          name: "Schema Guard",
+          tenancy: "permanent",
         },
       },
     });
@@ -1052,9 +1090,7 @@ describe("SilanBotFlows browser interactions", () => {
     await expect.element(page.getByRole("button", { name: "Enable this Bot" })).not.toBeDisabled();
   });
 
-  it("renders Group bound space, presence pill, @mention popover, and dispatches via Space mount", async () => {
-    await setup();
-    await page.viewport(1600, 960);
+  function setupBoundSpaceGroupRoster() {
     const botQa = SilanBotId.make("bot-qa");
     mockState.roster = {
       bots: [
@@ -1136,6 +1172,12 @@ describe("SilanBotFlows browser interactions", () => {
       pendingDecisions: [],
       sequence: 1,
     };
+    return { botQa };
+  }
+
+  it("renders Group bound space, presence pill, and resolves temporary Bot space conflicts", async () => {
+    await setup(1600, 960);
+    const { botQa } = setupBoundSpaceGroupRoster();
 
     await using screen = await render(
       <SidebarProvider>
@@ -1210,6 +1252,18 @@ describe("SilanBotFlows browser interactions", () => {
       });
     });
     await expect.element(conflictDialog).not.toBeInTheDocument();
+  });
+
+  it("renders Group @mention popover and dispatches via Space mount", async () => {
+    await setup(1600, 960);
+    setupBoundSpaceGroupRoster();
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: "/groups/grp-1" },
+    );
 
     const composer = screen.container.querySelector(
       "textarea[data-silan-composer-input]",
@@ -1248,8 +1302,7 @@ describe("SilanBotFlows browser interactions", () => {
   });
 
   it("triggers a Silan run on @Silan with default model and shows an inline sign-in notice for an unauthenticated Bot", async () => {
-    await setup();
-    await page.viewport(1440, 900);
+    await setup(1440, 900);
     const qaBotId = SilanBotId.make("bot-qa-unauth");
     const groupConvId = SilanConversationId.make("conv-grp-1");
 
@@ -1463,8 +1516,7 @@ describe("SilanBotFlows browser interactions", () => {
   });
 
   it("orders consumed steering messages before their merged reply and shows pending steering status while Silan replies", async () => {
-    await setup();
-    await page.viewport(1440, 900);
+    await setup(1440, 900);
     const groupConvId = SilanConversationId.make("conv-grp-steer");
     const msg1Id = SilanMessageId.make("msg-1");
     const msg2Id = SilanMessageId.make("msg-2");
@@ -1648,8 +1700,7 @@ describe("SilanBotFlows browser interactions", () => {
   });
 
   it("dispatches @Bot in a mountless discussion group without hijacking unrelated repos and surfaces errors inline", async () => {
-    await setup();
-    await page.viewport(1440, 900);
+    await setup(1440, 900);
     mockState.roster = {
       bots: [
         {
@@ -1742,8 +1793,7 @@ describe("SilanBotFlows browser interactions", () => {
   });
 
   it("dispatches @Bot in a 0-mount pure research space group with spaceId and no projectId", async () => {
-    await setup();
-    await page.viewport(1440, 900);
+    await setup(1440, 900);
     mockState.roster = {
       bots: [
         {

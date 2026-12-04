@@ -22,6 +22,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
+import { clickPopupItem, waitForSettledPopup } from "../../../test/popup";
 import { render } from "../../../test/render";
 
 const mockHarness = {
@@ -94,6 +95,10 @@ vi.mock(import("../spaces/silanSpacesQuery"), async () => {
 vi.mock(import("../shell/silanShellState"), () => {
   return {
     focusSilanComposer: () => undefined,
+    readSilanRouteMemory: () => ({
+      explicitEnvironmentId: undefined,
+      conversationByEnvironment: new Map(),
+    }),
     useSilanRememberedConversationId: () => null,
     useSilanShellEnvironmentState: () => ({
       environmentId: mockHarness.environmentId,
@@ -375,28 +380,10 @@ function createTestHarness() {
   return { envId, editor, mainId, looseId, spaceSilanId, spaceEspId, mutationsLog };
 }
 
-async function waitForSettledPopup(locator: ReturnType<typeof page.getByRole>) {
-  await expect.element(locator).toBeVisible();
-  await vi.waitFor(() => {
-    const element = locator.element();
-    expect(element.hasAttribute("data-starting-style")).toBe(false);
-    expect(element.hasAttribute("data-ending-style")).toBe(false);
-  });
-}
-
-async function clickMenuItem(item: ReturnType<typeof page.getByRole>) {
-  await expect.element(item).toBeVisible();
-  await vi.waitFor(() => {
-    const popup = item.element().closest('[data-slot="menu-popup"]');
-    expect(popup?.hasAttribute("data-starting-style") ?? false).toBe(false);
-  });
-  await userEvent.click(item);
-}
-
 describe("Notes nested sidebar space filtering, space moves, and co-editing main surface", () => {
-  it("filters notes by All / Space / Other, moves notes into spaces via batch bar, and preserves subpages + archive/trash", async () => {
+  it("filters notes by All / Space / Other, preserves subpages, and searches with space path", async () => {
     await page.viewport(1360, 860);
-    const { spaceEspId, mutationsLog } = createTestHarness();
+    createTestHarness();
     const registry = AtomRegistry.make();
 
     await using screen = await render(
@@ -455,21 +442,39 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await expect.element(sidebar.getByText("Silan 1 Release / Migration check")).toBeVisible();
     await expect.element(sidebar.getByRole("button", { name: '+ New "Sync"' })).toBeVisible();
     await userEvent.click(sidebar.getByRole("button", { name: "Clear search" }));
+    await expect
+      .element(sidebar.getByRole("button", { name: "Weekend Hangzhou route" }))
+      .toBeVisible();
+  });
 
+  it("moves notes into spaces via batch bar and switches between Archive and Recently deleted subviews", async () => {
+    await page.viewport(1360, 860);
+    const { spaceEspId, mutationsLog } = createTestHarness();
+    const registry = AtomRegistry.make();
+
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <SidebarProvider>
+          <div className="flex h-dvh w-full">
+            <div className="flex w-72 shrink-0 flex-col">
+              <SilanNotesSidebar />
+            </div>
+          </div>
+        </SidebarProvider>
+      </RegistryContext>,
+      { router: "/notes" },
+    );
+
+    const sidebar = screen.getByTestId("silan-notes-sidebar");
     const looseRowButton = sidebar.getByRole("button", { name: "Weekend Hangzhou route" });
     await expect.element(looseRowButton).toBeVisible();
 
     // Ctrl+Click multi-selects rows and batch-moves them into `ESP32 E-ink`.
-    await userEvent.keyboard("{Control>}");
-    try {
-      await userEvent.click(looseRowButton);
-    } finally {
-      await userEvent.keyboard("{/Control}");
-    }
+    await userEvent.click(looseRowButton, { modifiers: ["Control"] });
     const batchBar = screen.getByTestId("silan-notes-batch-bar");
     await expect.element(batchBar.getByText("2 selected")).toBeVisible();
     await userEvent.click(batchBar.getByRole("button", { name: "Move to space…" }));
-    await clickMenuItem(page.getByRole("menuitem", { name: /ESP32 E-ink/ }));
+    await clickPopupItem(page.getByRole("menuitem", { name: /ESP32 E-ink/ }));
 
     await vi.waitFor(() => {
       expect(mutationsLog).toHaveLength(1);
@@ -705,7 +710,7 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
       name: "More options for Weekend Hangzhou route",
     });
     await userEvent.click(moreLooseOptions);
-    await clickMenuItem(page.getByRole("menuitem", { name: "Archive" }));
+    await clickPopupItem(page.getByRole("menuitem", { name: "Archive" }));
     const archiveToast = page.getByRole("dialog", { name: 'Archived "Weekend Hangzhou route"' });
     await waitForSettledPopup(archiveToast);
     await vi.waitFor(() => {
@@ -719,7 +724,7 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     // Move to Recently deleted via row menu -> 5s undo toast -> Undo restores the note.
     await expect.element(moreLooseOptions).toBeVisible();
     await userEvent.click(moreLooseOptions);
-    await clickMenuItem(page.getByRole("menuitem", { name: "Delete" }));
+    await clickPopupItem(page.getByRole("menuitem", { name: "Delete" }));
     const trashToast = page.getByRole("dialog", {
       name: 'Moved "Weekend Hangzhou route" to Recently deleted',
     });
