@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId } from "@t3tools/contracts";
 import {
   SilanConversationId,
@@ -22,17 +23,30 @@ import {
   buildSilanConversationSelectNav,
   validateSilanSearch,
 } from "../../components/silan/SilanConversation.logic";
+import SilanChatSurfacePanel from "../../components/silan/SilanChatSurfacePanel";
 import { ToastProvider } from "../../components/ui/toast";
 import { TooltipProvider } from "../../components/ui/tooltip";
-import { silanTopicPanelRef } from "../../rightPanelStore";
+import {
+  type SilanChatSurface,
+  silanTopicPanelRef,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { SilanForkOriginRow } from "./SilanForkOriginRow";
 import { SilanTimeline } from "./stream/SilanTimeline";
 
 const mockRefs = vi.hoisted(() => ({
+  envId: "env-local" as EnvironmentId,
   spacePricing: "space-pricing" as SilanSpaceId,
   convSource: "conv-source" as SilanConversationId,
   msg2: "msg-2" as SilanMessageId,
   run2: "run-2" as SilanRunId,
+  stateAtom: null as Atom.Atom<{
+    readonly conversations: ReadonlyArray<SilanConversation>;
+    readonly details: ReadonlyMap<
+      SilanConversationId,
+      { readonly conversation: SilanConversation }
+    >;
+  }> | null,
 }));
 
 const ENV_ID = EnvironmentId.make("env-local");
@@ -80,11 +94,33 @@ vi.mock(import("../../state/silan"), () => {
   const emptyCredentialsAtom = Atom.make(AsyncResult.success({ credentials: [] }));
   const emptySpacesAtom = Atom.make(AsyncResult.success({ entries: [], nextCursor: null }));
   const emptyMountableProjectsAtom = Atom.make(AsyncResult.success({ projects: [] }));
+  const emptyStateAtom = Atom.make<{
+    readonly conversations: ReadonlyArray<SilanConversation>;
+    readonly details: ReadonlyMap<
+      SilanConversationId,
+      { readonly conversation: SilanConversation }
+    >;
+  }>({
+    conversations: [],
+    details: new Map(),
+  });
+  const emptyNotesWorkspace = { pages: {} };
+  const emptyNotesSnapshot = { summaries: new Map(), pendingSpaces: new Map() };
+  const noopEditor = {
+    subscribe: () => () => {},
+    getState: () => emptyNotesWorkspace,
+    getSnapshot: () => emptyNotesSnapshot,
+    canEdit: () => false,
+  };
   const makeCmd = (label: string) => ({ label, permissionAtom: () => trueAtom });
   return {
     silan: {
       canFork: () => falseAtom,
       spacesCapability: () => falseAtom,
+      memoryCapability: () => falseAtom,
+      understandingCapability: () => falseAtom,
+      notesCapability: () => falseAtom,
+      stateAtom: () => mockRefs.stateAtom ?? emptyStateAtom,
       appendUserMessage: makeCmd("silan.appendUserMessage"),
       mutateMemoryEntry: makeCmd("silan.mutateMemoryEntry"),
       mutateSpace: makeCmd("silan.mutateSpace"),
@@ -92,6 +128,8 @@ vi.mock(import("../../state/silan"), () => {
       setConversationSpace: makeCmd("silan.setConversationSpace"),
       notes: {
         mutate: makeCmd("silan.notes.mutate"),
+        applyRewrite: makeCmd("silan.notes.applyRewrite"),
+        editor: () => noopEditor,
       },
       spacesAtom: () => emptySpacesAtom,
       mountableProjectsAtom: () => emptyMountableProjectsAtom,
@@ -147,6 +185,34 @@ vi.mock(
       }),
       WorkEntries: () => null,
       WorkListError: () => null,
+    }) as never,
+);
+
+vi.mock(
+  import("../../components/silan/SilanConversation"),
+  () =>
+    ({
+      silanEnvironmentSelectionAtom: () =>
+        Atom.make({ status: "ready" as const, environmentId: mockRefs.envId }),
+      SilanComposer: () => null,
+      SilanConversation: () => null,
+      SilanTimeline: () => null,
+      SilanEnvironmentView: ({
+        conversationId,
+        focusMessageId,
+        focusRunId,
+      }: {
+        readonly conversationId: SilanConversationId | null;
+        readonly focusMessageId?: SilanMessageId | undefined;
+        readonly focusRunId?: SilanRunId | undefined;
+      }) => (
+        <div
+          data-testid="embedded-env-view"
+          data-conversation-id={conversationId ?? ""}
+          data-focus-message-id={focusMessageId ?? ""}
+          data-focus-run-id={focusRunId ?? ""}
+        />
+      ),
     }) as never,
 );
 
@@ -347,4 +413,53 @@ it("navigates to the source conversation and highlights the fork-point message o
   await vi.waitFor(() => {
     expect(anchor?.getAttribute("data-arrived")).toBe("false");
   });
+});
+
+function EmbeddedRightPanelForkHarness() {
+  const hostRef = silanTopicPanelRef(ENV_ID, CONV_FORK);
+  const surface = useRightPanelStore((state) =>
+    state.byThreadKey[scopedThreadKey(hostRef)]?.surfaces.find(
+      (entry): entry is SilanChatSurface => entry.kind === "silan-chat",
+    ),
+  );
+  if (!surface) return null;
+  return (
+    <TooltipProvider>
+      <aside data-silan-right-paper="" data-open="true" className="flex h-120 flex-col">
+        <SilanChatSurfacePanel hostRef={hostRef} environmentId={ENV_ID} surface={surface} />
+      </aside>
+    </TooltipProvider>
+  );
+}
+
+it("renders the forked-from label in the right-panel embedded chat and switches to the source topic on click", async () => {
+  const hostRef = silanTopicPanelRef(ENV_ID, CONV_FORK);
+  mockRefs.stateAtom = Atom.make({
+    conversations: [sourceConversation, forkConversation],
+    details: new Map([
+      [CONV_SOURCE, { conversation: sourceConversation }],
+      [CONV_FORK, { conversation: forkConversation }],
+    ]),
+  });
+  useRightPanelStore.setState({ byThreadKey: {}, silanNotesByEnvironment: {} });
+  useRightPanelStore.getState().openSilanChat(hostRef, {
+    sessionKey: "right-fork-test",
+    conversationId: CONV_FORK,
+    ...(forkConversation.title ? { title: forkConversation.title } : {}),
+  });
+
+  await using screen = await render(<EmbeddedRightPanelForkHarness />, {
+    router: false, // SilanChatSurfacePanel binds rightPanelStore directly without router navigation.
+  });
+
+  const originButton = screen.getByRole("button", { name: "Forked from Q4 Pricing Review" });
+  await expect.element(originButton).toBeInTheDocument();
+
+  await userEvent.click(originButton);
+
+  const envView = screen.getByTestId("embedded-env-view");
+  await expect.element(envView).toHaveAttribute("data-conversation-id", CONV_SOURCE);
+  await expect.element(envView).toHaveAttribute("data-focus-message-id", MSG_2);
+  await expect.element(envView).toHaveAttribute("data-focus-run-id", RUN_2);
+  await expect.element(originButton).not.toBeInTheDocument();
 });

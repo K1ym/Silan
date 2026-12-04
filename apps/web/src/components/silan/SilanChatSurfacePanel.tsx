@@ -1,6 +1,12 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { CommandId, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
-import { SilanWorkObjectId, type SilanConversationId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanWorkObjectId,
+  type SilanConversationForkOrigin,
+  type SilanConversationId,
+  type SilanMessageId,
+  type SilanRunId,
+} from "@t3tools/contracts/silan/domain";
 import {
   SilanObjectRef,
   type SilanNoteBlockChanges,
@@ -22,10 +28,12 @@ import { randomUUID } from "../../lib/utils";
 import { type SilanChatSurface, useRightPanelStore } from "../../rightPanelStore";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { SilanForkOriginRow } from "../../silan/chat/SilanForkOriginRow";
 import {
   computeInPlaceWritebackBlockChanges,
   resolveNoteEffectiveSpaceId,
 } from "../../silan/notes/silanNotes.logic";
+import { useSilanSpacesState } from "../../silan/spaces";
 import { createChatCanvasStore } from "../chat/canvasStore";
 import { PopoverCreateHandle } from "../ui/popover";
 import { SilanEnvironmentView, silanEnvironmentSelectionAtom } from "./SilanConversation";
@@ -52,6 +60,20 @@ export default function SilanChatSurfacePanel({
   const applyRewrite = useAtomCommand(silan.notes.applyRewrite, { reportFailure: false });
   const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
   const allBots = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value.bots : [];
+  const silanEnvState = useAtomValue(silan.stateAtom(environmentId));
+  const { spaces: envSpaces } = useSilanSpacesState(environmentId);
+  const envSpacesById = new Map(envSpaces.map((sp) => [sp.id, sp] as const));
+  const currentConversation = surface.conversationId
+    ? (silanEnvState.details.get(surface.conversationId)?.conversation ??
+      silanEnvState.conversations.find((c) => c.id === surface.conversationId) ??
+      null)
+    : null;
+  const forkSourceId = currentConversation?.forkedFrom?.conversationId ?? null;
+  const cachedForkSourceConversation = forkSourceId
+    ? (silanEnvState.details.get(forkSourceId)?.conversation ??
+      silanEnvState.conversations.find((c) => c.id === forkSourceId) ??
+      null)
+    : null;
 
   const editor = silan.notes.editor(registry, environmentId);
   const workspace = useSyncExternalStore(editor.subscribe, editor.getState, editor.getState);
@@ -63,6 +85,11 @@ export default function SilanChatSurfacePanel({
   const topicDetailsAnchorRef = useRef<Element | null>(null);
   const [writePlacement, setWritePlacement] = useState<"replace" | "append">("replace");
   const [writeFailed, setWriteFailed] = useState(false);
+  const [focusOrigin, setFocusOrigin] = useState<{
+    readonly conversationId: SilanConversationId;
+    readonly focusMessageId?: SilanMessageId;
+    readonly focusRunId?: SilanRunId;
+  } | null>(null);
 
   const hasBlockSelection = Boolean(surface.noteBlockIds && surface.noteBlockIds.length > 0);
   const boundPageId =
@@ -104,11 +131,30 @@ export default function SilanChatSurfacePanel({
   const handleSelectConversation = useStableCallback(
     async (_envId: EnvironmentId, nextConversationId?: SilanConversationId) => {
       if (!nextConversationId) return;
+      setFocusOrigin(null);
       useRightPanelStore
         .getState()
         .bindSilanChatConversation(hostRef, surface.id, nextConversationId);
     },
   );
+
+  const handleNavigateToForkOrigin = useStableCallback((origin: SilanConversationForkOrigin) => {
+    const sourceTitle =
+      cachedForkSourceConversation?.title ?? currentConversation?.forkOriginSummary?.title;
+    setFocusOrigin({
+      conversationId: origin.conversationId,
+      ...(origin.messageId === undefined ? {} : { focusMessageId: origin.messageId }),
+      ...(origin.runId === undefined ? {} : { focusRunId: origin.runId }),
+    });
+    useRightPanelStore
+      .getState()
+      .bindSilanChatConversation(
+        hostRef,
+        surface.id,
+        origin.conversationId,
+        sourceTitle ?? undefined,
+      );
+  });
 
   const handleWriteReplyToNote = useStableCallback(async (markdown: string): Promise<boolean> => {
     if (!targetWritePageId || !canWriteNotes) return false;
@@ -252,12 +298,31 @@ export default function SilanChatSurfacePanel({
         </div>
       ) : null}
 
+      {currentConversation?.forkedFrom ? (
+        <SilanForkOriginRow
+          conversation={currentConversation}
+          cachedSourceConversation={cachedForkSourceConversation}
+          spacesById={envSpacesById}
+          onNavigateToOrigin={handleNavigateToForkOrigin}
+        />
+      ) : null}
+
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {selection.status !== "select-environment" ? (
           <SilanEnvironmentView
             selection={selection}
             environmentId={environmentId}
             conversationId={surface.conversationId ?? null}
+            focusMessageId={
+              focusOrigin !== null && focusOrigin.conversationId === surface.conversationId
+                ? focusOrigin.focusMessageId
+                : undefined
+            }
+            focusRunId={
+              focusOrigin !== null && focusOrigin.conversationId === surface.conversationId
+                ? focusOrigin.focusRunId
+                : undefined
+            }
             draftSpaceId={draftSpaceId}
             hostRef={hostRef}
             canvasStore={canvasStore}

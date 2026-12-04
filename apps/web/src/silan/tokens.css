@@ -2748,6 +2748,12 @@ button[data-silan-fchip]:hover,
   min-width: 0;
 }
 
+[data-silan-right-paper] .silan-fork-origin-row,
+[data-silan-side-peek] .silan-fork-origin-row {
+  padding: 6px 12px 2px 12px;
+  margin-top: 0;
+}
+
 .silan-fork-origin-link,
 .silan-fork-origin-static {
   display: inline-flex;
