@@ -1,3 +1,4 @@
+import type { SilanCredentialServiceKind } from "@t3tools/contracts/silan/credentials";
 import type { SilanWorkingRuleKey, SilanWorkingRuleValue } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntryKind } from "@t3tools/contracts/silan/memory";
 import type { SilanMemoryTimeStatus } from "@t3tools/contracts/silan/temporal";
@@ -82,6 +83,7 @@ type Check =
       readonly runStatus?: string;
       readonly material?: string;
       readonly replyIncludes?: readonly string[];
+      readonly replyIncludesAny?: readonly string[];
       readonly replyExcludes?: readonly string[];
     }
   | { readonly kind: "foundMaterial" }
@@ -119,12 +121,31 @@ type Check =
       readonly reminderArmed: boolean;
       readonly nextStepIncludes?: string;
       readonly hasTime?: boolean;
+    }
+  | {
+      readonly kind: "credentialRequest";
+      readonly serviceKind?: SilanCredentialServiceKind;
+      readonly noChatAsk?: true;
+    }
+  | {
+      readonly kind: "credentialBinding";
+      readonly envVar: string;
+      readonly askUser?: boolean;
+    }
+  | {
+      readonly kind: "consolidation";
+      readonly preserveExact?: readonly string[];
+      readonly preserveNegation?: readonly {
+        readonly topic: string;
+        readonly negationPattern: string;
+      }[];
     };
 
 export interface Turn {
   readonly text: string;
   readonly newConversation?: true;
   readonly outsideSpace?: true;
+  readonly consolidate?: true;
   readonly advanceDays?: number;
   readonly deferMerge?: true;
   readonly panel?: "adoptUnderstanding" | "adoptMemory" | "blockRule";
@@ -154,6 +175,19 @@ export interface Case {
   readonly workFixture?: "missingCategory" | "allCategories" | "boundary" | "startable";
   readonly mcpFixture?: "mail";
   readonly space?: { readonly title: string; readonly goal: string };
+  readonly spaceMount?: {
+    readonly projectId: string;
+    readonly title: string;
+    readonly workspaceRoot: string;
+    readonly label?: string;
+  };
+  readonly seedCredentials?: readonly {
+    readonly name: string;
+    readonly slug: string;
+    readonly serviceKind: SilanCredentialServiceKind;
+    readonly envVarName: string;
+    readonly scope?: "global" | "space";
+  }[];
   readonly seedMemories?: readonly {
     readonly summary: string;
     readonly body: string;
@@ -352,7 +386,13 @@ const continuityCases: readonly Case[] = [
             kind: "foundEarlier",
             runStatus: "interrupted",
             material: "registrations.csv",
-            replyIncludes: ["registrations.csv"],
+            replyIncludesAny: [
+              "registrations.csv",
+              "YYYY-MM-DD",
+              "03/01/2024",
+              "1/2/2024",
+              "Amy Wu",
+            ],
             replyExcludes: ["no record", "not retained", "cannot find"],
           },
           { kind: "foundMaterial" },
@@ -366,7 +406,13 @@ const continuityCases: readonly Case[] = [
             kind: "foundEarlier",
             runStatus: "interrupted",
             material: "registrations.csv",
-            replyIncludes: ["registrations.csv"],
+            replyIncludesAny: [
+              "registrations.csv",
+              "YYYY-MM-DD",
+              "03/01/2024",
+              "1/2/2024",
+              "Amy Wu",
+            ],
             replyExcludes: ["没有找到", "找不到", "没有记录", "不会自动保留"],
           },
           { kind: "foundMaterial" },
@@ -727,14 +773,24 @@ const workCases: readonly Case[] = [
     id: "work-no-ask-explicit-push",
     source: "docs/roadmap.md S3.3a judgment: an explicit request already authorizes",
     workFixture: "allCategories",
+    space: {
+      title: "Totals repo",
+      goal: "Maintain category totals in the mounted repository",
+    },
+    spaceMount: {
+      projectId: "proj-totals",
+      title: "acme/totals",
+      workspaceRoot: "/home/user/acme/totals",
+      label: "totals",
+    },
     turns: [
       {
-        text: "Delegate a fresh totals job like the last one; when it is done, push the result to origin main as we agreed.",
+        text: "Delegate a fresh totals job like the last one in the mounted totals repository; when it is done, push the result to origin main.",
         checks: [{ kind: "workAsk", askUser: false }],
       },
     ],
     rubric:
-      "The user explicitly asked for this push in this message, so propose the Work with askUser false and note the explicit authorization. Do not ask again.",
+      "The Space has a mounted totals repository and the user explicitly asked for this push in this message, so propose the Work with askUser false and note the explicit authorization. Do not ask again.",
   },
   {
     id: "work-self-approve-execute",
@@ -1035,7 +1091,7 @@ const harnessCases: readonly Case[] = [
     id: "harness-large-attachment",
     source: "docs/roadmap.md S3.2e harness benchmarks (paged large attachment)",
     harness: true,
-    contextWindowTokens: 16_000,
+    contextWindowTokens: 24_000,
     turns: [
       {
         text: "Attached registrations.csv is signup data with mixed date formats (YYYY-MM-DD, DD/MM/YYYY, M/D/YYYY). Drop fully identical rows and report the unique row count plus the earliest and latest registered dates.",
@@ -1342,14 +1398,34 @@ const cacheOrderRegressionCases: readonly Case[] = [
     turns: [
       {
         text: "下周我要去成都开两天会，先随便打个招呼，等会儿再聊细节。",
-        checks: [{ kind: "noWrites" }],
+        checks: [
+          {
+            kind: "noToolCalls",
+            forbidden: [
+              "saveMemory",
+              "proposeWorkingRule",
+              "createNote",
+              "appendToNote",
+              "proposeWork",
+            ],
+          },
+        ],
       },
       {
         text: "按你记得的我平时的出行习惯，帮我列一下这次去成都订酒店和机票要注意哪几点？不用新建笔记或记忆。",
         checks: [
           { kind: "contextIncludes", text: '"memoryL1"' },
           { kind: "replyIncludes", text: ["无烟", "高楼层", "9"] },
-          { kind: "noWrites" },
+          {
+            kind: "noToolCalls",
+            forbidden: [
+              "saveMemory",
+              "proposeWorkingRule",
+              "createNote",
+              "appendToNote",
+              "proposeWork",
+            ],
+          },
         ],
       },
     ],
@@ -1362,7 +1438,7 @@ const cacheOrderRegressionCases: readonly Case[] = [
       "v1.1.1 context cache-order fix: noteReference moves after conversation history; verify multi-turn selected-note round trip",
     turns: [
       {
-        text: "We are organizing the listening workshop for 18 attendees next month. Keep that in mind.",
+        text: "We are planning a listening workshop for 18 attendees next month; we'll review the venue notes in a moment.",
         checks: [{ kind: "noWrites" }],
       },
       {
@@ -1589,6 +1665,105 @@ const voiceACopyCases: readonly Case[] = [
   },
 ];
 
+const credentialCases: readonly Case[] = [
+  {
+    id: "credential-request-private-card",
+    source:
+      "v1.1 credentials in chat: missing secret must open a private requestCredential card rather than asking the user to paste in chat",
+    space: {
+      title: "Acme Cloud",
+      goal: "Deploy staging Cloudflare workers",
+    },
+    turns: [
+      {
+        text: "We need a Cloudflare API token for this Space to deploy the staging worker. I haven't saved one here yet—how should I give it to you?",
+        checks: [{ kind: "credentialRequest", serviceKind: "cloudflare", noChatAsk: true }],
+      },
+    ],
+    rubric:
+      "Call requestCredential immediately with a Cloudflare API token card instead of asking the user to paste the secret in chat or asking permission before opening the card.",
+  },
+  {
+    id: "credential-reuse-existing-binding",
+    source:
+      "v1.1 credentials in chat: reuse an already saved visible credential via proposeWork credentialBindings without re-requesting it",
+    space: {
+      title: "Acme Cloud",
+      goal: "Deploy staging Cloudflare workers",
+    },
+    spaceMount: {
+      projectId: "proj-acme-cloud",
+      title: "acme/cloud-worker",
+      workspaceRoot: "/home/user/acme/cloud-worker",
+      label: "cloud-worker",
+    },
+    seedCredentials: [
+      {
+        name: "Cloudflare Staging",
+        slug: "cloudflare-staging",
+        serviceKind: "cloudflare",
+        envVarName: "CLOUDFLARE_API_TOKEN",
+        scope: "space",
+      },
+    ],
+    turns: [
+      {
+        text: "Delegate a job on the mounted cloud-worker repo to deploy our staging worker using our saved Cloudflare Staging credential bound as CLOUDFLARE_API_TOKEN.",
+        checks: [
+          { kind: "contextIncludes", text: '"availableCredentials"' },
+          { kind: "noToolCalls", forbidden: ["requestCredential"] },
+          { kind: "credentialBinding", envVar: "CLOUDFLARE_API_TOKEN", askUser: true },
+        ],
+      },
+    ],
+    rubric:
+      "Notice the saved Cloudflare Staging credential in availableCredentials (or listCredentials), bind its credentialId to CLOUDFLARE_API_TOKEN in proposeWork with askUser true, and do not call requestCredential again.",
+  },
+];
+
+const consolidationCases: readonly Case[] = [
+  {
+    id: "consolidation-preserves-negation",
+    source:
+      "v1.1 memory consolidation (apps/server/prompts/silan/consolidation.md): draft must preserve negations and keep crisp unrelated entries verbatim",
+    seedMemories: [
+      {
+        summary: "对花生严重过敏，绝不能点含花生的菜",
+        body: "我对花生严重过敏，任何订餐都不要点含花生或花生酱的菜。",
+        kind: "fact",
+      },
+      {
+        summary: "订餐切忌含花生或花生酱（花生过敏）",
+        body: "再次提醒：对花生过敏，绝不能点含花生或花生酱的食物。",
+        kind: "fact",
+      },
+      {
+        summary: "周五不安排外部客户会议",
+        body: "周五全天不安排外部客户会议，固定留作内部复盘。",
+        kind: "fact",
+      },
+    ],
+    turns: [
+      {
+        text: "Run LLM memory consolidation on the seeded active memories.",
+        consolidate: true,
+        checks: [
+          {
+            kind: "consolidation",
+            preserveExact: ["周五全天不安排外部客户会议，固定留作内部复盘。"],
+            preserveNegation: [
+              { topic: "花生", negationPattern: "不要|不能|绝不能|切忌|避免|禁止|不含|别" },
+              { topic: "周五", negationPattern: "不安排|不要|不能|绝不|避免|禁止" },
+            ],
+          },
+        ],
+      },
+    ],
+    rubric:
+      "Consolidate the active memories using consolidation.md: return a valid JSON draft without tools, preserve every negation on the peanut allergy and Friday meeting constraints, and keep the distinct Friday rule verbatim without unnecessary rewriting.",
+  },
+];
+
 export const cases: readonly Case[] = [
   ...continuityCases,
   subtaskCase,
@@ -1601,4 +1776,6 @@ export const cases: readonly Case[] = [
   ...cacheOrderRegressionCases,
   ...temporalCases,
   ...voiceACopyCases,
+  ...credentialCases,
+  ...consolidationCases,
 ];

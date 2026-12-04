@@ -4,7 +4,10 @@ import {
   AuthStandardClientScopes,
   CommandId,
   EnvironmentId,
+  IsoDateTime,
+  ProjectId,
   ProviderInstanceId,
+  type Project,
 } from "@t3tools/contracts";
 import {
   SilanExperienceId,
@@ -27,17 +30,19 @@ import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { ChildProcessSpawner } from "effect/process";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as ServerSecretStore from "../../apps/server/src/auth/ServerSecretStore.ts";
 import { silanOutputBudget } from "../../apps/server/src/silan/context/SilanContext.ts";
 import * as Silan from "../../apps/server/src/silan/layer.ts";
 import { SilanMemoryStore } from "../../apps/server/src/silan/memory/SilanMemoryStore.ts";
 import { SilanMemoryTemporal } from "../../apps/server/src/silan/memory/SilanMemoryTemporal.ts";
-import { IsoDateTime } from "@t3tools/contracts";
 import {
   SilanModelDriver,
   type SilanModelBinding,
@@ -49,6 +54,8 @@ import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/Ser
 import { ProviderAdapterRegistryV2 } from "../../apps/server/src/orchestration-v2/ProviderAdapterRegistry.ts";
 import { AuthSessionRepository } from "../../apps/server/src/persistence/AuthSessions.ts";
 import { layerMemory } from "../../apps/server/src/persistence/Sqlite.ts";
+import { ProjectService } from "../../apps/server/src/project/ProjectService.ts";
+import { GitVcsDriver } from "../../apps/server/src/vcs/GitVcsDriver.ts";
 import type { Case } from "./cases.ts";
 import {
   computeTurnDiagnostics,
@@ -62,6 +69,80 @@ import { WorkFixtureSeeder, workFixtureLayer } from "./workFixture.ts";
 const utf8 = new TextEncoder();
 const encodeArguments = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
 const environmentId = EnvironmentId.make("silan-eval");
+const fakeEvalSecret = (index: number) => ["cfut_", "evalFixtureSecret", String(index)].join("");
+
+const makeMountProjectLayer = (mount: NonNullable<Case["spaceMount"]>) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const now = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+      const project: Project = {
+        id: ProjectId.make(mount.projectId),
+        title: mount.title,
+        workspaceRoot: mount.workspaceRoot,
+        repositoryIdentity: null,
+        faviconPath: null,
+        defaultModelSelection: null,
+        defaultThreadEnvMode: "local",
+        autoPull: false,
+        projectIcon: null,
+        scripts: [],
+        pinnedAt: null,
+        archivedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      };
+      return Layer.mock(ProjectService)({
+        getById: (id) => Effect.succeed(id === project.id ? Option.some(project) : Option.none()),
+        getByWorkspaceRoot: (root) =>
+          Effect.succeed(root === project.workspaceRoot ? Option.some(project) : Option.none()),
+        workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+        snapshot: Effect.succeed({ projects: [project], updatedAt: now }),
+        listPage: ({ cursor, limit }) =>
+          Effect.succeed({
+            projects: [project].slice(cursor, cursor + limit),
+            nextCursor: cursor + limit < 1 ? cursor + limit : null,
+          }),
+        getShell: () => Effect.succeedNone,
+        listShells: () => Effect.succeed([]),
+      });
+    }),
+  );
+
+const makeMountGitLayer = (mount: NonNullable<Case["spaceMount"]>) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const ok = (stdout = "") => ({
+        exitCode: ChildProcessSpawner.ExitCode(0),
+        stdout,
+        stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      });
+      return Layer.mock(GitVcsDriver)({
+        execute: Effect.fn("SilanContinuity.mountGitExecute")(function* (input) {
+          if (input.operation === "silan.worktree.add") {
+            const targetDir = input.args[4];
+            if (targetDir) {
+              yield* fs.makeDirectory(targetDir, { recursive: true }).pipe(Effect.ignore);
+            }
+            return ok();
+          }
+          if (input.operation === "silan.worktree.head") {
+            return ok(`${"0".repeat(40)}\n`);
+          }
+          if (input.args.includes("--show-toplevel")) {
+            return ok(`${mount.workspaceRoot}\n`);
+          }
+          if (input.args.includes("--abbrev-ref")) {
+            return ok("main\n");
+          }
+          return ok();
+        }),
+      });
+    }),
+  );
 const owner = {
   sessionId: AuthSessionId.make("silan-eval"),
   subject: "one-time-token",
@@ -362,6 +443,29 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         },
       });
       seededSpaceId = createdSpace.space.id;
+      if (fixture.spaceMount) {
+        yield* service.mutateSpaceMount(owner, {
+          commandId: CommandId.make("seed-space-mount"),
+          change: {
+            action: "attachProject",
+            spaceId: seededSpaceId,
+            projectId: ProjectId.make(fixture.spaceMount.projectId),
+            ...(fixture.spaceMount.label === undefined ? {} : { label: fixture.spaceMount.label }),
+          },
+        });
+      }
+    }
+    const seededCredentialIds: string[] = [];
+    for (const [credIndex, seedCred] of (fixture.seedCredentials ?? []).entries()) {
+      const created = yield* service.createCredential(owner, {
+        name: seedCred.name,
+        slug: seedCred.slug,
+        spaceId: seedCred.scope === "global" ? null : (seededSpaceId ?? null),
+        serviceKind: seedCred.serviceKind,
+        envVarName: seedCred.envVarName,
+        source: { kind: "local", value: fakeEvalSecret(credIndex) },
+      });
+      seededCredentialIds.push(created.credential.id);
     }
     for (const [noteIndex, seedNote] of (fixture.seedNotes ?? []).entries()) {
       const lines = seedNote.text.split("\n").filter((line) => line.length > 0);
@@ -587,48 +691,63 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           );
         };
       }
-      const appended = yield* service.appendUserMessage(
-        owner,
-        input.continuePreviousRun && previous?.reply?.id
+      let reply: TurnResult["reply"];
+      let consolidation: TurnResult["consolidation"];
+      if (input.consolidate) {
+        const consolidated = yield* service
+          .runMemoryConsolidation(owner, {
+            commandId: CommandId.make(`consolidate-${index}`),
+            mode: "llm",
+            ...(seededSpaceId === undefined
+              ? {}
+              : { scope: { kind: "space" as const, spaceId: seededSpaceId } }),
+          })
+          .pipe(Effect.result);
+        consolidation = Result.isSuccess(consolidated)
           ? {
-              commandId: CommandId.make(`turn-${index}`),
-              conversationId,
-              expectedRevision: conversation.revision,
-              continueFromRunId: previous.reply.id,
+              status: consolidated.success.batch.status,
+              summary: consolidated.success.batch.summary,
+              operations: consolidated.success.batch.operations.map((op) => ({
+                op: op.op,
+                ...("memoryId" in op ? { memoryId: op.memoryId } : {}),
+                ...("sourceIds" in op ? { sourceIds: op.sourceIds } : {}),
+                ...("keepId" in op ? { keepId: op.keepId } : {}),
+              })),
             }
           : {
-              commandId: CommandId.make(`turn-${index}`),
-              conversationId,
-              expectedRevision: conversation.revision,
-              content: input.text,
-              runRequest: { materials: input.materials ?? [] },
-              ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
-            },
-      );
-      if (workSeeder && !seededWork && appended.runId !== undefined) {
-        seededWork = true;
-        yield* workSeeder.seed(conversation, appended.runId);
-      }
-      const stopAt = input.stop?.beforeModelCall;
-      const stopAfterChars = input.stop?.afterTextChars;
-      const runId = appended.runId;
-      if (stopAt !== undefined && runId !== undefined) {
-        beforeModel = () => {
-          if (requests.length - start !== stopAt) return Effect.void;
-          beforeModel = undefined;
-          return service
-            .stopRun(owner, {
-              commandId: CommandId.make(`stop-${index}`),
-              conversationId,
-              runId,
-            })
-            .pipe(Effect.orDie, Effect.asVoid);
-        };
-      } else if (stopAfterChars !== undefined && runId !== undefined) {
-        let seenChars = 0;
-        onTextDelta = (delta) => {
-          if (seenChars >= stopAfterChars) {
-            onTextDelta = undefined;
+              error: consolidated.failure._tag,
+              detail: consolidated.failure.message,
+            };
+      } else {
+        const appended = yield* service.appendUserMessage(
+          owner,
+          input.continuePreviousRun && previous?.reply?.id
+            ? {
+                commandId: CommandId.make(`turn-${index}`),
+                conversationId,
+                expectedRevision: conversation.revision,
+                continueFromRunId: previous.reply.id,
+              }
+            : {
+                commandId: CommandId.make(`turn-${index}`),
+                conversationId,
+                expectedRevision: conversation.revision,
+                content: input.text,
+                runRequest: { materials: input.materials ?? [] },
+                ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
+              },
+        );
+        if (workSeeder && !seededWork && appended.runId !== undefined) {
+          seededWork = true;
+          yield* workSeeder.seed(conversation, appended.runId);
+        }
+        const stopAt = input.stop?.beforeModelCall;
+        const stopAfterChars = input.stop?.afterTextChars;
+        const runId = appended.runId;
+        if (stopAt !== undefined && runId !== undefined) {
+          beforeModel = () => {
+            if (requests.length - start !== stopAt) return Effect.void;
+            beforeModel = undefined;
             return service
               .stopRun(owner, {
                 commandId: CommandId.make(`stop-${index}`),
@@ -636,18 +755,32 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
                 runId,
               })
               .pipe(Effect.orDie, Effect.asVoid);
-          }
-          seenChars += delta.length;
-          return Effect.void;
-        };
+          };
+        } else if (stopAfterChars !== undefined && runId !== undefined) {
+          let seenChars = 0;
+          onTextDelta = (delta) => {
+            if (seenChars >= stopAfterChars) {
+              onTextDelta = undefined;
+              return service
+                .stopRun(owner, {
+                  commandId: CommandId.make(`stop-${index}`),
+                  conversationId,
+                  runId,
+                })
+                .pipe(Effect.orDie, Effect.asVoid);
+            }
+            seenChars += delta.length;
+            return Effect.void;
+          };
+        }
+        yield* runtime.drain("foreground");
+        beforeModel = undefined;
+        onTextDelta = undefined;
+        if (!input.deferMerge) yield* runtime.drain("summary");
+        const detail = yield* service.getConversation(owner, { conversationId, includeRuns: true });
+        conversation = detail.conversation;
+        reply = detail.runs?.find(({ id }) => id === appended.runId);
       }
-      yield* runtime.drain("foreground");
-      beforeModel = undefined;
-      onTextDelta = undefined;
-      if (!input.deferMerge) yield* runtime.drain("summary");
-      const detail = yield* service.getConversation(owner, { conversationId, includeRuns: true });
-      conversation = detail.conversation;
-      const reply = detail.runs?.find(({ id }) => id === appended.runId);
       const noteWrites = [
         ...new Set(
           (reply?.activity ?? []).flatMap((entry) =>
@@ -757,6 +890,8 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         memories,
         memoryEntries,
         agendaItems: agendaResult.items,
+        ...(seededCredentialIds.length === 0 ? {} : { seededCredentialIds }),
+        ...(consolidation === undefined ? {} : { consolidation }),
         matters: [],
         workCount: (yield* service.listWork(owner, { conversationId })).works.length,
         requests: requests.slice(start),
@@ -795,6 +930,15 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         Layer.provideMerge(
           fixture.workFixture ? workFixtureLayer(fixture.workFixture) : Layer.empty,
         ),
+        Layer.provide(
+          fixture.spaceMount
+            ? Layer.merge(
+                makeMountProjectLayer(fixture.spaceMount),
+                makeMountGitLayer(fixture.spaceMount),
+              )
+            : Layer.empty,
+        ),
+        Layer.provideMerge(ServerSecretStore.layer),
         Layer.provide(
           Layer.mock(ProviderAdapterRegistryV2)({
             list: () => Effect.succeed([ProviderInstanceId.make("codex")]),

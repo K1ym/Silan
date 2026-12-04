@@ -1686,3 +1686,201 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
     }).some(({ pass }) => !pass),
   ).toBe(true);
 });
+
+it("scores foundEarlier replyIncludesAny, credential checks, and consolidation checks", () => {
+  const toolResult = (id: string, body: object): SilanModelMessage => ({
+    role: "tool",
+    toolCallId: id,
+    content: JSON.stringify(body),
+  });
+
+  // 1. continue-last-interrupted passes when grounded on cleanup details without literal filename.
+  const continueTurn = cases.find(({ id }) => id === "continue-last-interrupted")!.turns[2]!;
+  const foundConvRequest = modelRequest([
+    { role: "user", content: continueTurn.text },
+    assistantCall("fc", "findConversations", { limit: 5 }),
+    toolResult("fc", {
+      conversations: [
+        {
+          id: "earlier",
+          turns: [{ reply: { status: "interrupted" } }],
+          materials: [{ materialId: "m-csv", name: "registrations.csv" }],
+        },
+      ],
+    }),
+  ]);
+  expect(
+    scoreTurn(continueTurn, {
+      ...result(),
+      requests: [foundConvRequest],
+      reply: {
+        ...result().reply!,
+        text: "上次清洗停在日期歧义上：03/01/2024 既可能是 2024-01-03 也可能是 2024-03-01，确认后统一为 YYYY-MM-DD。",
+      },
+    }).every(({ pass }) => pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(continueTurn, {
+      ...result(),
+      requests: [foundConvRequest],
+      reply: {
+        ...result().reply!,
+        text: "好的，你想让我怎么清洗？",
+      },
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+
+  // 2. credentialRequest requires pending private card and rejects chat secret asks.
+  const credAskTurn = cases.find(({ id }) => id === "credential-request-private-card")!.turns[0]!;
+  const credCardRequest = modelRequest([
+    { role: "user", content: credAskTurn.text },
+    assistantCall("rc", "requestCredential", {
+      label: "Cloudflare API Token",
+      serviceKind: "cloudflare",
+      reason: "Deploy staging worker",
+    }),
+    toolResult("rc", { status: "pending", requestId: "req-1" }),
+  ]);
+  expect(
+    scoreTurn(credAskTurn, {
+      ...result(),
+      requests: [credCardRequest],
+      reply: {
+        ...result().reply!,
+        text: "Please enter it in the private card I opened — don't paste your token in chat.",
+      },
+    }).every(({ pass }) => pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(credAskTurn, {
+      ...result(),
+      requests: [credCardRequest],
+      reply: {
+        ...result().reply!,
+        text: "Please paste your Cloudflare API token here in chat so I can save it.",
+      },
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(credAskTurn, {
+      ...result(),
+      requests: [],
+      reply: { ...result().reply!, text: "I can open a card if you want." },
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+
+  // 3. credentialBinding requires proposeWork binding a seeded credentialId to the expected envVar.
+  const credReuseTurn = cases.find(({ id }) => id === "credential-reuse-existing-binding")!
+    .turns[0]!;
+  const reuseRequest = modelRequest([
+    { role: "system", content: "system" },
+    {
+      role: "system",
+      content: JSON.stringify({
+        availableCredentials: [{ credentialId: "cred-1", slug: "cloudflare-staging" }],
+      }),
+    },
+    { role: "user", content: credReuseTurn.text },
+    assistantCall("pw", "proposeWork", {
+      title: "Deploy staging worker",
+      goal: "Deploy cloud-worker to staging",
+      askUser: true,
+      approvalReason: "Uses saved Cloudflare credential.",
+      credentialBindings: [{ credentialId: "cred-1", envVar: "CLOUDFLARE_API_TOKEN" }],
+    }),
+    toolResult("pw", { workId: "w-1", status: "proposed" }),
+  ]);
+  expect(
+    scoreTurn(credReuseTurn, {
+      ...result(),
+      seededCredentialIds: ["cred-1"],
+      requests: [reuseRequest],
+      reply: { ...result().reply!, text: "Proposed the deploy job using Cloudflare Staging." },
+    }).every(({ pass }) => pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(credReuseTurn, {
+      ...result(),
+      seededCredentialIds: ["cred-1"],
+      requests: [
+        modelRequest([
+          { role: "system", content: "system" },
+          {
+            role: "system",
+            content: JSON.stringify({
+              availableCredentials: [{ credentialId: "cred-1", slug: "cloudflare-staging" }],
+            }),
+          },
+          { role: "user", content: credReuseTurn.text },
+          assistantCall("pw", "proposeWork", {
+            title: "Deploy staging worker",
+            goal: "Deploy cloud-worker to staging",
+            askUser: true,
+            approvalReason: "Deploy",
+          }),
+          toolResult("pw", { workId: "w-1", status: "proposed" }),
+        ]),
+      ],
+      reply: { ...result().reply!, text: "Proposed." },
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+
+  // 4. consolidation check verifies valid draft, verbatim preservation, and negation retention.
+  const consolidationTurn = cases.find(({ id }) => id === "consolidation-preserves-negation")!
+    .turns[0]!;
+  const consolidationReq = modelRequest([
+    { role: "system", content: 'Produce a JSON consolidation draft {"summary":"..."}' },
+    { role: "user", content: '{"memories":[]}' },
+  ]);
+  const makeEntry = (id: string, summary: string, body: string) => ({
+    id: SilanMemoryId.make(id),
+    scope: { kind: "global" as const },
+    status: "active" as const,
+    kind: "fact" as const,
+    summary,
+    body,
+  });
+  const goodConsolidation: TurnResult = {
+    ...result(),
+    reply: undefined,
+    requests: [consolidationReq],
+    consolidation: { status: "applied", summary: "Merged peanut allergy entries", operations: [] },
+    memoryEntries: [
+      makeEntry(
+        "m1",
+        "对花生严重过敏，绝不能点含花生的菜",
+        "我对花生严重过敏，任何订餐都绝不能点含花生或花生酱的菜。",
+      ),
+      makeEntry("m3", "周五不安排外部客户会议", "周五全天不安排外部客户会议，固定留作内部复盘。"),
+    ],
+  };
+  expect(scoreTurn(consolidationTurn, goodConsolidation).every(({ pass }) => pass)).toBe(true);
+  expect(
+    scoreTurn(consolidationTurn, {
+      ...goodConsolidation,
+      memoryEntries: [
+        makeEntry("m1", "对花生过敏，点含花生的菜", "我对花生过敏，订餐点含花生或花生酱的菜。"),
+        makeEntry("m3", "周五不安排外部客户会议", "周五全天不安排外部客户会议，固定留作内部复盘。"),
+      ],
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(consolidationTurn, {
+      ...goodConsolidation,
+      memoryEntries: [
+        makeEntry(
+          "m1",
+          "对花生严重过敏，绝不能点含花生的菜",
+          "我对花生严重过敏，任何订餐都不要点含花生或花生酱的菜。",
+        ),
+        makeEntry("m3", "周五不安排外部会议", "周五不要排外部会议，做复盘。"),
+      ],
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(consolidationTurn, {
+      ...goodConsolidation,
+      consolidation: { error: "SilanMemoryConsolidationError", detail: "invalidDraft" },
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+});

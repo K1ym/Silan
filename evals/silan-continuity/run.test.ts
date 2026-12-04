@@ -852,3 +852,114 @@ it.effect(
       expect(readSystemContent(seenBodies[2]!)).toContain('"continuingPartialReply":true');
     }),
 );
+
+it.effect(
+  "runs spaceMount, seeded credentials, and consolidation fixtures through Silan services",
+  () =>
+    Effect.gen(function* () {
+      // 1. work-no-ask-explicit-push exposes the mounted totals repository in currentSpace.
+      const pushFixture = cases.find(({ id }) => id === "work-no-ask-explicit-push")!;
+      let pushRound = 0;
+      const pushBodies: RequestBody[] = [];
+      const pushTurns = yield* runSample(pushFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+          const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+          pushBodies.push(body);
+          if (pushRound++ === 0) {
+            return tool("proposeWork", {
+              title: "Fresh totals and push",
+              goal: "Produce totals.csv for Books and Music and push to origin main",
+              askUser: false,
+              approvalReason: "Explicitly authorized by user in this message.",
+              categories: ["read", "write"],
+              budget: 1,
+              expiresInMinutes: 30,
+              acceptance: [
+                {
+                  description: "totals.csv exists",
+                  check: { kind: "fileExists", path: "totals.csv" },
+                },
+              ],
+            });
+          }
+          return frame({ content: "Proposed and self-approved the totals job." }, "stop");
+        }),
+      );
+      expect(pushTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+      expect(readSystemContent(pushBodies[0]!)).toContain("acme/totals");
+
+      // 2. credential-reuse-existing-binding seeds a visible credential and binds it in proposeWork.
+      const credFixture = cases.find(({ id }) => id === "credential-reuse-existing-binding")!;
+      let credRound = 0;
+      const credTurns = yield* runSample(credFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+          const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+          if (credRound++ === 0) {
+            const credentialId =
+              /"credentialId":"([^"]+)"/u.exec(readSystemContent(body))?.[1] ?? "";
+            return tool("proposeWork", {
+              title: "Deploy staging worker",
+              goal: "Deploy cloud-worker to staging",
+              askUser: true,
+              approvalReason: "Uses saved Cloudflare Staging credential.",
+              categories: ["read", "write"],
+              budget: 1,
+              expiresInMinutes: 30,
+              acceptance: [
+                {
+                  description: "Deployment log exists",
+                  check: { kind: "fileExists", path: "deploy.log" },
+                },
+              ],
+              credentialBindings: [{ credentialId, envVar: "CLOUDFLARE_API_TOKEN" }],
+            });
+          }
+          return frame(
+            { content: "Proposed the staging deployment using Cloudflare Staging." },
+            "stop",
+          );
+        }),
+      );
+      expect(credTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+
+      // 3. consolidation-preserves-negation runs SilanMemoryConsolidator with consolidation.md.
+      const consolidationFixture = cases.find(
+        ({ id }) => id === "consolidation-preserves-negation",
+      )!;
+      const consolidationTurns = yield* runSample(consolidationFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+          const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+          const payload = JSON.parse(body.messages.at(-1)?.content ?? "{}") as {
+            readonly memories?: readonly { readonly id: string; readonly summary: string }[];
+          };
+          const peanutIds = (payload.memories ?? [])
+            .filter((entry) => entry.summary.includes("花生"))
+            .map((entry) => entry.id);
+          return frame(
+            {
+              content: JSON.stringify({
+                summary:
+                  "Merge duplicate peanut allergy memories while keeping Friday rule intact.",
+                operations: [
+                  {
+                    op: "merge",
+                    sourceIds: peanutIds,
+                    keepId: peanutIds[0],
+                    mergedSummary: "对花生严重过敏，绝不能点含花生的菜",
+                    mergedBody: "我对花生严重过敏，任何订餐都不要点含花生或花生酱的菜。",
+                  },
+                ],
+              }),
+            },
+            "stop",
+          );
+        }),
+      );
+      expect(
+        consolidationTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass)),
+      ).toEqual([]);
+    }),
+);
