@@ -5,6 +5,7 @@ import {
   AuthStandardClientScopes,
   CommandId,
   EnvironmentId,
+  IsoDateTime,
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { SilanConversationId, SilanMemoryId, SilanSpaceId } from "@t3tools/contracts/silan/domain";
@@ -19,6 +20,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -27,6 +29,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { estimateSilanInput } from "../context/SilanContext.ts";
 import * as Silan from "../layer.ts";
 import { SilanMemoryStore } from "../memory/SilanMemoryStore.ts";
+import { SilanMemoryTemporal } from "../memory/SilanMemoryTemporal.ts";
 import { SilanModelDriver, type SilanModelBinding } from "../model/SilanModelDriver.ts";
 import { SilanRuntime } from "./SilanRuntime.ts";
 import * as SilanService from "./SilanService.ts";
@@ -1015,4 +1018,155 @@ it.effect(
         );
       }).pipe(Effect.provide(driver));
     }),
+);
+
+it.effect(
+  "injects listUpcoming results into turnContextMessage with Space isolation and compact fields",
+  () => {
+    const requests: SilanModelRequest[] = [];
+    const driver = makeTestLayer((request) => {
+      requests.push(request);
+      return reply("Got it.");
+    });
+
+    return Effect.gen(function* () {
+      const nowIso = "2026-12-03T10:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(nowIso));
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      const memoryStore = yield* SilanMemoryStore;
+      const memoryTemporal = yield* SilanMemoryTemporal;
+      const sql = yield* SqlClient.SqlClient;
+
+      const spaceA = yield* service.mutateSpace(owner, {
+        commandId: CommandId.make("upcoming-space-a"),
+        change: {
+          action: "create",
+          spaceId: SilanSpaceId.make("space-upcoming-a"),
+          title: "Alpha",
+          goal: "Ship alpha",
+        },
+      });
+      const spaceB = yield* service.mutateSpace(owner, {
+        commandId: CommandId.make("upcoming-space-b"),
+        change: {
+          action: "create",
+          spaceId: SilanSpaceId.make("space-upcoming-b"),
+          title: "Beta",
+          goal: "Ship beta",
+        },
+      });
+      const ownerRow = yield* sql<{ readonly ownerScope: string }>`
+        SELECT owner_scope AS ownerScope FROM silan_spaces WHERE space_id = ${spaceA.space.id} LIMIT 1
+      `;
+      const memOwner = {
+        environmentId,
+        ownerScope: ownerRow[0]!.ownerScope as typeof spaceA.space.ownerScope,
+      };
+
+      const globalOverdue = yield* memoryStore.record(memOwner, {
+        scope: { kind: "global" },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "silan" },
+        summary: "交差旅报销",
+        body: "周一前把差旅报销提交财务",
+        now: nowIso,
+      });
+      yield* memoryTemporal.setTemporal(memOwner, {
+        memoryId: globalOverdue.id,
+        temporal: {
+          timeStatus: "in_progress",
+          dueAt: IsoDateTime.make("2026-12-02T10:00:00.000Z"),
+          timezone: "UTC",
+          nextStep: "核对酒店发票",
+        },
+        now: nowIso,
+      });
+
+      const spaceASoon = yield* memoryStore.record(memOwner, {
+        scope: { kind: "space", spaceId: spaceA.space.id },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "silan" },
+        summary: "周四下午牙医复诊",
+        body: "周四下午两点口腔科复诊",
+        now: nowIso,
+      });
+      yield* memoryTemporal.setTemporal(memOwner, {
+        memoryId: spaceASoon.id,
+        temporal: {
+          timeStatus: "todo",
+          startAt: IsoDateTime.make("2026-12-04T06:00:00.000Z"),
+          timezone: "UTC",
+        },
+        now: nowIso,
+      });
+
+      const spaceBPrivate = yield* memoryStore.record(memOwner, {
+        scope: { kind: "space", spaceId: spaceB.space.id },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "silan" },
+        summary: "Beta private deadline",
+        body: "Beta only milestone",
+        now: nowIso,
+      });
+      yield* memoryTemporal.setTemporal(memOwner, {
+        memoryId: spaceBPrivate.id,
+        temporal: {
+          timeStatus: "todo",
+          dueAt: IsoDateTime.make("2026-12-04T06:00:00.000Z"),
+          timezone: "UTC",
+        },
+        now: nowIso,
+      });
+
+      const created = yield* service.createConversation(owner, {
+        commandId: CommandId.make("upcoming-conv"),
+        spaceId: spaceA.space.id,
+      });
+      yield* service.appendUserMessage(owner, {
+        conversationId: created.conversation.id,
+        commandId: CommandId.make("upcoming-turn-1"),
+        expectedRevision: created.conversation.revision,
+        content: "周四下午约了客户开会",
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+
+      assert.equal(requests.length, 1);
+      const messages = requests[0]!.messages;
+      const stableMessage = messages[1];
+      const userIdx = messages.findIndex(
+        (message) => message.role === "user" && message.content === "周四下午约了客户开会",
+      );
+      assert.isAbove(userIdx, 1);
+      assert.isFalse((stableMessage?.content ?? "").includes('"upcoming"'));
+      const turnContextMsg = messages[userIdx - 1];
+      assert.equal(turnContextMsg?.role, "system");
+      const parsedTurn = JSON.parse(turnContextMsg?.content ?? "{}") as {
+        upcoming?: ReadonlyArray<Record<string, unknown>>;
+      };
+      assert.deepStrictEqual(parsedTurn.upcoming, [
+        {
+          id: globalOverdue.id,
+          summary: "交差旅报销",
+          due: "2026-12-02T10:00:00.000Z",
+          timeStatus: "in_progress",
+          overdue: true,
+          nextStep: "核对酒店发票",
+        },
+        {
+          id: spaceASoon.id,
+          summary: "周四下午牙医复诊",
+          start: "2026-12-04T06:00:00.000Z",
+          timeStatus: "todo",
+          overdue: false,
+        },
+      ]);
+      assert.isFalse((turnContextMsg?.content ?? "").includes("Beta private deadline"));
+    }).pipe(Effect.provide(driver));
+  },
 );

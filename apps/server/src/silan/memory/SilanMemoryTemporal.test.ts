@@ -30,7 +30,6 @@ import { AuthSessionRepository } from "../../persistence/AuthSessions.ts";
 import { layerMemory } from "../../persistence/Sqlite.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as Silan from "../layer.ts";
-import { OWNER_CONTEXT_CANDIDATE_LIMIT } from "../context/SilanContext.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
 import { SilanService } from "../runtime/SilanService.ts";
 import * as SilanMemoryStore from "./SilanMemoryStore.ts";
@@ -599,7 +598,6 @@ describe("SilanMemoryTemporal", () => {
           const memoryStore = yield* SilanMemoryStore.SilanMemoryStore;
           const temporal = yield* SilanMemoryTemporal.SilanMemoryTemporal;
           const reminderService = yield* SilanReminderService.SilanReminderService;
-          assert.isAbove(OWNER_CONTEXT_CANDIDATE_LIMIT, 0);
 
           const created = yield* service.createConversation(caller, {
             commandId: CommandId.make("conv-init"),

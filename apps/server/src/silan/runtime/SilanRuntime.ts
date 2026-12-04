@@ -15,6 +15,7 @@ import type {
   SilanMemoryScope,
   SilanRunMemoryUse,
 } from "@t3tools/contracts/silan/memory";
+import { SILAN_TEMPORAL_UPCOMING_MAX_LIMIT } from "@t3tools/contracts/silan/temporal";
 import {
   SILAN_REASONING_MAX_BYTES_PER_ROUND,
   SILAN_REASONING_MAX_BYTES_PER_RUN,
@@ -936,6 +937,7 @@ const make = Effect.gen(function* () {
         contextBasis,
         conversation,
         disclosure,
+        upcomingItems,
         workingDefaults,
         hasConversationWork,
         hasConversationNote,
@@ -957,6 +959,14 @@ const make = Effect.gen(function* () {
             spaceId: conversation.spaceId ?? null,
             conversationId: initial.conversationId,
             query: contextBasis.input,
+          });
+          const upcomingItems = yield* memoryTemporal.listUpcoming(owner, {
+            actor: {
+              kind: "silan",
+              spaceId: conversation.spaceId ?? null,
+              conversationId: initial.conversationId,
+            },
+            limit: SILAN_TEMPORAL_UPCOMING_MAX_LIMIT,
           });
           const [toolFlags] = yield* sql<{
             readonly hasWork: number;
@@ -1001,6 +1011,7 @@ const make = Effect.gen(function* () {
             contextBasis,
             conversation,
             disclosure,
+            upcomingItems,
             workingDefaults: disclosure.workingDefaults,
             hasConversationWork: (toolFlags?.hasWork ?? 0) === 1,
             hasConversationNote: (toolFlags?.hasNote ?? 0) === 1,
@@ -1130,6 +1141,16 @@ const make = Effect.gen(function* () {
         noteSections: disclosure.noteSections,
         botMemoryCounts: disclosure.botMemoryCounts,
       };
+      const upcoming = upcomingItems.map((item) => ({
+        id: item.memoryId,
+        summary: item.summary,
+        due: item.dueAt,
+        start: item.startAt,
+        fuzzyWhen: item.fuzzyWhen,
+        timeStatus: item.timeStatus,
+        overdue: item.overdue,
+        nextStep: item.nextStep,
+      }));
       const compile = (pending: ReadonlyArray<PreparedSteering>) => {
         const steer = [...steered, ...pending];
         const steeringNotes = steer.flatMap(({ inputMessageId, noteReference }) =>
@@ -1184,6 +1205,7 @@ const make = Effect.gen(function* () {
             content: prompts.system.content + (finalizing ? FINAL_REPLY_INSTRUCTION : ""),
           },
           memoryDisclosure,
+          ...(upcoming.length > 0 ? { upcoming } : {}),
           workingDefaults,
           ...(initial.recovered ? { recovered: initial.recovered } : {}),
           tools: roundTools,
@@ -2625,7 +2647,6 @@ const make = Effect.gen(function* () {
             candidates,
             summaryWindow.contextWindowTokens,
             prompts.compaction,
-            [],
             summaryWindow.maxOutputTokens,
             yield* unifiedMemory.policyEvidenceMessages(run, [
               ...candidates.map(({ messageId }) => messageId),

@@ -19,7 +19,6 @@ import type {
 } from "@t3tools/contracts/silan/domain";
 import type {
   SilanConversation,
-  SilanMatter,
   SilanMemory,
   SilanRevision,
   SilanSpaceId,
@@ -29,6 +28,7 @@ import type {
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntryKind, SilanMemoryNoteRole } from "@t3tools/contracts/silan/memory";
 import type { SilanSpaceMountStatus } from "@t3tools/contracts/silan/spaces";
+import type { SilanMemoryTimeStatus } from "@t3tools/contracts/silan/temporal";
 import { SilanMessageId } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkingDefault } from "@t3tools/contracts/silan/domain";
 import type { SilanWorkId } from "@t3tools/contracts/silan/work";
@@ -51,7 +51,6 @@ import type {
   SilanCheckpoint,
   SilanContextTurn,
   SilanMaterial,
-  SilanMatterAnchor,
 } from "../foundation/SilanRunStore.ts";
 
 import { defaultSilanPrompts } from "./SilanPrompts.ts";
@@ -84,6 +83,7 @@ export const SILAN_DEFAULT_WINDOW = 128_000;
 const SILAN_OUTPUT_TOKENS = 8_192;
 const SILAN_MEMORY_L0_WORKING_RULES_LIMIT = 12;
 const SILAN_MEMORY_L0_PINNED_LIMIT = 8;
+const SILAN_MEMORY_L0_UPCOMING_LIMIT = 5;
 const SILAN_CONTEXT_CREDENTIALS_LIMIT = 24;
 
 export const silanExchangeBudget = (window = SILAN_DEFAULT_WINDOW) =>
@@ -100,7 +100,6 @@ export const silanMemoryL1Budget = (window = SILAN_DEFAULT_WINDOW) =>
   clamp(Math.round(window * 0.015), 400, 2_400);
 export const silanAnchorBudget = (window = SILAN_DEFAULT_WINDOW) =>
   clamp(Math.round(window * 0.015), 800, 2_400);
-export const OWNER_CONTEXT_CANDIDATE_LIMIT = 128;
 export const SUMMARY_OUTPUT_TOKENS = 512;
 export const SUMMARY_SOURCE_LIMIT = 12;
 export const RECENT_TURN_LIMIT = 32;
@@ -216,8 +215,39 @@ function memoryContext({ source: _source, ...entry }: MemoryRecall): SerializedM
   return entry;
 }
 
-function matterContext({ id, revision, title, summary, openQuestion }: SilanMatter) {
-  return { matterId: id, revision, title, summary, openQuestion };
+export interface SilanMemoryL0UpcomingItem {
+  readonly id: string;
+  readonly summary: string;
+  readonly timeStatus: SilanMemoryTimeStatus;
+  readonly overdue: boolean;
+  readonly due?: string | null | undefined;
+  readonly start?: string | null | undefined;
+  readonly fuzzyWhen?: string | null | undefined;
+  readonly nextStep?: string | null | undefined;
+}
+
+type SerializedUpcomingItem = {
+  readonly id: string;
+  readonly summary: string;
+  readonly due?: string;
+  readonly start?: string;
+  readonly fuzzyWhen?: string;
+  readonly timeStatus: SilanMemoryTimeStatus;
+  readonly overdue: boolean;
+  readonly nextStep?: string;
+};
+
+function serializeUpcomingItem(item: SilanMemoryL0UpcomingItem): SerializedUpcomingItem {
+  return {
+    id: item.id,
+    summary: item.summary,
+    ...(item.due ? { due: item.due } : {}),
+    ...(item.start ? { start: item.start } : {}),
+    ...(item.fuzzyWhen ? { fuzzyWhen: item.fuzzyWhen } : {}),
+    timeStatus: item.timeStatus,
+    overdue: item.overdue,
+    ...(item.nextStep ? { nextStep: item.nextStep } : {}),
+  };
 }
 
 type NoteReferenceContext = SilanPinnedNoteReference & {
@@ -526,10 +556,10 @@ function stableContextMessage(context: {
 function turnContextMessage(context: {
   readonly conversation: ConversationContext | undefined;
   readonly clock?: SilanTurnClockContext | undefined;
+  readonly upcoming?: ReadonlyArray<SerializedUpcomingItem> | undefined;
   readonly memoryL1?: SerializedMemoryL1 | undefined;
   readonly recalledUnderstanding?: ReadonlyArray<SerializedUnderstanding> | undefined;
   readonly recalledMemories?: ReadonlyArray<SerializedMemory> | undefined;
-  readonly activeMatters?: ReadonlyArray<ReturnType<typeof matterContext>> | undefined;
   readonly ownerContextTruncated?: true | undefined;
   readonly attachedTextSnapshots?: ReadonlyArray<MaterialMetadata> | undefined;
   readonly noteReference?: NoteReferenceContext | undefined;
@@ -611,9 +641,8 @@ export function compileSilanContext(options: {
   readonly system?: typeof defaultSilanPrompts.system;
   readonly recalled?: ReadonlyArray<SilanRecall>;
   readonly recalledMemories?: ReadonlyArray<MemoryRecall>;
-  readonly matters?: ReadonlyArray<SilanMatter>;
   readonly ownerUnderstanding?: ReadonlyArray<SilanRecall>;
-  readonly ownerMatters?: ReadonlyArray<SilanMatter>;
+  readonly upcoming?: ReadonlyArray<SilanMemoryL0UpcomingItem>;
   readonly memoryDisclosure?: SilanMemoryDisclosureContext;
 }) {
   const userMessage: SilanModelMessage = options.inputImages?.length
@@ -621,13 +650,11 @@ export function compileSilanContext(options: {
     : { role: "user", content: options.input };
   const tail = [userMessage, ...options.exchange] as const;
   const ownerUnderstanding = options.ownerUnderstanding ?? [];
-  const ownerMatters = options.ownerMatters?.filter(({ status }) => status === "active") ?? [];
   let continuingPartialReply: true | undefined;
-  let ownerContextTruncated: true | undefined =
-    ownerUnderstanding.length || ownerMatters.length ? true : undefined;
-  const matters: Array<ReturnType<typeof matterContext>> = [];
+  let ownerContextTruncated: true | undefined = ownerUnderstanding.length ? true : undefined;
   const l0WorkingDefaults: SilanWorkingDefault[] = [];
   const l0Pinned: SilanMemoryL0PinnedItem[] = [];
+  const l0Upcoming: SerializedUpcomingItem[] = [];
   let l0SpaceCard: SerializedMemoryL0["spaceCard"];
   const l1Entries: string[] = [];
   const l1CatalogIds: string[] = [];
@@ -692,10 +719,10 @@ export function compileSilanContext(options: {
     turnContextMessage({
       conversation: options.conversation,
       clock: options.clock,
+      upcoming: l0Upcoming.length ? l0Upcoming : undefined,
       memoryL1: buildMemoryL1(),
       recalledUnderstanding: recalled,
       recalledMemories: memories,
-      activeMatters: matters.length ? matters : undefined,
       ownerContextTruncated,
       attachedTextSnapshots: options.materials.length ? options.materials : undefined,
       noteReference: options.noteReference,
@@ -793,7 +820,7 @@ export function compileSilanContext(options: {
     return false;
   };
 
-  // L0: dynamic-window core budget (active working rules <= 12, pinned <= 8, compact space card).
+  // L0: dynamic-window core budget (active working rules <= 12, pinned <= 8, compact space card, upcoming <= 5).
   const l0Budget = Math.min(available, silanMemoryL0Budget(window));
   for (const rule of (options.workingDefaults ?? []).slice(
     0,
@@ -817,6 +844,9 @@ export function compileSilanContext(options: {
   }
   for (const pinnedItem of (disclosure?.pinned ?? []).slice(0, SILAN_MEMORY_L0_PINNED_LIMIT)) {
     if (!add(l0Pinned, pinnedItem, l0Budget)) break;
+  }
+  for (const upcomingItem of (options.upcoming ?? []).slice(0, SILAN_MEMORY_L0_UPCOMING_LIMIT)) {
+    if (!add(l0Upcoming, serializeUpcomingItem(upcomingItem), l0Budget)) break;
   }
 
   const l0Used = dynamicDelta();
@@ -902,33 +932,15 @@ export function compileSilanContext(options: {
 
   const legacyOwnerBudget = Math.min(available, Math.max(l0Used, silanMemoryL0Budget(window)));
   if (ownerContextTruncated) {
-    let moreUnderstanding = true;
-    let moreMatters = true;
-    for (let index = 0; moreUnderstanding || moreMatters; index += 1) {
-      const understanding = ownerUnderstanding[index];
-      const matter = ownerMatters[index];
-      if (moreUnderstanding) {
-        moreUnderstanding =
-          understanding !== undefined &&
-          add(recalled, understandingContext(understanding), legacyOwnerBudget);
-      }
-      if (moreMatters) {
-        moreMatters =
-          matter !== undefined && add(matters, matterContext(matter), legacyOwnerBudget);
-      }
+    for (const understanding of ownerUnderstanding) {
+      if (!add(recalled, understandingContext(understanding), legacyOwnerBudget)) break;
     }
-    if (recalled.length === ownerUnderstanding.length && matters.length === ownerMatters.length) {
+    if (recalled.length === ownerUnderstanding.length) {
       ownerContextTruncated = undefined;
     }
   }
   const recallBudget = Math.min(available, dynamicDelta() + silanMemoryL1Budget(window));
   const recalledIds = new Set(recalled.map(({ id }) => id));
-  const matterIds = new Set(matters.map(({ matterId }) => matterId));
-  for (const matter of options.matters ?? []) {
-    if (matter.status === "active" && !matterIds.has(matter.id)) {
-      if (add(matters, matterContext(matter), recallBudget)) matterIds.add(matter.id);
-    }
-  }
   const memoryCandidates = options.recalledMemories ?? [];
   const understandingCandidates = options.recalled ?? [];
   for (let i = 0; i < Math.max(memoryCandidates.length, understandingCandidates.length); i += 1) {
@@ -1139,7 +1151,6 @@ export function planSilanSummary(
   candidates: ReadonlyArray<SilanContextTurn>,
   window = SILAN_DEFAULT_WINDOW,
   compaction = defaultSilanPrompts.compaction,
-  matters: ReadonlyArray<SilanMatter> = [],
   maxOutputTokens?: number,
   policyEvidence: ReadonlySet<SilanMessageId> = new Set(),
 ) {
@@ -1197,17 +1208,11 @@ export function planSilanSummary(
     ]),
   );
   const positions = new Map(sources.map(({ messageId, ordinal }) => [messageId, ordinal]));
-  const matterAnchors = matters
-    .flatMap(({ id, revision, status }): SilanMatterAnchor[] =>
-      status === "active" ? [{ matterId: id, revision }] : [],
-    )
-    .slice(0, 4);
   return {
     messages: messages(dialogue),
     previous: checkpoint?.through ?? 0,
     through: last.ordinal,
     sources,
-    matterAnchors,
     anchors: (
       output: string,
     ):
@@ -1231,10 +1236,7 @@ export function planSilanSummary(
         if (ordinal > 0) fresh.push({ anchor: { kind, text, sources: references }, ordinal });
       }
       if (fresh.length === 0) {
-        return droppedPolicyEvidence ||
-          (parsed.value.anchors.length === 0 && matterAnchors.length > 0)
-          ? { anchors: previous }
-          : { reason: "noAnchors" };
+        return droppedPolicyEvidence ? { anchors: previous } : { reason: "noAnchors" };
       }
       const newest = fresh.sort((a, b) => b.ordinal - a.ordinal).map(({ anchor }) => anchor);
       const ordered = [

@@ -66,7 +66,6 @@ it("keeps a stable prefix, compacts at 75% toward 50%, and protects the current 
     [older],
     window,
     undefined,
-    [],
     undefined,
     new Set([older.messageId]),
   );
@@ -724,6 +723,15 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
       totalCatalogCount: 1,
     },
     clock: { localDate: "2026-12-03", weekday: "Thu", timeZone: "Asia/Shanghai" },
+    upcoming: [
+      {
+        id: "up-a",
+        summary: "Dentist follow-up",
+        start: "2026-12-03T14:00:00.000Z",
+        timeStatus: "todo",
+        overdue: false,
+      },
+    ],
     nowSurface: {
       selfState: { localTimeOfDay: "上午 09:30", uiLocale: "zh-CN" },
     },
@@ -760,6 +768,24 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
       totalCatalogCount: 1,
     },
     clock: { localDate: "2026-12-04", weekday: "Fri", timeZone: "Asia/Shanghai" },
+    upcoming: [
+      {
+        id: "up-b1",
+        summary: "Submit expense report",
+        due: "2026-12-03T18:00:00.000Z",
+        timeStatus: "in_progress",
+        overdue: true,
+        nextStep: "Upload hotel receipt",
+      },
+      {
+        id: "up-b2",
+        summary: "Move apartment",
+        fuzzyWhen: "月底前",
+        timeStatus: "in_progress",
+        overdue: false,
+        nextStep: "Call movers",
+      },
+    ],
     nowSurface: {
       selfState: { localTimeOfDay: "上午 09:35", uiLocale: "zh-CN" },
     },
@@ -837,6 +863,7 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
     '"localDate"',
     '"weekday"',
     '"timeZone"',
+    '"upcoming"',
     '"memoryL1"',
     '"attachedTextSnapshots"',
     '"noteReference"',
@@ -864,6 +891,24 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
   expect(parsedTurnB).toMatchObject({
     conversation: { conversationId, title: "Release planning", revision: 4, spaceId },
     clock: { localDate: "2026-12-04", weekday: "Fri", timeZone: "Asia/Shanghai" },
+    upcoming: [
+      {
+        id: "up-b1",
+        summary: "Submit expense report",
+        due: "2026-12-03T18:00:00.000Z",
+        timeStatus: "in_progress",
+        overdue: true,
+        nextStep: "Upload hotel receipt",
+      },
+      {
+        id: "up-b2",
+        summary: "Move apartment",
+        fuzzyWhen: "月底前",
+        timeStatus: "in_progress",
+        overdue: false,
+        nextStep: "Call movers",
+      },
+    ],
     attachedTextSnapshots: [{ name: "spec.md", materialId: "mat-1" }],
     noteReference: { title: "Checklist" },
     steeringNotes: [{ title: "Steer" }],
@@ -873,4 +918,105 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
   expect(parsedTurnB.memoryL1).toBeDefined();
   expect(parsedTurnB.userEvidence).toBeDefined();
   expect(parsedTurnB.recoveredActions).toBeDefined();
+});
+
+it("caps L0 upcoming at 5 items, omits when empty, and truncates strictly by priority within L0 budget", () => {
+  const emptyCompiled = compileSilanContext({
+    input: "Hello",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+    upcoming: [],
+  });
+  expect(emptyCompiled?.messages.map((m) => m.content ?? "").join("\n")).not.toContain("upcoming");
+
+  const sevenItems = Array.from({ length: 7 }, (_, index) => ({
+    id: `up-${index}`,
+    summary: `Upcoming item ${index}`,
+    due: `2026-12-0${index + 1}T10:00:00.000Z`,
+    timeStatus: "todo" as const,
+    overdue: index === 0,
+  }));
+  const large = compileSilanContext({
+    input: "What is coming up?",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+    workingDefaults: [{ artifact: "reply", dimension: "length", value: "brief", basis: "stated" }],
+    upcoming: sevenItems,
+    window: 128_000,
+  });
+  const largeStable = JSON.parse(large?.messages[1]?.content ?? "{}") as Record<string, unknown>;
+  const largeTurn = JSON.parse(large?.messages[2]?.content ?? "{}") as {
+    upcoming?: ReadonlyArray<{ id: string }>;
+  };
+  expect(largeStable.upcoming).toBeUndefined();
+  expect(largeTurn.upcoming?.map((item) => item.id)).toEqual([
+    "up-0",
+    "up-1",
+    "up-2",
+    "up-3",
+    "up-4",
+  ]);
+
+  // 32k window has a 320-token L0 budget; prio-4-tiny would fit after prio-2, so dropping it proves strict priority truncation.
+  const tight = compileSilanContext({
+    input: "Any conflicts?",
+    materials: [],
+    tools: [],
+    checkpoint: undefined,
+    recent: [],
+    exchange: [],
+    memoryDisclosure: {
+      pinned: [
+        {
+          id: "pin-big",
+          scope: "global",
+          kind: "preference",
+          text: "x".repeat(550),
+        },
+      ],
+    },
+    upcoming: [
+      {
+        id: "prio-1",
+        summary: "Overdue tax filing",
+        due: "2026-12-01T10:00:00.000Z",
+        timeStatus: "todo",
+        overdue: true,
+      },
+      {
+        id: "prio-2",
+        summary: "Thursday dentist",
+        start: "2026-12-04T14:00:00.000Z",
+        timeStatus: "todo",
+        overdue: false,
+      },
+      {
+        id: "prio-3-overflow",
+        summary: `Large lower-priority item ${"y".repeat(600)}`,
+        fuzzyWhen: "月底前",
+        timeStatus: "in_progress",
+        overdue: false,
+      },
+      {
+        id: "prio-4-tiny",
+        summary: "Tiny",
+        fuzzyWhen: "soon",
+        timeStatus: "in_progress",
+        overdue: false,
+      },
+    ],
+    window: 32_000,
+  });
+  const tightStable = JSON.parse(tight?.messages[1]?.content ?? "{}") as Record<string, unknown>;
+  const tightTurn = JSON.parse(tight?.messages[2]?.content ?? "{}") as {
+    upcoming?: ReadonlyArray<{ id: string }>;
+  };
+  expect(tightStable.upcoming).toBeUndefined();
+  expect(tightTurn.upcoming?.map((item) => item.id)).toEqual(["prio-1", "prio-2"]);
 });

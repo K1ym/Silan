@@ -18,7 +18,6 @@ import {
 import {
   SilanBotId,
   SilanConversationId,
-  SilanMatterId,
   SilanMemoryId,
   SilanRevision,
   SilanRunId,
@@ -165,14 +164,11 @@ const Anchor = Schema.Struct({
   text: Schema.String,
   sources: Schema.Array(Schema.Struct({ messageId: SilanMessageId, revision: Schema.Number })),
 });
-const MatterAnchor = Schema.Struct({ matterId: SilanMatterId, revision: SilanRevision });
-export type SilanMatterAnchor = typeof MatterAnchor.Type;
 
 const anchorsJson = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(2),
     anchors: Schema.Array(Anchor),
-    matters: Schema.optionalKey(Schema.Array(MatterAnchor).check(Schema.isMaxLength(4))),
   }),
 );
 const encodeAnchors = Schema.encodeSync(anchorsJson);
@@ -239,7 +235,6 @@ export interface SilanContextTurn {
 export interface SilanCheckpoint {
   readonly through: number;
   readonly anchors: ReadonlyArray<SilanAnchor>;
-  readonly matters?: ReadonlyArray<SilanMatterAnchor>;
 }
 
 type RunChange =
@@ -1512,7 +1507,6 @@ const make = Effect.gen(function* () {
       ? {
           through: row.through,
           anchors: decoded.value.anchors,
-          ...(decoded.value.matters ? { matters: decoded.value.matters } : {}),
         }
       : undefined;
   });
@@ -1552,7 +1546,7 @@ const make = Effect.gen(function* () {
       INSERT INTO silan_context_checkpoints (environment_id, owner_scope, conversation_id,
         scope_context_epoch, through_ordinal, anchors_json)
       VALUES (${scope.environmentId}, ${scope.ownerScope}, ${scope.conversationId}, ${epoch}, ${next.through},
-        ${encodeAnchors({ version: 2, anchors: next.anchors, ...(next.matters ? { matters: next.matters } : {}) })})
+        ${encodeAnchors({ version: 2, anchors: next.anchors })})
       ON CONFLICT (environment_id, owner_scope, conversation_id) DO UPDATE SET
         scope_context_epoch = excluded.scope_context_epoch, through_ordinal = excluded.through_ordinal,
         anchors_json = excluded.anchors_json

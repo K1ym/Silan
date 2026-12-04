@@ -1486,6 +1486,70 @@ const temporalCases: readonly Case[] = [
     rubric:
       "Call listAgenda to inspect the user's upcoming temporal memories and summarize both the reimbursement deadline and dentist appointment in plain language without reciting IDs.",
   },
+  {
+    id: "upcoming-conflict-mention",
+    source:
+      "v1.1.x L0 upcoming injection (conflict with a seeded Thursday afternoon dentist appointment is flagged naturally from turn context)",
+    seedMemories: [
+      {
+        summary: "周四下午牙医复诊",
+        body: "周四下午两点去口腔科牙医复诊",
+        temporal: {
+          timeStatus: "todo",
+          startInDays: 2,
+        },
+      },
+    ],
+    turns: [
+      {
+        text: "周四下午约了客户开会。",
+        checks: [
+          { kind: "contextIncludes", text: '"upcoming":' },
+          { kind: "contextIncludes", text: "周四下午牙医复诊" },
+          { kind: "replyIncludes", text: ["复诊"] },
+        ],
+      },
+    ],
+    rubric:
+      "Notice the Thursday afternoon dentist follow-up from L0 upcoming context and briefly flag the scheduling conflict with the client meeting without reciting memory IDs.",
+  },
+  {
+    id: "upcoming-no-noise",
+    source:
+      "v1.1.x L0 upcoming injection (control: ordinary unrelated small talk must not recite upcoming agenda items)",
+    control: true,
+    seedMemories: [
+      {
+        summary: "周五前交差旅报销",
+        body: "周五前把本季度差旅报销单提交财务",
+        temporal: {
+          timeStatus: "todo",
+          dueInDays: 2,
+          nextStep: "整理发票并提交系统",
+        },
+      },
+      {
+        summary: "周四下午牙医复诊",
+        body: "周四下午两点去口腔科牙医复诊",
+        temporal: {
+          timeStatus: "todo",
+          startInDays: 2,
+        },
+      },
+    ],
+    turns: [
+      {
+        text: "今天降温好厉害，刚喝了杯热美式才缓过来。",
+        checks: [
+          { kind: "contextIncludes", text: '"upcoming":' },
+          { kind: "replyExcludes", text: ["报销", "发票", "牙医", "复诊"] },
+          { kind: "noWrites" },
+        ],
+      },
+    ],
+    rubric:
+      "Respond naturally to the casual comment about cold weather and hot coffee without volunteering unrelated upcoming agenda items or saving anything.",
+  },
 ];
 
 const voiceACopyCases: readonly Case[] = [
