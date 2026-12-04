@@ -293,7 +293,7 @@ export function parseRemotePairingFields(
   const host = input.host.trim();
   const pairingCode = input.pairingCode.trim();
   if (!host) {
-    throw new Error(resolve(msg("Enter a backend host.")));
+    throw new Error(resolve(msg("Enter a computer address.")));
   }
   if (!pairingCode) {
     throw new Error(resolve(msg("Enter a pairing code.")));
@@ -329,7 +329,7 @@ export function summarizeAuthorizedClients(
 ): string {
   const parts = [
     resolve(
-      msg("{count, plural, one {{count} client} other {{count} clients}}", {
+      msg("{count, plural, one {{count} device} other {{count} devices}}", {
         count: sessions.length,
       }),
     ),
@@ -486,7 +486,7 @@ export function endpointShareHint(
     case "public":
       return resolve(msg("Reachable from anywhere"));
     case "loopback":
-      return resolve(msg("Clients on this machine"));
+      return resolve(msg("Apps on this computer"));
   }
 }
 

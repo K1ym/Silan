@@ -40,7 +40,7 @@ export function presentSavedCloudEnvironmentConnection(
       };
     case "unsupported":
       return {
-        buttonLabel: resolve(msg("Client not supported")),
+        buttonLabel: resolve(msg("Update required")),
         statusText: connectionStatusText(connection, resolve),
         tone: "idle",
       };

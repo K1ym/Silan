@@ -37,7 +37,7 @@ Open **Settings → Machines, remote & secrets** and add another address for tha
 If you run the Silan server directly on a headless Linux host (via the `silan` CLI package or from a source checkout):
 
 - Start the server bound to a reachable address (for example, `silan --host 0.0.0.0` or your Tailscale IP) and keep loopback reachable if you also use Silan Connect's tunnel.
-- Mint a fresh one-time pairing token with `silan pair` (or `node apps/server/src/bin.ts pair` in a source checkout).
+- Mint a fresh one-time pairing token with `silan pair` (or `node apps/server/src/bin.ts pair` in a source checkout). Default pairing tokens carry standard permissions and cannot turn on Silan Connect from a remote browser; to enable Silan Connect on a headless machine, run the CLI on that machine instead (see [Headless servers](./silan-connect.md#headless-servers)).
 
 To inspect or revoke active paired devices on a host, open **Settings → Machines, remote & secrets**.
 

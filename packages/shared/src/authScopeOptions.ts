@@ -28,7 +28,7 @@ export const AUTH_SCOPE_OPTIONS: ReadonlyArray<{
 }> = [
   {
     scope: AuthOrchestrationReadScope,
-    title: msg("View environment"),
+    title: msg("View computer"),
     description: msg("Read threads, status, checkpoints, and configuration."),
   },
   {
@@ -38,8 +38,8 @@ export const AUTH_SCOPE_OPTIONS: ReadonlyArray<{
   },
   {
     scope: AuthSettingsWriteScope,
-    title: msg("Change environment settings"),
-    description: msg("Edit environment preferences and keybindings."),
+    title: msg("Change settings"),
+    description: msg("Edit preferences and keybindings on this computer."),
   },
   {
     scope: AuthProvidersManageScope,
@@ -48,8 +48,8 @@ export const AUTH_SCOPE_OPTIONS: ReadonlyArray<{
   },
   {
     scope: AuthEnvironmentMaintainScope,
-    title: msg("Maintain environment"),
-    description: msg("Update the server and control environment processes."),
+    title: msg("Maintain computer"),
+    description: msg("Update Silan and control processes on this computer."),
   },
   {
     scope: AuthPreviewOperateScope,
@@ -89,29 +89,27 @@ export const AUTH_SCOPE_OPTIONS: ReadonlyArray<{
   {
     scope: AuthAccessReadScope,
     title: msg("View access"),
-    description: msg("Inspect pairing links and authorized clients."),
+    description: msg("Inspect pairing links and authorized devices."),
   },
   {
     scope: AuthAccessWriteScope,
     title: msg("Manage access"),
-    description: msg("Issue and revoke credentials for other clients."),
+    description: msg("Issue and revoke access for other devices."),
   },
   {
     scope: AuthRelayReadScope,
-    title: msg("View relay"),
-    description: msg("Inspect managed relay connectivity."),
+    title: msg("View Silan Connect"),
+    description: msg("Inspect Silan Connect connection status."),
   },
   {
     scope: AuthRelayWriteScope,
-    title: msg("Manage relay"),
-    description: msg("Update relay preferences or unlink Silan Connect."),
+    title: msg("Manage Silan Connect"),
+    description: msg("Update Silan Connect settings or disconnect this computer."),
   },
   {
     scope: AuthRelayConfigureScope,
-    title: msg("Configure relay (admin)"),
-    description: msg(
-      "Set up or replace Silan Connect, including its trusted pairing credential issuer.",
-    ),
+    title: msg("Configure Silan Connect (admin)"),
+    description: msg("Set up or replace Silan Connect on this computer."),
   },
 ];
 
@@ -127,9 +125,9 @@ export function sessionPermissionsUnavailableMessage(
   resolve: MFunctionType = mFallback,
 ): string {
   if (!input.connected)
-    return resolve(msg("Connect to this environment to view this session’s permissions."));
+    return resolve(msg("Connect to this computer to view this session’s permissions."));
   if (input.rejected)
-    return resolve(msg("This environment did not accept your session. Reconnect to try again."));
+    return resolve(msg("This computer did not accept your session. Reconnect to try again."));
   return input.failed
     ? resolve(msg("Could not verify your permissions. Retrying automatically."))
     : resolve(msg("Checking permissions…"));

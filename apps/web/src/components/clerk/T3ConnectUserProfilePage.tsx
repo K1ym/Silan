@@ -44,7 +44,7 @@ function endpointLabel(
   resolve: MessageResolver,
 ): string {
   return environment.endpoint.providerKind === "cloudflare_tunnel"
-    ? resolve(msg("Managed tunnel"))
+    ? resolve(msg("Remote access"))
     : resolve(msg("Activity publishing only"));
 }
 
@@ -73,7 +73,7 @@ function T3ConnectEnvironmentRow(props: {
           <CollapsibleTrigger
             render={
               <Button size="sm" variant="destructive-outline" disabled={props.mutationPending}>
-                <T>Deregister</T>
+                <T context="verb, removes a computer from Silan Connect">Remove</T>
               </Button>
             }
           />
@@ -84,12 +84,12 @@ function T3ConnectEnvironmentRow(props: {
             <div
               className="rounded-lg border border-input bg-muted/32 px-5 py-4 shadow-xs/5"
               role="group"
-              aria-label={gt("Confirm deregistration of {environment}", {
-                environment: environment.label,
+              aria-label={gt("Confirm removing {computer}", {
+                computer: environment.label,
               })}
             >
               <h4 className="text-sm leading-4.5 font-semibold text-foreground">
-                <T>Deregister server</T>
+                <T>Remove computer</T>
               </h4>
               <p className="mt-1 text-xs leading-4.5 text-muted-foreground">
                 <T>
@@ -98,9 +98,8 @@ function T3ConnectEnvironmentRow(props: {
               </p>
               <p className="mt-4 max-w-xl text-xs leading-4.5 text-muted-foreground">
                 <T>
-                  Silan Connect access will be revoked, any managed tunnel will be removed, and a
-                  host space will become available. Local connections on your devices are not
-                  changed.
+                  Silan Connect access will be revoked, its secure connection will be removed, and a
+                  slot will become available. Local connections on your devices are unchanged.
                 </T>
               </p>
               <div className="mt-4 flex justify-end gap-2">
@@ -118,7 +117,9 @@ function T3ConnectEnvironmentRow(props: {
                   disabled={props.mutationPending}
                   onClick={() => props.onDeregister(environment)}
                 >
-                  {props.mutationPending ? gt("Deregistering…") : gt("Deregister")}
+                  {props.mutationPending
+                    ? gt("Removing…")
+                    : gt("Remove", { $context: "verb, removes a computer from Silan Connect" })}
                 </Button>
               </div>
             </div>
@@ -183,8 +184,8 @@ export function T3ConnectUserProfilePage() {
       void refreshRelayEnvironments();
       toastManager.add({
         type: "success",
-        title: gt("Server deregistered"),
-        description: gt("Silan Connect access was revoked and a host space is now available."),
+        title: gt("Computer removed"),
+        description: gt("Silan Connect access was revoked and a slot is now available."),
       });
       return;
     }
@@ -193,7 +194,7 @@ export function T3ConnectUserProfilePage() {
     // The relay may have removed it before failing.
     environmentsState.refresh();
     const cause = squashAtomCommandFailure(result);
-    const message = thrownErrorMessage(cause, m) ?? gt("Could not deregister the server.");
+    const message = thrownErrorMessage(cause, m) ?? gt("Could not remove the computer.");
     const traceId = findErrorTraceId(cause);
     console.error("[t3-connect] Could not deregister environment", {
       environmentId: environment.environmentId,
@@ -204,7 +205,7 @@ export function T3ConnectUserProfilePage() {
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: gt("Could not deregister server"),
+        title: gt("Could not remove computer"),
         description: relayFailureReason(cause) ?? message,
         ...(traceId
           ? {
@@ -237,7 +238,7 @@ export function T3ConnectUserProfilePage() {
     <ClerkUserProfilePage
       title="Silan Connect"
       description={gt(
-        "Environments registered to your account. Connections on this device are managed in Settings.",
+        "Computers linked to your account. Connections on this device are managed in Settings.",
       )}
       action={
         <ClerkUserProfileRefreshButton
@@ -252,7 +253,7 @@ export function T3ConnectUserProfilePage() {
         {environmentsState.error ? (
           <div className="mb-4 border-t border-destructive/35 py-3 text-xs" role="alert">
             <p className="font-medium text-destructive-foreground">
-              <T>Could not load Silan Connect environments</T>
+              <T>Could not load Silan Connect computers</T>
             </p>
             <p className="mt-1 text-xs text-muted-foreground">{environmentsState.error}</p>
           </div>
@@ -260,7 +261,7 @@ export function T3ConnectUserProfilePage() {
 
         {isInitialLoad ? (
           <p className="border-t py-4 text-xs text-muted-foreground" role="status">
-            <T>Loading environments…</T>
+            <T>Loading computers…</T>
           </p>
         ) : environments.length > 0 ? (
           <ul className="border-t">
@@ -285,11 +286,11 @@ export function T3ConnectUserProfilePage() {
               </EmptyMedia>
               <EmptyHeader>
                 <EmptyTitle>
-                  <T>No Silan Connect environments</T>
+                  <T>No Silan Connect computers</T>
                 </EmptyTitle>
                 <EmptyDescription>
                   <T>
-                    Link an environment from its local Settings to make it available through Silan
+                    Turn on remote access in Settings on a computer to reach it through Silan
                     Connect.
                   </T>
                 </EmptyDescription>

@@ -75,7 +75,7 @@ function MobileClientRow({ device }: { readonly device: RelayClientDeviceRecord 
 function MobileClientsSkeleton() {
   const gt = useGT();
   return (
-    <div aria-label={gt("Loading mobile clients")} className="divide-y border-t" role="status">
+    <div aria-label={gt("Loading mobile devices")} className="divide-y border-t" role="status">
       {MOBILE_CLIENT_SKELETON_ROWS.map((row) => (
         <div key={row} className="py-4">
           <div className="flex gap-3">
@@ -103,7 +103,7 @@ function EmptyMobileClients() {
       </EmptyMedia>
       <EmptyHeader>
         <EmptyTitle>
-          <T>No mobile clients</T>
+          <T>No mobile devices</T>
         </EmptyTitle>
         <EmptyDescription>
           <T>
@@ -126,8 +126,8 @@ export function MobileClientsUserProfilePage() {
 
   return (
     <ClerkUserProfilePage
-      title={gt("Mobile clients")}
-      description={gt("Mobile devices that get notifications from your environments.")}
+      title={gt("Mobile devices")}
+      description={gt("Mobile devices that receive notifications from your computers.")}
       action={
         <ClerkUserProfileRefreshButton
           isPending={devicesState.isPending}
@@ -143,7 +143,7 @@ export function MobileClientsUserProfilePage() {
           >
             <div>
               <p className="font-medium text-destructive-foreground">
-                <T>Could not load mobile clients</T>
+                <T>Could not load mobile devices</T>
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">{devicesState.error}</p>
             </div>

@@ -126,7 +126,7 @@ export function connectionStatusText(
     case "connected":
       return resolve(msg("Connected", { $context: "connection status" }));
     case "unsupported":
-      return resolve(msg("Client not supported"));
+      return resolve(msg("Update required"));
     case "error":
       return error
         ? resolve(msg("Connection failed. Reason: {error}", { error }))

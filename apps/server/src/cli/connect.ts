@@ -207,8 +207,8 @@ function formatCloudStatus(
         ? `Run \`${commands.link}\` to enable Silan Connect.`
         : !status.linked
           ? publishOnly
-            ? "Start T3 to provision the environment link."
-            : "Start T3 to provision the environment link and launch its managed tunnel."
+            ? "Start Silan to finish linking this machine."
+            : "Start Silan to finish linking this machine and start Silan Connect."
           : undefined;
 
   return [
@@ -246,7 +246,7 @@ const CLOUD_CLI_LIVE_SERVER_TIMEOUT = Duration.seconds(5);
 const confirmRelayClientInstall = (version: string) =>
   Prompt.run(
     Prompt.Confirm({
-      message: `The T3 relay client is required for Silan Connect. Download and install version ${version}?`,
+      message: `The Silan relay client is required for Silan Connect. Download and install version ${version}?`,
       initial: false,
     }),
   );
@@ -654,17 +654,32 @@ const connectLoginCommand = Command.make("login", {
   ),
 );
 
+export function formatConnectLinkNextStep(input: {
+  readonly identity: string | null;
+  readonly publishOnly: boolean;
+  readonly serviceInstalled: boolean;
+  readonly command: string;
+}): string {
+  const action = input.serviceInstalled
+    ? `Restart Silan with \`${input.command}\``
+    : `Start Silan with \`${input.command}\``;
+  const suffix = input.publishOnly
+    ? "to apply this change and publish agent activity."
+    : "for Silan Connect to take effect.";
+  return `✓ Authorized${connectedAs(input.identity)}\n\nNext\n  ${action} ${suffix}`;
+}
+
 const connectLinkCommand = Command.make("link", {
   ...projectLocationFlags,
   headless: headlessFlag,
   publishOnly: Flag.Boolean("publish-only").pipe(
     Flag.withDescription(
-      "Link to publish agent activity only, with no managed tunnel. Reach this environment out of band (e.g. Tailscale).",
+      "Link to publish agent activity only, with no managed tunnel. Reach this machine out of band (e.g. Tailscale).",
     ),
     Flag.withDefault(false),
   ),
 }).pipe(
-  Command.withDescription("Authorize this environment for Silan Connect on next start."),
+  Command.withDescription("Authorize this machine for Silan Connect on next start."),
   Command.withHandler((flags) =>
     runCloudCommand(
       flags,
@@ -673,11 +688,18 @@ const connectLinkCommand = Command.make("link", {
         yield* Console.log("Silan Connect\n");
         const linked = yield* linkEnvironmentForConnect(flags);
         if (linked) {
-          const serveCommand = yield* resolveHostCliHint("serve", flags.baseDir);
+          const service = yield* (yield* BootService.BootService).status;
+          const serviceInstalled = service.installed && service.otherBaseDir === undefined;
+          const command = serviceInstalled
+            ? yield* resolveHostCliHint("service restart", flags.baseDir)
+            : yield* resolveHostCliHint("serve", flags.baseDir);
           yield* Console.log(
-            flags.publishOnly
-              ? `✓ Authorized${connectedAs(linked.identity)}\n\nNext\n  Start T3 to publish agent activity (no managed tunnel).`
-              : `✓ Authorized${connectedAs(linked.identity)}\n\nNext\n  Start the server with \`${serveCommand}\` to make this machine reachable.`,
+            formatConnectLinkNextStep({
+              identity: linked.identity,
+              publishOnly: flags.publishOnly,
+              serviceInstalled,
+              command,
+            }),
           );
         }
       }),
@@ -801,13 +823,13 @@ const connectPublishCommand = Command.make("publish", {
         // A desired managed link already covers publishing and must not be downgraded.
         if (yield* CliState.readCliDesiredCloudLink) {
           yield* Console.log(
-            "A Silan Connect link is already pending. Start T3 to finish provisioning it; publishing starts once it links.",
+            "A Silan Connect link is already pending. Start Silan to finish linking; publishing starts once it links.",
           );
           return;
         }
         yield* CliState.setCliDesiredCloudLink(true, "publish_only");
         yield* Console.log(
-          "Restart T3 to finish authorizing this environment to publish (no managed tunnel is created).",
+          "Restart Silan to finish authorizing this machine to publish (no managed tunnel is created).",
         );
       }),
     ),

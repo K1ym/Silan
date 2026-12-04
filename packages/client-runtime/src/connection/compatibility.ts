@@ -23,7 +23,7 @@ export function orchestrationProtocolCompatibilityError(
         reason: "unsupported",
         ...translatableDetail(
           msg(
-            "This client is not supported by this server. Update your app or use a compatible release to connect to {host}.",
+            "This app version is not supported by {host}. Update Silan on this device to connect.",
             { host: descriptor.label },
           ),
         ),
@@ -31,9 +31,12 @@ export function orchestrationProtocolCompatibilityError(
     : new ConnectionBlockedError({
         reason: "unsupported",
         ...translatableDetail(
-          msg("This client requires a newer server. Update Silan on {host} to connect.", {
-            host: descriptor.label,
-          }),
+          msg(
+            "This app requires a newer version of Silan on {host}. Update Silan on {host} to connect.",
+            {
+              host: descriptor.label,
+            },
+          ),
         ),
         ...(canSelfUpdate(descriptor) ? { serverUpdateRequired: true } : {}),
       });

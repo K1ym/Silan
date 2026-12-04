@@ -28,13 +28,13 @@ export function TunnelUsageMeter({
     <div className={cn("flex max-w-sm flex-col gap-1.5", className)}>
       <div className="flex items-baseline justify-between gap-3 text-xs">
         <span className={cn("tabular-nums", full ? "text-warning-foreground" : "text-foreground")}>
-          {gt("{used} of {limit} tunnels in use", { used, limit })}
+          {gt("{used} of {limit} connected computers in use", { used, limit })}
         </span>
         {action}
       </div>
       <div
         role="meter"
-        aria-label={gt("Silan Connect tunnels in use")}
+        aria-label={gt("Silan Connect computers in use")}
         aria-valuemin={0}
         aria-valuemax={limit}
         aria-valuenow={used}
@@ -69,17 +69,17 @@ export function TunnelLimitAlert({
   const gt = useGT();
   const action = onManageTunnels ? (
     <Button size="sm" variant="outline" onClick={onManageTunnels}>
-      <T>Manage tunnels</T>
+      <T>Manage connected computers</T>
     </Button>
   ) : null;
   return (
     <Alert variant="warning">
       <TriangleAlertIcon />
       <AlertTitle>
-        <T>You&apos;re out of tunnels.</T>
+        <T>Connected computer limit reached.</T>
       </AlertTitle>
       <AlertDescription>
-        {gt("Switch to Tailscale or deregister an environment you no longer use.")}
+        {gt("Switch to Tailscale or remove a computer you no longer use.")}
       </AlertDescription>
       {action ? <AlertAction>{action}</AlertAction> : null}
     </Alert>

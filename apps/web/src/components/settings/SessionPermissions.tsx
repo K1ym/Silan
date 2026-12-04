@@ -27,7 +27,7 @@ export function SessionPermissions({
             permissions.
           </T>
         ) : (
-          <T>These permissions apply to this client’s current connection.</T>
+          <T>These permissions apply to this device’s current connection.</T>
         )}
       </p>
       <ul className="grid gap-x-6 gap-y-2 sm:grid-cols-2">

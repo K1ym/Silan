@@ -204,7 +204,7 @@ function AccessSettings() {
             if (next !== null) setSelectedEnvironmentId(next);
           }}
         >
-          <SelectTrigger size="sm" className="w-auto max-w-72" aria-label={gt("Environment")}>
+          <SelectTrigger size="sm" className="w-auto max-w-72" aria-label={gt("Computer")}>
             <SelectValue>
               {(value: EnvironmentId) => {
                 const environment = candidates.find(
@@ -643,12 +643,12 @@ function ConnectionsSettingsContent({
       const message =
         error instanceof Error
           ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-          : gt("Failed to revoke client access.");
+          : gt("Failed to revoke device access.");
       setDesktopAccessManagementMutationError(message);
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not revoke client access"),
+          title: gt("Could not revoke device access"),
           description: message,
         }),
       );
@@ -670,21 +670,21 @@ function ConnectionsSettingsContent({
         type: "success",
         title:
           result.value === 1
-            ? gt("Revoked 1 other client")
-            : gt("{count, plural, other {Revoked {count} clients}}", { count: result.value }),
-        description: gt("Other paired clients will need a new pairing link before reconnecting."),
+            ? gt("Revoked 1 other device")
+            : gt("{count, plural, other {Revoked {count} devices}}", { count: result.value }),
+        description: gt("Other paired devices will need a new pairing link before reconnecting."),
       });
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       const message =
         error instanceof Error
           ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-          : gt("Failed to revoke other clients.");
+          : gt("Failed to revoke other devices.");
       setDesktopAccessManagementMutationError(message);
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not revoke other clients"),
+          title: gt("Could not revoke other devices"),
           description: message,
         }),
       );
@@ -701,13 +701,13 @@ function ConnectionsSettingsContent({
         error instanceof Error
           ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
           : enabled
-            ? gt("Failed to switch the backend on.")
-            : gt("Failed to switch the backend off.");
+            ? gt("Failed to switch the computer on.")
+            : gt("Failed to switch the computer off.");
       setSavedBackendError(message);
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: enabled ? gt("Could not switch backend on") : gt("Could not switch backend off"),
+          title: enabled ? gt("Could not switch computer on") : gt("Could not switch computer off"),
           description: message,
         }),
       );
@@ -732,12 +732,12 @@ function ConnectionsSettingsContent({
       const message =
         error instanceof Error
           ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-          : gt("Failed to remove backend.");
+          : gt("Failed to remove computer.");
       setSavedBackendError(message);
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not remove backend"),
+          title: gt("Could not remove computer"),
           description: message,
         }),
       );
@@ -810,7 +810,7 @@ function ConnectionsSettingsContent({
         (session) => !session.current && session.subject === CLOUD_CONNECT_SESSION_SUBJECT,
       );
     if (revokesConnectDevices) {
-      requestConnectRevoke(gt("Revoke all other clients?"), handleRevokeOtherDesktopClients);
+      requestConnectRevoke(gt("Revoke all other devices?"), handleRevokeOtherDesktopClients);
     } else {
       void handleRevokeOtherDesktopClients();
     }
@@ -1124,7 +1124,7 @@ function ConnectionsSettingsContent({
         tailscaleHttpsEndpoint
           ? tailscaleHttpsEndpoint.status === "available"
             ? tailscaleHttpsEndpoint.httpBaseUrl
-            : gt("Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.")
+            : gt("Use Tailscale Serve to make this computer reachable over a MagicDNS HTTPS URL.")
           : missingTailscaleEndpointDescription(desktopServerExposureState, m)
       }
       control={
@@ -1220,16 +1220,14 @@ function ConnectionsSettingsContent({
       title={searchableSetting("network-access").title}
       description={
         desktopBridge
-          ? gt("This connection cannot view or change network exposure.")
+          ? gt("This connection cannot view or change network access.")
           : isLocalBackendNetworkAccessible
-            ? gt(
-                "Remote access is already configured. Change network exposure where the server starts.",
-              )
+            ? gt("Remote access is already configured. Change network access where Silan starts.")
             : currentAuthPolicy === "loopback-browser"
               ? gt(
-                  "Only this machine can connect. Restart with a non-loopback host for remote pairing.",
+                  "Only this computer can connect. Restart Silan listening on a network address to allow remote pairing.",
                 )
-              : gt("Network exposure information is unavailable.")
+              : gt("Network access information is unavailable.")
       }
       control={
         !desktopBridge &&
@@ -1248,7 +1246,7 @@ function ConnectionsSettingsContent({
             />
             <TooltipPopup side="top">
               <T>
-                Network exposure changes restart the backend and must be controlled where the server
+                Changing network access restarts Silan and must be configured where the server
                 process is launched.
               </T>
             </TooltipPopup>
@@ -1268,7 +1266,7 @@ function ConnectionsSettingsContent({
             {...searchableSetting("connections-environment")}
             title={
               accessEnvironment?.label ??
-              (desktopBridge ? gt("This machine") : gt("Primary environment"))
+              (desktopBridge ? gt("This machine") : gt("Primary computer"))
             }
             icon={
               <EnvironmentMachineIcon
@@ -1401,7 +1399,7 @@ function ConnectionsSettingsContent({
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection
               id="authorized-clients"
-              title={gt("Authorized clients")}
+              title={gt("Authorized devices")}
               collapsedContent={
                 canReadAccess && newestPairingLink
                   ? renderPairingClientsList([newestPairingLink], [])
@@ -1442,7 +1440,7 @@ function ConnectionsSettingsContent({
                 ) : (
                   <p className="px-4 py-3 text-xs text-muted-foreground">
                     <T>
-                      This connection can create access links but cannot view authorized clients.
+                      This connection can create access links but cannot view authorized devices.
                     </T>
                   </p>
                 )}
@@ -1485,7 +1483,7 @@ function ConnectionsSettingsContent({
                         "Let your other devices connect to Silan over the network. Pair devices to give them access. Silan will restart.",
                       )
                     : gt(
-                        "Devices connected over your local network will disconnect. Existing tunnels, such as Silan Connect or Tailscale HTTPS, keep working. Silan will restart.",
+                        "Devices connected over your local network will disconnect. Silan Connect and Tailscale HTTPS keep working. Silan will restart.",
                       )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
@@ -1652,7 +1650,7 @@ function ConnectionsSettingsContent({
                   <T>Disable Tailscale HTTPS?</T>
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  <T>Silan will restart the local backend without Tailscale Serve.</T>
+                  <T>Silan will restart without Tailscale Serve.</T>
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1693,8 +1691,8 @@ function ConnectionsSettingsContent({
                 </DialogTitle>
                 <DialogDescription>
                   <T>
-                    Silan will restart the local backend with Tailscale Serve enabled and ask
-                    Tailscale to proxy HTTPS traffic to this backend.
+                    Silan will restart with Tailscale Serve enabled so Tailscale forwards HTTPS
+                    traffic to this computer.
                   </T>
                 </DialogDescription>
               </DialogHeader>
@@ -1765,8 +1763,8 @@ function ConnectionsSettingsContent({
       ) : (
         <SettingsSection {...searchableSetting("connections-environment")}>
           <SettingsRow
-            title={gt("No environment selected")}
-            description={gt("Connect an environment to view its settings and access.")}
+            title={gt("No computer selected")}
+            description={gt("Connect a computer to view its settings and access.")}
           />
         </SettingsSection>
       )}

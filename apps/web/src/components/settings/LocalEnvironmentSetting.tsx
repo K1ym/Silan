@@ -51,17 +51,15 @@ export function LocalEnvironmentSetting() {
         {...searchableSetting("local-environment")}
         description={
           enabled
-            ? gt(
-                "Run agents on this computer. Turn off to use Silan only with remote environments.",
-              )
-            : gt("Turned off. Agents only run in remote environments.")
+            ? gt("Run agents on this computer. Turn off to use Silan only with remote computers.")
+            : gt("Turned off. Agents only run on remote computers.")
         }
         control={
           <Switch
             checked={enabled}
             disabled={isUpdating}
             onCheckedChange={() => setConfirmOpen(true)}
-            aria-label={gt("Local environment")}
+            aria-label={gt("Run on this computer")}
           />
         }
       />
@@ -76,12 +74,14 @@ export function LocalEnvironmentSetting() {
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {enabled ? gt("Turn off local environment?") : gt("Turn on local environment?")}
+              {enabled
+                ? gt("Turn off running on this computer?")
+                : gt("Turn on running on this computer?")}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {enabled
                 ? gt(
-                    "Silan will restart without running a server on this computer. Any agents and terminals running here will stop, and other devices will no longer be able to connect to this computer. Your projects, history, and remote environments are unaffected.",
+                    "Silan will restart without running a server on this computer. Any agents and terminals running here will stop, and other devices will no longer be able to connect to this computer. Your projects, history, and remote computers are unaffected.",
                   )
                 : gt("Silan will restart and start running a server on this computer again.")}
             </AlertDialogDescription>

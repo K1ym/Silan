@@ -204,7 +204,7 @@ function readSessionClerkToken(
 }
 
 const SIGN_IN_BEFORE = {
-  deregister: msg("Sign in to Silan Connect before deregistering an environment."),
+  deregister: msg("Sign in to Silan Connect before removing a computer."),
 };
 
 function requireSessionClerkToken(
@@ -237,9 +237,7 @@ function requireClerkToken(
   const session = get(managedRelaySessionAtom);
   if (!session || session.accountId !== accountId) {
     return Effect.fail(
-      new ManagedRelaySessionError(
-        translatableMessage(msg("Sign in to Silan Connect before loading relay data.")),
-      ),
+      new ManagedRelaySessionError(translatableMessage(msg("Sign in to Silan Connect first."))),
     );
   }
   return readSessionClerkToken(session);

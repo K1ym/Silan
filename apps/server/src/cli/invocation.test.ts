@@ -195,6 +195,33 @@ it.layer(NodeServices.layer)("host CLI commands", (it) => {
       );
     }),
   );
+
+  it.effect("prints plain `silan` instead of a versioned runtime path in CLI hints", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const runtimeBin = path.join(root, ".silan/runtime/versions/1.0.0/silan");
+      const binDir = path.join(root, "bin");
+      const launcher = path.join(binDir, "silan");
+      yield* fs.makeDirectory(path.dirname(runtimeBin), { recursive: true });
+      yield* fs.makeDirectory(binDir, { recursive: true });
+      yield* fs.writeFileString(runtimeBin, "#!/bin/sh\n", { mode: 0o755 });
+      yield* fs.writeFileString(launcher, posixLauncherScript(runtimeBin), { mode: 0o755 });
+
+      const resolve = (PATH: string) =>
+        resolveHostCliCommand("service restart").pipe(
+          Effect.provideService(HostProcess.ExecutablePath, runtimeBin),
+          Effect.provideService(HostProcess.Arguments, [runtimeBin, runtimeBin]),
+          Effect.provideService(HostProcess.IsExecutable, true),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { PATH }),
+        );
+
+      expect(yield* resolve(binDir)).toEqual({ command: "silan service restart", launcher: false });
+      expect(yield* resolve("")).toEqual({ command: "silan service restart", launcher: false });
+    }),
+  );
 });
 
 it.layer(NodeServices.layer)("manual server installation ownership", (it) => {

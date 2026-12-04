@@ -122,7 +122,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
     setTunnelLimit(null);
     const target = cloudLinkState.target;
     if (!target) {
-      reportUpdateFailure(new Error(m(msg("Choose an environment first."))));
+      reportUpdateFailure(new Error(m(msg("Choose a computer first."))));
       return false;
     }
     const environmentId = target.environmentId;
@@ -196,11 +196,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
         if (!readEnvironmentCanConfigureRelay(environmentId)) {
           reportUpdateFailure(
             new Error(
-              m(
-                msg(
-                  "This connection needs the relay configuration permission to configure Silan Connect.",
-                ),
-              ),
+              m(msg("This connection does not have permission to configure Silan Connect.")),
             ),
           );
           return false;

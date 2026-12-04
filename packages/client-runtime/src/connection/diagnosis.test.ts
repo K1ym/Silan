@@ -56,7 +56,7 @@ const results = (state: SupervisorConnectionState, via?: "relay" | "direct") =>
 describe("presentConnectionDiagnosis", () => {
   it("tells a working tunnel apart from T3 Code not answering", () => {
     expect(diagnose(backoff(unavailable("origin_unreachable")))?.headline).toBe(
-      "Tunnel works, but Silan on Mac mini did not answer",
+      "Secure connection works, but Silan on Mac mini did not answer",
     );
     expect(results(backoff(unavailable("origin_unreachable")), "direct")).toEqual([
       "device:ok",
@@ -73,7 +73,7 @@ describe("presentConnectionDiagnosis", () => {
     );
     // A learned LAN route makes the environment's usual route direct; the failure still names the relay.
     const diagnosis = diagnose(backoff(failure), "direct");
-    expect(diagnosis?.headline).toBe("This device can't reach Mac mini's tunnel");
+    expect(diagnosis?.headline).toBe("This device can't reach Mac mini's secure connection");
     expect(diagnosis?.hops).toHaveLength(4);
     expect(diagnosis?.steps.join(" ")).not.toContain("On Mac mini");
   });
@@ -121,7 +121,7 @@ describe("presentConnectionDiagnosis", () => {
       via: "relay",
       relayStatus: { status: "offline", endpointFailure: "tunnel_down", endpointStatus: 530 },
     });
-    expect(diagnosis?.headline).toBe("Mac mini's tunnel is offline");
+    expect(diagnosis?.headline).toBe("Mac mini's secure connection is offline");
     const origin = presentConnectionDiagnosis({
       hostLabel: "Mac mini",
       state: AVAILABLE_CONNECTION_STATE,

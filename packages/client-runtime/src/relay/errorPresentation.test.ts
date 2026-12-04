@@ -20,7 +20,7 @@ describe("relayProtectedErrorMessage", () => {
     });
 
     expect(relayProtectedErrorMessage(error)).toBe(
-      "Relay refused the link: this account already has its maximum of 2 managed tunnels. Unlink an environment to free one up.",
+      "This account has reached its limit of 2 connected computers. Remove an unused computer to free up a slot.",
     );
   });
   it("presents clock skew as one possible cause when the relay omits the reason", () => {
@@ -31,7 +31,7 @@ describe("relayProtectedErrorMessage", () => {
     });
 
     expect(relayProtectedErrorMessage(error)).toBe(
-      `Relay rejected the DPoP proof. ${DPOP_UNKNOWN_HINT}`,
+      `Silan Connect could not verify this device's request. ${DPOP_UNKNOWN_HINT}`,
     );
   });
 
@@ -55,7 +55,7 @@ describe("relayProtectedErrorMessage", () => {
     });
 
     expect(relayProtectedErrorMessage(error)).toBe(
-      `Relay rejected the DPoP proof. ${DPOP_RETRY_HINT}`,
+      `Silan Connect could not verify this device's request. ${DPOP_RETRY_HINT}`,
     );
   });
 });

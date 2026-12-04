@@ -119,7 +119,7 @@ function savedBackendStatus(
         tone: "error",
       };
     case "unsupported":
-      return { text: resolve(msg("Client not supported")), tone: "muted" };
+      return { text: resolve(msg("Update required")), tone: "muted" };
     case "error":
       return {
         text: error

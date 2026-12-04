@@ -365,12 +365,12 @@ function ensureLinkedEnvironmentMatches(input: {
 }): Effect.Effect<void, CloudEnvironmentLinkError> {
   if (input.link.environmentId !== input.expectedEnvironmentId) {
     return new CloudEnvironmentLinkError({
-      message: m(msg("Relay returned credentials for a different environment.")),
+      message: m(msg("Silan Connect returned credentials for a different computer.")),
     });
   }
   if (input.link.endpoint.providerKind !== input.expectedProviderKind) {
     return new CloudEnvironmentLinkError({
-      message: m(msg("Relay returned credentials for a different endpoint provider.")),
+      message: m(msg("Silan Connect returned an incompatible connection configuration.")),
     });
   }
   return Effect.void;
@@ -417,15 +417,15 @@ const preparedEndpoint = (target: CloudLinkTarget) =>
   ).pipe(
     Effect.mapError(
       environmentApiError({
-        message: msg("Could not reach the environment."),
-        withDetail: msg("Could not reach the environment: {detail}"),
+        message: msg("Could not reach this computer."),
+        withDetail: msg("Could not reach this computer: {detail}"),
       }),
     ),
     Effect.flatMap(
       Option.match({
         onNone: () =>
           Effect.fail(
-            new CloudEnvironmentLinkError({ message: m(msg("The environment is not connected.")) }),
+            new CloudEnvironmentLinkError({ message: m(msg("This computer is not connected.")) }),
           ),
         onSome: ({ httpBaseUrl, target }) =>
           Effect.succeed({
@@ -455,8 +455,8 @@ export const readCloudLinkState: (input: {
         request: ({ client, headers }) => client.linkState({ headers }),
       },
       {
-        message: msg("Could not read environment cloud link state."),
-        withDetail: msg("Could not read environment cloud link state: {detail}"),
+        message: msg("Could not read Silan Connect status."),
+        withDetail: msg("Could not read Silan Connect status: {detail}"),
       },
     );
   });
@@ -502,8 +502,8 @@ export const updateCloudPreferences: (input: {
       request: ({ client, headers }) => client.preferences({ headers, payload }),
     },
     {
-      message: msg("Could not update environment cloud preferences."),
-      withDetail: msg("Could not update environment cloud preferences: {detail}"),
+      message: msg("Could not update Silan Connect settings."),
+      withDetail: msg("Could not update Silan Connect settings: {detail}"),
     },
   );
 });
@@ -527,8 +527,8 @@ export const unlinkEnvironmentFromCloud: (input: {
       request: ({ client, headers }) => client.unlink({ headers }),
     },
     {
-      message: msg("Could not unlink the environment from cloud."),
-      withDetail: msg("Could not unlink the environment from cloud: {detail}"),
+      message: msg("Could not disconnect this computer from Silan Connect."),
+      withDetail: msg("Could not disconnect this computer from Silan Connect: {detail}"),
     },
   );
 
@@ -545,7 +545,7 @@ export const unlinkEnvironmentFromCloud: (input: {
           decodedRelayClientError(
             m(
               msg(
-                "Disconnected locally, but Silan Connect did not confirm it removed this environment",
+                "Disconnected locally, but Silan Connect did not confirm it removed this computer",
               ),
             ),
           ),
@@ -638,15 +638,7 @@ export const linkEnvironmentToCloud: (input: {
         },
       })
       .pipe(
-        Effect.mapError(
-          decodedRelayClientError(
-            m(
-              msg("{url} failed", {
-                url: `${configuredRelayUrl}/v1/client/environment-link-challenges`,
-              }),
-            ),
-          ),
-        ),
+        Effect.mapError(decodedRelayClientError(m(msg("Could not start Silan Connect linking")))),
       );
     const proof = yield* connectRequest(
       input.target,
@@ -665,8 +657,8 @@ export const linkEnvironmentToCloud: (input: {
           }),
       },
       {
-        message: msg("Could not obtain environment link proof."),
-        withDetail: msg("Could not obtain environment link proof: {detail}"),
+        message: msg("Could not verify this computer for Silan Connect."),
+        withDetail: msg("Could not verify this computer for Silan Connect: {detail}"),
       },
     );
     const link = yield* relayClient
@@ -681,9 +673,7 @@ export const linkEnvironmentToCloud: (input: {
       })
       .pipe(
         Effect.mapError(
-          decodedRelayClientError(
-            m(msg("{url} failed", { url: `${configuredRelayUrl}/v1/client/environment-links` })),
-          ),
+          decodedRelayClientError(m(msg("Could not link this computer to Silan Connect"))),
         ),
       );
     yield* ensureLinkedEnvironmentMatches({

@@ -37,17 +37,22 @@ export function relayProtectedErrorText(error: RelayProtectedError): MarkedText 
       switch (error.reason) {
         case "missing_bearer":
         case "invalid_bearer":
-          return [msg("Relay rejected the cloud session token.")];
+          return [msg("Silan Connect rejected the sign-in session.")];
         case "invalid_dpop":
-          return dpopFailureText(msg("Relay rejected the DPoP proof."), error.dpopFailureReason);
+          return dpopFailureText(
+            msg("Silan Connect could not verify this device's request."),
+            error.dpopFailureReason,
+          );
         case "not_authorized":
-          return [msg("Relay rejected the authenticated request.")];
+          return [msg("Silan Connect rejected the request.")];
       }
     case "RelayEnvironmentLinkProofExpiredError":
-      return [msg("Relay rejected an expired environment link proof.")];
+      return [msg("Silan Connect rejected an expired verification proof for this computer.")];
     case "RelayEnvironmentLinkProofInvalidError":
       return [
-        msg("Relay rejected the environment link proof ({reason}).", { reason: error.reason }),
+        msg("Silan Connect rejected the verification proof for this computer ({reason}).", {
+          reason: error.reason,
+        }),
       ];
     case "RelayEnvironmentConnectNotAuthorizedError":
       // "Not authorized" covers non-auth causes too; surface the reason so a
@@ -55,65 +60,72 @@ export function relayProtectedErrorText(error: RelayProtectedError): MarkedText 
       if (error.reason === "environment_link_not_found") {
         return [
           msg(
-            "Relay has no active link for this environment. If it was deregistered from Silan Connect, link it again on that machine.",
+            "Silan Connect has no active link for this computer. If it was removed from your account, turn remote access on again on that computer.",
           ),
         ];
       }
       if (error.reason === "managed_endpoint_allocation_not_ready") {
-        return [msg("The environment's Silan Connect tunnel is still being set up.")];
+        return [msg("This computer's secure connection is still being set up.")];
       }
       if (error.reason === "endpoint_provider_not_managed") {
         return [
           msg(
-            "This environment is linked only to publish agent activity, so it cannot accept connections. On that computer, open Settings > Sharing & access and turn Silan Connect on.",
+            "This computer only publishes activity and does not accept remote connections. On that computer, open Settings > Machines, remote & secrets and turn on remote access.",
           ),
         ];
       }
       return error.reason
         ? [
-            msg("Relay rejected the environment connection request ({reason}).", {
+            msg("Silan Connect rejected the connection request ({reason}).", {
               reason: error.reason,
             }),
           ]
-        : [msg("Relay rejected the environment connection request.")];
+        : [msg("Silan Connect rejected the connection request.")];
     case "RelayEnvironmentEndpointUnavailableError":
       return [
-        msg("Relay could not reach the environment endpoint ({reason}).", { reason: error.reason }),
+        msg("Silan Connect could not reach this computer ({reason}).", { reason: error.reason }),
       ];
     case "RelayEnvironmentEndpointTimedOutError":
-      return [msg("Relay timed out while contacting the environment endpoint.")];
+      return [msg("Silan Connect timed out while contacting this computer.")];
     case "RelayEnvironmentLinkFailedError":
-      return [msg("Relay could not link the environment ({reason}).", { reason: error.reason })];
+      return [
+        msg("Silan Connect could not link this computer ({reason}).", { reason: error.reason }),
+      ];
     case "RelayEnvironmentLinkUnavailableError":
       return error.provisioningStage
         ? [
-            msg("Relay cannot provision the managed endpoint ({reason}). Failed stage: {stage}.", {
-              reason: error.reason,
-              stage: error.provisioningStage,
-            }),
+            msg(
+              "Silan Connect could not set up the secure connection ({reason}, stage: {stage}).",
+              {
+                reason: error.reason,
+                stage: error.provisioningStage,
+              },
+            ),
           ]
         : [
-            msg("Relay cannot provision the managed endpoint ({reason}).", {
+            msg("Silan Connect could not set up the secure connection ({reason}).", {
               reason: error.reason,
             }),
           ];
     case "RelayEnvironmentLinkLimitExceededError":
       return [
         msg(
-          "Relay refused the link: this account already has its maximum of {maxTunnels} managed tunnels. Unlink an environment to free one up.",
+          "This account has reached its limit of {maxTunnels} connected computers. Remove an unused computer to free up a slot.",
           { maxTunnels: error.maxTunnels },
         ),
       ];
     case "RelayAgentActivityPublishProofExpiredError":
-      return [msg("Relay rejected an expired agent activity publish proof.")];
+      return [msg("Silan Connect rejected an expired activity publishing proof.")];
     case "RelayAgentActivityPublishProofInvalidError":
       return [
-        msg("Relay rejected the agent activity publish proof ({reason}).", {
+        msg("Silan Connect rejected the activity publishing proof ({reason}).", {
           reason: error.reason,
         }),
       ];
     case "RelayInternalError":
-      return [msg("Relay encountered an internal error ({reason}).", { reason: error.reason })];
+      return [
+        msg("Silan Connect encountered an internal error ({reason}).", { reason: error.reason }),
+      ];
   }
 }
 
@@ -127,7 +139,7 @@ export function relayProtectedErrorMessage(
 // The relay cuts off a request it cannot finish in time with a 504 that no
 // endpoint declares, so the client sees only the status.
 export const RELAY_GATEWAY_TIMEOUT_MESSAGE = msg(
-  "Relay timed out before it finished the request (HTTP 504). Try again in a few minutes. If it keeps failing, copy the trace ID when you report it.",
+  "Silan Connect timed out before finishing the request (HTTP 504). Try again in a few minutes. If it keeps failing, copy the trace ID when you report it.",
 );
 
 export function relayRequestFailureText(error: {
@@ -137,7 +149,7 @@ export function relayRequestFailureText(error: {
   if (error.relayError) return relayProtectedErrorText(error.relayError);
   if (error.status === 504) return [RELAY_GATEWAY_TIMEOUT_MESSAGE];
   if (error.status !== undefined)
-    return [msg("Relay returned an unexpected HTTP {status}.", { status: error.status })];
+    return [msg("Silan Connect returned an unexpected HTTP {status}.", { status: error.status })];
   return null;
 }
 
@@ -160,7 +172,7 @@ export function relayOfflineReasonMessage(
     case "tunnel_released":
       return resolve(
         msg(
-          "Offline for a while, so its Silan Connect tunnel was removed. Start Silan on that computer and update it to the latest version to reconnect.",
+          "Offline for a while, so its secure connection was released. Open Silan on that computer and update to the latest version to reconnect.",
         ),
       );
     case undefined:

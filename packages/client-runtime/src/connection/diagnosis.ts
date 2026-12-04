@@ -119,22 +119,22 @@ function headline(
     case "relay_error":
       return resolve(msg("Silan Connect returned an error"));
     case "tunnel_pending":
-      return resolve(msg("{host}'s tunnel is still being set up", { host }));
+      return resolve(msg("{host}'s secure connection is still being set up", { host }));
     case "tunnel_not_enabled":
       return resolve(msg("Silan Connect is not turned on for {host}", { host }));
     case "released":
     case "tunnel_down":
-      return resolve(msg("{host}'s tunnel is offline", { host }));
+      return resolve(msg("{host}'s secure connection is offline", { host }));
     case "origin_unreachable":
-      return resolve(msg("Tunnel works, but Silan on {host} did not answer", { host }));
+      return resolve(msg("Secure connection works, but Silan on {host} did not answer", { host }));
     case "invalid_response":
       return resolve(msg("Silan on {host} sent an unexpected answer", { host }));
     case "dns":
-      return resolve(msg("{host}'s tunnel address did not resolve", { host }));
+      return resolve(msg("{host}'s connection address did not resolve", { host }));
     case "tls":
-      return resolve(msg("Secure connection to {host}'s tunnel failed", { host }));
+      return resolve(msg("Secure connection to {host} failed", { host }));
     case "refused":
-      return resolve(msg("{host}'s tunnel refused the connection", { host }));
+      return resolve(msg("{host} refused the secure connection", { host }));
     case "timeout":
       return resolve(msg("{host} did not answer in time", { host }));
     case "unknown":
@@ -153,8 +153,8 @@ function headline(
       return failure?.reason === "network" ||
         failure?.reason === "transport" ||
         failure?.reason === "timeout"
-        ? resolve(msg("This device can't reach {host}'s tunnel", { host }))
-        : resolve(msg("Silan Connect could not reach {host}'s tunnel", { host }));
+        ? resolve(msg("This device can't reach {host}'s secure connection", { host }))
+        : resolve(msg("Silan Connect could not reach {host}'s secure connection", { host }));
     case "server":
       return failure?.reason === "authentication" || failure?.reason === "permission"
         ? resolve(msg("Silan on {host} did not accept this device", { host }))
@@ -169,10 +169,9 @@ function steps(
   resolve: MFunctionType,
 ): string[] {
   const checkHost = resolve(
-    msg(
-      "On {host}, check Settings > Devices, remote access & account or run `silan connect status`.",
-      { host },
-    ),
+    msg("On {host}, check Settings > Machines, remote & secrets or run `silan connect status`.", {
+      host,
+    }),
   );
   switch (located.cause) {
     case "offline":
@@ -189,13 +188,13 @@ function steps(
         code
           ? resolve(
               msg(
-                "On a device already connected to {host}, open Settings > Sharing & access and approve the device showing {code}.",
+                "On a device already connected to {host}, open Settings > Machines, remote & secrets and approve the device showing {code}.",
                 { host, code },
               ),
             )
           : resolve(
               msg(
-                "On a device already connected to {host}, open Settings > Sharing & access and approve this device.",
+                "On a device already connected to {host}, open Settings > Machines, remote & secrets and approve this device.",
                 { host },
               ),
             ),
@@ -223,7 +222,9 @@ function steps(
           msg("Check that this device is signed in to the same Silan Connect account as the host."),
         ),
         resolve(
-          msg("On {host}, open Settings > Sharing & access and turn Silan Connect on.", { host }),
+          msg("On {host}, open Settings > Machines, remote & secrets and turn Silan Connect on.", {
+            host,
+          }),
         ),
       ];
     case "tunnel_pending":
@@ -236,7 +237,9 @@ function steps(
     case "tunnel_not_enabled":
       return [
         resolve(
-          msg("On {host}, open Settings > Sharing & access and turn Silan Connect on.", { host }),
+          msg("On {host}, open Settings > Machines, remote & secrets and turn Silan Connect on.", {
+            host,
+          }),
         ),
       ];
     case "released":
@@ -246,7 +249,7 @@ function steps(
         checkHost,
         resolve(
           msg(
-            "A VPN or Tailscale exit node on {host} can block the tunnel (port 7844). Turn it off or allow the tunnel.",
+            "A VPN or Tailscale exit node on {host} can block the secure connection (port 7844). Turn it off or allow port 7844.",
             { host },
           ),
         ),
@@ -284,7 +287,9 @@ function steps(
         failure?.reason === "transport" ||
         failure?.reason === "timeout"
         ? [
-            resolve(msg("A VPN, firewall, or DNS filter on this device can block the tunnel.")),
+            resolve(
+              msg("A VPN, firewall, or DNS filter on this device can block the secure connection."),
+            ),
             resolve(msg("Try another network, or add a direct route such as a Tailscale address.")),
           ]
         : [resolve(msg("Make sure {host} is awake and online.", { host })), checkHost];
@@ -373,7 +378,7 @@ function hopLabel(hop: ConnectionHop, host: string, resolve: MFunctionType): str
     case "relay":
       return T3_CONNECT_NAME;
     case "tunnel":
-      return resolve(msg("{host} tunnel", { host }));
+      return resolve(msg("{host} secure connection", { host }));
     case "server":
       return resolve(msg("Silan on {host}", { host }));
   }

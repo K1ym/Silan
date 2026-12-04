@@ -298,13 +298,13 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
           </p>
           {!credential ? (
             <p className="text-2xs text-muted-foreground/70">
-              <T>Create a new link to share from this client.</T>
+              <T>Create a new link to share from this device.</T>
             </p>
           ) : shareablePairingUrl === null ? (
             <p className="text-2xs text-muted-foreground/70">
               <T>
-                Copy the token and pair from another client using this backend&apos;s reachable
-                host.
+                Copy the code and pair from another device using this computer&apos;s reachable
+                address.
               </T>
             </p>
           ) : null}
@@ -359,7 +359,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                           "Clipboard copy is unavailable here. Open or manually copy this full pairing URL on the device you want to connect.",
                         )
                     : gt(
-                        "Clipboard copy is unavailable here. Manually copy this code into another client.",
+                        "Clipboard copy is unavailable here. Manually copy this code into another device.",
                       )}
                 </DialogDescription>
               </DialogHeader>
@@ -490,8 +490,8 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
             <div className="flex size-[192px] shrink-0 items-center justify-center self-center rounded-xl border border-border/50 p-4 sm:self-start">
               <p className="text-center text-2xs text-muted-foreground/70">
                 <T>
-                  No QR for this endpoint. Another device scanning a loopback link would dial
-                  itself; copy the URL for use on this machine instead.
+                  No QR code for a local-only address. Copy the link to open it on this computer
+                  instead.
                 </T>
               </p>
             </div>
@@ -566,7 +566,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
                 <span aria-hidden> · </span>
               </>
             ) : null}
-            <AccessScopeSummary scopes={clientSession.scopes} label={gt("Client scopes")} />
+            <AccessScopeSummary scopes={clientSession.scopes} label={gt("Device permissions")} />
           </p>
         </div>
         <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
@@ -715,15 +715,14 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
             </DialogTitle>
             <DialogDescription>
               <T>
-                Generate a one-time link that another device can use to pair with this backend as an
-                authorized client.
+                Generate a one-time link that another device can use to connect to this computer.
               </T>
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium text-foreground">
-                <T>Client label (optional)</T>
+                <T>Device label (optional)</T>
               </span>
               <Input
                 value={pairingLabel}
@@ -740,7 +739,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                     <T>Permissions</T>
                   </h3>
                   <p className="text-xs text-muted-foreground">
-                    <T>Limit what the paired client can do.</T>
+                    <T>Limit what the paired device can do.</T>
                   </p>
                 </div>
                 <div className="flex gap-1">
@@ -806,7 +805,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                         ) : null}
                         {relayAdminSelected && scope === AuthRelayConfigureScope ? (
                           <span className="block text-xs text-warning">
-                            {gt("This client can change who can issue pairing credentials.")}
+                            {gt("This device can change who can create pairing links.")}
                           </span>
                         ) : null}
                       </span>
@@ -820,7 +819,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                 </p>
               ) : selectedScopes.includes(AuthAccessWriteScope) ? (
                 <p className="text-xs text-warning">
-                  <T>This client can create or revoke access for other devices.</T>
+                  <T>This device can create or revoke access for other devices.</T>
                 </p>
               ) : null}
             </section>
@@ -910,7 +909,7 @@ export const PairingClientsList = memo(function PairingClientsList({
       {pairingLinks.length === 0 && clientSessions.length === 0 && !isLoading ? (
         <div className={ITEM_ROW_CLASSNAME}>
           <p className="text-xs text-muted-foreground/60">
-            <T>No pairing links or client sessions.</T>
+            <T>No pairing links or connected devices.</T>
           </p>
         </div>
       ) : null}

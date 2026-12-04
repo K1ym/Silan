@@ -136,7 +136,7 @@ export function DesktopWebLinkCoordinator() {
       return;
     }
     const confirmed =
-      (await requestConfirmDialog(gt("Add the backend at {origin}?", { origin }))) ?? false;
+      (await requestConfirmDialog(gt("Connect to the computer at {origin}?", { origin }))) ?? false;
     if (!confirmed) return;
     const result = await connectPairingEnvironment({ pairingUrl });
     if (result._tag === "Failure") {

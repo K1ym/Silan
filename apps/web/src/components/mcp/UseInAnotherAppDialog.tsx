@@ -456,7 +456,7 @@ function GateScreen({
         <GateMessage
           title={cannotCheckTitle}
           lines={[
-            gt("This device needs the View relay permission on {environment}.", {
+            gt("This device needs permission to view Silan Connect status on {environment}.", {
               environment: name,
             }),
           ]}
@@ -504,9 +504,12 @@ function GateScreen({
               {tunnelLimit !== null ? (
                 <>
                   <p className="text-sm text-destructive-foreground">
-                    <T>Your Silan Connect account is out of tunnels.</T>
+                    <T>Your Silan Connect account has reached its connected computer limit.</T>
                   </p>
-                  <ManageAccessButton environment={environment} label={gt("Manage tunnels")} />
+                  <ManageAccessButton
+                    environment={environment}
+                    label={gt("Manage connected computers")}
+                  />
                 </>
               ) : null}
             </div>

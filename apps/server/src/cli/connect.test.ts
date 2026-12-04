@@ -22,7 +22,7 @@ import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
-import { acquireRelayClientForLink } from "./connect.ts";
+import { acquireRelayClientForLink, formatConnectLinkNextStep } from "./connect.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 
 const managedExecutable = {
@@ -102,6 +102,35 @@ it.effect("prints an actionable hint when relay client installation fails in CLI
     assert.include(errors.join("\n"), "retry");
   }),
 );
+
+it("tells the user to restart the service or run serve after silan connect link", () => {
+  const withService = formatConnectLinkNextStep({
+    identity: "me@example.com",
+    publishOnly: false,
+    serviceInstalled: true,
+    command: "silan service restart",
+  });
+  assert.include(withService, "Restart Silan with `silan service restart`");
+  assert.include(withService, "for Silan Connect to take effect.");
+
+  const withoutService = formatConnectLinkNextStep({
+    identity: null,
+    publishOnly: false,
+    serviceInstalled: false,
+    command: "silan serve",
+  });
+  assert.include(withoutService, "Start Silan with `silan serve`");
+  assert.include(withoutService, "for Silan Connect to take effect.");
+
+  const publishOnly = formatConnectLinkNextStep({
+    identity: null,
+    publishOnly: true,
+    serviceInstalled: true,
+    command: "silan service restart",
+  });
+  assert.include(publishOnly, "Restart Silan with `silan service restart`");
+  assert.notInclude(publishOnly, "Start T3");
+});
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
   "silan connect next steps",

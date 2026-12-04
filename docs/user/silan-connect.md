@@ -21,6 +21,13 @@ Sign in during first-run setup (**Connect your other computers**), from the side
 3. Silan prepares the secure connection automatically in one step—you can put setup in the background while you keep working. Once ready, the status shows **Secure connection ready**.
 4. Other computers signed in to the same account appear automatically in the sidebar computer switcher with their live status (online, offline, or waiting for approval).
 
+## Headless servers
+
+On a machine without a local browser (or over SSH), sign in using a verification URL and code on another device:
+
+- **One-step setup:** Run `silan connect --headless` to sign in, configure the background service, and verify that other devices can reach the machine.
+- **Manual steps:** Run `silan connect login --headless`, then `silan connect link`. Restart Silan (`silan service restart` if the background service is installed, or `silan serve` otherwise) so the link takes effect, then run `silan connect status` to confirm reachability.
+
 ## Switch, approve, remove & re-add computers
 
 - **Switch computers:** Open the computer pill in the sidebar header to switch to another online computer, manage your devices and account, or pair another computer directly.

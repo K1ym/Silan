@@ -93,14 +93,14 @@ export function LinkedEnvironmentsSettings({
       headerAction={canLink ? <LinkEnvironmentAction environmentId={environmentId} /> : null}
     >
       {links.error ? (
-        <SettingsRow title={gt("Could not load linked environments")} description={links.error} />
+        <SettingsRow title={gt("Could not load linked computers")} description={links.error} />
       ) : !links.data ? (
-        <SettingsRow title={gt("Loading linked environments…")} role="status" />
+        <SettingsRow title={gt("Loading linked computers…")} role="status" />
       ) : links.data.links.length === 0 ? (
         <SettingsRow
-          title={gt("No linked environments")}
+          title={gt("No linked computers")}
           description={gt(
-            "Link another machine running Silan, such as a VPS, so agents here can launch and drive threads there.",
+            "Link another computer running Silan, such as a VPS, so agents here can launch and drive threads there.",
           )}
         />
       ) : (
@@ -133,7 +133,7 @@ function LinkedEnvironmentRow({
   const forget = async () => {
     const confirmed = await (requestConfirmDialog(
       gt(
-        "Forget {label}? Agents here stop working there. Revoke \"Silan · …\" in {label}''s Sharing & access to end the session there too.",
+        "Forget {label}? Agents here stop working there. Revoke \"Silan · …\" in {label}''s Machines, remote & secrets to end the session there too.",
         { label: link.label },
       ),
       { variant: "destructive" },
@@ -254,7 +254,7 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
     if (Result.isSuccess(minted)) return minted.success;
     setMintFailed((failed) => new Set(failed).add(targetId));
     failureToast(
-      gt("Could not link the environment"),
+      gt("Could not link the computer"),
       linkRequestFailureMessage(minted.failure, resolveMessage),
     );
     return null;
@@ -292,7 +292,7 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
       });
       handleOpenChange(false);
     } else if (!isAtomCommandInterrupted(result)) {
-      failureToast(gt("Could not link the environment"), String(squashAtomCommandFailure(result)));
+      failureToast(gt("Could not link the computer"), String(squashAtomCommandFailure(result)));
     }
   };
   return (
@@ -314,12 +314,13 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
       <DialogPopup className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            <T>Link an environment</T>
+            <T>Link a computer</T>
           </DialogTitle>
           <DialogDescription>
             <T>
               Agents here can then launch, message and wait on threads there. It appears under
-              Authorized clients in that environment's Sharing & access, where it can be revoked.
+              Authorized devices in that computer&apos;s Machines, remote &amp; secrets, where it
+              can be revoked.
             </T>
           </DialogDescription>
         </DialogHeader>
@@ -396,8 +397,8 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
                 {machine !== null ? (
                   <span className="block text-xs text-muted-foreground">
                     <T>
-                      Create a link on <Var>{machine.label}</Var>: Settings → Machines, remote &
-                      secrets → Authorized clients → Create link, then paste its code here.
+                      Create a link on <Var>{machine.label}</Var>: Settings → Machines, remote &amp;
+                      secrets → Authorized devices → Create link, then paste its code here.
                     </T>
                   </span>
                 ) : null}

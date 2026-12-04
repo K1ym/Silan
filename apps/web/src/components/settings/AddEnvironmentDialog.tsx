@@ -225,7 +225,7 @@ export function AddEnvironmentDialog({
             computer: routeTarget.label,
             host: target.alias,
           })
-        : gt("{host} is ready over an SSH-managed tunnel.", { host: target.alias }),
+        : gt("{host} is ready over SSH.", { host: target.alias }),
     });
     setIsAddingSavedBackend(false);
   };
