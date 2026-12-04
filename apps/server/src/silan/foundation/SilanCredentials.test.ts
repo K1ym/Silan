@@ -768,4 +768,100 @@ describe("SilanCredentials", () => {
       count: 3,
     });
   });
+
+  it.effect(
+    "populates lastUsedBy from the latest used audit entry in list without being overwritten by non-used audits",
+    () =>
+      Effect.gen(function* () {
+        const creds = yield* SilanCredentials.SilanCredentials;
+        yield* seedSpaces;
+
+        const secretAlpha = ["ghp_", "alphaTokenValue", "1111"].join("");
+        const secretAlphaV2 = ["ghp_", "alphaTokenValue", "2222"].join("");
+        const secretBeta = ["cfut_", "betaTokenValue", "3333"].join("");
+        const secretUnused = ["npm_", "unusedTokenValue", "4444"].join("");
+
+        const alpha = yield* creds.create(owner, {
+          name: "Alpha Deploy Token",
+          spaceId: spaceA,
+          serviceKind: "github",
+          source: { kind: "local", value: secretAlpha },
+        });
+        const beta = yield* creds.create(owner, {
+          name: "Beta Global Token",
+          spaceId: null,
+          serviceKind: "cloudflare",
+          source: { kind: "local", value: secretBeta },
+        });
+        const unused = yield* creds.create(owner, {
+          name: "Unused Token",
+          spaceId: spaceA,
+          serviceKind: "npm",
+          source: { kind: "local", value: secretUnused },
+        });
+
+        assert.isUndefined(alpha.credential.lastUsedBy);
+        assert.isUndefined(unused.credential.lastUsedBy);
+
+        yield* TestClock.adjust("1 minute");
+        yield* creds.resolveForExecution(owner, {
+          credentialId: alpha.credential.id,
+          spaceId: spaceA,
+          target: "silanMcp",
+          actorKind: "silanMcp",
+          actorRef: "mcp:srv-github:release",
+        });
+
+        yield* TestClock.adjust("1 minute");
+        const secondUse = yield* creds.resolveForExecution(owner, {
+          credentialId: alpha.credential.id,
+          spaceId: spaceA,
+          target: "bot",
+          actorKind: "bot",
+          actorRef: "bot:bot_release:thread:t1",
+        });
+        assert.deepStrictEqual(secondUse.credential.lastUsedBy, {
+          kind: "bot",
+          label: "bot:bot_release:thread:t1",
+        });
+
+        // Rotating and revoking record user audits that must not replace lastUsedBy.
+        yield* TestClock.adjust("1 minute");
+        const rotated = yield* creds.rotate(owner, {
+          credentialId: alpha.credential.id,
+          source: { kind: "local", value: secretAlphaV2 },
+        });
+        assert.deepStrictEqual(rotated.credential.lastUsedBy, {
+          kind: "bot",
+          label: "bot:bot_release:thread:t1",
+        });
+
+        yield* TestClock.adjust("1 minute");
+        yield* creds.resolveForExecution(owner, {
+          credentialId: beta.credential.id,
+          spaceId: spaceA,
+          target: "work",
+          actorKind: "work",
+          actorRef: "work:work_preview:attempt:1",
+        });
+        yield* TestClock.adjust("1 minute");
+        yield* creds.revoke(owner, { credentialId: alpha.credential.id });
+
+        const listed = yield* creds.list(owner, {
+          spaceId: spaceA,
+          scopeMode: "eligible",
+          includeRevoked: true,
+        });
+        const byId = new Map(listed.credentials.map((c) => [c.id, c] as const));
+        assert.deepStrictEqual(byId.get(alpha.credential.id)?.lastUsedBy, {
+          kind: "bot",
+          label: "bot:bot_release:thread:t1",
+        });
+        assert.deepStrictEqual(byId.get(beta.credential.id)?.lastUsedBy, {
+          kind: "work",
+          label: "work:work_preview:attempt:1",
+        });
+        assert.isUndefined(byId.get(unused.credential.id)?.lastUsedBy);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
 });

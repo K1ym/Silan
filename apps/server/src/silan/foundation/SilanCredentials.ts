@@ -157,6 +157,8 @@ interface CredentialRow {
   readonly allowedTargetsJson: string;
   readonly usagePolicy: string;
   readonly lastUsedAt: string | null;
+  readonly lastUsedActorKind: string | null;
+  readonly lastUsedActorRef: string | null;
   readonly rotatedAt: string | null;
   readonly revokedAt: string | null;
   readonly expiresAt: string | null;
@@ -192,6 +194,14 @@ function rowToSummary(row: CredentialRow): SilanCredentialSummary {
     allowedTargets: decodeAllowedTargets(row.allowedTargetsJson),
     usagePolicy: row.usagePolicy,
     lastUsedAt: row.lastUsedAt,
+    ...(row.lastUsedActorKind === null
+      ? {}
+      : {
+          lastUsedBy: {
+            kind: row.lastUsedActorKind,
+            label: row.lastUsedActorRef?.trim() || null,
+          },
+        }),
     rotatedAt: row.rotatedAt,
     revokedAt: row.revokedAt,
     ...(row.expiresAt === null ? {} : { expiresAt: row.expiresAt }),
@@ -389,24 +399,26 @@ const make = Effect.gen(function* () {
     );
 
   const credentialColumns = sql`
-    credential_id AS credentialId,
-    environment_id AS environmentId,
-    owner_scope AS ownerScope,
-    principal_id AS principalId,
-    space_id AS spaceId,
-    name,
-    slug,
-    service_kind AS serviceKind,
-    env_var_name AS envVarName,
-    storage_kind AS storageKind,
-    external_provider_id AS externalProviderId,
-    external_reference AS externalReference,
-    preview_hint AS previewHint,
-    allowed_targets_json AS allowedTargetsJson,
-    usage_policy AS usagePolicy,
-    last_used_at AS lastUsedAt,
-    rotated_at AS rotatedAt,
-    revoked_at AS revokedAt,
+    silan_credentials.credential_id AS credentialId,
+    silan_credentials.environment_id AS environmentId,
+    silan_credentials.owner_scope AS ownerScope,
+    silan_credentials.principal_id AS principalId,
+    silan_credentials.space_id AS spaceId,
+    silan_credentials.name,
+    silan_credentials.slug,
+    silan_credentials.service_kind AS serviceKind,
+    silan_credentials.env_var_name AS envVarName,
+    silan_credentials.storage_kind AS storageKind,
+    silan_credentials.external_provider_id AS externalProviderId,
+    silan_credentials.external_reference AS externalReference,
+    silan_credentials.preview_hint AS previewHint,
+    silan_credentials.allowed_targets_json AS allowedTargetsJson,
+    silan_credentials.usage_policy AS usagePolicy,
+    silan_credentials.last_used_at AS lastUsedAt,
+    last_used.actor_kind AS lastUsedActorKind,
+    last_used.actor_ref AS lastUsedActorRef,
+    silan_credentials.rotated_at AS rotatedAt,
+    silan_credentials.revoked_at AS revokedAt,
     (
       SELECT MAX(r.expires_at)
       FROM silan_credential_requests r
@@ -416,8 +428,29 @@ const make = Effect.gen(function* () {
         AND r.save_mode = 'oneTime'
         AND r.expires_at IS NOT NULL
     ) AS expiresAt,
-    created_at AS createdAt,
-    updated_at AS updatedAt
+    silan_credentials.created_at AS createdAt,
+    silan_credentials.updated_at AS updatedAt
+  `;
+
+  const selectCredentialsFrom = (owner: SilanOwner) => sql`
+    SELECT ${credentialColumns}
+    FROM silan_credentials
+    LEFT JOIN (
+      SELECT
+        credential_id,
+        actor_kind,
+        actor_ref,
+        ROW_NUMBER() OVER (
+          PARTITION BY credential_id
+          ORDER BY at DESC, audit_id DESC
+        ) AS rn
+      FROM silan_credential_audit
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND action = 'used'
+    ) last_used
+      ON last_used.credential_id = silan_credentials.credential_id
+     AND last_used.rn = 1
   `;
 
   const nowIso = Effect.fnUntraced(function* () {
@@ -473,11 +506,10 @@ const make = Effect.gen(function* () {
 
   const readRow = Effect.fnUntraced(function* (owner: SilanOwner, credentialId: SilanCredentialId) {
     const [row] = yield* sql<CredentialRow>`
-      SELECT ${credentialColumns}
-      FROM silan_credentials
-      WHERE environment_id = ${owner.environmentId}
-        AND owner_scope = ${owner.ownerScope}
-        AND credential_id = ${credentialId}
+      ${selectCredentialsFrom(owner)}
+      WHERE silan_credentials.environment_id = ${owner.environmentId}
+        AND silan_credentials.owner_scope = ${owner.ownerScope}
+        AND silan_credentials.credential_id = ${credentialId}
       LIMIT 1
     `.pipe(Effect.orDie);
     return row;
@@ -591,18 +623,20 @@ const make = Effect.gen(function* () {
       scopeMode === "all"
         ? sql`1 = 1`
         : scopeMode === "global"
-          ? sql`space_id IS NULL`
+          ? sql`silan_credentials.space_id IS NULL`
           : scopeMode === "space"
-            ? sql`space_id = ${input.spaceId!}`
+            ? sql`silan_credentials.space_id = ${input.spaceId!}`
             : input.spaceId === undefined || input.spaceId === null
-              ? sql`space_id IS NULL`
-              : sql`(space_id IS NULL OR space_id = ${input.spaceId})`;
+              ? sql`silan_credentials.space_id IS NULL`
+              : sql`(silan_credentials.space_id IS NULL OR silan_credentials.space_id = ${input.spaceId})`;
     const serviceClause =
-      input.serviceKind === undefined ? sql`1 = 1` : sql`service_kind = ${input.serviceKind}`;
+      input.serviceKind === undefined
+        ? sql`1 = 1`
+        : sql`silan_credentials.service_kind = ${input.serviceKind}`;
     const now = yield* nowIso();
     const revokedClause = includeRevoked
       ? sql`1 = 1`
-      : sql`revoked_at IS NULL AND NOT EXISTS (
+      : sql`silan_credentials.revoked_at IS NULL AND NOT EXISTS (
           SELECT 1 FROM silan_credential_requests req
           WHERE req.environment_id = silan_credentials.environment_id
             AND req.owner_scope = silan_credentials.owner_scope
@@ -613,14 +647,13 @@ const make = Effect.gen(function* () {
         )`;
 
     const rows = yield* sql<CredentialRow>`
-      SELECT ${credentialColumns}
-      FROM silan_credentials
-      WHERE environment_id = ${owner.environmentId}
-        AND owner_scope = ${owner.ownerScope}
+      ${selectCredentialsFrom(owner)}
+      WHERE silan_credentials.environment_id = ${owner.environmentId}
+        AND silan_credentials.owner_scope = ${owner.ownerScope}
         AND ${scopeClause}
         AND ${serviceClause}
         AND ${revokedClause}
-      ORDER BY updated_at DESC, credential_id ASC
+      ORDER BY silan_credentials.updated_at DESC, silan_credentials.credential_id ASC
     `.pipe(Effect.orDie);
     return { credentials: rows.map(rowToSummary) };
   });
@@ -1075,11 +1108,10 @@ const make = Effect.gen(function* () {
     spaceId: SilanSpaceId,
   ): Effect.fn.Return<number, SilanCredentialError> {
     const rows = yield* sql<CredentialRow>`
-      SELECT ${credentialColumns}
-      FROM silan_credentials
-      WHERE environment_id = ${owner.environmentId}
-        AND owner_scope = ${owner.ownerScope}
-        AND space_id = ${spaceId}
+      ${selectCredentialsFrom(owner)}
+      WHERE silan_credentials.environment_id = ${owner.environmentId}
+        AND silan_credentials.owner_scope = ${owner.ownerScope}
+        AND silan_credentials.space_id = ${spaceId}
     `.pipe(Effect.orDie);
     for (const row of rows) {
       yield* wipeSecretStorage(row);

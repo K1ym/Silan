@@ -187,6 +187,12 @@ export const SilanCredentialSource = Schema.Union([
 ]);
 export type SilanCredentialSource = typeof SilanCredentialSource.Type;
 
+export const SilanCredentialLastUsedBy = Schema.Struct({
+  kind: SilanCredentialActorKind,
+  label: Schema.NullOr(Schema.String.check(wellFormed, Schema.isMaxLength(240))),
+});
+export type SilanCredentialLastUsedBy = typeof SilanCredentialLastUsedBy.Type;
+
 export const SilanCredentialSummary = Schema.Struct({
   id: SilanCredentialId,
   environmentId: EnvironmentId,
@@ -204,6 +210,7 @@ export const SilanCredentialSummary = Schema.Struct({
   allowedTargets: Schema.Array(SilanCredentialTarget),
   usagePolicy: SilanCredentialUsagePolicy,
   lastUsedAt: Schema.NullOr(IsoDateTime),
+  lastUsedBy: Schema.optionalKey(Schema.NullOr(SilanCredentialLastUsedBy)),
   rotatedAt: Schema.NullOr(IsoDateTime),
   revokedAt: Schema.NullOr(IsoDateTime),
   expiresAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
