@@ -739,29 +739,23 @@ function ConfiguredCloudLinkRow({
   const updateManagedTunnel = async (enabled: boolean) => {
     if (!readEnvironmentScope(environmentId, AuthRelayWriteScope)) return;
     setIsUpdating(true);
-    try {
-      const ok = await reconcileCloudState({
-        managedTunnel: enabled,
-        publish: publishAgentActivity,
+    const ok = await reconcileCloudState({ managedTunnel: enabled, publish: publishAgentActivity });
+    if (ok) {
+      toastManager.add({
+        type: "success",
+        title: enabled
+          ? gt("Secure connection ready")
+          : publishAgentActivity
+            ? gt("Remote access paused")
+            : gt("Remote access turned off"),
+        description: enabled
+          ? gt("This computer is now reachable from your other devices.")
+          : publishAgentActivity
+            ? gt("Remote access was turned off on this computer.")
+            : gt("This computer is no longer reachable from your other devices."),
       });
-      if (ok) {
-        toastManager.add({
-          type: "success",
-          title: enabled
-            ? gt("Secure connection ready")
-            : publishAgentActivity
-              ? gt("Remote access paused")
-              : gt("Remote access turned off"),
-          description: enabled
-            ? gt("This computer is now reachable from your other devices.")
-            : publishAgentActivity
-              ? gt("Remote access was turned off on this computer.")
-              : gt("This computer is no longer reachable from your other devices."),
-        });
-      }
-    } finally {
-      setIsUpdating(false);
     }
+    setIsUpdating(false);
   };
 
   const updateHoldWebhooks = async (enabled: boolean) => {
