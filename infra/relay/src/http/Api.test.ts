@@ -185,7 +185,7 @@ describe("managed endpoint provisioning errors", () => {
       });
       const error = yield* decodeLinkUnavailableError(body);
       expect(relayProtectedErrorMessage(error)).toBe(
-        "Relay cannot provision the managed endpoint (managed_endpoint_provisioning_failed). Failed stage: ensure-tunnel.",
+        "Silan Connect could not set up the secure connection (managed_endpoint_provisioning_failed, stage: ensure-tunnel).",
       );
     }).pipe(Effect.scoped);
   });
