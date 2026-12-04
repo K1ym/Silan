@@ -790,7 +790,7 @@ const toolInventory = [
     name: "findNotes",
     access: "readOnly",
     description:
-      "Search active Notes pages by title, or list them. Use the exact title the user named to resolve an append target.",
+      "Search active Notes pages by title or body text, or list them. Use the exact title the user named to resolve an append target.",
     parameters: {
       type: "object",
       properties: {

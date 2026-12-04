@@ -72,12 +72,15 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
+import { silanFtsLiteralQuery, silanFtsTerms } from "../foundation/SilanFtsTerms.ts";
 import * as SilanStore from "../foundation/SilanStore.ts";
+import { buildNoteSnippet, extractNoteBlockPlainText } from "./noteSearchText.ts";
 import * as SilanNoteFiles from "./SilanNoteFiles.ts";
 import * as SilanWorkObjects from "./SilanWorkObjects.ts";
 
@@ -104,6 +107,7 @@ type Change = SilanMutateNotesResult["changes"][number];
 const json = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeSync(json);
 const decodeJson = Schema.decodeSync(json);
+const decodeJsonOption = Schema.decodeUnknownOption(json);
 const strict = { onExcessProperty: "error" } as const;
 const decodeFind = Schema.decodeUnknownResult(SilanFindNotePagesInput, strict);
 const decodeExport = Schema.decodeUnknownResult(SilanExportNoteMarkdownInput, strict);
@@ -370,6 +374,159 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  const dropPageSearchIndex = Effect.fn("SilanNotes.dropPageSearchIndex")(function* (
+    owner: SilanStore.SilanOwner,
+    id: SilanWorkObjectId,
+  ) {
+    const existing = yield* sql<{ readonly position: number }>`
+      SELECT position FROM silan_note_block_search WHERE ${target(owner, id)}
+    `;
+    if (existing.length === 0) return;
+    yield* sql`
+      DELETE FROM silan_note_block_fts
+      WHERE rowid IN ${sql.in(existing.map((row) => row.position))}
+    `;
+    yield* sql`DELETE FROM silan_note_block_search WHERE ${target(owner, id)}`;
+  });
+
+  const syncBlocksSearchIndex = Effect.fn("SilanNotes.syncBlocksSearchIndex")(function* (
+    owner: SilanStore.SilanOwner,
+    id: SilanWorkObjectId,
+    changedBlocks: ReadonlyArray<Block>,
+    removedBlockIds: ReadonlyArray<string>,
+  ) {
+    const touchedIds = [...changedBlocks.map((block) => block.id), ...removedBlockIds];
+    if (touchedIds.length === 0) return;
+    const existingRows = yield* sql<{
+      readonly position: number;
+      readonly blockId: string;
+      readonly plainText: string;
+    }>`
+      SELECT position, block_id AS blockId, plain_text AS plainText
+      FROM silan_note_block_search
+      WHERE ${target(owner, id)} AND block_id IN ${sql.in(touchedIds)}
+    `;
+    const existingByBlockId = new Map(existingRows.map((row) => [row.blockId, row]));
+    const positionsToDeleteFromFts: number[] = [];
+    const positionsToDeleteFromSearch: number[] = [];
+    const toUpdate: Array<{
+      readonly position: number;
+      readonly blockId: string;
+      readonly plainText: string;
+      readonly tokens: string;
+    }> = [];
+    const toInsert: Array<{
+      readonly blockId: string;
+      readonly plainText: string;
+      readonly tokens: string;
+    }> = [];
+
+    for (const removedId of removedBlockIds) {
+      const existing = existingByBlockId.get(removedId);
+      if (existing) {
+        positionsToDeleteFromFts.push(existing.position);
+        positionsToDeleteFromSearch.push(existing.position);
+      }
+    }
+
+    for (const block of changedBlocks) {
+      const plainText = extractNoteBlockPlainText(block);
+      const tokens = plainText.length > 0 ? silanFtsTerms(plainText).join(" ") : "";
+      const existing = existingByBlockId.get(block.id);
+      if (tokens.length === 0) {
+        if (existing) {
+          positionsToDeleteFromFts.push(existing.position);
+          positionsToDeleteFromSearch.push(existing.position);
+        }
+        continue;
+      }
+      if (existing) {
+        if (existing.plainText === plainText) continue;
+        positionsToDeleteFromFts.push(existing.position);
+        toUpdate.push({ position: existing.position, blockId: block.id, plainText, tokens });
+      } else {
+        toInsert.push({ blockId: block.id, plainText, tokens });
+      }
+    }
+
+    if (positionsToDeleteFromFts.length > 0) {
+      yield* sql`
+        DELETE FROM silan_note_block_fts WHERE rowid IN ${sql.in(positionsToDeleteFromFts)}
+      `;
+    }
+    if (positionsToDeleteFromSearch.length > 0) {
+      yield* sql`
+        DELETE FROM silan_note_block_search WHERE position IN ${sql.in(positionsToDeleteFromSearch)}
+      `;
+    }
+    for (const entry of toUpdate) {
+      yield* sql`
+        UPDATE silan_note_block_search
+        SET plain_text = ${entry.plainText}
+        WHERE position = ${entry.position}
+      `;
+      yield* sql`
+        INSERT INTO silan_note_block_fts (
+          rowid, tokens, environment_id, owner_scope, object_id, block_id
+        ) VALUES (
+          ${entry.position},
+          ${entry.tokens},
+          ${owner.environmentId},
+          ${owner.ownerScope},
+          ${id},
+          ${entry.blockId}
+        )
+      `;
+    }
+    for (const entry of toInsert) {
+      const [inserted] = yield* sql<{ readonly position: number }>`
+        INSERT INTO silan_note_block_search (
+          environment_id, owner_scope, object_id, block_id, plain_text
+        ) VALUES (
+          ${owner.environmentId},
+          ${owner.ownerScope},
+          ${id},
+          ${entry.blockId},
+          ${entry.plainText}
+        ) RETURNING position
+      `;
+      if (!inserted) continue;
+      yield* sql`
+        INSERT INTO silan_note_block_fts (
+          rowid, tokens, environment_id, owner_scope, object_id, block_id
+        ) VALUES (
+          ${inserted.position},
+          ${entry.tokens},
+          ${owner.environmentId},
+          ${owner.ownerScope},
+          ${id},
+          ${entry.blockId}
+        )
+      `;
+    }
+  });
+
+  const rebuildPageSearchIndex = Effect.fn("SilanNotes.rebuildPageSearchIndex")(function* (
+    owner: SilanStore.SilanOwner,
+    id: SilanWorkObjectId,
+  ) {
+    yield* dropPageSearchIndex(owner, id);
+    const rows = yield* sql<{ readonly blockId: string; readonly blockJson: string }>`
+      SELECT block_id AS blockId, block_json AS blockJson
+      FROM silan_note_blocks
+      WHERE ${target(owner, id)} AND block_json IS NOT NULL
+      ORDER BY block_id ASC
+    `;
+    const liveBlocks: Block[] = [];
+    for (const row of rows) {
+      const parsed = decodeJsonOption(row.blockJson);
+      if (Option.isSome(parsed)) {
+        liveBlocks.push(parsed.value as Block);
+      }
+    }
+    yield* syncBlocksSearchIndex(owner, id, liveBlocks, []);
+  });
+
   const findPages = Effect.fn("SilanNotes.findPages")(function* (
     authorize: Authorize,
     input: SilanFindNotePagesInput,
@@ -388,18 +545,134 @@ const make = Effect.gen(function* () {
         : spaceId === null
           ? sql`AND o.space_id IS NULL`
           : sql`AND o.space_id = ${spaceId}`;
-    const rows = yield* sql<SilanFindNotePagesResult["pages"][number]>`
+    const trimmedQuery = query?.trim() ?? "";
+
+    if (trimmedQuery.length === 0) {
+      const rows = yield* sql<{
+        readonly objectId: SilanWorkObjectId;
+        readonly revision: SilanRevision;
+        readonly title: string;
+      }>`
+        SELECT p.object_id AS objectId, o.revision, json_extract(p.page_json, '$.title') AS title
+        FROM silan_note_pages p JOIN silan_work_objects o USING (environment_id, owner_scope, object_id)
+        WHERE p.environment_id = ${owner.environmentId} AND p.owner_scope = ${owner.ownerScope}
+          AND o.lifecycle = 'active'
+          ${spaceFilter}
+          AND p.object_id > ${after ?? ""}
+        ORDER BY p.object_id LIMIT ${limit + 1}
+      `.pipe(Effect.orDie);
+      const pages = rows.slice(0, limit);
+      return { pages, nextCursor: rows.length > limit ? pages.at(-1)!.objectId : null };
+    }
+
+    const titleRows = yield* sql<{
+      readonly objectId: SilanWorkObjectId;
+      readonly revision: SilanRevision;
+      readonly title: string;
+    }>`
       SELECT p.object_id AS objectId, o.revision, json_extract(p.page_json, '$.title') AS title
       FROM silan_note_pages p JOIN silan_work_objects o USING (environment_id, owner_scope, object_id)
       WHERE p.environment_id = ${owner.environmentId} AND p.owner_scope = ${owner.ownerScope}
         AND o.lifecycle = 'active'
         ${spaceFilter}
-        AND p.object_id > ${after ?? ""}
-        ${query?.trim() ? sql`AND instr(lower(json_extract(p.page_json, '$.title')), lower(${query.trim()})) > 0` : sql``}
-      ORDER BY p.object_id LIMIT ${limit + 1}
+        AND instr(lower(json_extract(p.page_json, '$.title')), lower(${trimmedQuery})) > 0
+      ORDER BY p.object_id ASC
     `.pipe(Effect.orDie);
-    const pages = rows.slice(0, limit);
-    return { pages, nextCursor: rows.length > limit ? pages.at(-1)!.objectId : null };
+
+    const literal = silanFtsLiteralQuery(trimmedQuery);
+    const bodyRows = literal
+      ? yield* sql<{
+          readonly objectId: SilanWorkObjectId;
+          readonly revision: SilanRevision;
+          readonly title: string;
+          readonly blockId: typeof SilanNoteBlockId.Type;
+          readonly plainText: string;
+          readonly score: number;
+        }>`
+          WITH matched AS (
+            SELECT
+              p.object_id AS objectId,
+              o.revision AS revision,
+              json_extract(p.page_json, '$.title') AS title,
+              s.block_id AS blockId,
+              s.plain_text AS plainText,
+              s.position AS position,
+              bm25(silan_note_block_fts) AS score
+            FROM silan_note_block_fts fts
+            JOIN silan_note_block_search s ON s.position = fts.rowid
+            JOIN silan_note_pages p
+              ON p.environment_id = s.environment_id
+             AND p.owner_scope = s.owner_scope
+             AND p.object_id = s.object_id
+            JOIN silan_work_objects o
+              ON o.environment_id = p.environment_id
+             AND o.owner_scope = p.owner_scope
+             AND o.object_id = p.object_id
+            WHERE silan_note_block_fts MATCH ${literal.match}
+              AND fts.environment_id = ${owner.environmentId}
+              AND fts.owner_scope = ${owner.ownerScope}
+              AND o.lifecycle = 'active'
+              ${spaceFilter}
+          ),
+          ranked AS (
+            SELECT
+              objectId,
+              revision,
+              title,
+              blockId,
+              plainText,
+              score,
+              ROW_NUMBER() OVER (
+                PARTITION BY objectId
+                ORDER BY score ASC, position ASC
+              ) AS blockRank
+            FROM matched
+          )
+          SELECT objectId, revision, title, blockId, plainText, score
+          FROM ranked
+          WHERE blockRank = 1
+          ORDER BY score ASC, objectId ASC
+        `.pipe(Effect.orDie)
+      : [];
+
+    const bodyHitByObjectId = new Map(bodyRows.map((row) => [row.objectId, row]));
+    const titleObjectIds = new Set(titleRows.map((row) => row.objectId));
+    const combined: Array<SilanFindNotePagesResult["pages"][number]> = [
+      ...titleRows.map((row) => {
+        const bodyHit = bodyHitByObjectId.get(row.objectId);
+        return bodyHit
+          ? {
+              objectId: row.objectId,
+              revision: row.revision,
+              title: row.title,
+              match: {
+                blockId: bodyHit.blockId,
+                snippet: buildNoteSnippet(bodyHit.plainText, trimmedQuery),
+              },
+            }
+          : { objectId: row.objectId, revision: row.revision, title: row.title };
+      }),
+      ...bodyRows
+        .filter((row) => !titleObjectIds.has(row.objectId))
+        .map((row) => ({
+          objectId: row.objectId,
+          revision: row.revision,
+          title: row.title,
+          match: {
+            blockId: row.blockId,
+            snippet: buildNoteSnippet(row.plainText, trimmedQuery),
+          },
+        })),
+    ];
+
+    const startIndex =
+      after === undefined ? 0 : combined.findIndex((page) => page.objectId === after) + 1;
+    const slice = after !== undefined && startIndex === 0 ? [] : combined.slice(startIndex);
+    const pages = slice.slice(0, limit);
+    return {
+      pages,
+      nextCursor: slice.length > limit ? pages.at(-1)!.objectId : null,
+    };
   }, store.readSnapshot);
 
   const readBlocks = Effect.fn("SilanNotes.readBlocks")(function* (
@@ -887,6 +1160,7 @@ const make = Effect.gen(function* () {
       if (action === "permanentlyDelete") {
         if (actor !== "client") return yield* readOnlyError;
         revision = yield* objects.revise(current, "deleted", current.readOnly, actor, now);
+        yield* dropPageSearchIndex(owner, id);
         yield* sql`DELETE FROM silan_note_pages WHERE ${target(owner, id)}`;
         yield* noteFiles.dropPageReferences(owner, id);
         return { objectId: id, revision, lifecycle: null };
@@ -987,6 +1261,18 @@ const make = Effect.gen(function* () {
       now,
       botAuthor,
     );
+    if (action === "archive" || action === "trash") {
+      yield* dropPageSearchIndex(owner, id);
+    } else if (action === "restore") {
+      yield* rebuildPageSearchIndex(owner, id);
+    } else if (lifecycle === "active") {
+      yield* syncBlocksSearchIndex(
+        owner,
+        id,
+        Object.values(version.snapshot.block_tree.by_id),
+        removedBlockIds,
+      );
+    }
     // These versions contain changed blocks only. The history entry records deletions alongside them.
     yield* writeHistory(owner, id, version, {
       revision,

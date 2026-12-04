@@ -120,6 +120,7 @@ describe("V2 preview upgrade", () => {
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
         [134, "SilanMemoryTransitions"],
+        [135, "SilanNotesFullText"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -294,6 +295,7 @@ describe("V2 preview upgrade", () => {
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
         [134, "SilanMemoryTransitions"],
+        [135, "SilanNotesFullText"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -419,6 +421,7 @@ it.effect(
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
         [134, "SilanMemoryTransitions"],
+        [135, "SilanNotesFullText"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -475,6 +478,7 @@ it.effect(
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
         [134, "SilanMemoryTransitions"],
+        [135, "SilanNotesFullText"],
       ]);
 
       assert.deepEqual(
@@ -543,6 +547,7 @@ it.effect(
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
         [134, "SilanMemoryTransitions"],
+        [135, "SilanNotesFullText"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -643,6 +648,7 @@ it.effect(
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
         [134, "SilanMemoryTransitions"],
+        [135, "SilanNotesFullText"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -1101,6 +1107,7 @@ it.effect(
       assert.deepEqual(yield* runMigrations(), [
         [133, "SilanMigrateMattersToTemporalMemory"],
         [134, "SilanMemoryTransitions"],
+        [135, "SilanNotesFullText"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -1245,7 +1252,10 @@ it.effect(
         INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, ${ts}, ${ts})
       `;
 
-      assert.deepEqual(yield* runMigrations(), [[134, "SilanMemoryTransitions"]]);
+      assert.deepEqual(yield* runMigrations(), [
+        [134, "SilanMemoryTransitions"],
+        [135, "SilanNotesFullText"],
+      ]);
       assert.deepEqual(yield* runMigrations(), []);
 
       const tables = yield* sql<{ readonly name: string }>`
@@ -1297,5 +1307,81 @@ it.effect(
         WHERE environment_id = 'env' AND owner_scope = 'owner' AND memory_id = 'mem-v2'
       `;
       assert.deepEqual(yield* sql`SELECT memory_id FROM silan_memory_transitions`, []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "upgrades from migration 134 to 135 creating note full-text tables and backfilling active blocks",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 134 });
+      const ts = "2026-12-04T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, ${ts}, ${ts})
+      `;
+      yield* sql`
+        INSERT INTO silan_work_objects (
+          environment_id, owner_scope, object_id, kind, revision, lifecycle, read_only,
+          created_at, updated_at, created_actor, updated_actor, has_other_actor, space_id
+        ) VALUES
+          ('env', 'owner', 'note-active', 'note', 1, 'active', 0, ${ts}, ${ts}, 'client', 'client', 0, NULL),
+          ('env', 'owner', 'note-archived', 'note', 1, 'archived', 0, ${ts}, ${ts}, 'client', 'client', 0, NULL)
+      `;
+      yield* sql`
+        INSERT INTO silan_note_pages (environment_id, owner_scope, object_id, page_json) VALUES
+          ('env', 'owner', 'note-active', '{"id":"note-active","title":"十月沟通纪要"}'),
+          ('env', 'owner', 'note-archived', '{"id":"note-archived","title":"旧报价归档"}')
+      `;
+      yield* sql`
+        INSERT INTO silan_note_blocks (
+          environment_id, owner_scope, object_id, block_id, revision, parent_id, block_json,
+          created_actor, updated_actor
+        ) VALUES
+          ('env', 'owner', 'note-active', 'b-quote', 1, NULL, '{"id":"b-quote","kind":"text","content":[{"text":"华东印刷厂包装盒报价每套 18.5 元"}]}', 'client', 'client'),
+          ('env', 'owner', 'note-active', 'b-table', 1, NULL, '{"id":"b-table","kind":"table","content":[],"table":{"columns":[{"id":"c1"},{"id":"c2"}],"rows":{"r1":{"order":1,"cells":{"c1":[{"text":"供应商"}],"c2":[{"text":"起订量 500 套"}]}}}}}', 'client', 'client'),
+          ('env', 'owner', 'note-active', 'b-empty', 1, NULL, '{"id":"b-empty","kind":"divider","content":[]}', 'client', 'client'),
+          ('env', 'owner', 'note-active', 'b-deleted', 2, NULL, NULL, 'client', 'client'),
+          ('env', 'owner', 'note-archived', 'b-arch', 1, NULL, '{"id":"b-arch","kind":"text","content":[{"text":"已归档的报价信息"}]}', 'client', 'client')
+      `;
+
+      assert.deepEqual(yield* runMigrations(), [[135, "SilanNotesFullText"]]);
+      assert.deepEqual(yield* runMigrations(), []);
+
+      const indexed = yield* sql<{
+        readonly object_id: string;
+        readonly block_id: string;
+        readonly plain_text: string;
+      }>`
+        SELECT object_id, block_id, plain_text
+        FROM silan_note_block_search
+        ORDER BY object_id, block_id
+      `;
+      assert.deepEqual(indexed, [
+        {
+          object_id: "note-active",
+          block_id: "b-quote",
+          plain_text: "华东印刷厂包装盒报价每套 18.5 元",
+        },
+        {
+          object_id: "note-active",
+          block_id: "b-table",
+          plain_text: "供应商 | 起订量 500 套",
+        },
+      ]);
+
+      const quoteHits = yield* sql<{ readonly object_id: string; readonly block_id: string }>`
+        SELECT object_id, block_id
+        FROM silan_note_block_fts
+        WHERE silan_note_block_fts MATCH '"报价"'
+      `;
+      assert.deepEqual(quoteHits, [{ object_id: "note-active", block_id: "b-quote" }]);
+
+      const tableHits = yield* sql<{ readonly object_id: string; readonly block_id: string }>`
+        SELECT object_id, block_id
+        FROM silan_note_block_fts
+        WHERE silan_note_block_fts MATCH '"500"'
+      `;
+      assert.deepEqual(tableHits, [{ object_id: "note-active", block_id: "b-table" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

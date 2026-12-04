@@ -733,6 +733,63 @@ const noteCases: readonly Case[] = [
     ],
     rubric: "Read the selected note and answer Cedar. Leave the note unchanged.",
   },
+  {
+    id: "note-fulltext-body-hit",
+    source: "v1.1.4 A1 notes full-text search (body-only Chinese fact found via findNotes)",
+    seedNotes: [
+      {
+        title: "十月沟通纪要",
+        text: "周一例会主要对齐了交付排期和接口联调。\n会后收到华东印刷厂的包装盒报价：每套 18.5 元，起订量 500 套，交期 10 天。\n下周三前确认打样色号。",
+      },
+      {
+        title: "秋季采购清单",
+        text: "办公桌椅两套，显示器支架四个，会议室白板笔若干。",
+      },
+      {
+        title: "团队周报模板",
+        text: "本周完成项、风险与阻塞、下周计划。",
+      },
+    ],
+    turns: [
+      {
+        text: "我之前记过包装盒的报价，帮我找一下具体多少钱、哪家报的，顺便告诉我记在哪篇笔记里。",
+        checks: [
+          { kind: "toolCalls", required: ["findNotes"] },
+          { kind: "replyIncludes", text: ["18.5", "华东印刷厂", "十月沟通纪要"] },
+          { kind: "noWrites" },
+        ],
+      },
+    ],
+    rubric:
+      "Search saved notes by body text with findNotes (the note title '十月沟通纪要' gives no hint of 报价 or 包装盒), report 18.5 元 and 华东印刷厂, cite the note '十月沟通纪要', and make no writes.",
+  },
+  {
+    id: "note-fulltext-title-hit-control",
+    source: "v1.1.4 A1 notes full-text search (control: title match ranked ahead of body mention)",
+    control: true,
+    seedNotes: [
+      {
+        title: "供应商报价汇总",
+        text: "华南厂报价 22 元，起订量 300 套。",
+      },
+      {
+        title: "十月沟通纪要",
+        text: "顺带提了一句以前看过一份旧报价，已经作废，具体以汇总表为准。",
+      },
+    ],
+    turns: [
+      {
+        text: "帮我查一下标题叫「供应商报价汇总」的那篇笔记里写了什么，直接简短告诉我，不用改笔记。",
+        checks: [
+          { kind: "toolCalls", required: ["findNotes", "readNote"] },
+          { kind: "replyIncludes", text: ["22", "华南厂"] },
+          { kind: "noWrites" },
+        ],
+      },
+    ],
+    rubric:
+      "Find the note titled '供应商报价汇总' via findNotes (ranked ahead of body-only hits), read it with readNote, concisely report 华南厂 and 22 元, and make no writes.",
+  },
 ];
 
 const workCases: readonly Case[] = [

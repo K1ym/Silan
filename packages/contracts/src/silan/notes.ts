@@ -416,6 +416,12 @@ export const SilanFindNotePagesResult = Schema.Struct({
       objectId: SilanWorkObjectId,
       revision: SilanRevision,
       title,
+      match: Schema.optionalKey(
+        Schema.Struct({
+          blockId: SilanNoteBlockId,
+          snippet: Schema.String,
+        }),
+      ),
     }),
   ),
   nextCursor: Schema.NullOr(SilanWorkObjectId),

@@ -34,7 +34,7 @@ export const SilanNotesToolkit = Toolkit.make(
   Tool.make("t3_notes_find_pages", {
     ...read,
     description:
-      "Search the owner's active Notes pages by title, or list them. Page with nextCursor as after.",
+      "Search the owner's active Notes pages by title or body text, or list them. Page with nextCursor as after.",
     parameters: SilanFindNotePagesInput,
     success: SilanFindNotePagesResult,
   })
