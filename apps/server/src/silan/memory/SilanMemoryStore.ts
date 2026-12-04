@@ -1,11 +1,20 @@
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as Scheduler from "../../scheduling/Scheduler.ts";
 import { canAccessMemory } from "./store/access.ts";
-import { makeMemoryStoreAudit } from "./store/audit.ts";
+import {
+  MEMORY_ACCESS_LOG_MAX_ROWS_PER_OWNER,
+  MEMORY_ACCESS_LOG_PRUNE_INTERVAL_MS,
+  MEMORY_ACCESS_LOG_RETENTION_DAYS,
+  makeMemoryStoreAudit,
+} from "./store/audit.ts";
 import { makeMemoryStoreBotRead } from "./store/botMemoryRead.ts";
 import { makeMemoryStoreDisclosure } from "./store/disclosure.ts";
 import { makeMemoryStoreGrants } from "./store/grants.ts";
@@ -21,7 +30,14 @@ import {
   type SilanMemoryStoreDeps,
 } from "./store/types.ts";
 
-export { SilanMemoryStoreError, canAccessMemory, entrySpaceId, formatMemoryScopeLabel };
+export {
+  MEMORY_ACCESS_LOG_MAX_ROWS_PER_OWNER,
+  MEMORY_ACCESS_LOG_RETENTION_DAYS,
+  SilanMemoryStoreError,
+  canAccessMemory,
+  entrySpaceId,
+  formatMemoryScopeLabel,
+};
 
 export type {
   SilanMemoryAccessActor,
@@ -108,6 +124,28 @@ const make = Effect.gen(function* () {
     recordAccesses: audit.recordAccesses,
   });
   const workingRules = makeMemoryStoreWorkingRules(deps, shared);
+
+  const scheduler = Option.getOrUndefined(yield* Effect.serviceOption(Scheduler.Scheduler));
+  if (scheduler !== undefined) {
+    const lastPrunedAtMs = yield* Ref.make<number | null>(null);
+    const runDailyAccessLogRetention = Effect.fn("SilanMemoryStore.runDailyAccessLogRetention")(
+      function* () {
+        const now = yield* DateTime.now;
+        const nowMs = DateTime.toEpochMillis(now);
+        const previousMs = yield* Ref.get(lastPrunedAtMs);
+        if (
+          previousMs !== null &&
+          nowMs >= previousMs &&
+          nowMs - previousMs < MEMORY_ACCESS_LOG_PRUNE_INTERVAL_MS
+        ) {
+          return;
+        }
+        yield* audit.pruneAccessLog({ now });
+        yield* Ref.set(lastPrunedAtMs, nowMs);
+      },
+    );
+    yield* scheduler.register("silan-memory-access-log-retention", runDailyAccessLogRetention());
+  }
 
   return {
     ...queries,

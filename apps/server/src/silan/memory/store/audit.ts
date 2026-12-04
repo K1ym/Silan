@@ -30,6 +30,24 @@ const decodeAccessLogItem = Schema.decodeUnknownSync(SilanMemoryAccessLogItem);
 
 const DEFAULT_ACCESS_LOG_LIMIT = 100;
 const MAX_ACCESS_LOG_LIMIT = 500;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+export const MEMORY_ACCESS_LOG_RETENTION_DAYS = 90;
+export const MEMORY_ACCESS_LOG_MAX_ROWS_PER_OWNER = 50_000;
+export const MEMORY_ACCESS_LOG_PRUNE_INTERVAL_MS = MS_PER_DAY;
+
+export interface SilanPruneMemoryAccessLogOptions {
+  readonly retentionDays?: number | undefined;
+  readonly maxRowsPerOwner?: number | undefined;
+  readonly now?: DateTime.Utc | undefined;
+}
+
+export interface SilanPruneMemoryAccessLogResult {
+  readonly deletedByAge: number;
+  readonly deletedByCap: number;
+  readonly totalDeleted: number;
+  readonly cutoffIso: string;
+}
 
 export interface SilanMemoryAccessLogInput {
   readonly actorKind: SilanMemoryAccessActorKind;
@@ -313,9 +331,85 @@ export function makeMemoryStoreAudit(
     };
   });
 
+  const pruneAccessLog = Effect.fn("SilanMemoryStore.pruneAccessLog")(function* (
+    options: SilanPruneMemoryAccessLogOptions = {},
+  ): Effect.fn.Return<SilanPruneMemoryAccessLogResult> {
+    const retentionDays = Math.max(
+      1,
+      Math.floor(options.retentionDays ?? MEMORY_ACCESS_LOG_RETENTION_DAYS),
+    );
+    const maxRowsPerOwner = Math.max(
+      0,
+      Math.floor(options.maxRowsPerOwner ?? MEMORY_ACCESS_LOG_MAX_ROWS_PER_OWNER),
+    );
+    const now = options.now ?? (yield* DateTime.now);
+    const cutoffIso = DateTime.formatIso(
+      DateTime.makeUnsafe(DateTime.toEpochMillis(now) - retentionDays * MS_PER_DAY),
+    );
+
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`
+            DELETE FROM silan_memory_access_log
+            WHERE created_at < ${cutoffIso}
+          `;
+          const [ageDeletedRow] = yield* sql<{ readonly count: number }>`
+            SELECT changes() AS count
+          `;
+          const deletedByAge = ageDeletedRow?.count ?? 0;
+
+          const overflowingOwners = yield* sql<{
+            readonly environmentId: string;
+            readonly ownerScope: string;
+          }>`
+            SELECT environment_id AS environmentId, owner_scope AS ownerScope
+            FROM silan_memory_access_log
+            GROUP BY environment_id, owner_scope
+            HAVING COUNT(*) > ${maxRowsPerOwner}
+          `;
+
+          let deletedByCap = 0;
+          for (const owner of overflowingOwners) {
+            if (maxRowsPerOwner === 0) {
+              yield* sql`
+                DELETE FROM silan_memory_access_log
+                WHERE environment_id = ${owner.environmentId}
+                  AND owner_scope = ${owner.ownerScope}
+              `;
+            } else {
+              yield* sql`
+                DELETE FROM silan_memory_access_log
+                WHERE id IN (
+                  SELECT id FROM silan_memory_access_log
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                  ORDER BY created_at DESC, id DESC
+                  LIMIT -1 OFFSET ${maxRowsPerOwner}
+                )
+              `;
+            }
+            const [capDeletedRow] = yield* sql<{ readonly count: number }>`
+              SELECT changes() AS count
+            `;
+            deletedByCap += capDeletedRow?.count ?? 0;
+          }
+
+          return {
+            deletedByAge,
+            deletedByCap,
+            totalDeleted: deletedByAge + deletedByCap,
+            cutoffIso,
+          };
+        }),
+      )
+      .pipe(Effect.orDie);
+  });
+
   return {
     recordAccesses,
     listAccessLog,
     listAccessLogDetailed,
+    pruneAccessLog,
   };
 }

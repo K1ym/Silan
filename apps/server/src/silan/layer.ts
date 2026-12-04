@@ -74,8 +74,8 @@ export const layerServicesWithDelegation = providePersistence(
 );
 
 export const layer = SilanReminderService.layer.pipe(
-  Layer.provide(Scheduler.layer),
   Layer.provideMerge(layerServicesWithDelegation),
+  Layer.provide(Scheduler.layer),
   Layer.provide(SilanModelDriver.layer),
   Layer.provide(
     SilanMcp.layer.pipe(

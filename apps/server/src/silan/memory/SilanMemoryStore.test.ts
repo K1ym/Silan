@@ -20,15 +20,20 @@ import {
   type SilanMemoryEntry,
 } from "@t3tools/contracts/silan/memory";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import { runMigrations } from "../../persistence/Migrations.ts";
 import { SILAN_MIGRATIONS_TABLE } from "../../persistence/silanMigrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as Scheduler from "../../scheduling/Scheduler.ts";
 import {
+  MEMORY_ACCESS_LOG_MAX_ROWS_PER_OWNER,
+  MEMORY_ACCESS_LOG_RETENTION_DAYS,
   SilanMemoryStore,
   SilanMemoryStoreError,
   canAccessMemory,
@@ -1506,6 +1511,304 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
         assert.equal(detailedGrants[0]?.botName, "Arch Reviewer");
         assert.equal(detailedGrants[0]?.reason, "Enforce lock-free migration guardrails");
       }).pipe(Effect.provide(storeTestLayer)),
+  );
+
+  it.effect(
+    "prunes memory access logs by 90-day retention and per-owner cap (strictest of both) with multi-owner isolation and preserves recent citations",
+    () =>
+      Effect.gen(function* () {
+        assert.equal(MEMORY_ACCESS_LOG_RETENTION_DAYS, 90);
+        assert.equal(MEMORY_ACCESS_LOG_MAX_ROWS_PER_OWNER, 50_000);
+
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* SilanMemoryStore;
+        const ownerB: SilanMemoryOwner = {
+          environmentId: envId,
+          ownerScope: SilanScopeId.make("owner-2"),
+        };
+        const ownerOtherEnv: SilanMemoryOwner = {
+          environmentId: EnvironmentId.make("remote-env"),
+          ownerScope,
+        };
+        yield* seedScope(sql, owner);
+        yield* seedScope(sql, ownerB);
+        yield* seedScope(sql, ownerOtherEnv);
+
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const nowMs = Date.parse("2026-12-04T00:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+        const memA = SilanMemoryId.make("mem-ret-a");
+        const memB = SilanMemoryId.make("mem-ret-b");
+        const memC = SilanMemoryId.make("mem-ret-c");
+
+        // 1. Exact 90-day boundary check: now - 90d - 1ms is pruned; exact now - 90d and recent are kept.
+        const expiredBoundaryAt = isoAt(nowMs - 90 * DAY_MS - 1);
+        const exactBoundaryAt = isoAt(nowMs - 90 * DAY_MS);
+        const recentAt = isoAt(nowMs - DAY_MS);
+        yield* store.recordAccesses(owner, [
+          {
+            actorKind: "silan",
+            memoryId: memA,
+            layer: "L1",
+            accessKind: "searched",
+            createdAt: expiredBoundaryAt,
+          },
+          {
+            actorKind: "silan",
+            memoryId: memA,
+            layer: "L2",
+            accessKind: "opened",
+            createdAt: exactBoundaryAt,
+          },
+          {
+            actorKind: "silan",
+            memoryId: memA,
+            layer: "L2",
+            accessKind: "written",
+            createdAt: recentAt,
+          },
+        ]);
+
+        const firstPrune = yield* store.pruneAccessLog();
+        assert.equal(firstPrune.deletedByAge, 1);
+        assert.equal(firstPrune.deletedByCap, 0);
+        assert.equal(firstPrune.totalDeleted, 1);
+        assert.equal(firstPrune.cutoffIso, exactBoundaryAt);
+
+        const afterAgePrune = yield* store.listAccessLog(owner, { memoryId: memA });
+        assert.deepStrictEqual(
+          afterAgePrune.map((entry) => entry.createdAt),
+          [IsoDateTime.make(recentAt), IsoDateTime.make(exactBoundaryAt)],
+        );
+        const recentDetailed = yield* store.listAccessLogDetailed(owner, {
+          memoryId: memA,
+          excludeL0: true,
+        });
+        assert.equal(recentDetailed.entries.length, 2);
+        assert.equal(recentDetailed.entries[0]?.createdAt, IsoDateTime.make(recentAt));
+
+        // 2. Cap + age combined across multiple owners and environments.
+        // Owner A currently has 2 recent rows; add 3 expired + 5 recent (two sharing a timestamp).
+        const tiedTs = isoAt(nowMs - 2 * DAY_MS);
+        for (let i = 0; i < 3; i += 1) {
+          yield* store.recordAccesses(owner, [
+            {
+              actorKind: "silan",
+              memoryId: SilanMemoryId.make(`mem-a-old-${i}`),
+              layer: "L1",
+              accessKind: "searched",
+              createdAt: isoAt(nowMs - (91 + i) * DAY_MS),
+            },
+          ]);
+        }
+        for (const [idx, ts] of [
+          [1, isoAt(nowMs - 10 * DAY_MS)],
+          [2, tiedTs],
+          [3, tiedTs],
+          [4, isoAt(nowMs - 3600 * 1000)],
+          [5, isoAt(nowMs - 1000)],
+        ] as const) {
+          yield* store.recordAccesses(owner, [
+            {
+              actorKind: "silan",
+              memoryId: SilanMemoryId.make(`mem-a-new-${idx}`),
+              layer: "L2",
+              accessKind: "opened",
+              createdAt: ts,
+            },
+          ]);
+        }
+
+        // Owner B: 1 expired + 3 recent (under cap 5 -> untouched by cap).
+        yield* store.recordAccesses(ownerB, [
+          {
+            actorKind: "silan",
+            memoryId: SilanMemoryId.make("mem-b-old"),
+            layer: "L1",
+            accessKind: "searched",
+            createdAt: isoAt(nowMs - 120 * DAY_MS),
+          },
+          {
+            actorKind: "silan",
+            memoryId: memB,
+            layer: "L1",
+            accessKind: "searched",
+            createdAt: isoAt(nowMs - 5 * DAY_MS),
+          },
+          {
+            actorKind: "silan",
+            memoryId: memB,
+            layer: "L2",
+            accessKind: "opened",
+            createdAt: isoAt(nowMs - 2 * DAY_MS),
+          },
+          {
+            actorKind: "silan",
+            memoryId: memB,
+            layer: "L2",
+            accessKind: "written",
+            createdAt: isoAt(nowMs - 1000),
+          },
+        ]);
+
+        // Same ownerScope in a different environment: 6 recent rows (trimmed to 5 independently).
+        for (let i = 0; i < 6; i += 1) {
+          yield* store.recordAccesses(ownerOtherEnv, [
+            {
+              actorKind: "silan",
+              memoryId: i === 5 ? memC : SilanMemoryId.make(`mem-c-${i}`),
+              layer: "L2",
+              accessKind: "opened",
+              createdAt: isoAt(nowMs - (6 - i) * DAY_MS),
+            },
+          ]);
+        }
+
+        const combinedPrune = yield* store.pruneAccessLog({ maxRowsPerOwner: 5 });
+        assert.equal(combinedPrune.deletedByAge, 4);
+        assert.equal(combinedPrune.deletedByCap, 3);
+        assert.equal(combinedPrune.totalDeleted, 7);
+
+        const ownerALogs = yield* store.listAccessLog(owner);
+        assert.equal(ownerALogs.length, 5);
+        assert.deepStrictEqual(
+          ownerALogs.map((entry) => entry.memoryId),
+          [
+            SilanMemoryId.make("mem-a-new-5"),
+            SilanMemoryId.make("mem-a-new-4"),
+            SilanMemoryId.make("mem-a-new-3"),
+            SilanMemoryId.make("mem-a-new-2"),
+            memA,
+          ],
+        );
+
+        const ownerBLogs = yield* store.listAccessLog(ownerB);
+        assert.equal(ownerBLogs.length, 3);
+        assert.isTrue(ownerBLogs.every((entry) => entry.memoryId === memB));
+
+        const ownerOtherEnvLogs = yield* store.listAccessLog(ownerOtherEnv);
+        assert.equal(ownerOtherEnvLogs.length, 5);
+        assert.isFalse(
+          ownerOtherEnvLogs.some((entry) => entry.memoryId === SilanMemoryId.make("mem-c-0")),
+        );
+        assert.isTrue(ownerOtherEnvLogs.some((entry) => entry.memoryId === memC));
+
+        // 3. Age stricter than cap: 2 recent + 6 expired with cap 5 -> age deletes all 6, leaving 2.
+        const ownerAgeStricter: SilanMemoryOwner = {
+          environmentId: envId,
+          ownerScope: SilanScopeId.make("owner-age-stricter"),
+        };
+        yield* seedScope(sql, ownerAgeStricter);
+        for (let i = 0; i < 6; i += 1) {
+          yield* store.recordAccesses(ownerAgeStricter, [
+            {
+              actorKind: "silan",
+              memoryId: SilanMemoryId.make(`mem-as-old-${i}`),
+              layer: "L1",
+              accessKind: "searched",
+              createdAt: isoAt(nowMs - (95 + i) * DAY_MS),
+            },
+          ]);
+        }
+        for (let i = 0; i < 2; i += 1) {
+          yield* store.recordAccesses(ownerAgeStricter, [
+            {
+              actorKind: "silan",
+              memoryId: SilanMemoryId.make(`mem-as-new-${i}`),
+              layer: "L2",
+              accessKind: "opened",
+              createdAt: isoAt(nowMs - (i + 1) * DAY_MS),
+            },
+          ]);
+        }
+        const ageWins = yield* store.pruneAccessLog({ maxRowsPerOwner: 5 });
+        assert.equal(ageWins.deletedByAge, 6);
+        assert.equal(ageWins.deletedByCap, 0);
+        assert.equal((yield* store.listAccessLog(ownerAgeStricter)).length, 2);
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
+
+  it.effect(
+    "registers a daily access-log retention sweep on Scheduler without touching ScheduledTaskService",
+    () => {
+      const registered: Array<{ readonly name: string; readonly run: Effect.Effect<void> }> = [];
+      const schedulerSpy = Layer.succeed(Scheduler.Scheduler, {
+        register: <E, R>(name: string, runDueWork: Effect.Effect<void, E, R>) =>
+          Effect.gen(function* () {
+            const context = yield* Effect.context<R>();
+            registered.push({
+              name,
+              run: runDueWork.pipe(Effect.provideContext(context), Effect.ignore),
+            });
+          }),
+      });
+      const scheduledLayer = unifiedMemoryStoreLayer.pipe(
+        Layer.provide(schedulerSpy),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      return Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* SilanMemoryStore;
+        yield* seedScope(sql, owner);
+
+        const job = registered.find((entry) => entry.name === "silan-memory-access-log-retention");
+        assert.isDefined(job);
+
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const HOUR_MS = 60 * 60 * 1000;
+        const t0 = Date.parse("2026-12-04T00:00:00.000Z");
+        yield* TestClock.setTime(t0);
+        const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+        yield* store.recordAccesses(owner, [
+          {
+            actorKind: "silan",
+            memoryId: SilanMemoryId.make("mem-sched-expired"),
+            layer: "L1",
+            accessKind: "searched",
+            createdAt: isoAt(t0 - 91 * DAY_MS),
+          },
+          {
+            actorKind: "silan",
+            memoryId: SilanMemoryId.make("mem-sched-soon"),
+            layer: "L2",
+            accessKind: "opened",
+            createdAt: isoAt(t0 - 90 * DAY_MS + 12 * HOUR_MS),
+          },
+          {
+            actorKind: "silan",
+            memoryId: SilanMemoryId.make("mem-sched-fresh"),
+            layer: "L2",
+            accessKind: "written",
+            createdAt: isoAt(t0 - HOUR_MS),
+          },
+        ]);
+
+        // Initial run prunes the already-expired row.
+        yield* job!.run;
+        assert.deepStrictEqual(
+          (yield* store.listAccessLog(owner)).map((entry) => entry.memoryId),
+          [SilanMemoryId.make("mem-sched-fresh"), SilanMemoryId.make("mem-sched-soon")],
+        );
+
+        // 18h later (< 24h cadence): second row is now >90d old, but daily gate skips until 24h elapse.
+        yield* TestClock.setTime(t0 + 18 * HOUR_MS);
+        yield* job!.run;
+        assert.equal((yield* store.listAccessLog(owner)).length, 2);
+
+        // 24h after initial run: daily gate opens and prunes the newly expired row.
+        yield* TestClock.setTime(t0 + 24 * HOUR_MS);
+        yield* job!.run;
+        assert.deepStrictEqual(
+          (yield* store.listAccessLog(owner)).map((entry) => entry.memoryId),
+          [SilanMemoryId.make("mem-sched-fresh")],
+        );
+      }).pipe(Effect.provide(scheduledLayer));
+    },
   );
 });
 
