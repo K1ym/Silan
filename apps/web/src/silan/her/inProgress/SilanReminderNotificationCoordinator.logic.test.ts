@@ -3,6 +3,7 @@ import { SilanMemoryId } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryReminderPayload } from "@t3tools/contracts/silan/temporal";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   buildReminderNotificationPlans,
   shouldShowReminderDesktopNotification,
@@ -40,9 +41,6 @@ function makeReminder(
     ...overrides,
   };
 }
-
-const identityResolve = ((text: string, options?: Record<string, unknown>) =>
-  text.replace(/\{(\w+)\}/g, (_, key: string) => String(options?.[key] ?? `{${key}}`))) as never;
 
 describe("SilanReminderNotificationCoordinator.logic", () => {
   it("suppresses desktop notifications when permission is missing, mode disables them, or window is focused", () => {
@@ -89,7 +87,7 @@ describe("SilanReminderNotificationCoordinator.logic", () => {
     const r2 = makeReminder("b", { summary: "Pay rent" });
     const r3 = makeReminder("c", { summary: "Dentist visit" });
 
-    const single = buildReminderNotificationPlans(ENV_ID, [r1], identityResolve);
+    const single = buildReminderNotificationPlans(ENV_ID, [r1], m);
     expect(single).toHaveLength(1);
     expect(single[0]).toMatchObject({
       kind: "single",
@@ -98,7 +96,7 @@ describe("SilanReminderNotificationCoordinator.logic", () => {
       tag: silanReminderNotificationTag(ENV_ID, r1.lineageId),
     });
 
-    const pair = buildReminderNotificationPlans(ENV_ID, [r1, r2], identityResolve);
+    const pair = buildReminderNotificationPlans(ENV_ID, [r1, r2], m);
     expect(pair).toHaveLength(2);
     expect(pair[1]).toMatchObject({
       kind: "single",
@@ -106,7 +104,7 @@ describe("SilanReminderNotificationCoordinator.logic", () => {
       body: "Scheduled reminder",
     });
 
-    const burst = buildReminderNotificationPlans(ENV_ID, [r1, r2, r3], identityResolve);
+    const burst = buildReminderNotificationPlans(ENV_ID, [r1, r2, r3], m);
     expect(burst).toHaveLength(1);
     expect(burst[0]).toMatchObject({
       kind: "aggregate",

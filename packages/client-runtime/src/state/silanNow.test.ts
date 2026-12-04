@@ -784,8 +784,18 @@ describe("silanNow", () => {
       latestRun: {
         runId: RunId.make("run-1"),
         status: "running",
+        requestedAt: "2026-12-04T09:49:00.000Z",
         startedAt: "2026-12-04T09:50:00.000Z",
         completedAt: null,
+        assistantMessageId: null,
+      },
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: null,
+        lastError: null,
+        updatedAt: "2026-12-04T09:50:00.000Z",
       },
     });
     const workState = resolveSilanNowState({

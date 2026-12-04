@@ -1493,6 +1493,7 @@ it("refreshes forkOriginSummary at equal revision and merges aroundMessageId pag
 
 it("records memoryReminderFired batches and memoryReminderResolved events while bumping memorySequence", () => {
   const memId = SilanMemoryId.make("a".repeat(32));
+  const ownerScope = SilanScopeId.make("s".repeat(32));
   const baseline = applyEvent(
     emptySilanState,
     { ...snapshot, reset: true, sequence: 1 },
@@ -1503,6 +1504,7 @@ it("records memoryReminderFired batches and memoryReminderResolved events while 
     {
       type: "memoryReminderFired",
       environmentId,
+      ownerScope,
       sequence: 2,
       reminders: [
         {
@@ -1541,6 +1543,7 @@ it("records memoryReminderFired batches and memoryReminderResolved events while 
     {
       type: "memoryReminderResolved",
       environmentId,
+      ownerScope,
       sequence: 3,
       lineageId: memId,
       memoryId: memId,

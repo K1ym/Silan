@@ -271,7 +271,8 @@ vi.mock("../../../state/query", () => ({
   },
 }));
 
-vi.mock("../../spaces/silanSpacesQuery", () => ({
+vi.mock(import("../../spaces/silanSpacesQuery"), async (original) => ({
+  ...(await original()),
   useSilanSpaces: () => ({
     spaces: mockData.spaces,
     spacesById: new Map(mockData.spaces.map((space) => [space.id, space])),
