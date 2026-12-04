@@ -435,22 +435,19 @@ const make = Effect.gen(function* () {
   const selectCredentialsFrom = (owner: SilanOwner) => sql`
     SELECT ${credentialColumns}
     FROM silan_credentials
-    LEFT JOIN (
-      SELECT
-        credential_id,
-        actor_kind,
-        actor_ref,
-        ROW_NUMBER() OVER (
-          PARTITION BY credential_id
-          ORDER BY at DESC, audit_id DESC
-        ) AS rn
-      FROM silan_credential_audit
-      WHERE environment_id = ${owner.environmentId}
-        AND owner_scope = ${owner.ownerScope}
-        AND action = 'used'
-    ) last_used
-      ON last_used.credential_id = silan_credentials.credential_id
-     AND last_used.rn = 1
+    LEFT JOIN silan_credential_audit last_used
+      ON last_used.environment_id = ${owner.environmentId}
+     AND last_used.owner_scope = ${owner.ownerScope}
+     AND last_used.audit_id = (
+       SELECT a.audit_id
+       FROM silan_credential_audit a
+       WHERE a.environment_id = ${owner.environmentId}
+         AND a.owner_scope = ${owner.ownerScope}
+         AND a.credential_id = silan_credentials.credential_id
+         AND a.action = 'used'
+       ORDER BY a.at DESC, a.audit_id DESC
+       LIMIT 1
+     )
   `;
 
   const nowIso = Effect.fnUntraced(function* () {
