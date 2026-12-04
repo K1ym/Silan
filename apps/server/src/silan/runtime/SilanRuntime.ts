@@ -2162,6 +2162,10 @@ const make = Effect.gen(function* () {
                         : {}),
                       source,
                       evidenceQuote: input.quote,
+                      ...(input.replacesMemoryId !== undefined
+                        ? { replacesMemoryId: input.replacesMemoryId }
+                        : {}),
+                      ...(input.reason !== undefined ? { transitionReason: input.reason } : {}),
                       now,
                     });
                     if (entry.status === "active") {
@@ -2221,6 +2225,7 @@ const make = Effect.gen(function* () {
                         : {}),
                       source,
                       evidenceQuote: input.quote,
+                      ...(input.reason !== undefined ? { transitionReason: input.reason } : {}),
                       now,
                     });
                     yield* bumpEpoch;

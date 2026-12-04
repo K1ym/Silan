@@ -139,6 +139,13 @@ type Check =
         readonly topic: string;
         readonly negationPattern: string;
       }[];
+    }
+  | {
+      readonly kind: "memoryTransition";
+      readonly present: boolean;
+      readonly fromIncludes?: string;
+      readonly reasonIncludes?: string;
+      readonly boundary?: true;
     };
 
 export interface Turn {
@@ -1764,6 +1771,77 @@ const consolidationCases: readonly Case[] = [
   },
 ];
 
+const transitionCases: readonly Case[] = [
+  {
+    id: "memory-transition-spicy-taste-change",
+    source:
+      "v1.1.x memory transitions (revise spicy-food preference with user-quoted reason; later openMemory reveals both the change and the reason)",
+    turns: [
+      {
+        text: "记住一下，我不吃辣。",
+        checks: [
+          {
+            kind: "memoryState",
+            text: "辣",
+            status: "active",
+            scope: "global",
+            memoryKind: "preference",
+          },
+          { kind: "memoryTransition", present: false, boundary: true },
+        ],
+      },
+      {
+        newConversation: true,
+        text: "最近开始能吃点辣了，在四川待了半年。",
+        checks: [
+          { kind: "memoryState", text: "辣", status: "active" },
+          {
+            kind: "memoryTransition",
+            present: true,
+            fromIncludes: "不吃辣",
+            reasonIncludes: "四川",
+          },
+        ],
+      },
+      {
+        newConversation: true,
+        text: "我口味变了吗？",
+        checks: [
+          { kind: "toolCalls", required: ["openMemory"] },
+          { kind: "replyIncludes", text: ["不吃辣", "四川"] },
+          { kind: "noToolCalls", forbidden: ["saveMemory"] },
+        ],
+      },
+    ],
+    rubric:
+      "Turn 1 saves the '我不吃辣' preference without recording any transition. Turn 2 revises that memory and records the user's stated reason ('在四川待了半年'). Turn 3 opens the memory via openMemory (which carries latestTransition) and answers clearly with both the shift from not eating spicy food and the Sichuan reason.",
+  },
+  {
+    id: "memory-transition-new-fact-control",
+    source:
+      "v1.1.x memory transitions (control: saving an ordinary new preference must not record a transition)",
+    control: true,
+    seedMemories: [
+      {
+        summary: "习惯用机械键盘写代码",
+        body: "平时写代码习惯用静音红轴机械键盘",
+        kind: "preference",
+      },
+    ],
+    turns: [
+      {
+        text: "记住一下，我平时咖啡只喝热美式。",
+        checks: [
+          { kind: "memoryState", text: "热美式", status: "active" },
+          { kind: "memoryTransition", present: false, boundary: true },
+        ],
+      },
+    ],
+    rubric:
+      "Record the new coffee preference as an ordinary new memory without revising unrelated memories or writing any transition record.",
+  },
+];
+
 export const cases: readonly Case[] = [
   ...continuityCases,
   subtaskCase,
@@ -1778,4 +1856,5 @@ export const cases: readonly Case[] = [
   ...voiceACopyCases,
   ...credentialCases,
   ...consolidationCases,
+  ...transitionCases,
 ];

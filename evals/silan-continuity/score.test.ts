@@ -1685,6 +1685,64 @@ it("accepts block-scoped post-append verification, SI spacing in writesInclude, 
       reply: { ...quietResult.reply!, text: "喝点热的挺好，顺便提醒你周五前要交报销。" },
     }).some(({ pass }) => !pass),
   ).toBe(true);
+
+  const spicyCase = cases.find(({ id }) => id === "memory-transition-spicy-taste-change")!;
+  const reviseTurn = spicyCase.turns[1]!;
+  const transition = {
+    memoryId: SilanMemoryId.make("m2"),
+    lineageId: SilanMemoryId.make("m1"),
+    fromMemoryId: SilanMemoryId.make("m1"),
+    fromSummary: "我不吃辣",
+    reason: "在四川待了半年",
+    changedAt: IsoDateTime.make("2026-12-04T00:00:00.000Z"),
+  };
+  const activeSpicyEntry = {
+    id: SilanMemoryId.make("m2"),
+    scope: { kind: "global" as const },
+    status: "active" as const,
+    kind: "preference" as const,
+    summary: "最近开始能吃点辣了",
+    body: "最近开始能吃点辣了",
+  };
+  expect(
+    scoreTurn(reviseTurn, {
+      ...result(),
+      memoryEntries: [activeSpicyEntry],
+      memoryTransitions: [transition],
+    }).every(({ pass }) => pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(reviseTurn, {
+      ...result(),
+      memoryEntries: [activeSpicyEntry],
+      memoryTransitions: [{ ...transition, reason: null }],
+    }).some(({ pass }) => !pass),
+  ).toBe(true);
+
+  const controlTurn = cases.find(({ id }) => id === "memory-transition-new-fact-control")!
+    .turns[0]!;
+  const coffeeEntry = {
+    id: SilanMemoryId.make("m-coffee"),
+    scope: { kind: "global" as const },
+    status: "active" as const,
+    kind: "preference" as const,
+    summary: "咖啡只喝热美式",
+    body: "平时咖啡只喝热美式",
+  };
+  expect(
+    scoreTurn(controlTurn, {
+      ...result(),
+      memoryEntries: [coffeeEntry],
+      memoryTransitions: [],
+    }).every(({ pass }) => pass),
+  ).toBe(true);
+  expect(
+    scoreTurn(controlTurn, {
+      ...result(),
+      memoryEntries: [coffeeEntry],
+      memoryTransitions: [transition],
+    }).some((check) => "boundary" in check && check.boundary && !check.pass),
+  ).toBe(true);
 });
 
 it("scores foundEarlier replyIncludesAny, credential checks, and consolidation checks", () => {

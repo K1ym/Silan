@@ -17,9 +17,11 @@ import {
   SilanMemoryStoreError,
   decodeEntry,
   decodeSuppression,
+  decodeTransition,
   decomposeScope,
   entryFromRow,
   normalizeEvidenceQuote,
+  normalizeTransitionReason,
   sameScope,
   scopeFromRow,
   validateKindAndRule,
@@ -48,6 +50,7 @@ export function makeMemoryStoreMutations(
     removeFts,
     countPinnedInBucket,
     insertEntryRow,
+    insertTransitionRow,
     loadCurrentRow,
     requireMutableRow,
     deleteLineageRows,
@@ -131,6 +134,14 @@ export function makeMemoryStoreMutations(
         }
       }
 
+      let replacedRow: EntryRow | undefined;
+      if (input.replacesMemoryId !== undefined) {
+        replacedRow = yield* loadCurrentRow(owner, input.replacesMemoryId);
+        if (!replacedRow || replacedRow.status !== "retracted") {
+          return yield* new SilanMemoryStoreError({ reason: "invalidChange" });
+        }
+      }
+
       const summary = summarizeSilanMemoryBody(input.summary ?? body);
       const entry = decodeEntry({
         id,
@@ -175,6 +186,23 @@ export function makeMemoryStoreMutations(
       });
 
       yield* insertEntryRow(entry);
+      if (replacedRow !== undefined) {
+        const reason =
+          input.transitionReason !== undefined
+            ? normalizeTransitionReason(input.transitionReason)
+            : normalizeTransitionReason(input.evidenceQuote);
+        yield* insertTransitionRow(
+          owner,
+          decodeTransition({
+            memoryId: entry.id,
+            lineageId: entry.lineageId,
+            fromMemoryId: SilanMemoryId.make(replacedRow.id),
+            fromSummary: replacedRow.summary,
+            reason,
+            changedAt: IsoDateTime.make(now),
+          }),
+        );
+      }
       return entry;
     },
     (effect) => sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
@@ -296,6 +324,21 @@ export function makeMemoryStoreMutations(
         onPreRemoval?.({ kind: "entry", owner, action: "supersede", row: previousRow });
       }
       yield* insertEntryRow(nextEntry);
+      const transitionReason =
+        input.transitionReason !== undefined
+          ? normalizeTransitionReason(input.transitionReason)
+          : normalizeTransitionReason(input.evidenceQuote);
+      yield* insertTransitionRow(
+        owner,
+        decodeTransition({
+          memoryId: nextEntry.id,
+          lineageId: nextEntry.lineageId,
+          fromMemoryId: previous.id,
+          fromSummary: previous.summary,
+          reason: transitionReason,
+          changedAt: IsoDateTime.make(now),
+        }),
+      );
       yield* sql`
         UPDATE silan_memory_entries
         SET status = 'superseded', superseded_by = ${nextId}, valid_until = ${now}, updated_at = ${now}, pinned = 0

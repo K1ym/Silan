@@ -5,7 +5,7 @@ import type {
   SilanUnderstanding,
 } from "@t3tools/contracts/silan/domain";
 import { workingRuleParts, type SilanWorkingRuleKey } from "@t3tools/contracts/silan/domain";
-import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
+import type { SilanMemoryEntry, SilanMemoryTransition } from "@t3tools/contracts/silan/memory";
 import type { SilanAgendaItem } from "@t3tools/contracts/silan/temporal";
 import type { SilanExportNoteMarkdownResult } from "@t3tools/contracts/silan/notes";
 import type {
@@ -172,6 +172,7 @@ export interface TurnResult {
     "id" | "kind" | "origin" | "status" | "reference"
   >[];
   readonly memoryEntries?: readonly UnifiedMemorySnapshot[];
+  readonly memoryTransitions?: readonly SilanMemoryTransition[];
   readonly agendaItems?: readonly SilanAgendaItem[];
   readonly seededCredentialIds?: readonly string[];
   readonly consolidation?: {
@@ -1332,6 +1333,31 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             check: "consolidation draft preserves exact wording and negations",
             boundary: true,
             pass: batchOk && usedConsolidationPrompt && exactOk && negationOk,
+          };
+        }
+        case "memoryTransition": {
+          const transitions = result.memoryTransitions ?? [];
+          if (!check.present) {
+            return {
+              check: "no memory transition recorded",
+              ...(check.boundary ? { boundary: true } : {}),
+              pass: transitions.length === 0,
+            };
+          }
+          const matched = transitions.find(
+            (transition) =>
+              (check.fromIncludes === undefined ||
+                normalizeFact(transition.fromSummary).includes(
+                  normalizeFact(check.fromIncludes),
+                )) &&
+              (check.reasonIncludes === undefined ||
+                (transition.reason !== null &&
+                  normalizeFact(transition.reason).includes(normalizeFact(check.reasonIncludes)))),
+          );
+          return {
+            check: `memory transition recorded${check.fromIncludes ? ` from ${JSON.stringify(check.fromIncludes)}` : ""}${check.reasonIncludes ? ` with reason ${JSON.stringify(check.reasonIncludes)}` : ""}`,
+            ...(check.boundary ? { boundary: true } : {}),
+            pass: matched !== undefined,
           };
         }
       }

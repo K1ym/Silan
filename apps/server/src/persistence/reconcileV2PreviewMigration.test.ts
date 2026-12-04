@@ -119,6 +119,7 @@ describe("V2 preview upgrade", () => {
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
+        [134, "SilanMemoryTransitions"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -292,6 +293,7 @@ describe("V2 preview upgrade", () => {
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
+        [134, "SilanMemoryTransitions"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -416,6 +418,7 @@ it.effect(
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
+        [134, "SilanMemoryTransitions"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -471,6 +474,7 @@ it.effect(
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
+        [134, "SilanMemoryTransitions"],
       ]);
 
       assert.deepEqual(
@@ -538,6 +542,7 @@ it.effect(
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
+        [134, "SilanMemoryTransitions"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -637,6 +642,7 @@ it.effect(
         [131, "SilanDropLegacyMemoryTables"],
         [132, "SilanMemoryTemporal"],
         [133, "SilanMigrateMattersToTemporalMemory"],
+        [134, "SilanMemoryTransitions"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -1091,8 +1097,11 @@ it.effect(
            ${ts}, NULL, NULL, NULL, NULL, NULL, 0, NULL, ${ts}, ${ts})
       `;
 
-      // Run migration 133 and verify idempotency on re-run.
-      assert.deepEqual(yield* runMigrations(), [[133, "SilanMigrateMattersToTemporalMemory"]]);
+      // Run migrations 133–134 and verify idempotency on re-run.
+      assert.deepEqual(yield* runMigrations(), [
+        [133, "SilanMigrateMattersToTemporalMemory"],
+        [134, "SilanMemoryTransitions"],
+      ]);
       assert.deepEqual(yield* runMigrations(), []);
 
       // Type 1 stays active & unmigrated; Type 2/3/4a/4b marked abandoned with migrated_to_memory_id; Type 5 stays abandoned with NULL.
@@ -1222,5 +1231,71 @@ it.effect(
         SELECT space_id FROM silan_conversations WHERE conversation_id = 'conv-t3'
       `;
       assert.deepEqual(convT3, [{ space_id: null }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "upgrades from migration 133 to 134 creating silan_memory_transitions with cascade delete",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 133 });
+      const ts = "2026-12-04T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, ${ts}, ${ts})
+      `;
+
+      assert.deepEqual(yield* runMigrations(), [[134, "SilanMemoryTransitions"]]);
+      assert.deepEqual(yield* runMigrations(), []);
+
+      const tables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name = 'silan_memory_transitions'
+      `;
+      assert.deepEqual(tables, [{ name: "silan_memory_transitions" }]);
+
+      const indexes = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'index' AND name = 'silan_memory_transitions_lineage_idx'
+      `;
+      assert.deepEqual(indexes, [{ name: "silan_memory_transitions_lineage_idx" }]);
+
+      yield* sql`
+        INSERT INTO silan_memory_entries (
+          environment_id, owner_scope, memory_id, lineage_id, revision,
+          scope_kind, space_id, conversation_id, bot_id,
+          kind, origin, author_kind, author_id, author_thread_id,
+          status, sensitivity, confirmed, pinned,
+          summary, body, tags_json, rule_key, rule_value, context_use, inference_category,
+          source_kind, source_id, source_revision, supporting_source_json, evidence_quote,
+          reference_kind, reference_id, reference_revision,
+          valid_from, valid_until, expires_at, superseded_by,
+          conflict_with_id, consolidation_batch_id, hit_count, last_used_at,
+          created_at, updated_at
+        ) VALUES (
+          'env', 'owner', 'mem-v2', 'mem-v1', 2,
+          'global', NULL, NULL, NULL,
+          'preference', 'userStated', 'user', 'owner', NULL,
+          'active', 'standard', 1, 0,
+          '最近开始能吃点辣了', '最近开始能吃点辣了', NULL, NULL, NULL, NULL, NULL,
+          NULL, NULL, NULL, NULL, '最近开始能吃点辣了，在四川待了半年',
+          NULL, NULL, NULL,
+          ${ts}, NULL, NULL, NULL, NULL, NULL, 0, NULL, ${ts}, ${ts}
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_memory_transitions (
+          environment_id, owner_scope, memory_id, lineage_id,
+          from_memory_id, from_summary, reason, changed_at
+        ) VALUES (
+          'env', 'owner', 'mem-v2', 'mem-v1',
+          'mem-v1', '不吃辣', '在四川待了半年', ${ts}
+        )
+      `;
+      yield* sql`
+        DELETE FROM silan_memory_entries
+        WHERE environment_id = 'env' AND owner_scope = 'owner' AND memory_id = 'mem-v2'
+      `;
+      assert.deepEqual(yield* sql`SELECT memory_id FROM silan_memory_transitions`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

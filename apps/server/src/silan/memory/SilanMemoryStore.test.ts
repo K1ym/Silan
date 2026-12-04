@@ -1810,6 +1810,169 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
       }).pipe(Effect.provide(scheduledLayer));
     },
   );
+
+  it.effect(
+    "tracks memory transitions on revise and retract-then-record, leaves reason null without quote, exposes latest in getMany only, and cascades on forget",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedScope(sql);
+
+        const t1 = "2026-12-01T10:00:00.000Z";
+        const t2 = "2026-12-02T10:00:00.000Z";
+        const t3 = "2026-12-03T10:00:00.000Z";
+        const t4 = "2026-12-04T10:00:00.000Z";
+        const actor = { kind: "silan" as const, spaceId: null, conversationId: null };
+
+        // 1. Ordinary new memory does not write a transition.
+        const v1 = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "preference",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          pinned: true,
+          summary: "我不吃辣",
+          body: "我不吃辣",
+          evidenceQuote: "我不吃辣",
+          now: t1,
+        });
+        assert.deepStrictEqual(yield* store.listTransitions(owner), []);
+        const openedV1 = yield* store.getMany(owner, { memoryIds: [v1.id], actor, now: t1 });
+        assert.isUndefined(openedV1.entries[0]?.latestTransition);
+
+        // 2. Revise with no transitionReason and no new evidenceQuote leaves reason null (never reuses v1's quote).
+        const v2 = yield* store.revise(owner, {
+          memoryId: v1.id,
+          expectedRevision: v1.revision,
+          summary: "偶尔能吃微辣",
+          body: "偶尔能吃一点微辣",
+          now: t2,
+        });
+        const transitionsAfterV2 = yield* store.listTransitions(owner, { lineageId: v1.lineageId });
+        assert.deepStrictEqual(transitionsAfterV2, [
+          {
+            memoryId: v2.id,
+            lineageId: v1.lineageId,
+            fromMemoryId: v1.id,
+            fromSummary: "我不吃辣",
+            reason: null,
+            changedAt: t2,
+          },
+        ]);
+
+        // 3. Second revise with explicit user-quoted reason records a second transition; getMany surfaces only the latest.
+        const v3 = yield* store.revise(owner, {
+          memoryId: v2.id,
+          expectedRevision: v2.revision,
+          summary: "最近开始能吃点辣了",
+          body: "最近开始能吃点辣了，在四川待了半年",
+          evidenceQuote: "最近开始能吃点辣了，在四川待了半年",
+          transitionReason: "在四川待了半年",
+          now: t3,
+        });
+        const transitionsAfterV3 = yield* store.listTransitions(owner, { lineageId: v1.lineageId });
+        assert.equal(transitionsAfterV3.length, 2);
+        assert.deepStrictEqual(transitionsAfterV3[1], {
+          memoryId: v3.id,
+          lineageId: v1.lineageId,
+          fromMemoryId: v2.id,
+          fromSummary: "偶尔能吃微辣",
+          reason: "在四川待了半年",
+          changedAt: t3,
+        });
+
+        const openedV3 = yield* store.getMany(owner, { memoryIds: [v3.id], actor, now: t3 });
+        assert.deepStrictEqual(openedV3.entries[0]?.latestTransition, {
+          memoryId: v3.id,
+          lineageId: v1.lineageId,
+          fromMemoryId: v2.id,
+          fromSummary: "偶尔能吃微辣",
+          reason: "在四川待了半年",
+          changedAt: t3,
+        });
+
+        // 4. L0/L1 disclosure and searchDetailed do not carry transition fields.
+        const disclosure = yield* store.loadDisclosureContext(owner, { query: "吃辣", now: t3 });
+        assert.equal(disclosure.pinned.length, 1);
+        assert.isFalse("latestTransition" in (disclosure.pinned[0] as Record<string, unknown>));
+        const searchHits = yield* store.searchDetailed(owner, { query: "吃辣", actor, now: t3 });
+        assert.equal(searchHits.length, 1);
+        assert.isFalse("latestTransition" in (searchHits[0]! as Record<string, unknown>));
+        assert.isFalse("latestTransition" in (searchHits[0]!.entry as Record<string, unknown>));
+
+        // 5. Retract + record with replacesMemoryId records a transition; active target is rejected.
+        const drinkOld = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "preference",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          summary: "只喝美式",
+          body: "早上只喝冰美式",
+          now: t1,
+        });
+        const invalidReplace = yield* Effect.exit(
+          store.record(owner, {
+            scope: { kind: "global" },
+            kind: "preference",
+            origin: "userStated",
+            author: { kind: "user", principalId },
+            body: "改喝热拿铁",
+            replacesMemoryId: drinkOld.id,
+            now: t2,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(invalidReplace));
+
+        yield* store.retract(owner, {
+          memoryId: drinkOld.id,
+          expectedRevision: drinkOld.revision,
+          now: t3,
+        });
+        const drinkNew = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "preference",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          summary: "改喝热拿铁",
+          body: "最近胃不太舒服，改喝热拿铁",
+          replacesMemoryId: drinkOld.id,
+          evidenceQuote: "最近胃不太舒服，改喝热拿铁",
+          now: t4,
+        });
+        const openedDrink = yield* store.getMany(owner, {
+          memoryIds: [drinkNew.id],
+          actor,
+          now: t4,
+        });
+        assert.deepStrictEqual(openedDrink.entries[0]?.latestTransition, {
+          memoryId: drinkNew.id,
+          lineageId: drinkNew.lineageId,
+          fromMemoryId: drinkOld.id,
+          fromSummary: "只喝美式",
+          reason: "最近胃不太舒服，改喝热拿铁",
+          changedAt: t4,
+        });
+
+        // 6. Forget deletes all transitions in the lineage (and references to a forgotten predecessor) in the same transaction.
+        yield* store.forget(owner, { memoryId: v3.id, expectedRevision: v3.revision });
+        assert.deepStrictEqual(
+          yield* store.listTransitions(owner, { lineageId: v1.lineageId }),
+          [],
+        );
+        const remainingForV1 = yield* sql`
+          SELECT memory_id FROM silan_memory_transitions WHERE lineage_id = ${v1.lineageId}
+        `;
+        assert.deepStrictEqual(remainingForV1, []);
+
+        // Forgetting the retracted predecessor also wipes the transition referencing it.
+        yield* store.forget(owner, { memoryId: drinkOld.id });
+        assert.deepStrictEqual(
+          yield* store.listTransitions(owner, { lineageId: drinkNew.lineageId }),
+          [],
+        );
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
 });
 
 describe("Memory contract helpers", () => {

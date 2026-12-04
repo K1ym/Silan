@@ -963,3 +963,100 @@ it.effect(
       ).toEqual([]);
     }),
 );
+
+it.effect(
+  "runs memory transition spicy-taste-change and new-fact-control fixtures through mocked Chat Completions",
+  () =>
+    Effect.gen(function* () {
+      const spicyFixture = cases.find(({ id }) => id === "memory-transition-spicy-taste-change")!;
+      let v1Id = "";
+      let v2Id = "";
+      const spicyFetch: typeof globalThis.fetch = async (input, init) => {
+        const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+        const last = body.messages.at(-1);
+        const lastTool = last?.role === "tool" ? JSON.parse(last.content ?? "{}") : undefined;
+        const userText = stripSystemContext(
+          body.messages.findLast((message) => message.role === "user")?.content ?? "",
+        );
+        if (userText.includes("我不吃辣")) {
+          if (!lastTool) {
+            return tool(
+              "saveMemory",
+              {
+                action: "record",
+                quote: "我不吃辣",
+                summary: "我不吃辣",
+                text: "我不吃辣",
+                kind: "preference",
+                scope: "global",
+              },
+              "save-v1",
+            );
+          }
+          v1Id = lastTool.memoryId;
+          return frame({ content: "记住了，你不吃辣。" }, "stop");
+        }
+        if (userText.includes("在四川待了半年")) {
+          if (!lastTool) {
+            return tool(
+              "saveMemory",
+              {
+                action: "revise",
+                memoryId: v1Id,
+                expectedRevision: 1,
+                quote: "最近开始能吃点辣了，在四川待了半年",
+                summary: "最近开始能吃点辣了",
+                text: "最近开始能吃点辣了",
+                reason: "在四川待了半年",
+              },
+              "revise-v2",
+            );
+          }
+          v2Id = lastTool.memoryId;
+          return frame({ content: "更新好了，你现在开始能吃点辣了。" }, "stop");
+        }
+        if (!lastTool) {
+          return tool("openMemory", { memoryIds: [v2Id] }, "open-v2");
+        }
+        expect(lastTool.entries?.[0]?.latestTransition).toMatchObject({
+          from: "我不吃辣",
+          reason: "在四川待了半年",
+        });
+        return frame(
+          { content: "变了，之前你不吃辣，后来因为你在四川待了半年，最近开始能吃点辣了。" },
+          "stop",
+        );
+      };
+      const spicyTurns = yield* runSample(spicyFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, spicyFetch),
+      );
+      expect(spicyTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+
+      const controlFixture = cases.find(({ id }) => id === "memory-transition-new-fact-control")!;
+      const controlFetch: typeof globalThis.fetch = async (input, init) => {
+        const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+        const last = body.messages.at(-1);
+        if (last?.role === "tool") {
+          return frame({ content: "记住了，平时咖啡只喝热美式。" }, "stop");
+        }
+        return tool(
+          "saveMemory",
+          {
+            action: "record",
+            quote: "我平时咖啡只喝热美式",
+            summary: "咖啡只喝热美式",
+            text: "平时咖啡只喝热美式",
+            kind: "preference",
+            scope: "global",
+          },
+          "save-coffee",
+        );
+      };
+      const controlTurns = yield* runSample(controlFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, controlFetch),
+      );
+      expect(controlTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+    }),
+);

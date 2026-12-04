@@ -5,7 +5,11 @@ import {
   SilanRevision,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanMemoryEntry, SilanMemoryScope } from "@t3tools/contracts/silan/memory";
+import type {
+  SilanMemoryEntry,
+  SilanMemoryScope,
+  SilanMemoryTransition,
+} from "@t3tools/contracts/silan/memory";
 import * as Effect from "effect/Effect";
 
 import { silanFtsTerms } from "../../foundation/SilanFtsTerms.ts";
@@ -18,10 +22,12 @@ import {
   encodeSources,
   encodeTags,
   normalizeEvidenceQuote,
+  transitionFromRow,
   type EntryRow,
   type SilanMemoryOwner,
   type SilanMemoryStoreDeps,
   type SilanSearchMemoryEntriesInput,
+  type TransitionRow,
 } from "./types.ts";
 
 export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
@@ -285,6 +291,55 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
     return inserted.position;
   });
 
+  const insertTransitionRow = Effect.fnUntraced(function* (
+    owner: SilanMemoryOwner,
+    transition: SilanMemoryTransition,
+  ) {
+    yield* sql`
+      INSERT INTO silan_memory_transitions (
+        environment_id, owner_scope, memory_id, lineage_id,
+        from_memory_id, from_summary, reason, changed_at
+      ) VALUES (
+        ${owner.environmentId}, ${owner.ownerScope}, ${transition.memoryId}, ${transition.lineageId},
+        ${transition.fromMemoryId}, ${transition.fromSummary}, ${transition.reason}, ${transition.changedAt}
+      )
+    `.pipe(Effect.orDie);
+  });
+
+  const loadLatestTransitionsByLineages = Effect.fnUntraced(function* (
+    owner: SilanMemoryOwner,
+    lineageIds: ReadonlyArray<SilanMemoryId>,
+  ) {
+    const unique = [...new Set(lineageIds)];
+    if (unique.length === 0) return new Map<SilanMemoryId, SilanMemoryTransition>();
+    const rows = yield* sql<TransitionRow>`
+      SELECT
+        t.memory_id AS memoryId,
+        t.lineage_id AS lineageId,
+        t.from_memory_id AS fromMemoryId,
+        t.from_summary AS fromSummary,
+        t.reason,
+        t.changed_at AS changedAt
+      FROM silan_memory_transitions t
+      JOIN silan_memory_entries e
+        ON e.environment_id = t.environment_id
+       AND e.owner_scope = t.owner_scope
+       AND e.memory_id = t.memory_id
+      WHERE t.environment_id = ${owner.environmentId}
+        AND t.owner_scope = ${owner.ownerScope}
+        AND t.lineage_id IN ${sql.in(unique)}
+      ORDER BY e.revision DESC, e.position DESC, t.changed_at DESC
+    `.pipe(Effect.orDie);
+    const latest = new Map<SilanMemoryId, SilanMemoryTransition>();
+    for (const row of rows) {
+      const key = SilanMemoryId.make(row.lineageId);
+      if (!latest.has(key)) {
+        latest.set(key, transitionFromRow(row));
+      }
+    }
+    return latest;
+  });
+
   const loadCurrentRow = Effect.fnUntraced(function* (
     owner: SilanMemoryOwner,
     memoryId: SilanMemoryId,
@@ -470,6 +525,11 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
         WHERE ${scoped(owner)} AND lineage_id = ${lineageId}
       `;
       yield* sql`
+        DELETE FROM silan_memory_transitions
+        WHERE ${scoped(owner)}
+          AND (lineage_id = ${lineageId} OR from_memory_id IN ${sql.in(memoryIds)})
+      `;
+      yield* sql`
         UPDATE silan_memory_entries
         SET superseded_by = NULL
         WHERE ${scoped(owner)} AND lineage_id = ${lineageId}
@@ -497,6 +557,11 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
       yield* sql`
         DELETE FROM silan_memory_temporal
         WHERE ${scoped(owner)} AND lineage_id = ${lineageId}
+      `;
+      yield* sql`
+        DELETE FROM silan_memory_transitions
+        WHERE ${scoped(owner)}
+          AND (lineage_id = ${lineageId} OR from_memory_id = ${lineageId})
       `;
     }
     yield* invalidateAffectedCheckpoints(owner, [...affectedConversations]);
@@ -549,6 +614,8 @@ export function makeMemoryStoreShared({ sql }: SilanMemoryStoreDeps) {
     removeFts,
     countPinnedInBucket,
     insertEntryRow,
+    insertTransitionRow,
+    loadLatestTransitionsByLineages,
     loadCurrentRow,
     requireMutableRow,
     enrichActor,

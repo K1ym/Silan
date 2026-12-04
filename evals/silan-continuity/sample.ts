@@ -801,6 +801,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         limit: 100,
         includeSuperseded: true,
       });
+      const memoryTransitions = yield* memoryStore.listTransitions(memOwner);
       const suppressions = yield* memoryStore.listSuppressions(memOwner, { mode: "block" });
       const memoryEntries = allListed.entries.map(
         ({ id, scope, status, kind, summary, body, origin, confirmed }) => ({
@@ -889,6 +890,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         blockedRules,
         memories,
         memoryEntries,
+        memoryTransitions,
         agendaItems: agendaResult.items,
         ...(seededCredentialIds.length === 0 ? {} : { seededCredentialIds }),
         ...(consolidation === undefined ? {} : { consolidation }),

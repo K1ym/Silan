@@ -29,6 +29,7 @@ import {
   entryFromRow,
   entrySpaceId,
   isEntryCrossSpace,
+  transitionFromRow,
   type EntryRow,
   type SilanListMemoryEntriesInput,
   type SilanMemoryOwner,
@@ -36,6 +37,7 @@ import {
   type SilanMemoryStoreDeps,
   type SilanSearchMemoryEntriesInput,
   type SuppressionRow,
+  type TransitionRow,
 } from "./types.ts";
 
 interface RankedEntryRow extends EntryRow {
@@ -145,6 +147,31 @@ export function makeMemoryStoreQueries(
       ORDER BY e.revision ASC, e.position ASC
     `.pipe(Effect.orDie);
     return rows.map(entryFromRow);
+  });
+
+  const listTransitions = Effect.fn("SilanMemoryStore.listTransitions")(function* (
+    owner: SilanMemoryOwner,
+    filter?: { readonly lineageId?: SilanMemoryId | undefined },
+  ) {
+    const rows = yield* sql<TransitionRow>`
+      SELECT
+        t.memory_id AS memoryId,
+        t.lineage_id AS lineageId,
+        t.from_memory_id AS fromMemoryId,
+        t.from_summary AS fromSummary,
+        t.reason,
+        t.changed_at AS changedAt
+      FROM silan_memory_transitions t
+      JOIN silan_memory_entries e
+        ON e.environment_id = t.environment_id
+       AND e.owner_scope = t.owner_scope
+       AND e.memory_id = t.memory_id
+      WHERE t.environment_id = ${owner.environmentId}
+        AND t.owner_scope = ${owner.ownerScope}
+        ${filter?.lineageId === undefined ? sql`` : sql`AND t.lineage_id = ${filter.lineageId}`}
+      ORDER BY e.revision ASC, e.position ASC, t.changed_at ASC
+    `.pipe(Effect.orDie);
+    return rows.map(transitionFromRow);
   });
 
   const searchDetailed = Effect.fn("SilanMemoryStore.searchDetailed")(function* (
@@ -397,6 +424,7 @@ export function makeMemoryStoreQueries(
     get,
     list,
     listLineage,
+    listTransitions,
     search,
     searchDetailed,
     searchConsole,

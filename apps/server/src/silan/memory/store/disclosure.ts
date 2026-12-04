@@ -13,6 +13,7 @@ import {
   type SilanMemoryAccessDenialReason,
   type SilanMemoryEntry,
   type SilanMemorySource,
+  type SilanMemoryTransition,
 } from "@t3tools/contracts/silan/memory";
 import type { SilanMemoryTemporalFacet } from "@t3tools/contracts/silan/temporal";
 import * as DateTime from "effect/DateTime";
@@ -60,6 +61,7 @@ export interface SilanOpenMemoriesInput {
 export interface SilanOpenedMemoryItem {
   readonly entry: SilanMemoryEntry;
   readonly temporal?: SilanMemoryTemporalFacet | undefined;
+  readonly latestTransition?: SilanMemoryTransition | undefined;
   readonly crossSpace: boolean;
   readonly spaceTitle: string | null;
 }
@@ -110,6 +112,7 @@ export function makeMemoryStoreDisclosure(
     suppressionGuard,
     silanScopeSql,
     loadCurrentRow,
+    loadLatestTransitionsByLineages,
     enrichActor,
     loadSpaceMemberBots,
     loadSpaceTitles,
@@ -171,12 +174,18 @@ export function makeMemoryStoreDisclosure(
       .map((entry) => entrySpaceId(entry.scope))
       .filter((id): id is SilanSpaceId => id !== null);
     const spaceTitles = yield* loadSpaceTitles(owner, spaceIds);
+    const latestTransitions = yield* loadLatestTransitionsByLineages(
+      owner,
+      allowedEntries.map((entry) => entry.lineageId),
+    );
 
     return {
       entries: allowedEntries.map((entry) => {
         const spaceId = entrySpaceId(entry.scope);
+        const latestTransition = latestTransitions.get(entry.lineageId);
         return {
           entry,
+          ...(latestTransition ? { latestTransition } : {}),
           crossSpace:
             enrichedActor.kind === "silan" ? isEntryCrossSpace(entry, currentSpaceId) : false,
           spaceTitle: spaceId ? (spaceTitles.get(spaceId) ?? null) : null,

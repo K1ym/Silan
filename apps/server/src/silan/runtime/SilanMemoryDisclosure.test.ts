@@ -1196,3 +1196,150 @@ it.effect(
     }).pipe(Effect.provide(driver));
   },
 );
+
+it.effect(
+  "records revision reason grounded in user message, omits transitions from L0/L1, and returns latestTransition in openMemory",
+  () => {
+    const requests: SilanModelRequest[] = [];
+    const observedTools: Array<Record<string, unknown> | undefined> = [];
+    let originalId = SilanMemoryId.make("mem-spicy-placeholder");
+    let revisedId = SilanMemoryId.make("mem-spicy-v2-placeholder");
+    const reviseMsg = "最近开始能吃点辣了，在四川待了半年。";
+    const askMsg = "我口味变了吗？";
+
+    const driver = makeTestLayer((request) => {
+      requests.push(request);
+      const lastTool = request.messages.findLast((message) => message.role === "tool");
+      const parsedTool = lastTool
+        ? (JSON.parse(lastTool.content) as Record<string, unknown>)
+        : undefined;
+      observedTools.push(parsedTool);
+      const lastUser = request.messages.findLast((message) => message.role === "user");
+
+      if (lastUser?.content === reviseMsg) {
+        if (parsedTool === undefined) {
+          // First try a fabricated reason not present in the user's message — must be rejected.
+          return toolReply(
+            "saveMemory",
+            {
+              action: "revise",
+              memoryId: originalId,
+              expectedRevision: 1,
+              quote: "最近开始能吃点辣了，在四川待了半年",
+              text: "最近开始能吃点辣了",
+              reason: "用户自己编造的原因",
+            },
+            "revise-bad-reason",
+          );
+        }
+        if (parsedTool.error === "invalidArguments") {
+          // Retry with exact excerpt from user message.
+          return toolReply(
+            "saveMemory",
+            {
+              action: "revise",
+              memoryId: originalId,
+              expectedRevision: 1,
+              quote: "最近开始能吃点辣了，在四川待了半年",
+              summary: "最近开始能吃点辣了",
+              text: "最近开始能吃点辣了",
+              reason: "在四川待了半年",
+            },
+            "revise-ok",
+          );
+        }
+        if (typeof parsedTool.memoryId === "string") {
+          revisedId = SilanMemoryId.make(parsedTool.memoryId);
+        }
+        return reply("记住了，你现在开始能吃点辣了。");
+      }
+
+      if (lastUser?.content === askMsg) {
+        if (parsedTool === undefined) {
+          return toolReply("openMemory", { memoryIds: [revisedId] }, "open-spicy");
+        }
+        return reply("变了，以前你不吃辣，后来在四川待了半年最近开始能吃点辣了。");
+      }
+      return reply("ok");
+    });
+
+    return Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const runtime = yield* SilanRuntime;
+      const memoryStore = yield* SilanMemoryStore;
+
+      const conv1 = yield* service.createConversation(owner, {
+        commandId: CommandId.make("trans-conv-1"),
+      });
+      const memOwner = { environmentId, ownerScope: conv1.conversation.ownerScope };
+      const initial = yield* memoryStore.record(memOwner, {
+        scope: { kind: "global" },
+        kind: "preference",
+        origin: "userStated",
+        author: { kind: "user", principalId: conv1.conversation.createdByPrincipalId },
+        summary: "我不吃辣",
+        body: "我不吃辣",
+        evidenceQuote: "我不吃辣",
+        now: "2026-12-01T00:00:00.000Z",
+      });
+      originalId = initial.id;
+
+      yield* service.appendUserMessage(owner, {
+        conversationId: conv1.conversation.id,
+        commandId: CommandId.make("trans-turn-revise"),
+        expectedRevision: conv1.conversation.revision,
+        content: reviseMsg,
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+
+      // Grounding guard rejected fabricated reason and accepted exact quote.
+      assert.equal(observedTools[1]?.error, "invalidArguments");
+      assert.equal(observedTools[2]?.memoryId, revisedId);
+
+      // Start a fresh conversation and ask whether taste changed.
+      const conv2 = yield* service.createConversation(owner, {
+        commandId: CommandId.make("trans-conv-2"),
+      });
+      const beforeAskRequestIndex = requests.length;
+      yield* service.appendUserMessage(owner, {
+        conversationId: conv2.conversation.id,
+        commandId: CommandId.make("trans-turn-ask"),
+        expectedRevision: conv2.conversation.revision,
+        content: askMsg,
+        runRequest: { materials: [] },
+      });
+      yield* runtime.drain("foreground");
+
+      // L0 and L1 system messages must NOT carry latestTransition or the old superseded summary/reason.
+      const askRequest = requests[beforeAskRequestIndex]!;
+      const systemMessages = askRequest.messages
+        .filter((message) => message.role === "system")
+        .slice(1)
+        .map((message) => message.content)
+        .join("\n");
+      assert.include(systemMessages, revisedId);
+      assert.isFalse(systemMessages.includes("latestTransition"));
+      assert.isFalse(systemMessages.includes("在四川待了半年"));
+      assert.isFalse(systemMessages.includes("我不吃辣"));
+
+      // L2 openMemory tool result carries latestTransition with from, reason, and changedAt.
+      const openResult = observedTools.at(-1) as {
+        entries?: ReadonlyArray<{
+          readonly id: string;
+          readonly latestTransition?: {
+            readonly from: string;
+            readonly reason?: string;
+            readonly changedAt: string;
+          };
+        }>;
+      };
+      assert.equal(openResult.entries?.length, 1);
+      assert.equal(openResult.entries?.[0]?.id, revisedId);
+      assert.equal(openResult.entries?.[0]?.latestTransition?.from, "我不吃辣");
+      assert.equal(openResult.entries?.[0]?.latestTransition?.reason, "在四川待了半年");
+      assert.isString(openResult.entries?.[0]?.latestTransition?.changedAt);
+    }).pipe(Effect.provide(driver));
+  },
+);

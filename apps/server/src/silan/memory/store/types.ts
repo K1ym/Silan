@@ -16,8 +16,10 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import {
   SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH,
+  SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH,
   SilanMemoryEntry,
   SilanMemorySuppression,
+  SilanMemoryTransition,
   summarizeSilanMemoryBody,
   type SilanMemoryAuthor,
   type SilanMemoryContextUse,
@@ -46,6 +48,7 @@ export const MAX_SEARCH_LIMIT = 50;
 
 export const decodeEntry = Schema.decodeUnknownSync(SilanMemoryEntry);
 export const decodeSuppression = Schema.decodeUnknownSync(SilanMemorySuppression);
+export const decodeTransition = Schema.decodeUnknownSync(SilanMemoryTransition);
 const tagsJsonSchema = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeTags = Schema.decodeUnknownSync(tagsJsonSchema);
 export const encodeTags = Schema.encodeSync(tagsJsonSchema);
@@ -118,6 +121,8 @@ export interface SilanRecordMemoryEntryInput {
   readonly expiresAt?: string | null | undefined;
   readonly conflictWithId?: SilanMemoryId | null | undefined;
   readonly consolidationBatchId?: string | null | undefined;
+  readonly replacesMemoryId?: SilanMemoryId | undefined;
+  readonly transitionReason?: string | null | undefined;
   readonly now?: string | undefined;
 }
 
@@ -143,6 +148,7 @@ export interface SilanReviseMemoryEntryInput {
   readonly source?: SilanMemorySource | null | undefined;
   readonly supportingSources?: ReadonlyArray<SilanMemorySource> | null | undefined;
   readonly evidenceQuote?: string | null | undefined;
+  readonly transitionReason?: string | null | undefined;
   readonly reference?: SilanMemoryEntryReference | null | undefined;
   readonly expiresAt?: string | null | undefined;
   readonly now?: string | undefined;
@@ -309,6 +315,15 @@ export interface SuppressionRow {
   readonly evidenceCutoffSequence: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+export interface TransitionRow {
+  readonly memoryId: string;
+  readonly lineageId: string;
+  readonly fromMemoryId: string | null;
+  readonly fromSummary: string;
+  readonly reason: string | null;
+  readonly changedAt: string;
 }
 
 export interface NoteIndexRow {
@@ -551,12 +566,31 @@ export function decomposeAuthor(author: SilanMemoryAuthor): {
   }
 }
 
+export function transitionFromRow(row: TransitionRow): SilanMemoryTransition {
+  return decodeTransition({
+    memoryId: SilanMemoryId.make(row.memoryId),
+    lineageId: SilanMemoryId.make(row.lineageId),
+    fromMemoryId: row.fromMemoryId === null ? null : SilanMemoryId.make(row.fromMemoryId),
+    fromSummary: row.fromSummary,
+    reason: row.reason,
+    changedAt: IsoDateTime.make(row.changedAt),
+  });
+}
+
 export function normalizeEvidenceQuote(value: string | null | undefined): string | null {
   if (value === undefined || value === null) return null;
   const trimmed = value.trim();
   if (trimmed.length === 0) return null;
   if (trimmed.length <= SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH) return trimmed;
   return summarizeSilanMemoryBody(trimmed, SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH);
+}
+
+export function normalizeTransitionReason(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  if (trimmed.length <= SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH) return trimmed;
+  return summarizeSilanMemoryBody(trimmed, SILAN_MEMORY_TRANSITION_REASON_MAX_LENGTH);
 }
 
 export function sameScope(a: SilanMemoryScope, b: SilanMemoryScope): boolean {
