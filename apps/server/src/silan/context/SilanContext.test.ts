@@ -30,6 +30,7 @@ import {
   formatSilanLocalDateContext,
   formatSilanLocalTimeOfDay,
   planSilanSummary,
+  shouldInjectVagueIntentGuidance,
   UNCOMPACTED_TURN_LIMIT,
 } from "./SilanContext.ts";
 
@@ -871,6 +872,7 @@ it("keeps prefix through history byte-identical across turns and places turn-vol
     '"timeZone"',
     '"upcoming"',
     '"upcomingGuidance"',
+    '"vagueIntentGuidance"',
     '"memoryL1"',
     '"attachedTextSnapshots"',
     '"noteReference"',
@@ -1038,4 +1040,211 @@ it("caps L0 upcoming at 5 items, omits when empty, and truncates strictly by pri
   expect(tightStable.upcomingGuidance).toBeUndefined();
   expect(tightTurn.upcoming?.map((item) => item.id)).toEqual(["prio-1", "prio-2"]);
   expect(tightTurn.upcomingGuidance).toEqual(expect.stringContaining("overlaps"));
+});
+
+it("injects vagueIntentGuidance only in turnContextMessage for vague dissatisfaction, client feedback, and contrast picks", () => {
+  const contrastReply = [
+    "先给你两个只改语气的开头小样对比一下（原稿先不动）：",
+    "",
+    "**版本 A（偏克制白描）**",
+    "林溪茶室在城南巷口，只卖几款山场清晰的茶。",
+    "",
+    "**版本 B（偏温暖口语）**",
+    "周末路过城南，不妨来林溪喝杯刚泡好的热茶。",
+  ].join("\n");
+
+  const numberedContrastReply = [
+    "先出两个只改语气的开头小样对比一下：",
+    "1. 克制白描：林溪茶室在城南巷口，只做几款干净的山场茶。",
+    "2. 温暖口语：周末来城南逛逛，进门喝杯刚泡好的热茶吧。",
+    "你看哪个更接近你想要的感觉？",
+  ].join("\n");
+
+  const positiveInputs = [
+    "这篇草稿感觉不对，说不上来。",
+    "刚才把这份方案发给青禾那边的负责人，客户回了一句「感觉不对，但说不出为什么」。帮我处理一下。",
+    "这篇给林溪茶室写的品牌介绍总觉得差点意思。帮我先出两个只改语气的开头小样对比一下：一个偏克制白描、不堆形容词，一个偏温暖口语、像熟人聊天，先别改原稿。",
+    "这段文案读着别扭，味道不对。",
+    "先给两个对比小样，别改原稿先对比。",
+    "This draft feels off, I can't put my finger on it.",
+    "The client said something's off and it doesn't feel right.",
+  ];
+  for (const input of positiveInputs) {
+    expect(shouldInjectVagueIntentGuidance({ input })).toBe(true);
+  }
+
+  const pickInputs = [
+    "第一个对了！那种克制白描、不堆形容词的感觉就是林溪茶室要的，以后这个空间的文案都按这个路子来。",
+    "选 A",
+    "第二个顺眼",
+    "按第一个方向",
+    "就用偏克制那个",
+    "go with B",
+    "option A works",
+  ];
+  for (const input of pickInputs) {
+    expect(
+      shouldInjectVagueIntentGuidance({
+        input,
+        recent: [{ ordinal: 1, text: contrastReply }],
+      }),
+    ).toBe(true);
+    expect(
+      shouldInjectVagueIntentGuidance({
+        input,
+        recent: [{ ordinal: 1, text: numberedContrastReply }],
+      }),
+    ).toBe(true);
+    // Without contrast samples in the immediately preceding assistant turn, pick phrases stay quiet.
+    expect(
+      shouldInjectVagueIntentGuidance({
+        input,
+        recent: [{ ordinal: 1, text: "好的，我已经记下了。" }],
+      }),
+    ).toBe(false);
+    expect(shouldInjectVagueIntentGuidance({ input, recent: [] })).toBe(false);
+  }
+
+  // Mid-turn steering user message also triggers vagueIntentGuidance.
+  expect(
+    shouldInjectVagueIntentGuidance({
+      input: "先帮我看一下这篇",
+      exchange: [{ role: "user", content: "其实这篇草稿感觉不对，说不上来。" }],
+    }),
+  ).toBe(true);
+
+  const negativeInputs = [
+    "你好，你是谁？",
+    "今天降温好厉害，刚喝了杯热美式才缓过来。",
+    "周四下午约了客户开会。",
+    "把第一段改成 480 元",
+    "把第一段收费改成 480 元",
+    "把标题改成春季沙龙",
+    "翻译成英文",
+    "把「每周节奏」里周五那一行改成「上午复盘、下午自由学习」，其他行不要动。",
+    "For the deployment status update, use bullets",
+    "Only this time, write the status update in paragraphs",
+    "Use bullets on the draft about Birch.",
+    "Delegate a fresh totals job and use a markdown table.",
+  ];
+  for (const input of negativeInputs) {
+    expect(
+      shouldInjectVagueIntentGuidance({
+        input,
+        recent: [{ ordinal: 1, text: contrastReply }],
+      }),
+    ).toBe(false);
+  }
+
+  const spaceId = SilanSpaceId.make("space-tea");
+  const workingDefaults: ReadonlyArray<SilanWorkingDefault> = [
+    { artifact: "reply", dimension: "length", value: "brief", basis: "stated" },
+  ];
+  const historyTurn = {
+    messageId: SilanMessageId.make("m-1"),
+    revision: 1,
+    ordinal: 1,
+    input: "帮我先出两个只改语气的开头小样对比一下，先别改原稿。",
+    text: contrastReply,
+  };
+
+  const compileWithInput = (
+    input: string,
+    extra: Partial<Parameters<typeof compileSilanContext>[0]> = {},
+  ) =>
+    compileSilanContext({
+      input,
+      workingDefaults,
+      conversation: {
+        conversationId: SilanConversationId.make("conv-d6"),
+        title: "林溪茶室",
+        revision: SilanRevision.make(2),
+        spaceId,
+      },
+      materials: [],
+      tools: [],
+      checkpoint: undefined,
+      recent: [historyTurn],
+      exchange: [],
+      ...extra,
+    });
+
+  const draftTurn = compileWithInput("这篇草稿感觉不对，说不上来。", {
+    noteReference: {
+      kind: "note",
+      objectId: SilanWorkObjectId.make("note-draft"),
+      revision: SilanRevision.make(1),
+      title: "春季社群活动邀请函（草稿）",
+      excerpt: "本次春季线下沙龙收费标准为每位 680 元人民币",
+    },
+  });
+  const clientTurn = compileWithInput(
+    "刚才把这份方案发给青禾那边的负责人，客户回了一句「感觉不对，但说不出为什么」。帮我处理一下。",
+    {
+      materials: [
+        {
+          name: "client-proposal.md",
+          materialId: "mat-proposal",
+          revision: 1,
+          digest: "d-proposal",
+          sizeBytes: 320,
+        },
+      ],
+    },
+  );
+  const pickTurn = compileWithInput(
+    "第一个对了！那种克制白描、不堆形容词的感觉就是林溪茶室要的，以后这个空间的文案都按这个路子来。",
+  );
+  const explicitEditTurn = compileWithInput("把第一段改成 480 元");
+  const bulletsRuleTurn = compileWithInput("For the deployment status update, use bullets");
+  const exceptionRuleTurn = compileWithInput(
+    "Only this time, write the status update in paragraphs",
+  );
+
+  for (const compiled of [draftTurn, clientTurn, pickTurn]) {
+    expect(compiled).toBeDefined();
+    const messages = compiled!.messages;
+    expect(messages[0]).toBe(defaultSilanPrompts.system);
+    expect(messages[0]?.content).not.toContain("vagueIntentGuidance");
+    const preHistory = messages
+      .slice(0, -2)
+      .map((m) => m.content ?? "")
+      .join("\n");
+    expect(preHistory).not.toContain("vagueIntentGuidance");
+    const turnCtx = messages.at(-2);
+    expect(turnCtx?.role).toBe("system");
+    const parsed = JSON.parse(turnCtx?.content ?? "{}") as { vagueIntentGuidance?: string };
+    expect(parsed.vagueIntentGuidance).toEqual(expect.stringContaining("readNote"));
+    expect(parsed.vagueIntentGuidance).toEqual(expect.stringContaining("inspectMaterial"));
+    expect(parsed.vagueIntentGuidance).toEqual(expect.stringContaining("saveMemory"));
+    expect(parsed.vagueIntentGuidance).toEqual(expect.stringContaining('scope: "space"'));
+  }
+
+  // Static prefix through history stays byte-identical between guided and unguided turns.
+  expect(JSON.stringify(draftTurn!.messages.slice(0, -2))).toBe(
+    JSON.stringify(explicitEditTurn!.messages.slice(0, -2)),
+  );
+
+  for (const compiled of [explicitEditTurn, bulletsRuleTurn, exceptionRuleTurn]) {
+    expect(compiled).toBeDefined();
+    const allContent = compiled!.messages.map((m) => m.content ?? "").join("\n");
+    expect(allContent).not.toContain("vagueIntentGuidance");
+  }
+
+  // Mid-run steering to a concrete edit clears earlier vague guidance while tool loops keep it.
+  expect(
+    shouldInjectVagueIntentGuidance({
+      input: "这篇草稿感觉不对，说不上来。",
+      exchange: [
+        { role: "assistant", content: null, toolCalls: [] },
+        { role: "tool", toolCallId: "t1", content: "full note text" },
+      ],
+    }),
+  ).toBe(true);
+  expect(
+    shouldInjectVagueIntentGuidance({
+      input: "这篇草稿感觉不对，说不上来。",
+      exchange: [{ role: "user", content: "算了，直接把第一段收费改成 480 元。" }],
+    }),
+  ).toBe(false);
 });

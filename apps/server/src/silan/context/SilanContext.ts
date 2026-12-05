@@ -54,6 +54,12 @@ import type {
 } from "../foundation/SilanRunStore.ts";
 
 import { defaultSilanPrompts } from "./SilanPrompts.ts";
+import {
+  SILAN_VAGUE_INTENT_GUIDANCE,
+  shouldInjectVagueIntentGuidance,
+} from "./vagueIntentGuidance.ts";
+
+export { shouldInjectVagueIntentGuidance } from "./vagueIntentGuidance.ts";
 
 const utf8 = new TextEncoder();
 export const bytes = (value: string) => utf8.encode(value).byteLength;
@@ -562,6 +568,7 @@ function turnContextMessage(context: {
   readonly clock?: SilanTurnClockContext | undefined;
   readonly upcoming?: ReadonlyArray<SerializedUpcomingItem> | undefined;
   readonly upcomingGuidance?: string | undefined;
+  readonly vagueIntentGuidance?: string | undefined;
   readonly memoryL1?: SerializedMemoryL1 | undefined;
   readonly recalledUnderstanding?: ReadonlyArray<SerializedUnderstanding> | undefined;
   readonly recalledMemories?: ReadonlyArray<SerializedMemory> | undefined;
@@ -717,6 +724,14 @@ export function compileSilanContext(options: {
       currentGroup: options.currentGroup,
     });
 
+  const vagueIntentGuidance = shouldInjectVagueIntentGuidance({
+    input: options.input,
+    recent: options.recent,
+    exchange: options.exchange,
+  })
+    ? SILAN_VAGUE_INTENT_GUIDANCE
+    : undefined;
+
   const turnDynamic = (
     recalled?: ReadonlyArray<SerializedUnderstanding>,
     memories?: ReadonlyArray<SerializedMemory>,
@@ -726,6 +741,7 @@ export function compileSilanContext(options: {
       clock: options.clock,
       upcoming: l0Upcoming.length ? l0Upcoming : undefined,
       upcomingGuidance: l0Upcoming.length ? SILAN_UPCOMING_GUIDANCE : undefined,
+      vagueIntentGuidance,
       memoryL1: buildMemoryL1(),
       recalledUnderstanding: recalled,
       recalledMemories: memories,
