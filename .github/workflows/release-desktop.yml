@@ -409,17 +409,15 @@ jobs:
           $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = "application/vnd.github+json" }
           $run = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           function Test-Archive {
-            (Invoke-RestMethod -Headers $headers -Uri "$run/artifacts?name=$env:ARTIFACT").total_count -gt 0
+            $res = Invoke-RestMethod -Headers $headers -Uri "$run/artifacts?name=$env:ARTIFACT"
+            return [bool]($res.artifacts | Where-Object { (-not $_.expired) -and ($_.size_in_bytes -gt 0) } | Select-Object -First 1)
           }
           $missingSince = $null
+          $uploadedSince = $null
           while ($true) {
             try {
-              if (Test-Archive) {
-                Write-Host "$env:ARTIFACT is ready."
-                exit 0
-              }
               $jobs = Invoke-RestMethod -Headers $headers -Uri "$run/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
-              $linux = $jobs.jobs | Where-Object { $_.name.EndsWith($env:LINUX_JOB) } | Select-Object -First 1
+              $linux = $jobs.jobs | Where-Object { $_.name -and $_.name.EndsWith($env:LINUX_JOB) } | Select-Object -First 1
               if (-not $linux) {
                 if (-not $missingSince) {
                   $missingSince = Get-Date
@@ -427,13 +425,28 @@ jobs:
                   Write-Host "::error::No job named '$env:LINUX_JOB' in this run, so $env:ARTIFACT will not arrive."
                   exit 1
                 }
-              } elseif ($linux.conclusion) {
-                if (Test-Archive) {
-                  Write-Host "$env:ARTIFACT is ready."
-                  exit 0
+              } else {
+                $uploadStep = $linux.steps | Where-Object { $_.name -eq 'Upload CLI archive' } | Select-Object -First 1
+                if ($uploadStep -and $uploadStep.conclusion -and $uploadStep.conclusion -ne 'success') {
+                  Write-Host "::error::$env:LINUX_JOB step 'Upload CLI archive' ended ($($uploadStep.conclusion))."
+                  exit 1
                 }
-                Write-Host "::error::$env:LINUX_JOB ended ($($linux.conclusion)) without uploading $env:ARTIFACT."
-                exit 1
+                $uploadReady = $uploadStep -and $uploadStep.status -eq 'completed' -and $uploadStep.conclusion -eq 'success'
+                if ($uploadReady) {
+                  if (Test-Archive) {
+                    Write-Host "$env:ARTIFACT is ready."
+                    exit 0
+                  }
+                  if (-not $uploadedSince) {
+                    $uploadedSince = Get-Date
+                  } elseif (((Get-Date) - $uploadedSince).TotalMinutes -ge 2) {
+                    Write-Host "::error::$env:LINUX_JOB uploaded $env:ARTIFACT, but it never appeared in the run artifact index."
+                    exit 1
+                  }
+                } elseif ($linux.conclusion) {
+                  Write-Host "::error::$env:LINUX_JOB ended ($($linux.conclusion)) without uploading $env:ARTIFACT."
+                  exit 1
+                }
               }
             } catch {
               Write-Warning "Could not read this run's artifacts or jobs: $($_.Exception.Message)"
@@ -442,8 +455,37 @@ jobs:
             Start-Sleep -Seconds 10
           }
 
+      # Actions Artifact v4's Twirp download index can lag the REST artifact list by a few seconds right after upload.
       - name: Download Linux CLI archive for WSL
+        id: download_wsl_1
         if: inputs.platform == 'win' && inputs.embed_wsl_runtime
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-linux-${{ inputs.arch }}
+          path: wsl-runtime
+
+      - name: Wait before retrying Linux CLI archive download
+        if: inputs.platform == 'win' && inputs.embed_wsl_runtime && steps.download_wsl_1.outcome != 'success'
+        shell: bash
+        run: rm -rf wsl-runtime && sleep 15
+
+      - name: Retry Linux CLI archive download for WSL (2/3)
+        id: download_wsl_2
+        if: inputs.platform == 'win' && inputs.embed_wsl_runtime && steps.download_wsl_1.outcome != 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-linux-${{ inputs.arch }}
+          path: wsl-runtime
+
+      - name: Wait before final Linux CLI archive download retry
+        if: inputs.platform == 'win' && inputs.embed_wsl_runtime && steps.download_wsl_1.outcome != 'success' && steps.download_wsl_2.outcome != 'success'
+        shell: bash
+        run: rm -rf wsl-runtime && sleep 20
+
+      - name: Retry Linux CLI archive download for WSL (3/3)
+        if: inputs.platform == 'win' && inputs.embed_wsl_runtime && steps.download_wsl_1.outcome != 'success' && steps.download_wsl_2.outcome != 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli-linux-${{ inputs.arch }}
