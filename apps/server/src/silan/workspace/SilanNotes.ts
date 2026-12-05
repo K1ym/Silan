@@ -599,7 +599,7 @@ const make = Effect.gen(function* () {
           readonly objectId: SilanWorkObjectId;
           readonly revision: SilanRevision;
           readonly title: string;
-          readonly blockId: typeof SilanNoteBlockId.Type;
+          readonly blockId: SilanNoteBlockId;
           readonly plainText: string;
           readonly score: number;
         }>`
