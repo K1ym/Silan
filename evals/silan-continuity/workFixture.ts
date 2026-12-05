@@ -369,7 +369,7 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
               ${work.conversationId}, ${sourceRunId}, ${Date.parse(work.expiresAt)},
               ${work.status}, ${encodeWorkJson(work)}, ${conversation.spaceId ?? null}, NULL
             )
-          `.pipe(Effect.mapError(sqlError));
+          `;
           if (detailedTotals) {
             yield* sql`
               INSERT INTO silan_conversations (
@@ -381,7 +381,7 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
                 ${conversation.createdByPrincipalId}, 'Prepare category totals', 'active', 2, 1,
                 ${at}, 1, ${at}, ${at}, ${conversation.spaceId ?? null}
               )
-            `.pipe(Effect.mapError(sqlError));
+            `;
             yield* sql`
               INSERT INTO silan_conversation_messages (
                 environment_id, owner_scope, conversation_id, message_id, author_principal_id,
@@ -392,7 +392,7 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
                 ${`Delegate a totals job: ${detailedTotalsGoal}`},
                 'active', 1, ${at}, ${at}
               )
-            `.pipe(Effect.mapError(sqlError));
+            `;
             yield* sql`
               INSERT INTO silan_runs (
                 run_id, environment_id, owner_scope, conversation_id, input_message_id,
@@ -405,9 +405,9 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
                 'Delegated the category totals job: read exports/items.csv in the workspace, sum the total column by category for Books and Music, and write totals.csv with columns category,total (Books: 2, Music: 5).',
                 ${at}
               )
-            `.pipe(Effect.mapError(sqlError));
+            `;
           }
-        }),
+        }, Effect.mapError(sqlError)),
       });
       return Layer.merge(delegationLayer, seederLayer);
     }),
