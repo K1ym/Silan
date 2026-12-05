@@ -46,6 +46,15 @@ export function useSilanNoteFocus(input: {
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     row.scrollIntoView({ block: "center", behavior: reducedMotion ? "auto" : "smooth" });
+    if (!reducedMotion && typeof row.animate === "function") {
+      row.animate(
+        [
+          { backgroundColor: "color-mix(in oklab, var(--primary) 12%, transparent)" },
+          { backgroundColor: "transparent" },
+        ],
+        { duration: 1600, easing: "ease-out" },
+      );
+    }
     if (!readOnly) {
       const editable = row.querySelector<HTMLElement>(".block__editable");
       editable?.focus({ preventScroll: true });
