@@ -36,7 +36,7 @@ vp run typecheck
 1. Copy [`infra/relay/.env.example`](./.env.example) to `infra/relay/.env` (never commit `.env`) and provide:
    - `RELAY_API_ZONE_NAME=silan.io` and `RELAY_TUNNEL_ZONE_NAME=silan.io` (serves `https://relay.silan.io` and `https://prod-<hex>.silan.io`)
    - `RELAY_TUNNEL_CLEANUP_MODE=enabled`
-   - Optional: `RELAY_TUNNEL_GRACE_MINUTES` (minutes before a down tunnel is reaped; default `5`, max `10080`) and `RELAY_TUNNEL_DOWN_WARN_COUNT` (down-tunnel count that logs a sweep warning; unset disables)
+   - Optional: `RELAY_TUNNEL_GRACE_MINUTES` (minutes before a down tunnel is reaped; default `5`, max `10080`) and `RELAY_TUNNEL_WARN_COUNT` (live tunnel count, all statuses, that logs a sweep warning before the Cloudflare tunnel quota fills; unset disables)
    - Neon Postgres: run `neon env pull --file .env --services postgres` (project linked in `.neon`, policy in `neon.ts`). It writes `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` (direct). Hyperdrive and migrations use the direct URL when present, since Hyperdrive pools on its own. Any other `DATABASE_URL=postgresql://...` works too; without one the stack provisions PlanetScale.
    - `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and `CLERK_JWT_AUDIENCE=silan-relay`
    - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `ALCHEMY_PASSWORD` in the deployment shell environment

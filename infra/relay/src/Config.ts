@@ -37,7 +37,7 @@ export const legacyManagedEndpointCleanupModeConfig = cleanupModeConfig(
 );
 
 const RELAY_TUNNEL_GRACE_MINUTES = "RELAY_TUNNEL_GRACE_MINUTES";
-const RELAY_TUNNEL_DOWN_WARN_COUNT = "RELAY_TUNNEL_DOWN_WARN_COUNT";
+const RELAY_TUNNEL_WARN_COUNT = "RELAY_TUNNEL_WARN_COUNT";
 const RELAY_LEGACY_TUNNEL_GRACE_MINUTES = "RELAY_LEGACY_TUNNEL_GRACE_MINUTES";
 
 export const DEFAULT_TUNNEL_GRACE_MINUTES = 5;
@@ -69,7 +69,7 @@ export const tunnelGraceMinutesConfig = Config.String(RELAY_TUNNEL_GRACE_MINUTES
   ),
 );
 
-export const tunnelDownWarnCountConfig = Config.String(RELAY_TUNNEL_DOWN_WARN_COUNT).pipe(
+export const tunnelWarnCountConfig = Config.String(RELAY_TUNNEL_WARN_COUNT).pipe(
   Config.withDefault(""),
   Config.map((value) => value.trim()),
   Config.mapEffect((value) =>
@@ -120,7 +120,7 @@ export class RelayConfiguration extends Context.Service<
     readonly managedEndpointCleanupMode?: ManagedEndpointCleanupMode;
     readonly legacyManagedEndpointCleanupMode?: ManagedEndpointCleanupMode;
     readonly tunnelGraceMinutes?: number;
-    readonly tunnelDownWarnCount?: number;
+    readonly tunnelWarnCount?: number;
     readonly legacyTunnelGraceMinutes?: number;
     readonly t3Chat?: T3ChatSettings;
   }

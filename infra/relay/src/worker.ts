@@ -203,8 +203,8 @@ export const layer = Api.make(
     const legacyManagedEndpointCleanupMode =
       yield* RelayConfiguration.legacyManagedEndpointCleanupModeConfig;
     const tunnelGraceMinutes = yield* RelayConfiguration.tunnelGraceMinutesConfig;
-    const tunnelDownWarnCount = Option.getOrUndefined(
-      yield* RelayConfiguration.tunnelDownWarnCountConfig,
+    const tunnelWarnCount = Option.getOrUndefined(
+      yield* RelayConfiguration.tunnelWarnCountConfig,
     );
     const legacyTunnelGraceMinutes = Option.getOrUndefined(
       yield* RelayConfiguration.legacyTunnelGraceMinutesConfig,
@@ -265,7 +265,7 @@ export const layer = Api.make(
         managedEndpointCleanupMode,
         legacyManagedEndpointCleanupMode,
         tunnelGraceMinutes,
-        ...(tunnelDownWarnCount === undefined ? {} : { tunnelDownWarnCount }),
+        ...(tunnelWarnCount === undefined ? {} : { tunnelWarnCount }),
         ...(legacyTunnelGraceMinutes === undefined ? {} : { legacyTunnelGraceMinutes }),
         ...(t3ChatLinkSecret
           ? { t3Chat: { baseUrl: t3ChatBaseUrl, linkSecret: t3ChatLinkSecret } }

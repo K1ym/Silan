@@ -81,7 +81,7 @@ function harness(input?: {
   readonly cleanupMode?: RelayConfiguration.ManagedEndpointCleanupMode;
   readonly legacyCleanupMode?: RelayConfiguration.ManagedEndpointCleanupMode;
   readonly tunnelGraceMinutes?: number;
-  readonly tunnelDownWarnCount?: number;
+  readonly tunnelWarnCount?: number;
   readonly legacyTunnelGraceMinutes?: number;
   readonly releaseDelayMs?: number;
   readonly listDelayMs?: number;
@@ -139,7 +139,9 @@ function harness(input?: {
         }
         listRequests.push(request);
         listOptions.push(options);
-        const matching = remaining.filter((entry) => entry.status === request.status);
+        const matching = remaining.filter(
+          (entry) => request.status === undefined || entry.status === request.status,
+        );
         const start = ((request.page ?? 1) - 1) * (request.perPage ?? 100);
         return {
           result: matching.slice(start, start + (request.perPage ?? 100)),
@@ -257,9 +259,9 @@ function harness(input?: {
     ...(input?.tunnelGraceMinutes === undefined
       ? {}
       : { tunnelGraceMinutes: input.tunnelGraceMinutes }),
-    ...(input?.tunnelDownWarnCount === undefined
+    ...(input?.tunnelWarnCount === undefined
       ? {}
-      : { tunnelDownWarnCount: input.tunnelDownWarnCount }),
+      : { tunnelWarnCount: input.tunnelWarnCount }),
     ...(input?.legacyTunnelGraceMinutes === undefined
       ? {}
       : { legacyTunnelGraceMinutes: input.legacyTunnelGraceMinutes }),
@@ -903,10 +905,10 @@ describe("ManagedEndpointReaper", () => {
 
   it.effect.each([
     { label: "unset threshold", warnCount: undefined, expectedWarnings: 0 },
-    { label: "below threshold", warnCount: 4, expectedWarnings: 0 },
-    { label: "at threshold", warnCount: 3, expectedWarnings: 1 },
+    { label: "below threshold", warnCount: 5, expectedWarnings: 0 },
+    { label: "at threshold", warnCount: 4, expectedWarnings: 1 },
   ] as const)(
-    "logs a down-tunnel quota warning only when threshold is reached ($label)",
+    "logs a tunnel quota warning counting in-grace down tunnels ($label)",
     ({ warnCount, expectedWarnings }) => {
       const warnings: Array<unknown> = [];
       const logger = Logger.make(({ logLevel, message }) => {
@@ -916,7 +918,7 @@ describe("ManagedEndpointReaper", () => {
       });
       const state = harness({
         tunnelGraceMinutes: 1440,
-        ...(warnCount === undefined ? {} : { tunnelDownWarnCount: warnCount }),
+        ...(warnCount === undefined ? {} : { tunnelWarnCount: warnCount }),
         tunnels: [
           tunnel({
             id: "down-1",
@@ -955,11 +957,11 @@ describe("ManagedEndpointReaper", () => {
         if (expectedWarnings === 1) {
           expect(warnings).toEqual([
             [
-              "Down managed tunnel count reached warning threshold",
+              "Managed tunnel count reached warning threshold",
               {
+                totalTunnels: 4,
                 totalDown: 3,
-                totalInactive: 1,
-                warnCount: 3,
+                warnCount: 4,
                 graceMinutes: 1440,
               },
             ],
@@ -1019,26 +1021,26 @@ describe("tunnel cleanup config", () => {
     }),
   );
 
-  it.effect("parses optional RELAY_TUNNEL_DOWN_WARN_COUNT", () =>
+  it.effect("parses optional RELAY_TUNNEL_WARN_COUNT", () =>
     Effect.gen(function* () {
-      expect(yield* withEnv(RelayConfiguration.tunnelDownWarnCountConfig, {})).toEqual(
+      expect(yield* withEnv(RelayConfiguration.tunnelWarnCountConfig, {})).toEqual(
         Option.none(),
       );
       expect(
-        yield* withEnv(RelayConfiguration.tunnelDownWarnCountConfig, {
-          RELAY_TUNNEL_DOWN_WARN_COUNT: "   ",
+        yield* withEnv(RelayConfiguration.tunnelWarnCountConfig, {
+          RELAY_TUNNEL_WARN_COUNT: "   ",
         }),
       ).toEqual(Option.none());
       expect(
-        yield* withEnv(RelayConfiguration.tunnelDownWarnCountConfig, {
-          RELAY_TUNNEL_DOWN_WARN_COUNT: " 500 ",
+        yield* withEnv(RelayConfiguration.tunnelWarnCountConfig, {
+          RELAY_TUNNEL_WARN_COUNT: " 500 ",
         }),
       ).toEqual(Option.some(500));
 
       for (const invalid of ["0", "-1", "1.5", "abc"]) {
         const result = yield* Effect.result(
-          withEnv(RelayConfiguration.tunnelDownWarnCountConfig, {
-            RELAY_TUNNEL_DOWN_WARN_COUNT: invalid,
+          withEnv(RelayConfiguration.tunnelWarnCountConfig, {
+            RELAY_TUNNEL_WARN_COUNT: invalid,
           }),
         );
         expect(Result.isFailure(result)).toBe(true);

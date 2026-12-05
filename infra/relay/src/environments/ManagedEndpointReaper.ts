@@ -428,11 +428,26 @@ const make = Effect.gen(function* () {
             ]),
           ),
         );
-        const warnCount = config.tunnelDownWarnCount;
-        if (warnCount !== undefined && result.totalDown !== null && result.totalDown >= warnCount) {
-          yield* Effect.logWarning("Down managed tunnel count reached warning threshold", {
+        const warnCount = config.tunnelWarnCount;
+        const namespace = config.managedEndpointNamespace;
+        if (warnCount === undefined || !namespace) return;
+        // Every live tunnel counts toward the account quota, including down ones still in grace.
+        const census = yield* tunnels
+          .list(
+            {
+              isDeleted: false,
+              includePrefix: managedEndpointTunnelNamePrefix(namespace),
+              page: 1,
+              perPage: 1,
+            },
+            { timeout: MANAGED_ENDPOINT_SWEEP_LIST_TIMEOUT, skipSharedPauseRead: true },
+          )
+          .pipe(Effect.option);
+        const totalTunnels = Option.getOrUndefined(census)?.resultInfo?.totalCount;
+        if (typeof totalTunnels === "number" && totalTunnels >= warnCount) {
+          yield* Effect.logWarning("Managed tunnel count reached warning threshold", {
+            totalTunnels,
             totalDown: result.totalDown,
-            totalInactive: result.totalInactive,
             warnCount,
             graceMinutes: downGraceMinutes,
           });
