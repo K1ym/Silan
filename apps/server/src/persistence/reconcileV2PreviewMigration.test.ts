@@ -1353,8 +1353,10 @@ it.effect(
           ('env', 'owner', 'note-archived', 'b-arch', 1, NULL, '{"id":"b-arch","kind":"text","content":[{"text":"已归档的报价信息"}]}', 'client', 'client')
       `;
 
-      assert.deepEqual(yield* runMigrations(), [[135, "SilanNotesFullText"]]);
-      assert.deepEqual(yield* runMigrations(), []);
+      assert.deepEqual(yield* runMigrations({ silanToMigrationInclusive: 135 }), [
+        [135, "SilanNotesFullText"],
+      ]);
+      assert.deepEqual(yield* runMigrations({ silanToMigrationInclusive: 135 }), []);
 
       const indexed = yield* sql<{
         readonly object_id: string;
