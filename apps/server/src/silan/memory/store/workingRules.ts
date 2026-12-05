@@ -280,10 +280,7 @@ export function makeMemoryStoreWorkingRules(
     owner: SilanOwner,
     input: SilanProposeWorkingRuleInput,
   ): Effect.fn.Return<SilanProposeWorkingRuleResult, SilanMemoryStoreError> {
-    if (
-      !isWorkingRuleValue(input.ruleKey, input.ruleValue) ||
-      (input.origin === "userStated" && input.sourceMessageId !== input.runInputId)
-    ) {
+    if (!isWorkingRuleValue(input.ruleKey, input.ruleValue)) {
       return yield* new SilanMemoryStoreError({ reason: "invalidChange" });
     }
     const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
@@ -292,7 +289,23 @@ export function makeMemoryStoreWorkingRules(
       ownerScope: owner.ownerScope,
       conversationId: input.conversationId,
     };
-    const message = yield* readMessageEvidence(owner, input.conversationId, input.sourceMessageId);
+    const requestedMessage = yield* readMessageEvidence(
+      owner,
+      input.conversationId,
+      input.sourceMessageId,
+    );
+    const runInput =
+      input.sourceMessageId === input.runInputId
+        ? requestedMessage
+        : yield* readMessageEvidence(owner, input.conversationId, input.runInputId);
+    // Models occasionally invent a sourceMessageId UUID while quoting the current turn verbatim;
+    // fall back to runInputId only when the supplied id does not exist in this conversation.
+    const effectiveSourceMessageId =
+      requestedMessage === undefined ? input.runInputId : input.sourceMessageId;
+    const message = requestedMessage ?? runInput;
+    if (input.origin === "userStated" && effectiveSourceMessageId !== input.runInputId) {
+      return yield* new SilanMemoryStoreError({ reason: "invalidChange" });
+    }
     if (
       !message ||
       message.authorPrincipalId !== owner.principalId ||
@@ -303,11 +316,10 @@ export function makeMemoryStoreWorkingRules(
     if (oneTimeChoice.test(message.content)) {
       return yield* new SilanMemoryStoreError({ reason: "invalidChange" });
     }
-    const runInput = yield* readMessageEvidence(owner, input.conversationId, input.runInputId);
     if (!runInput || message.ordinal > runInput.ordinal) {
       return yield* new SilanMemoryStoreError({ reason: "notFound" });
     }
-    const source = yield* input.captureMessage(scope, input.sourceMessageId, now);
+    const source = yield* input.captureMessage(scope, effectiveSourceMessageId, now);
     const scopeKind: "global" | "conversation" =
       input.origin === "userStated" ? "global" : "conversation";
     const policy = yield* readSuppressionPolicy(owner, input.conversationId, input.ruleKey);

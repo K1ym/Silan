@@ -4,7 +4,9 @@ import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts";
 import {
   SilanBotId,
   SilanConversationId,
+  SilanExperienceId,
   SilanMemoryId,
+  SilanMessageId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
@@ -719,6 +721,118 @@ describe("SilanMemoryStore operations & idempotency", () => {
         const [afterUnblock] = yield* store.listSuppressions(owner, { scopeKind: "global" });
         assert.equal(afterUnblock?.mode, "ignoreEarlier");
         assert.equal(afterUnblock?.evidenceCutoffSequence, 15);
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
+
+  it.effect(
+    "proposeWorkingRule falls back to runInputId only when sourceMessageId is absent from the conversation, while rejecting historical userStated messages",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* SilanMemoryStore;
+        yield* seedScope(sql);
+
+        const convId = SilanConversationId.make("conv-working-rule-fallback");
+        const oldMsgId = SilanMessageId.make("msg-rule-old");
+        const currentMsgId = SilanMessageId.make("msg-rule-current");
+        const oneTimeMsgId = SilanMessageId.make("msg-rule-onetime");
+        const missingMsgId = SilanMessageId.make("00000000-0000-4000-8000-000000000099");
+        const fullOwner = { ...owner, principalId };
+
+        yield* sql`
+          INSERT INTO silan_conversations (
+            environment_id, conversation_id, owner_scope, created_by_principal_id, lifecycle,
+            revision, message_count, created_sequence, created_at, updated_at
+          ) VALUES (
+            ${envId}, ${convId}, ${ownerScope}, ${principalId}, 'active',
+            1, 3, 1, ${now}, ${now}
+          )
+        `;
+        yield* sql`
+          INSERT INTO silan_conversation_messages (
+            environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+            kind, ordinal, sequence, content, lifecycle, revision, created_at, updated_at
+          ) VALUES
+            (${envId}, ${ownerScope}, ${convId}, ${oldMsgId}, ${principalId}, 'user', 1, 1, 'Always write my status updates in bullets.', 'active', 1, ${now}, ${now}),
+            (${envId}, ${ownerScope}, ${convId}, ${currentMsgId}, ${principalId}, 'user', 2, 2, 'From now on, always write my status updates in paragraphs.', 'active', 1, ${now}, ${now}),
+            (${envId}, ${ownerScope}, ${convId}, ${oneTimeMsgId}, ${principalId}, 'user', 3, 3, 'Only this time, write the status update in paragraphs.', 'active', 1, ${now}, ${now})
+        `;
+
+        const capturedMessageIds: SilanMessageId[] = [];
+        const captureMessage = (_scope: unknown, messageId: SilanMessageId) => {
+          capturedMessageIds.push(messageId);
+          return Effect.succeed({
+            experienceId: SilanExperienceId.make(`exp-${messageId}`),
+            experienceRevision: SilanRevision.make(1),
+          });
+        };
+
+        const historicalErr = yield* store
+          .proposeWorkingRule(fullOwner, {
+            conversationId: convId,
+            runInputId: currentMsgId,
+            ruleKey: "statusDraft.format",
+            ruleValue: "bullets",
+            origin: "userStated",
+            sourceMessageId: oldMsgId,
+            quote: "Always write my status updates in bullets.",
+            captureMessage,
+            now,
+          })
+          .pipe(Effect.flip);
+        assert.equal(historicalErr.reason, "invalidChange");
+        assert.deepStrictEqual(capturedMessageIds, []);
+
+        const mismatchQuoteErr = yield* store
+          .proposeWorkingRule(fullOwner, {
+            conversationId: convId,
+            runInputId: currentMsgId,
+            ruleKey: "statusDraft.format",
+            ruleValue: "bullets",
+            origin: "userStated",
+            sourceMessageId: missingMsgId,
+            quote: "Always write my status updates in bullets.",
+            captureMessage,
+            now,
+          })
+          .pipe(Effect.flip);
+        assert.equal(mismatchQuoteErr.reason, "notFound");
+        assert.deepStrictEqual(capturedMessageIds, []);
+
+        const oneTimeErr = yield* store
+          .proposeWorkingRule(fullOwner, {
+            conversationId: convId,
+            runInputId: oneTimeMsgId,
+            ruleKey: "statusDraft.format",
+            ruleValue: "paragraphs",
+            origin: "silanInferred",
+            sourceMessageId: missingMsgId,
+            quote: "write the status update in paragraphs.",
+            captureMessage,
+            now,
+          })
+          .pipe(Effect.flip);
+        assert.equal(oneTimeErr.reason, "invalidChange");
+        assert.deepStrictEqual(capturedMessageIds, []);
+
+        const saved = yield* store.proposeWorkingRule(fullOwner, {
+          conversationId: convId,
+          runInputId: currentMsgId,
+          ruleKey: "statusDraft.format",
+          ruleValue: "paragraphs",
+          origin: "userStated",
+          sourceMessageId: missingMsgId,
+          quote: "From now on, always write my status updates in paragraphs.",
+          captureMessage,
+          now,
+        });
+        assert.equal(saved.reused, false);
+        assert.equal(saved.entry.kind, "workingRule");
+        assert.equal(saved.entry.origin, "userStated");
+        assert.equal(saved.entry.ruleKey, "statusDraft.format");
+        assert.equal(saved.entry.ruleValue, "paragraphs");
+        assert.equal(saved.entry.source?.id, `exp-${currentMsgId}`);
+        assert.deepStrictEqual(capturedMessageIds, [currentMsgId]);
       }).pipe(Effect.provide(storeTestLayer)),
   );
 });

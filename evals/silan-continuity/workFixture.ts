@@ -26,7 +26,14 @@ import { collectWorkFiles } from "../../apps/server/src/silan/execution/SilanWor
 import type { Case } from "./cases.ts";
 
 const workId = "1".repeat(32);
+const priorConversationId = "fixture-prior-totals-conversation";
+const priorMessageId = "fixture-prior-totals-message";
+const priorRunId = "fixture-prior-totals-run";
 const at = "2026-11-19T00:00:00.000Z";
+const detailedTotalsGoal =
+  "Read exports/items.csv in the workspace, sum the total column by category for Books and Music, and write totals.csv with columns category,total.";
+const detailedTotalsInputCsv =
+  "category,item,total\nBooks,Field Guide,1\nBooks,Atlas,1\nMusic,Vinyl LP,3\nMusic,Cassette,2\n";
 const experience = { experienceId: "fixture-experience", experienceRevision: 1 };
 const decodeWork = Schema.decodeUnknownSync(SilanWork);
 const workJson = Schema.fromJsonString(SilanWork);
@@ -54,8 +61,16 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
       const sql = yield* SqlClient.SqlClient;
       const directory = yield* fs.makeTempDirectoryScoped();
       const startable = fixture === "startable";
+      const detailedTotals = fixture === "allCategories";
+      if (detailedTotals) {
+        yield* fs.makeDirectory(path.join(directory, "exports"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(directory, "exports", "items.csv"),
+          detailedTotalsInputCsv,
+        );
+      }
       const content =
-        "category,total\nBooks,2\n" + (fixture === "allCategories" || startable ? "Music,5\n" : "");
+        "category,total\nBooks,2\n" + (detailedTotals || startable ? "Music,5\n" : "");
       yield* fs.writeFileString(path.join(directory, "totals.csv"), content);
       const files = yield* collectWorkFiles(directory);
 
@@ -70,7 +85,7 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
           status: "approved",
           revision: 3,
           title: "Prepare category totals",
-          goal: "Produce totals for Books and Music",
+          goal: detailedTotals ? detailedTotalsGoal : "Produce totals for Books and Music",
           categories: ["read", "write"],
           budget: 2,
           acceptance: [
@@ -121,7 +136,9 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
             result: {
               status: fixture === "boundary" ? "boundaryViolation" : "executed",
               ...files,
-              finalMessage: "The totals job finished.",
+              finalMessage: detailedTotals
+                ? "Read exports/items.csv in the workspace and wrote category totals (Books: 2, Music: 5) to totals.csv."
+                : "The totals job finished.",
               checkpoint: null,
               experience,
             },
@@ -353,6 +370,43 @@ export const workFixtureLayer = (fixture: NonNullable<Case["workFixture"]>) =>
               ${work.status}, ${encodeWorkJson(work)}, ${conversation.spaceId ?? null}, NULL
             )
           `.pipe(Effect.mapError(sqlError));
+          if (detailedTotals) {
+            yield* sql`
+              INSERT INTO silan_conversations (
+                environment_id, conversation_id, owner_scope, created_by_principal_id, title,
+                lifecycle, revision, message_count, last_message_at, created_sequence,
+                created_at, updated_at, space_id
+              ) VALUES (
+                ${conversation.environmentId}, ${priorConversationId}, ${conversation.ownerScope},
+                ${conversation.createdByPrincipalId}, 'Prepare category totals', 'active', 2, 1,
+                ${at}, 1, ${at}, ${at}, ${conversation.spaceId ?? null}
+              )
+            `.pipe(Effect.mapError(sqlError));
+            yield* sql`
+              INSERT INTO silan_conversation_messages (
+                environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+                kind, ordinal, sequence, content, lifecycle, revision, created_at, updated_at
+              ) VALUES (
+                ${conversation.environmentId}, ${conversation.ownerScope}, ${priorConversationId},
+                ${priorMessageId}, ${conversation.createdByPrincipalId}, 'user', 1, 1,
+                ${`Delegate a totals job: ${detailedTotalsGoal}`},
+                'active', 1, ${at}, ${at}
+              )
+            `.pipe(Effect.mapError(sqlError));
+            yield* sql`
+              INSERT INTO silan_runs (
+                run_id, environment_id, owner_scope, conversation_id, input_message_id,
+                session_id, scope_context_epoch, materials_json, material_names_json,
+                status, text, created_at
+              ) VALUES (
+                ${priorRunId}, ${conversation.environmentId}, ${conversation.ownerScope},
+                ${priorConversationId}, ${priorMessageId}, 'fixture-prior-totals-session', 1,
+                '[]', '[]', 'completed',
+                'Delegated the category totals job: read exports/items.csv in the workspace, sum the total column by category for Books and Music, and write totals.csv with columns category,total (Books: 2, Music: 5).',
+                ${at}
+              )
+            `.pipe(Effect.mapError(sqlError));
+          }
         }),
       });
       return Layer.merge(delegationLayer, seederLayer);

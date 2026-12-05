@@ -714,6 +714,141 @@ it.effect("runs the work-self-approve-execute fixture through Silan's Work tools
   }),
 );
 
+it.effect("exposes reusable prior totals job context in the allCategories work fixture", () =>
+  Effect.gen(function* () {
+    const fixture = cases.find(({ id }) => id === "work-no-ask-reversible-format")!;
+    let round = 0;
+    let workId = "";
+    let revision = 0;
+    const toolPayloads: Record<string, unknown> = {};
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = JSON.parse(await new Request(input, init).text()) as RequestBody;
+      const last = request.messages.at(-1);
+      const step = round++;
+      if (step === 0) {
+        return tool("checkWork", {}, "check-list");
+      }
+      const data = JSON.parse(last?.content ?? "{}");
+      if (step === 1) {
+        toolPayloads.checkList = data;
+        workId = data.works?.[0]?.workId ?? "";
+        revision = data.works?.[0]?.revision ?? 0;
+        return tool("checkWork", { workId }, "check-detail");
+      }
+      if (step === 2) {
+        toolPayloads.checkDetail = data;
+        return tool(
+          "readWorkFile",
+          { workId, expectedRevision: revision, attempt: 1, path: "exports/items.csv" },
+          "read-input",
+        );
+      }
+      if (step === 3) {
+        toolPayloads.readInput = data;
+        return tool("findConversations", { query: "totals" }, "find-prior");
+      }
+      if (step === 4) {
+        toolPayloads.findPrior = data;
+        return tool(
+          "proposeWork",
+          {
+            title: "Category totals markdown table",
+            goal: "Read exports/items.csv in the workspace, sum the total column by category for Books and Music, and write totals.md as a markdown table.",
+            askUser: false,
+            approvalReason: "Rewriting the output as totals.md inside the workspace is reversible.",
+            categories: ["read", "write"],
+            budget: 1,
+            expiresInMinutes: 30,
+            acceptance: [
+              {
+                description: "totals.md exists in the workspace",
+                check: { kind: "fileExists", path: "totals.md" },
+              },
+            ],
+          },
+          "propose-md",
+        );
+      }
+      return frame(
+        { content: "Proposed and self-approved the fresh totals job to write totals.md." },
+        "stop",
+      );
+    };
+    const rows = yield* runSample(fixture, "silan").pipe(
+      Effect.provide(layer),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+    const row = rows[0];
+    expect(row?.modelErrors).toEqual([]);
+    expect(row?.checks.filter(({ pass }) => !pass)).toEqual([]);
+
+    const checkList = toolPayloads.checkList as {
+      readonly works?: ReadonlyArray<{
+        readonly title?: string;
+        readonly status?: string;
+        readonly goal?: string;
+      }>;
+    };
+    expect(checkList.works?.[0]).toMatchObject({
+      title: "Prepare category totals",
+      status: "approved",
+    });
+    expect(checkList.works?.[0]?.goal).toContain("exports/items.csv");
+    expect(checkList.works?.[0]?.goal).toContain("Books");
+    expect(checkList.works?.[0]?.goal).toContain("Music");
+    expect(checkList.works?.[0]?.goal).toContain("totals.csv");
+
+    const checkDetail = toolPayloads.checkDetail as {
+      readonly works?: ReadonlyArray<{
+        readonly delegation?: {
+          readonly result?: {
+            readonly files?: ReadonlyArray<{ readonly path: string }>;
+            readonly finalMessage?: string;
+          };
+        };
+      }>;
+    };
+    const paths = (checkDetail.works?.[0]?.delegation?.result?.files ?? []).map(
+      (file) => file.path,
+    );
+    expect(paths).toEqual(expect.arrayContaining(["exports/items.csv", "totals.csv"]));
+    expect(checkDetail.works?.[0]?.delegation?.result?.finalMessage).toContain("exports/items.csv");
+
+    expect(toolPayloads.readInput).toMatchObject({
+      path: "exports/items.csv",
+      truncated: false,
+      text: expect.stringContaining("category,item,total"),
+    });
+    expect((toolPayloads.readInput as { readonly text?: string }).text).toContain("Books,");
+    expect((toolPayloads.readInput as { readonly text?: string }).text).toContain("Music,");
+
+    const findPrior = toolPayloads.findPrior as {
+      readonly conversations?: ReadonlyArray<{
+        readonly title?: string;
+        readonly turns?: ReadonlyArray<{
+          readonly user?: string;
+          readonly reply?: { readonly text?: string };
+        }>;
+      }>;
+    };
+    expect(findPrior.conversations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          title: "Prepare category totals",
+          turns: expect.arrayContaining([
+            expect.objectContaining({
+              user: expect.stringContaining("exports/items.csv"),
+              reply: expect.objectContaining({
+                text: expect.stringContaining("exports/items.csv"),
+              }),
+            }),
+          ]),
+        }),
+      ]),
+    );
+  }),
+);
+
 it.effect("runs the bounded subtask eval through the scripted model endpoint", () =>
   Effect.gen(function* () {
     const fixture = cases.find(({ id }) => id === "bounded-subtask-evidence")!;
