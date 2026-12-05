@@ -2,6 +2,7 @@ import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
@@ -35,7 +36,51 @@ export const legacyManagedEndpointCleanupModeConfig = cleanupModeConfig(
   "off",
 );
 
+const RELAY_TUNNEL_GRACE_MINUTES = "RELAY_TUNNEL_GRACE_MINUTES";
+const RELAY_TUNNEL_DOWN_WARN_COUNT = "RELAY_TUNNEL_DOWN_WARN_COUNT";
 const RELAY_LEGACY_TUNNEL_GRACE_MINUTES = "RELAY_LEGACY_TUNNEL_GRACE_MINUTES";
+
+export const DEFAULT_TUNNEL_GRACE_MINUTES = 5;
+const MAX_TUNNEL_GRACE_MINUTES = 10_080;
+
+const decodeTunnelGraceMinutes = Schema.decodeUnknownEffect(
+  Schema.NumberFromString.pipe(
+    Schema.check(
+      Schema.isInt(),
+      Schema.isGreaterThan(0),
+      Schema.isLessThanOrEqualTo(MAX_TUNNEL_GRACE_MINUTES),
+    ),
+  ),
+);
+
+const decodePositiveIntFromString = Schema.decodeUnknownEffect(
+  Schema.NumberFromString.pipe(Schema.check(Schema.isInt(), Schema.isGreaterThan(0))),
+);
+
+export const tunnelGraceMinutesConfig = Config.String(RELAY_TUNNEL_GRACE_MINUTES).pipe(
+  Config.withDefault(""),
+  Config.map((value) => value.trim()),
+  Config.mapEffect((value) =>
+    value === ""
+      ? Effect.succeed(DEFAULT_TUNNEL_GRACE_MINUTES)
+      : decodeTunnelGraceMinutes(value).pipe(
+          Effect.mapError((error) => new Config.ConfigError(error)),
+        ),
+  ),
+);
+
+export const tunnelDownWarnCountConfig = Config.String(RELAY_TUNNEL_DOWN_WARN_COUNT).pipe(
+  Config.withDefault(""),
+  Config.map((value) => value.trim()),
+  Config.mapEffect((value) =>
+    value === ""
+      ? Effect.succeed(Option.none<number>())
+      : decodePositiveIntFromString(value).pipe(
+          Effect.asSome,
+          Effect.mapError((error) => new Config.ConfigError(error)),
+        ),
+  ),
+);
 
 export const legacyTunnelGraceMinutesConfig = Config.option(
   Config.schema(
@@ -74,6 +119,8 @@ export class RelayConfiguration extends Context.Service<
     readonly managedEndpointNamespace: string | undefined;
     readonly managedEndpointCleanupMode?: ManagedEndpointCleanupMode;
     readonly legacyManagedEndpointCleanupMode?: ManagedEndpointCleanupMode;
+    readonly tunnelGraceMinutes?: number;
+    readonly tunnelDownWarnCount?: number;
     readonly legacyTunnelGraceMinutes?: number;
     readonly t3Chat?: T3ChatSettings;
   }

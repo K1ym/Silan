@@ -13,7 +13,8 @@ import {
 import * as ManagedEndpointAllocations from "./ManagedEndpointAllocations.ts";
 import * as ManagedEndpointProvider from "./ManagedEndpointProvider.ts";
 
-const MANAGED_ENDPOINT_GRACE_PERIOD_MINUTES = 5;
+// Matches the 5-minute sweep cron so pagination and deletion offsets advance every run.
+const MANAGED_ENDPOINT_SWEEP_SLOT_MINUTES = 5;
 // Never-connected tunnels may still be pairing; allow an hour.
 const MANAGED_ENDPOINT_INACTIVE_GRACE_PERIOD_MINUTES = 60;
 const MANAGED_ENDPOINT_SWEEP_PAGE_SIZE = 100;
@@ -155,6 +156,8 @@ const make = Effect.gen(function* () {
   const tunnels = yield* ManagedEndpointProvider.ManagedEndpointTunnelClient;
   const allocations = yield* ManagedEndpointAllocations.ManagedEndpointAllocations;
   const provider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
+  const downGraceMinutes =
+    config.tunnelGraceMinutes ?? RelayConfiguration.DEFAULT_TUNNEL_GRACE_MINUTES;
 
   const sweep = Effect.gen(function* () {
     const mode = config.managedEndpointCleanupMode ?? "off";
@@ -175,13 +178,11 @@ const make = Effect.gen(function* () {
     const cutoffFor = (status: "down" | "inactive") =>
       DateTime.subtract(now, {
         minutes:
-          status === "down"
-            ? MANAGED_ENDPOINT_GRACE_PERIOD_MINUTES
-            : MANAGED_ENDPOINT_INACTIVE_GRACE_PERIOD_MINUTES,
+          status === "down" ? downGraceMinutes : MANAGED_ENDPOINT_INACTIVE_GRACE_PERIOD_MINUTES,
       });
     const prefix = managedEndpointTunnelNamePrefix(namespace);
     const slot = Math.floor(
-      now.epochMilliseconds / (MANAGED_ENDPOINT_GRACE_PERIOD_MINUTES * 60 * 1_000),
+      now.epochMilliseconds / (MANAGED_ENDPOINT_SWEEP_SLOT_MINUTES * 60 * 1_000),
     );
     let listRequests = 0;
     let truncated = false;
@@ -418,14 +419,25 @@ const make = Effect.gen(function* () {
     };
   }).pipe(
     Effect.tap((result) =>
-      Effect.annotateCurrentSpan(
-        Object.fromEntries(
-          Object.entries(result).map(([key, value]) => [
-            `relay.managed_endpoint_reaper.${key}`,
-            value,
-          ]),
-        ),
-      ),
+      Effect.gen(function* () {
+        yield* Effect.annotateCurrentSpan(
+          Object.fromEntries(
+            Object.entries(result).map(([key, value]) => [
+              `relay.managed_endpoint_reaper.${key}`,
+              value,
+            ]),
+          ),
+        );
+        const warnCount = config.tunnelDownWarnCount;
+        if (warnCount !== undefined && result.totalDown !== null && result.totalDown >= warnCount) {
+          yield* Effect.logWarning("Down managed tunnel count reached warning threshold", {
+            totalDown: result.totalDown,
+            totalInactive: result.totalInactive,
+            warnCount,
+            graceMinutes: downGraceMinutes,
+          });
+        }
+      }),
     ),
     Effect.withSpan("relay.managed_endpoint_reaper.sweep"),
   );

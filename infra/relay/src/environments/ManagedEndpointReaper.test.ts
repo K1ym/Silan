@@ -1,8 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as RelayConfiguration from "../Config.ts";
@@ -75,6 +80,8 @@ function harness(input?: {
   readonly skipTunnelId?: string;
   readonly cleanupMode?: RelayConfiguration.ManagedEndpointCleanupMode;
   readonly legacyCleanupMode?: RelayConfiguration.ManagedEndpointCleanupMode;
+  readonly tunnelGraceMinutes?: number;
+  readonly tunnelDownWarnCount?: number;
   readonly legacyTunnelGraceMinutes?: number;
   readonly releaseDelayMs?: number;
   readonly listDelayMs?: number;
@@ -247,6 +254,12 @@ function harness(input?: {
     managedEndpointNamespace: input?.namespace ?? "prod",
     managedEndpointCleanupMode: input?.cleanupMode ?? "enabled",
     legacyManagedEndpointCleanupMode: input?.legacyCleanupMode ?? "off",
+    ...(input?.tunnelGraceMinutes === undefined
+      ? {}
+      : { tunnelGraceMinutes: input.tunnelGraceMinutes }),
+    ...(input?.tunnelDownWarnCount === undefined
+      ? {}
+      : { tunnelDownWarnCount: input.tunnelDownWarnCount }),
     ...(input?.legacyTunnelGraceMinutes === undefined
       ? {}
       : { legacyTunnelGraceMinutes: input.legacyTunnelGraceMinutes }),
@@ -778,4 +791,261 @@ describe("ManagedEndpointReaper", () => {
       );
     }).pipe(Effect.provide(state.layer));
   });
+
+  it.effect(
+    "respects a configured down-tunnel grace period without changing the inactive grace",
+    () => {
+      const state = harness({
+        tunnelGraceMinutes: 1440,
+        tunnels: [
+          tunnel({
+            id: "down-10m",
+            suffix: "1111111111111111",
+            status: "down",
+            timestamp: "2026-08-25T11:50:00.000Z",
+          }),
+          tunnel({
+            id: "down-almost-24h",
+            suffix: "2222222222222222",
+            status: "down",
+            timestamp: "2026-08-24T12:00:01.000Z",
+          }),
+          tunnel({
+            id: "down-expired",
+            suffix: "3333333333333333",
+            status: "down",
+            timestamp: "2026-08-24T12:00:00.000Z",
+          }),
+          tunnel({
+            id: "inactive-expired",
+            suffix: "4444444444444444",
+            status: "inactive",
+            timestamp: "2026-08-25T10:59:00.000Z",
+          }),
+        ],
+        allocations: [
+          allocation({ tunnelId: "down-10m", recoveryEnabled: true }),
+          allocation({ tunnelId: "down-almost-24h", recoveryEnabled: true }),
+          allocation({ tunnelId: "down-expired", recoveryEnabled: true }),
+          allocation({ tunnelId: "inactive-expired", recoveryEnabled: true }),
+        ],
+      });
+
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MILLIS);
+        const reaper = yield* ManagedEndpointReaper.ManagedEndpointReaper;
+        expect(yield* reaper.sweep).toMatchObject({
+          scanned: 2,
+          deleted: 2,
+          failed: 0,
+        });
+        expect(state.deleted).toEqual(["down-expired", "inactive-expired"]);
+        expect(state.listRequests).toEqual([
+          {
+            isDeleted: false,
+            includePrefix: PREFIX,
+            status: "down",
+            existedAt: "2026-08-24T12:00:00.000Z",
+            wasInactiveAt: "2026-08-24T12:00:00.000Z",
+            page: 1,
+            perPage: 100,
+          },
+          {
+            isDeleted: false,
+            includePrefix: PREFIX,
+            status: "inactive",
+            existedAt: "2026-08-25T11:00:00.000Z",
+            page: 1,
+            perPage: 100,
+          },
+        ]);
+      }).pipe(Effect.provide(state.layer));
+    },
+  );
+
+  it.effect("keeps 5-minute slot rotation unchanged when the down-tunnel grace is large", () => {
+    const limit = ManagedEndpointReaper.MANAGED_ENDPOINT_SWEEP_ATTEMPT_LIMIT;
+    const entries = Array.from({ length: limit * 2 }, (_, index) =>
+      tunnel({
+        id: `tunnel-${index}`,
+        suffix: index.toString(16).padStart(16, "0"),
+        status: "down",
+        timestamp: "2026-08-24T00:00:00.000Z",
+      }),
+    );
+    const state = harness({
+      tunnelGraceMinutes: 1440,
+      tunnels: entries,
+      allocations: recoverableOwners(entries),
+      failDeleteWhen: (id) => Number(id.split("-")[1]) < limit,
+    });
+
+    return Effect.gen(function* () {
+      const reaper = yield* ManagedEndpointReaper.ManagedEndpointReaper;
+      yield* TestClock.setTime(NOW_MILLIS);
+      yield* reaper.sweep;
+      const firstPages = state.listRequests
+        .filter((request) => request.status === "down")
+        .map((request) => request.page);
+
+      state.listRequests.length = 0;
+      yield* TestClock.setTime(NOW_MILLIS + 5 * 60 * 1_000);
+      yield* reaper.sweep;
+      const secondPages = state.listRequests
+        .filter((request) => request.status === "down")
+        .map((request) => request.page);
+
+      expect(secondPages).not.toEqual(firstPages);
+      const later = state.deleted.filter((id) => Number(id.split("-")[1]) >= limit);
+      expect(later.length).toBeGreaterThan(0);
+    }).pipe(Effect.provide(state.layer));
+  });
+
+  it.effect.each([
+    { label: "unset threshold", warnCount: undefined, expectedWarnings: 0 },
+    { label: "below threshold", warnCount: 4, expectedWarnings: 0 },
+    { label: "at threshold", warnCount: 3, expectedWarnings: 1 },
+  ] as const)(
+    "logs a down-tunnel quota warning only when threshold is reached ($label)",
+    ({ warnCount, expectedWarnings }) => {
+      const warnings: Array<unknown> = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") {
+          warnings.push(message);
+        }
+      });
+      const state = harness({
+        tunnelGraceMinutes: 1440,
+        ...(warnCount === undefined ? {} : { tunnelDownWarnCount: warnCount }),
+        tunnels: [
+          tunnel({
+            id: "down-1",
+            suffix: "1111111111111111",
+            status: "down",
+            timestamp: "2026-08-25T11:50:00.000Z",
+          }),
+          tunnel({
+            id: "down-2",
+            suffix: "2222222222222222",
+            status: "down",
+            timestamp: "2026-08-25T11:40:00.000Z",
+          }),
+          tunnel({
+            id: "down-3",
+            suffix: "3333333333333333",
+            status: "down",
+            timestamp: "2026-08-25T11:30:00.000Z",
+          }),
+          tunnel({
+            id: "inactive-1",
+            suffix: "4444444444444444",
+            status: "inactive",
+            timestamp: "2026-08-25T11:50:00.000Z",
+          }),
+        ],
+      });
+
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MILLIS);
+        const reaper = yield* ManagedEndpointReaper.ManagedEndpointReaper;
+        const result = yield* reaper.sweep;
+        expect(result.totalDown).toBe(3);
+        expect(result.totalInactive).toBe(1);
+        expect(warnings).toHaveLength(expectedWarnings);
+        if (expectedWarnings === 1) {
+          expect(warnings).toEqual([
+            [
+              "Down managed tunnel count reached warning threshold",
+              {
+                totalDown: 3,
+                totalInactive: 1,
+                warnCount: 3,
+                graceMinutes: 1440,
+              },
+            ],
+          ]);
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(state.layer, Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      );
+    },
+  );
+});
+
+describe("tunnel cleanup config", () => {
+  const withEnv = <A, E>(
+    effect: Effect.Effect<A, E>,
+    env: Readonly<Record<string, string>>,
+  ): Effect.Effect<A, E> =>
+    effect.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))));
+
+  it.effect("parses RELAY_TUNNEL_GRACE_MINUTES with default 5 and bounded positive integers", () =>
+    Effect.gen(function* () {
+      expect(yield* withEnv(RelayConfiguration.tunnelGraceMinutesConfig, {})).toBe(5);
+      expect(
+        yield* withEnv(RelayConfiguration.tunnelGraceMinutesConfig, {
+          RELAY_TUNNEL_GRACE_MINUTES: "   ",
+        }),
+      ).toBe(5);
+      expect(
+        yield* withEnv(RelayConfiguration.tunnelGraceMinutesConfig, {
+          RELAY_TUNNEL_GRACE_MINUTES: "1",
+        }),
+      ).toBe(1);
+      expect(
+        yield* withEnv(RelayConfiguration.tunnelGraceMinutesConfig, {
+          RELAY_TUNNEL_GRACE_MINUTES: " 1440 ",
+        }),
+      ).toBe(1440);
+      expect(
+        yield* withEnv(RelayConfiguration.tunnelGraceMinutesConfig, {
+          RELAY_TUNNEL_GRACE_MINUTES: "10080",
+        }),
+      ).toBe(10080);
+
+      for (const invalid of ["0", "-5", "1.5", "10081", "abc"]) {
+        const result = yield* Effect.result(
+          withEnv(RelayConfiguration.tunnelGraceMinutesConfig, {
+            RELAY_TUNNEL_GRACE_MINUTES: invalid,
+          }),
+        );
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure).toBeInstanceOf(Config.ConfigError);
+        }
+      }
+    }),
+  );
+
+  it.effect("parses optional RELAY_TUNNEL_DOWN_WARN_COUNT", () =>
+    Effect.gen(function* () {
+      expect(yield* withEnv(RelayConfiguration.tunnelDownWarnCountConfig, {})).toEqual(
+        Option.none(),
+      );
+      expect(
+        yield* withEnv(RelayConfiguration.tunnelDownWarnCountConfig, {
+          RELAY_TUNNEL_DOWN_WARN_COUNT: "   ",
+        }),
+      ).toEqual(Option.none());
+      expect(
+        yield* withEnv(RelayConfiguration.tunnelDownWarnCountConfig, {
+          RELAY_TUNNEL_DOWN_WARN_COUNT: " 500 ",
+        }),
+      ).toEqual(Option.some(500));
+
+      for (const invalid of ["0", "-1", "1.5", "abc"]) {
+        const result = yield* Effect.result(
+          withEnv(RelayConfiguration.tunnelDownWarnCountConfig, {
+            RELAY_TUNNEL_DOWN_WARN_COUNT: invalid,
+          }),
+        );
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure).toBeInstanceOf(Config.ConfigError);
+        }
+      }
+    }),
+  );
 });
