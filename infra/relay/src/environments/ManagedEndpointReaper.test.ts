@@ -259,9 +259,7 @@ function harness(input?: {
     ...(input?.tunnelGraceMinutes === undefined
       ? {}
       : { tunnelGraceMinutes: input.tunnelGraceMinutes }),
-    ...(input?.tunnelWarnCount === undefined
-      ? {}
-      : { tunnelWarnCount: input.tunnelWarnCount }),
+    ...(input?.tunnelWarnCount === undefined ? {} : { tunnelWarnCount: input.tunnelWarnCount }),
     ...(input?.legacyTunnelGraceMinutes === undefined
       ? {}
       : { legacyTunnelGraceMinutes: input.legacyTunnelGraceMinutes }),
@@ -1023,9 +1021,7 @@ describe("tunnel cleanup config", () => {
 
   it.effect("parses optional RELAY_TUNNEL_WARN_COUNT", () =>
     Effect.gen(function* () {
-      expect(yield* withEnv(RelayConfiguration.tunnelWarnCountConfig, {})).toEqual(
-        Option.none(),
-      );
+      expect(yield* withEnv(RelayConfiguration.tunnelWarnCountConfig, {})).toEqual(Option.none());
       expect(
         yield* withEnv(RelayConfiguration.tunnelWarnCountConfig, {
           RELAY_TUNNEL_WARN_COUNT: "   ",

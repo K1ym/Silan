@@ -203,9 +203,7 @@ export const layer = Api.make(
     const legacyManagedEndpointCleanupMode =
       yield* RelayConfiguration.legacyManagedEndpointCleanupModeConfig;
     const tunnelGraceMinutes = yield* RelayConfiguration.tunnelGraceMinutesConfig;
-    const tunnelWarnCount = Option.getOrUndefined(
-      yield* RelayConfiguration.tunnelWarnCountConfig,
-    );
+    const tunnelWarnCount = Option.getOrUndefined(yield* RelayConfiguration.tunnelWarnCountConfig);
     const legacyTunnelGraceMinutes = Option.getOrUndefined(
       yield* RelayConfiguration.legacyTunnelGraceMinutesConfig,
     );
