@@ -6,6 +6,7 @@ import {
   SilanWorkObjectId,
   type SilanConversationId,
   type SilanMessageId,
+  type SilanNoteBlockId,
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import {
@@ -73,10 +74,9 @@ import {
   deleteSilanAuthoredBlockWithUndo,
   runSilanNoteSoftLifecycleAction,
 } from "../../silan/notes/silanNotesGuards";
+import { useSilanNoteFocus } from "../../silan/notes/silanNotesBlockFocus";
 import {
   requestSilanNoteTitleFocus,
-  subscribeSilanNoteTitleFocus,
-  takePendingSilanNoteTitleFocus,
   useSilanNotesRestoredAuthors,
   useSilanNotesReviewed,
 } from "../../silan/notes/silanNotesStorage";
@@ -170,12 +170,14 @@ export default function SilanNotesPanel({
   environmentId,
   explicitEnvironmentId,
   urlPageId,
+  urlBlockId,
   online,
   onClose,
 }: {
   environmentId: EnvironmentId;
   explicitEnvironmentId?: EnvironmentId | undefined;
   urlPageId?: SilanWorkObjectId | undefined;
+  urlBlockId?: SilanNoteBlockId | undefined;
   online: boolean;
   /** Without it the notes fill the page instead of a closable side panel. */
   onClose?: () => void;
@@ -791,6 +793,7 @@ export default function SilanNotesPanel({
                   <NoteDocumentWithCoEditing
                     page={page}
                     pageSummary={pageSummary}
+                    focusBlockId={urlBlockId}
                     activeSpace={activeSpace}
                     spaces={spaceDescriptors}
                     otherLabel={otherBreadcrumbLabel}
@@ -868,6 +871,7 @@ export default function SilanNotesPanel({
 function NoteDocumentWithCoEditing({
   page,
   pageSummary,
+  focusBlockId,
   activeSpace,
   spaces,
   otherLabel,
@@ -889,6 +893,7 @@ function NoteDocumentWithCoEditing({
 }: {
   readonly page: NotePage;
   readonly pageSummary: SilanNotePage | undefined;
+  readonly focusBlockId?: SilanNoteBlockId | undefined;
   readonly activeSpace: SilanNotesSpaceDescriptor | null;
   readonly spaces: readonly SilanNotesSpaceDescriptor[];
   readonly otherLabel: string;
@@ -913,17 +918,7 @@ function NoteDocumentWithCoEditing({
   const { applyBlockMutations } = useWorkspace();
   const updatedText = formatUpdatedMeta(pageSummary?.updatedAt ?? page.updated_at, gt);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus the title DOM node once when a newly created note opens.
-  useEffect(() => {
-    if (readOnly) return;
-    const focusIfPending = () => {
-      if (!takePendingSilanNoteTitleFocus(page.id)) return;
-      const titleEl = viewportRef.current?.querySelector<HTMLElement>(".doc__title");
-      titleEl?.focus();
-    };
-    focusIfPending();
-    return subscribeSilanNoteTitleFocus(focusIfPending);
-  }, [page.id, readOnly, viewportRef]);
+  useSilanNoteFocus({ viewportRef, page, readOnly, focusBlockId });
 
   const handleRevertBlock = (blockId: string) => {
     if (readOnly) return;
@@ -1031,6 +1026,7 @@ function NoteDocumentWithCoEditing({
             actions={acts}
             environmentId={environmentId}
             objectId={page.id as SilanWorkObjectId}
+            revision={pageSummary?.revision}
             onAskSilan={(blockIds, promptText) => onAskSilan(blockIds, promptText)}
           />
         )}

@@ -133,6 +133,7 @@ it.each([
   WS_METHODS.silanAcknowledgeMemoryRestoration,
   WS_METHODS.silanMutateNotes,
   WS_METHODS.silanRewriteNoteSelection,
+  WS_METHODS.silanRememberNoteSelection,
   WS_METHODS.silanApplyNoteRewrite,
   WS_METHODS.silanGetBotRoster,
   WS_METHODS.silanListBotTemplates,

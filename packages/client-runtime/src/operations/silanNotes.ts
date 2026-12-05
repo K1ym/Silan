@@ -139,6 +139,18 @@ export function createSilanNotesOperations<R, E>(
     }),
   });
 
+  const rememberSelection = createEnvironmentRpcCommand(runtime, {
+    label: "silan-remember-note-selection",
+    tag: WS_METHODS.silanRememberNoteSelection,
+    execute: Effect.fn("SilanNotesClient.rememberSelection")(function* (
+      input: EnvironmentRpcInput<typeof WS_METHODS.silanRememberNoteSelection>,
+      _registry,
+      environmentId,
+    ) {
+      return yield* requestNotes(environmentId, WS_METHODS.silanRememberNoteSelection, input);
+    }),
+  });
+
   const applyRewrite = createEnvironmentRpcCommand(runtime, {
     label: "silan-apply-note-rewrite",
     tag: WS_METHODS.silanApplyNoteRewrite,
@@ -280,6 +292,7 @@ export function createSilanNotesOperations<R, E>(
     loadPage,
     mutate,
     rewriteSelection,
+    rememberSelection,
     applyRewrite,
     list: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "silan-list-notes",

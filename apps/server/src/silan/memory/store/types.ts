@@ -3,6 +3,7 @@ import {
   SilanBotId,
   SilanConversationId,
   SilanMemoryId,
+  SilanNoteBlockId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
@@ -290,11 +291,13 @@ export interface EntryRow {
   readonly sourceKind: SilanMemorySource["kind"] | null;
   readonly sourceId: string | null;
   readonly sourceRevision: number | null;
+  readonly sourceBlockId: string | null;
   readonly supportingSourceJson: string | null;
   readonly evidenceQuote: string | null;
   readonly referenceKind: SilanMemoryEntryReference["kind"] | null;
   readonly referenceId: string | null;
   readonly referenceRevision: number | null;
+  readonly referenceBlockId: string | null;
   readonly validFrom: string;
   readonly validUntil: string | null;
   readonly expiresAt: string | null;
@@ -474,6 +477,9 @@ export function entryFromRow(row: EntryRow): SilanMemoryEntry {
             kind: row.sourceKind,
             id: row.sourceId,
             revision: SilanRevision.make(row.sourceRevision),
+            ...(row.sourceBlockId !== null
+              ? { blockId: SilanNoteBlockId.make(row.sourceBlockId) }
+              : {}),
           }
         : null,
     ...(supportingSources && supportingSources.length > 0 ? { supportingSources } : {}),
@@ -484,6 +490,9 @@ export function entryFromRow(row: EntryRow): SilanMemoryEntry {
             kind: row.referenceKind,
             id: row.referenceId,
             revision: SilanRevision.make(row.referenceRevision),
+            ...(row.referenceBlockId !== null
+              ? { blockId: SilanNoteBlockId.make(row.referenceBlockId) }
+              : {}),
           }
         : null,
     validFrom: IsoDateTime.make(row.validFrom),

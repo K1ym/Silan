@@ -1,5 +1,9 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { SilanConversationId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanConversationId,
+  SilanNoteBlockId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 
 import { useLeaveAppModal } from "../../components/sidebar/mainAppLocation";
@@ -120,6 +124,7 @@ export function openSilanNote(
     readonly environmentId: EnvironmentId;
     readonly explicitEnvironmentId: EnvironmentId | undefined;
     readonly pageId: SilanWorkObjectId | null;
+    readonly blockId?: SilanNoteBlockId | undefined;
     readonly replace?: boolean;
   },
 ): Promise<void> {
@@ -133,6 +138,7 @@ export function openSilanNote(
     search: {
       ...silanEnvironmentSearch(input.explicitEnvironmentId),
       ...(input.pageId === null ? {} : { pageId: input.pageId }),
+      ...(input.blockId === undefined ? {} : { blockId: input.blockId }),
     },
     ...(input.replace ? { replace: true } : {}),
   });

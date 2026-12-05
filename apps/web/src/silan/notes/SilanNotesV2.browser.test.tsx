@@ -72,6 +72,11 @@ vi.mock(import("../../state/silan"), async () => {
             }),
           permissionAtom: () => EffectAtom.make(true),
         },
+        rememberSelection: {
+          label: "silan-remember-note-selection",
+          run: () => Effect.die("unused"),
+          permissionAtom: () => EffectAtom.make(true),
+        },
       },
     } as never,
     silanDrafts: { setText: vi.fn() } as never,

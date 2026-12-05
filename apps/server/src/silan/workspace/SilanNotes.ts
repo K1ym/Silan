@@ -1701,7 +1701,7 @@ const make = Effect.gen(function* () {
           };
           yield* Effect.try({ try: () => run(model), catch: () => invalid });
           const puts: unknown[] = [];
-          const deletes: Array<typeof SilanNoteBlockId.Type> = [];
+          const deletes: Array<SilanNoteBlockId> = [];
           for (const write of writes) {
             if (
               write.path.length === 5 &&

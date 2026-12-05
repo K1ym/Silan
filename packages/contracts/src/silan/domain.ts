@@ -140,6 +140,7 @@ export type SilanMessageAttachments = typeof SilanMessageAttachments.Type;
 export const SilanNoteBlockId = Schema.String.check(
   Schema.isPattern(/^(?!(?:__proto__|prototype|constructor)$)[A-Za-z0-9_-]{1,96}$/u),
 );
+export type SilanNoteBlockId = typeof SilanNoteBlockId.Type;
 export const SilanObjectRef = Schema.Struct({
   kind: Schema.Literal("note"),
   objectId: SilanWorkObjectId,

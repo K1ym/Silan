@@ -28,6 +28,7 @@ import {
   SilanReceipt,
   SilanRevisionConflictError,
 } from "./protocol.ts";
+import { SilanMemoryEntry, SilanMemoryEntryError } from "./memory.ts";
 
 export { SilanNoteBlockId, SilanObjectRef } from "./domain.ts";
 
@@ -403,6 +404,25 @@ export const SilanNoteRewriteError = Schema.Union([
   SilanModelError,
 ]);
 export type SilanNoteRewriteError = typeof SilanNoteRewriteError.Type;
+
+export const SilanRememberNoteSelectionInput = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  blockIds: SilanObjectRef.fields.blockIds,
+  selection: noteText,
+  revision: Schema.optionalKey(SilanRevision),
+});
+export type SilanRememberNoteSelectionInput = typeof SilanRememberNoteSelectionInput.Type;
+
+export const SilanRememberNoteSelectionResult = Schema.Struct({
+  entry: SilanMemoryEntry,
+});
+export type SilanRememberNoteSelectionResult = typeof SilanRememberNoteSelectionResult.Type;
+
+export const SilanRememberNoteSelectionError = Schema.Union([
+  ...SilanNoteRewriteError.members,
+  SilanMemoryEntryError,
+]);
+export type SilanRememberNoteSelectionError = typeof SilanRememberNoteSelectionError.Type;
 
 export const SilanFindNotePagesInput = Schema.Struct({
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),

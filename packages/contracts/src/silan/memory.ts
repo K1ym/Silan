@@ -13,6 +13,7 @@ import {
   SilanBotId,
   SilanConversationId,
   SilanMemoryId,
+  SilanNoteBlockId,
   SilanPrincipalId,
   SilanRevision,
   SilanRunId,
@@ -150,6 +151,7 @@ export const SilanMemorySource = Schema.Struct({
   kind: SilanMemorySourceKind,
   id: SilanMemoryRefId,
   revision: SilanRevision,
+  blockId: Schema.optionalKey(SilanNoteBlockId),
 });
 export type SilanMemorySource = typeof SilanMemorySource.Type;
 
@@ -160,6 +162,7 @@ export const SilanMemoryEntryReference = Schema.Struct({
   kind: SilanMemoryEntryReferenceKind,
   id: SilanMemoryRefId,
   revision: SilanRevision,
+  blockId: Schema.optionalKey(SilanNoteBlockId),
 });
 export type SilanMemoryEntryReference = typeof SilanMemoryEntryReference.Type;
 

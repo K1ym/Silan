@@ -196,6 +196,8 @@ vi.mock("../silanHerQueries", () => {
     silanMemoryGrantsQueryAtom: () => Object.assign(Atom.make(null), { tag: "grants" }),
     silanConsolidationRunsQueryAtom: () => Object.assign(Atom.make(null), { tag: "consolidation" }),
     silanOwnerWorkQueryAtom: () => Object.assign(Atom.make(null), { tag: "works" }),
+    silanMemorySourceNoteQueryAtom: () =>
+      Object.assign(Atom.make(null), { tag: "memory-source-note" }),
   };
 });
 

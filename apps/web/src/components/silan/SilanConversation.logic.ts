@@ -10,6 +10,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import {
   SilanConversationId,
   SilanMessageId,
+  SilanNoteBlockId,
   type SilanObjectRef,
   SilanRunId,
   SilanSpaceId,
@@ -23,6 +24,7 @@ const environmentIdFromSearch = Schema.decodeUnknownOption(EnvironmentId);
 const conversationIdFromSearch = Schema.decodeUnknownOption(SilanConversationId);
 const spaceIdFromSearch = Schema.decodeUnknownOption(SilanSpaceId);
 const notePageIdFromSearch = Schema.decodeUnknownOption(SilanWorkObjectId);
+const noteBlockIdFromSearch = Schema.decodeUnknownOption(SilanNoteBlockId);
 const messageIdFromSearch = Schema.decodeUnknownOption(SilanMessageId);
 const runIdFromSearch = Schema.decodeUnknownOption(SilanRunId);
 
@@ -51,11 +53,17 @@ export function validateSilanSearch(search: Record<string, unknown>): SilanSearc
 
 export interface SilanNotesSearch extends SilanSearch {
   readonly pageId?: SilanWorkObjectId;
+  readonly blockId?: SilanNoteBlockId;
 }
 
 export function validateSilanNotesSearch(search: Record<string, unknown>): SilanNotesSearch {
   const pageId = Option.getOrUndefined(notePageIdFromSearch(search.pageId));
-  return { ...validateSilanSearch(search), ...(pageId === undefined ? {} : { pageId }) };
+  const blockId = Option.getOrUndefined(noteBlockIdFromSearch(search.blockId));
+  return {
+    ...validateSilanSearch(search),
+    ...(pageId === undefined ? {} : { pageId }),
+    ...(blockId === undefined ? {} : { blockId }),
+  };
 }
 
 export function isSilanEntryPath(pathname: string): boolean {

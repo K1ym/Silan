@@ -469,11 +469,13 @@ export function makeConsolidationUndoAndApply(deps: {
               source_kind = ${before.sourceKind},
               source_id = ${before.sourceId},
               source_revision = ${before.sourceRevision},
+              source_block_id = ${before.sourceBlockId ?? null},
               supporting_source_json = ${before.supportingSourceJson},
               evidence_quote = ${before.evidenceQuote},
               reference_kind = ${before.referenceKind},
               reference_id = ${before.referenceId},
               reference_revision = ${before.referenceRevision},
+              reference_block_id = ${before.referenceBlockId ?? null},
               valid_from = ${before.validFrom},
               valid_until = ${before.validUntil},
               expires_at = ${before.expiresAt},
@@ -488,7 +490,12 @@ export function makeConsolidationUndoAndApply(deps: {
         `.pipe(Effect.orDie);
         yield* shared.upsertFts(
           current.position,
-          entryFromRow({ ...before, position: current.position }),
+          entryFromRow({
+            ...before,
+            sourceBlockId: before.sourceBlockId ?? null,
+            referenceBlockId: before.referenceBlockId ?? null,
+            position: current.position,
+          }),
         );
         restoredMemoryIds.push(SilanMemoryId.make(snap.memoryId));
       }

@@ -6,8 +6,10 @@ import {
   type SilanConversationId,
   type SilanInferenceCategory,
   type SilanMemoryId,
+  type SilanNoteBlockId,
   type SilanRevision,
   type SilanSpaceId,
+  type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import {
   SILAN_MEMORY_PINNED_LIMIT,
@@ -50,6 +52,7 @@ import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { openSilanNote } from "../shell/silanNavigation";
 import {
   rememberSilanRouteSelection,
   silanEnvironmentSelectionAtom,
@@ -63,6 +66,7 @@ import {
 } from "./SilanHerConsolidationTab";
 import { SilanHerDecidedWorksSection } from "./SilanHerDecidedWorksSection";
 import { SilanHerDetailPanel } from "./SilanHerDetailPanel";
+import { SilanMemoryNoteSource } from "./SilanMemoryNoteSource";
 import { SilanHerInProgressTab } from "./inProgress/SilanHerInProgressTab";
 import { SilanInProgressDetailPanel } from "./inProgress/SilanInProgressDetailPanel";
 import { useSilanInProgressController } from "./inProgress/useSilanInProgressController";
@@ -94,6 +98,7 @@ import {
   parseSilanHerScopeFilter,
   projectSilanHerConsoleView,
   resolveBatchActionTargets,
+  resolveMemoryNoteSource,
   resolveSilanHerDefaultRecordScope,
   resolveSilanHerKeyAction,
   serializeSilanHerScopeFilter,
@@ -702,6 +707,15 @@ function SilanHerConnectedView({
         ...(explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId }),
         conversationId,
       },
+    });
+  };
+
+  const openNote = (pageId: SilanWorkObjectId, blockId?: SilanNoteBlockId) => {
+    void openSilanNote(navigate, {
+      environmentId,
+      explicitEnvironmentId,
+      pageId,
+      ...(blockId === undefined ? {} : { blockId }),
     });
   };
 
@@ -2263,6 +2277,7 @@ function SilanHerConnectedView({
                                 : null;
                               const isConflict = cand.conflictWithId !== null;
                               const canBlock = Boolean(cand.inferenceCategory || cand.ruleKey);
+                              const candSourceNote = resolveMemoryNoteSource(cand);
                               const isBusy = busyKey === cand.id;
                               return (
                                 <div key={cand.id} data-silan-her-wait-card="">
@@ -2317,6 +2332,15 @@ function SilanHerConnectedView({
                                         <blockquote data-silan-her-quote="">
                                           {`“${cand.evidenceQuote}”`}
                                         </blockquote>
+                                      ) : null}
+                                      {candSourceNote !== null ? (
+                                        <div className="mt-1 text-xs text-muted-foreground">
+                                          <SilanMemoryNoteSource
+                                            environmentId={environmentId}
+                                            sourceNote={candSourceNote}
+                                            onOpenNote={openNote}
+                                          />
+                                        </div>
                                       ) : null}
                                     </>
                                   )}
@@ -2976,6 +3000,7 @@ function SilanHerConnectedView({
           onForget={(entry) => handleForgetEntries([entry.id])}
           onRevokeGrant={handleRevokeGrant}
           onOpenTopic={openTopic}
+          onOpenNote={openNote}
         />
       ) : null}
 

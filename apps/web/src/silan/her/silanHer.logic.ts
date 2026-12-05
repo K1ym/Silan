@@ -1,6 +1,12 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import type { SilanGetBotRosterResult } from "@t3tools/contracts/silan/bots";
-import type { SilanMemoryId, SilanRevision, SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanWorkObjectId,
+  type SilanMemoryId,
+  type SilanNoteBlockId,
+  type SilanRevision,
+  type SilanSpaceId,
+} from "@t3tools/contracts/silan/domain";
 import type {
   SilanListMemoryEntriesInput,
   SilanMemoryEntry,
@@ -17,6 +23,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const environmentIdFromSearch = Schema.decodeUnknownOption(EnvironmentId);
+const workObjectIdFromSource = Schema.decodeUnknownOption(SilanWorkObjectId);
 
 export const SILAN_HER_MAX_BATCH_SELECTION = 50;
 export const SILAN_HER_VIRTUALIZE_THRESHOLD = 40;
@@ -900,4 +907,32 @@ export function filterSilanHerDecidedWorks(input: {
       );
     })
     .toSorted((a, b) => resolveSilanWorkTimestamp(b).localeCompare(resolveSilanWorkTimestamp(a)));
+}
+
+export interface SilanMemoryNoteSourceRef {
+  readonly objectId: SilanWorkObjectId;
+  readonly blockId?: SilanNoteBlockId | undefined;
+}
+
+export function resolveMemoryNoteSource(
+  entry: Pick<SilanMemoryEntry, "source" | "reference">,
+): SilanMemoryNoteSourceRef | null {
+  const raw =
+    entry.source?.kind === "note"
+      ? entry.source
+      : entry.reference?.kind === "note"
+        ? entry.reference
+        : null;
+  if (raw === null) return null;
+  const objectId = Option.getOrUndefined(workObjectIdFromSource(raw.id));
+  if (objectId === undefined) return null;
+  const blockId =
+    raw.blockId ??
+    (entry.reference?.kind === "note" && entry.reference.id === raw.id
+      ? entry.reference.blockId
+      : undefined);
+  return {
+    objectId,
+    ...(blockId !== undefined ? { blockId } : {}),
+  };
 }

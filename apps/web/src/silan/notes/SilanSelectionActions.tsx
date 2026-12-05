@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type {
   DocumentSelectionToolbarActions,
   FormatState,
@@ -5,7 +6,11 @@ import type {
 import { inlinePlainText, sliceInlineContent } from "@t3tools/notes/core/inline-content";
 import type { NotePage } from "@t3tools/notes/core/types";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { SilanNoteBlockId, type SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanNoteBlockId,
+  type SilanRevision,
+  type SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import type { SilanRewriteNoteSelectionInput } from "@t3tools/contracts/silan/notes";
 import {
   isAtomCommandInterrupted,
@@ -78,12 +83,19 @@ interface RewriteMorph {
   readonly errorKind: RewriteErrorKind | null;
 }
 
+interface RememberStatus {
+  readonly selectionKey: string;
+  readonly status: "loading" | "saved" | "error";
+  readonly errorKind: RewriteErrorKind | null;
+}
+
 export function SilanSelectionActions({
   page,
   state,
   actions,
   environmentId,
   objectId,
+  revision,
   onAskSilan,
 }: {
   readonly page: NotePage;
@@ -91,13 +103,19 @@ export function SilanSelectionActions({
   readonly actions: DocumentSelectionToolbarActions;
   readonly environmentId: EnvironmentId;
   readonly objectId: SilanWorkObjectId;
+  readonly revision?: SilanRevision | undefined;
   readonly onAskSilan: (blockIds: readonly string[], promptText?: string) => void;
 }) {
   const gt = useGT();
   const rewriteSelection = useAtomCommand(silan.notes.rewriteSelection, {
     reportFailure: false,
   });
+  const rememberSelection = useAtomCommand(silan.notes.rememberSelection, {
+    reportFailure: false,
+  });
+  const canRemember = useAtomValue(silan.notes.rememberSelection.permissionAtom(environmentId));
   const [morphState, setMorphState] = useState<RewriteMorph | null>(null);
+  const [rememberState, setRememberState] = useState<RememberStatus | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -107,6 +125,7 @@ export function SilanSelectionActions({
     .map((range) => `${range.blockId}:${range.start}-${range.end}`)
     .join("|");
   const activeMorph = morphState?.selectionKey === selectionKey ? morphState : null;
+  const activeRemember = rememberState?.selectionKey === selectionKey ? rememberState : null;
   const selectedText = extractSelectedText(page, state);
   const blockIds = [...new Set(state.ranges.map((range) => range.blockId))];
 
@@ -136,14 +155,75 @@ export function SilanSelectionActions({
                 $context: "silan notes selection rewrite error",
               });
 
+  const rememberErrorMessage = (kind: RewriteErrorKind) =>
+    kind === "unconfigured" || kind === "readOnly"
+      ? errorMessage(kind)
+      : kind === "denied"
+        ? gt("You cannot save memories here.", {
+            $context: "silan notes selection remember error",
+          })
+        : gt("Could not save memory. Try again.", {
+            $context: "silan notes selection remember error",
+          });
+
   const dismiss = () => {
     abortRef.current?.abort();
     abortRef.current = null;
     setMorphState(null);
+    setRememberState(null);
     actions.restoreSelection();
   };
 
+  const requestRemember = async () => {
+    if (!selectedText.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setMorphState(null);
+    setRememberState({ selectionKey, status: "loading", errorKind: null });
+    const result = await rememberSelection(
+      {
+        environmentId,
+        input: {
+          objectId,
+          ...(blockIds.length
+            ? {
+                blockIds: [
+                  SilanNoteBlockId.make(blockIds[0]!),
+                  ...blockIds.slice(1).map((id) => SilanNoteBlockId.make(id)),
+                ] as NonNullable<SilanRewriteNoteSelectionInput["blockIds"]>,
+              }
+            : {}),
+          selection: selectedText,
+          ...(revision !== undefined ? { revision } : {}),
+        },
+      },
+      { signal: controller.signal },
+    );
+    if (abortRef.current !== controller) return;
+    abortRef.current = null;
+    if (result._tag === "Success") {
+      setRememberState((prev) =>
+        prev && prev.selectionKey === selectionKey
+          ? { ...prev, status: "saved", errorKind: null }
+          : prev,
+      );
+      return;
+    }
+    if (isAtomCommandInterrupted(result)) return;
+    setRememberState((prev) =>
+      prev && prev.selectionKey === selectionKey
+        ? {
+            ...prev,
+            status: "error",
+            errorKind: silanRewriteErrorKind(squashAtomCommandFailure(result)),
+          }
+        : prev,
+    );
+  };
+
   const requestRewrite = async (preset: SilanSelectionRewritePreset, instruction: string) => {
+    setRememberState(null);
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -196,7 +276,7 @@ export function SilanSelectionActions({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        if (activeMorph) {
+        if (activeMorph || activeRemember) {
           dismiss();
         } else {
           actions.close();
@@ -206,6 +286,18 @@ export function SilanSelectionActions({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   });
+
+  const rememberSaved = activeRemember?.status === "saved";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Auto-close the toolbar briefly after confirming a saved candidate memory.
+  useEffect(() => {
+    if (!rememberSaved) return;
+    const timer = window.setTimeout(() => {
+      setRememberState(null);
+      actions.close();
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [actions, rememberSaved]);
 
   // Re-anchor on every size change so a long preview never covers the selection.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track the floating bar height for clamped positioning.
@@ -260,7 +352,9 @@ export function SilanSelectionActions({
 
   const viewportWidth = typeof window === "undefined" ? 1280 : window.innerWidth;
   const viewportHeight = typeof window === "undefined" ? 800 : window.innerHeight;
-  const barWidth = activeMorph ? Math.min(428, viewportWidth - 24) : 396;
+  const barWidth = activeMorph
+    ? Math.min(428, viewportWidth - 24)
+    : Math.min(468, viewportWidth - 24);
   const estimatedHeight = activeMorph ? Math.max(barHeight, 148) : 36;
   const { left: clampedLeft, top: clampedTop } = computeSelectionToolbarPosition({
     anchor: state.anchor,
@@ -303,7 +397,35 @@ export function SilanSelectionActions({
         }
       }}
     >
-      {!activeMorph ? (
+      {!activeMorph && activeRemember ? (
+        <div
+          data-testid="silan-selection-remember-status"
+          role="status"
+          className="flex items-center gap-2 px-1"
+        >
+          {activeRemember.status === "loading" ? (
+            <span className="text-muted-foreground">
+              {gt("Remembering…", { $context: "silan notes selection remember status" })}
+            </span>
+          ) : activeRemember.status === "saved" ? (
+            <span className="font-medium text-primary">
+              {gt("Added to pending", { $context: "silan notes selection remember status" })}
+            </span>
+          ) : (
+            <>
+              <span className="text-muted-foreground">
+                {rememberErrorMessage(activeRemember.errorKind ?? "failed")}
+              </span>
+              <InlineButton tone="default" onClick={() => void requestRemember()}>
+                {gt("Try again", { $context: "silan notes selection remember action" })}
+              </InlineButton>
+              <InlineButton tone="muted" onClick={dismiss}>
+                {gt("Dismiss", { $context: "silan notes selection remember action" })}
+              </InlineButton>
+            </>
+          )}
+        </div>
+      ) : !activeMorph ? (
         <>
           <button
             type="button"
@@ -317,6 +439,16 @@ export function SilanSelectionActions({
             {gt("Ask Silan", { $context: "silan notes selection bar" })}
           </button>
           <span aria-hidden="true" className="h-3.5 w-px bg-border" />
+          {canRemember && selectedText.trim().length > 0 ? (
+            <button
+              type="button"
+              className="cursor-pointer rounded-md px-2 py-1 text-foreground hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-hidden"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void requestRemember()}
+            >
+              {gt("Remember this", { $context: "silan notes selection bar" })}
+            </button>
+          ) : null}
           <button
             type="button"
             className="cursor-pointer rounded-md px-2 py-1 text-foreground hover:bg-silan-row focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-hidden"

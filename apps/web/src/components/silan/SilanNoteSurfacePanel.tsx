@@ -4,6 +4,7 @@ import {
   SilanBotId,
   SilanConversationId,
   SilanWorkObjectId,
+  type SilanRevision,
 } from "@t3tools/contracts/silan/domain";
 import { SilanObjectRef } from "@t3tools/contracts/silan/notes";
 import { UiProvider } from "@t3tools/notes/app/ui-context";
@@ -366,6 +367,7 @@ export default function SilanNoteSurfacePanel({
                 <SidePanelDocumentBody
                   environmentId={environmentId}
                   page={page}
+                  pageRevision={pageSummary?.revision}
                   readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
                   viewportRef={viewportRef}
                   blockAuthors={mergedBlockAuthors}
@@ -448,6 +450,7 @@ export default function SilanNoteSurfacePanel({
 function SidePanelDocumentBody({
   environmentId,
   page,
+  pageRevision,
   readOnly,
   viewportRef,
   blockAuthors,
@@ -463,6 +466,7 @@ function SidePanelDocumentBody({
   readonly page: NonNullable<
     ReturnType<ReturnType<typeof silan.notes.editor>["getState"]>["pages"][string]
   >;
+  readonly pageRevision: SilanRevision | undefined;
   readonly readOnly: boolean;
   readonly viewportRef: React.RefObject<HTMLDivElement | null>;
   readonly blockAuthors: ReadonlyMap<string, SilanNoteBlockAuthorRecord> | undefined;
@@ -489,6 +493,7 @@ function SidePanelDocumentBody({
             actions={acts}
             environmentId={environmentId}
             objectId={page.id as SilanWorkObjectId}
+            revision={pageRevision}
             onAskSilan={(blockIds, promptText) => onAskSilan(blockIds, promptText)}
           />
         )}

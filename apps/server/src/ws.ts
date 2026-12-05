@@ -1454,6 +1454,7 @@ export function silanNotesRpcHandlers(
       Option.isSome(noteRewrite)
         ? noteRewrite.value.rewriteSelection(session, input)
         : Effect.die(new Error("SilanNoteRewrite is unavailable")),
+    [WS_METHODS.silanRememberNoteSelection]: (input) => silan.rememberNoteSelection(session, input),
     [WS_METHODS.silanApplyNoteRewrite]: (input) =>
       silan.mutateNotes(
         session,

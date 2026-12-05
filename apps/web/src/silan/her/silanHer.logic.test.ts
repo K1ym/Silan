@@ -4,10 +4,12 @@ import {
   SilanBotId,
   SilanConversationId,
   SilanMemoryId,
+  SilanNoteBlockId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
   SilanSpaceId,
+  SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry, SilanMemorySuppression } from "@t3tools/contracts/silan/memory";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
@@ -26,6 +28,7 @@ import {
   parseSilanHerScopeFilter,
   projectSilanHerConsoleView,
   resolveBatchActionTargets,
+  resolveMemoryNoteSource,
   resolveSilanHerKeyAction,
   resolveSpaceMemberBotsForEntry,
   toggleBatchSelectionId,
@@ -401,5 +404,30 @@ describe("silanHer.logic", () => {
     expect(filtered.map((w) => w.id)).toEqual(["w1"]);
     const _sup: SilanMemorySuppression | null = null;
     expect(_sup).toBeNull();
+  });
+
+  it("resolves note source objectId and optional blockId from memory source or reference", () => {
+    const noteId = SilanWorkObjectId.make("note-1");
+    const blockId = SilanNoteBlockId.make("blk-7");
+    expect(
+      resolveMemoryNoteSource({
+        source: { kind: "note", id: noteId, revision: SilanRevision.make(2), blockId },
+        reference: null,
+      }),
+    ).toEqual({ objectId: noteId, blockId });
+
+    expect(
+      resolveMemoryNoteSource({
+        source: { kind: "note", id: noteId, revision: SilanRevision.make(2) },
+        reference: { kind: "note", id: noteId, revision: SilanRevision.make(2), blockId },
+      }),
+    ).toEqual({ objectId: noteId, blockId });
+
+    expect(
+      resolveMemoryNoteSource({
+        source: { kind: "userMessage", id: "exp-1", revision: SilanRevision.make(1) },
+        reference: null,
+      }),
+    ).toBeNull();
   });
 });

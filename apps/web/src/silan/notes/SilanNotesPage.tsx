@@ -105,6 +105,7 @@ export function SilanNotesPage({ search }: { readonly search: SilanNotesSearch }
               environmentId={environmentId}
               explicitEnvironmentId={search.environmentId}
               urlPageId={search.pageId}
+              urlBlockId={search.blockId}
               online={selection.status === "ready"}
             />
           </Suspense>

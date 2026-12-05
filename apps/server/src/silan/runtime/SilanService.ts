@@ -168,6 +168,9 @@ import {
   type SilanNoteMutationError,
   type SilanNoteReadError,
   type SilanNoteWriteInput,
+  type SilanRememberNoteSelectionError,
+  type SilanRememberNoteSelectionInput,
+  type SilanRememberNoteSelectionResult,
   type SilanSetNotePageLifecycleInput,
   type SilanUpdateNoteBlocksInput,
   type SilanUpdateNotePageInput,
@@ -271,6 +274,7 @@ import * as SilanRunControl from "./SilanRunControl.ts";
 import type { SilanJob } from "../foundation/SilanOutbox.ts";
 import * as SilanStore from "../foundation/SilanStore.ts";
 
+import * as SilanNoteRewrite from "../workspace/SilanNoteRewrite.ts";
 import * as SilanNotes from "../workspace/SilanNotes.ts";
 
 const REPLAY_BUFFER_CAPACITY = 256;
@@ -765,6 +769,10 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanMutateMemoryEntryInput,
     ) => Effect.Effect<SilanMutateMemoryEntryResult, SilanMemoryEntryMutationError>;
+    readonly rememberNoteSelection: (
+      caller: SilanStore.SilanCaller,
+      input: SilanRememberNoteSelectionInput,
+    ) => Effect.Effect<SilanRememberNoteSelectionResult, SilanRememberNoteSelectionError>;
     readonly listAgenda: (
       caller: SilanStore.SilanCaller,
       input: SilanListAgendaInput,
@@ -850,6 +858,9 @@ type SilanLiveEvent = Exclude<SilanStreamEvent, { readonly type: "snapshot" }>;
 const make = Effect.gen(function* () {
   const store = yield* SilanStore.SilanStore;
   const notes = yield* SilanNotes.SilanNotes;
+  const noteRewrite = Option.getOrUndefined(
+    yield* Effect.serviceOption(SilanNoteRewrite.SilanNoteRewrite),
+  );
   const work = yield* SilanWorkPolicy;
   const bots = yield* SilanBotService;
   const mcp = Option.getOrUndefined(yield* Effect.serviceOption(SilanMcp));
@@ -1640,6 +1651,19 @@ const make = Effect.gen(function* () {
     },
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
+
+  const rememberNoteSelection = Effect.fn("SilanService.rememberNoteSelection")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanRememberNoteSelectionInput,
+  ): Effect.fn.Return<SilanRememberNoteSelectionResult, SilanRememberNoteSelectionError> {
+    if (!noteRewrite) {
+      return yield* Effect.die(new Error("SilanNoteRewrite is unavailable"));
+    }
+    const result = yield* noteRewrite.rememberSelection(caller, input);
+    const owner = yield* actions.authorizeClient(caller);
+    yield* publishUnifiedMemoryChange(owner, false);
+    return result;
+  });
 
   const commitRunContextChange = Effect.fn("SilanService.commitRunContextChange")(
     <C extends SilanStore.Committed<Pick<SilanMutateSpaceResult, "scopeContextEpoch">>, E>(
@@ -3407,6 +3431,7 @@ const make = Effect.gen(function* () {
     listMemoryEntries,
     searchMemoryEntries,
     mutateMemoryEntry,
+    rememberNoteSelection,
     listAgenda,
     setMemoryTemporal,
     mutateMemoryTemporal,

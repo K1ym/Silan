@@ -85,6 +85,7 @@ describe("RPC authorization scopes", () => {
     [WS_METHODS.silanListMemoryEntries, AuthOrchestrationReadScope],
     [WS_METHODS.silanSearchMemoryEntries, AuthOrchestrationReadScope],
     [WS_METHODS.silanMutateMemoryEntry, AuthOrchestrationOperateScope],
+    [WS_METHODS.silanRememberNoteSelection, AuthOrchestrationOperateScope],
     [WS_METHODS.silanListMemoryAccessLog, AuthOrchestrationReadScope],
     [WS_METHODS.silanListMemoryGrants, AuthOrchestrationReadScope],
     [WS_METHODS.silanRevokeMemoryGrant, AuthOrchestrationOperateScope],

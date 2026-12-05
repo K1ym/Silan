@@ -4,7 +4,12 @@ import {
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
-import type { SilanMemoryId } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanMemoryId,
+  SilanNoteBlockId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanGetNoteInput } from "@t3tools/contracts/silan/notes";
 import type {
   SilanListMemoryAccessLogInput,
   SilanListMemoryAccessLogResult,
@@ -52,6 +57,11 @@ const listMemoryAccessLogRpcCommand = createEnvironmentRpcCommand(connectionAtom
 const listMemoryGrantsRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "silan-list-memory-grants",
   tag: WS_METHODS.silanListMemoryGrants,
+});
+
+const getMemorySourceNoteRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-get-memory-source-note",
+  tag: WS_METHODS.silanGetNote,
 });
 
 export const revokeMemoryGrantRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -214,6 +224,64 @@ export const silanMemoryGrantsQueryAtom = createEnvironmentQueryAtomFamily(conne
     return yield* Effect.failCause(res.cause);
   }),
 });
+
+interface SilanMemorySourceNoteResolution {
+  readonly title: string | null;
+  readonly available: boolean;
+}
+
+export const silanMemorySourceNoteQueryAtom = createEnvironmentQueryAtomFamily(
+  connectionAtomRuntime,
+  {
+    label: "environment-data:silan:memory-source-note",
+    staleTimeMs: 15_000,
+    idleTtlMs: 2 * 60_000,
+    execute: Effect.fn("SilanHerClient.getMemorySourceNote")(function* (input: {
+      readonly environmentId: EnvironmentId;
+      readonly objectId: SilanWorkObjectId;
+      readonly blockId?: SilanNoteBlockId | undefined;
+    }): Effect.fn.Return<SilanMemorySourceNoteResolution, never, AtomRegistry.AtomRegistry> {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      let cursor: SilanGetNoteInput["cursor"];
+      let title: string | null = null;
+      for (;;) {
+        const res = yield* Effect.promise(() =>
+          runAtomCommand(
+            registry,
+            getMemorySourceNoteRpcCommand,
+            {
+              environmentId: input.environmentId,
+              input: {
+                objectId: input.objectId,
+                ...(cursor !== undefined ? { cursor } : {}),
+              },
+            },
+            { reportFailure: false },
+          ),
+        );
+        if (!AsyncResult.isSuccess(res)) {
+          return { title, available: false };
+        }
+        const { page, blocks, nextCursor } = res.value;
+        title = page.title.trim() || null;
+        if (page.lifecycle === "trashed") {
+          return { title, available: false };
+        }
+        if (input.blockId === undefined) {
+          return { title, available: true };
+        }
+        const match = blocks.find((block) => block.id === input.blockId);
+        if (match !== undefined) {
+          return { title, available: match.data !== null };
+        }
+        if (nextCursor === null) {
+          return { title, available: false };
+        }
+        cursor = nextCursor;
+      }
+    }),
+  },
+);
 
 export const silanConsolidationRunsQueryAtom = createEnvironmentQueryAtomFamily(
   connectionAtomRuntime,

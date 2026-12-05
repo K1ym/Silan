@@ -64,6 +64,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanAppendBotSkillNote]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanMutateNotes]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanRewriteNoteSelection]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanRememberNoteSelection]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanApplyNoteRewrite]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanListMemoryEntries]: AuthOrchestrationReadScope,
   [WS_METHODS.silanSearchMemoryEntries]: AuthOrchestrationReadScope,
@@ -199,6 +200,7 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanRejectWork ||
     method === WS_METHODS.silanMutateNotes ||
     method === WS_METHODS.silanRewriteNoteSelection ||
+    method === WS_METHODS.silanRememberNoteSelection ||
     method === WS_METHODS.silanApplyNoteRewrite ||
     method === WS_METHODS.silanListMemoryEntries ||
     method === WS_METHODS.silanSearchMemoryEntries ||

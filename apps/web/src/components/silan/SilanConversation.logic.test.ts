@@ -65,11 +65,19 @@ describe("Silan routes", () => {
       focusMessageId: "message-2",
       focusRunId: "run-2",
     });
-    expect(validateSilanNotesSearch({ environmentId: "remote", pageId: "note_1", x: 1 })).toEqual({
+    expect(
+      validateSilanNotesSearch({
+        environmentId: "remote",
+        pageId: "note_1",
+        blockId: "blk_1",
+        x: 1,
+      }),
+    ).toEqual({
       environmentId: "remote",
       pageId: "note_1",
+      blockId: "blk_1",
     });
-    expect(validateSilanNotesSearch({ pageId: 42 })).toEqual({});
+    expect(validateSilanNotesSearch({ pageId: 42, blockId: 99 })).toEqual({});
   });
 
   it("opens the same Silan conversation or starts a draft on its selected environment", () => {

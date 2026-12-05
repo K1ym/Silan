@@ -1,6 +1,11 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SilanGetBotRosterResult } from "@t3tools/contracts/silan/bots";
-import type { SilanConversationId, SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import type {
+  SilanConversationId,
+  SilanNoteBlockId,
+  SilanSpaceId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import type {
   SilanMemoryAccessLogItem,
   SilanMemoryEntry,
@@ -17,9 +22,11 @@ import { useEnvironmentQuery } from "../../state/query";
 import {
   isEntryRestrictedForBotGrants,
   resolveMemoryEntrySpaceId,
+  resolveMemoryNoteSource,
   resolveSpaceMemberBotsForEntry,
 } from "./silanHer.logic";
 import { silanMemoryAccessLogQueryAtom, silanMemoryGrantsQueryAtom } from "./silanHerQueries";
+import { SilanMemoryNoteSource } from "./SilanMemoryNoteSource";
 
 export interface SilanHerDetailPanelProps {
   readonly environmentId: EnvironmentId;
@@ -40,6 +47,7 @@ export interface SilanHerDetailPanelProps {
   readonly onForget: (entry: SilanMemoryEntry) => void;
   readonly onRevokeGrant: (grant: SilanMemoryGrantItem) => Promise<void>;
   readonly onOpenTopic: (conversationId: SilanConversationId) => void;
+  readonly onOpenNote: (pageId: SilanWorkObjectId, blockId?: SilanNoteBlockId) => void;
 }
 
 export function SilanHerDetailPanel({
@@ -61,6 +69,7 @@ export function SilanHerDetailPanel({
   onForget,
   onRevokeGrant,
   onOpenTopic,
+  onOpenNote,
 }: SilanHerDetailPanelProps) {
   const gt = useGT();
 
@@ -86,6 +95,7 @@ export function SilanHerDetailPanel({
   const sourceTopicTitle = entry.conversationId
     ? (conversationTitles.get(entry.conversationId) ?? null)
     : null;
+  const sourceNote = resolveMemoryNoteSource(entry);
   const canEdit = canMutate && entry.kind !== "workingRule" && entry.status !== "candidate";
 
   const formatAccessKind = (item: SilanMemoryAccessLogItem): string => {
@@ -258,6 +268,14 @@ export function SilanHerDetailPanel({
                   </button>
                   <span>·</span>
                 </>
+              ) : null}
+              {sourceNote !== null ? (
+                <SilanMemoryNoteSource
+                  environmentId={environmentId}
+                  sourceNote={sourceNote}
+                  onOpenNote={onOpenNote}
+                  trailingSeparator
+                />
               ) : null}
               <span>{originLabel}</span>
             </div>

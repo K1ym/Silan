@@ -1,6 +1,13 @@
 import { assert, it } from "@effect/vitest";
 import { AuthSessionId, CommandId, EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
-import { SilanPrincipalId, SilanScopeId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanNoteBlockId,
+  SilanPrincipalId,
+  SilanRevision,
+  SilanScopeId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import { SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH } from "@t3tools/contracts/silan/memory";
 import { SILAN_OWNER_CLIENT_SCOPES } from "@t3tools/contracts/silan/protocol";
 import { SilanModelError, type SilanModelStreamEvent } from "@t3tools/contracts/silan/protocol";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -18,6 +25,8 @@ import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
+import * as SilanMemoryStore from "../memory/SilanMemoryStore.ts";
+import * as SilanService from "../runtime/SilanService.ts";
 import type { SilanOwner } from "../foundation/SilanStore.ts";
 import * as Silan from "../layer.ts";
 import { SilanNoteRewrite } from "./SilanNoteRewrite.ts";
@@ -165,6 +174,140 @@ it.effect("surfaces the driver's unconfigured error", () =>
         selection: "a passage worth tightening",
         preset: "custom",
         instruction: "be brief",
+      }),
+    );
+    assert.isTrue(Exit.isFailure(exit));
+    assert.deepEqual(failureReason(exit), Option.some("unconfigured"));
+  }).pipe(Effect.provide(layerWith(driverUnconfigured))),
+);
+
+it.effect("distills a note selection into a candidate memory linked to the note block", () =>
+  Effect.gen(function* () {
+    yield* registerOwnerSession;
+    const service = yield* SilanService.SilanService;
+    const notes = yield* SilanNotes;
+    const memoryStore = yield* SilanMemoryStore.SilanMemoryStore;
+    const rewrite = yield* SilanNoteRewrite;
+
+    const spaceId = (yield* service.mutateSpace(ownerSession, {
+      commandId: CommandId.make("create-remember-space"),
+      change: { action: "create", title: "Release Notes", goal: "Track release decisions" },
+    })).space.id;
+
+    const spaceNoteId = SilanWorkObjectId.make("space-note");
+    yield* notes.createPage(
+      authorize,
+      {
+        commandId: CommandId.make("create-space-note"),
+        objectId: spaceNoteId,
+        spaceId,
+        title: "部署记录",
+      },
+      "client",
+    );
+    yield* makePage;
+
+    const blockId = SilanNoteBlockId.make("blk-anchor-1");
+    const longSelection = `偏好每次发布前先做灰度验证。${"x".repeat(SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH + 50)}`;
+
+    const spaceResult = yield* rewrite.rememberSelection(ownerSession, {
+      objectId: spaceNoteId,
+      blockIds: [blockId],
+      selection: longSelection,
+      revision: SilanRevision.make(1),
+    });
+
+    assert.equal(spaceResult.entry.status, "candidate");
+    assert.equal(spaceResult.entry.confirmed, false);
+    assert.equal(spaceResult.entry.origin, "silanInferred");
+    assert.equal(spaceResult.entry.kind, "preference");
+    assert.equal(spaceResult.entry.body, "每次发布前先做灰度验证");
+    assert.deepEqual(spaceResult.entry.scope, { kind: "space", spaceId });
+    assert.deepEqual(spaceResult.entry.source, {
+      kind: "note",
+      id: spaceNoteId,
+      revision: SilanRevision.make(1),
+      blockId,
+    });
+    assert.deepEqual(spaceResult.entry.reference, {
+      kind: "note",
+      id: spaceNoteId,
+      revision: SilanRevision.make(1),
+      blockId,
+    });
+    assert.isNotNull(spaceResult.entry.evidenceQuote);
+    assert.isAtMost(
+      spaceResult.entry.evidenceQuote!.length,
+      SILAN_MEMORY_EVIDENCE_QUOTE_MAX_LENGTH,
+    );
+
+    const persisted = yield* memoryStore.get(owner, spaceResult.entry.id);
+    assert.deepEqual(persisted?.source, spaceResult.entry.source);
+    assert.deepEqual(persisted?.reference, spaceResult.entry.reference);
+
+    const globalResult = yield* service.rememberNoteSelection(ownerSession, {
+      objectId,
+      selection: "Prefer short weekly recaps",
+    });
+    assert.deepEqual(globalResult.entry.scope, { kind: "global" });
+    assert.equal(globalResult.entry.source?.kind, "note");
+    assert.equal(globalResult.entry.source?.id, objectId);
+    assert.isUndefined(globalResult.entry.source?.blockId);
+  }).pipe(
+    Effect.provide(
+      layerWith(
+        driverWith(
+          Stream.make(
+            { type: "responseStarted", model: "test-model" },
+            {
+              type: "textDelta",
+              text: '```json\n{"kind":"preference","body":"每次发布前先做灰度验证"}\n```',
+            },
+            { type: "completed", finishReason: "stop" },
+          ) as Stream.Stream<SilanModelStreamEvent>,
+        ),
+      ),
+    ),
+  ),
+);
+
+it.effect("surfaces protocolError when rememberSelection receives non-JSON model output", () =>
+  Effect.gen(function* () {
+    yield* registerOwnerSession;
+    yield* makePage;
+    const rewrite = yield* SilanNoteRewrite;
+    const exit = yield* Effect.exit(
+      rewrite.rememberSelection(ownerSession, {
+        objectId,
+        selection: "a fact to distill",
+      }),
+    );
+    assert.isTrue(Exit.isFailure(exit));
+    assert.deepEqual(failureReason(exit), Option.some("protocolError"));
+  }).pipe(
+    Effect.provide(
+      layerWith(
+        driverWith(
+          Stream.make(
+            { type: "responseStarted", model: "test-model" },
+            { type: "textDelta", text: "not valid json" },
+            { type: "completed", finishReason: "stop" },
+          ) as Stream.Stream<SilanModelStreamEvent>,
+        ),
+      ),
+    ),
+  ),
+);
+
+it.effect("surfaces unconfigured when rememberSelection has no configured model", () =>
+  Effect.gen(function* () {
+    yield* registerOwnerSession;
+    yield* makePage;
+    const rewrite = yield* SilanNoteRewrite;
+    const exit = yield* Effect.exit(
+      rewrite.rememberSelection(ownerSession, {
+        objectId,
+        selection: "a fact to distill",
       }),
     );
     assert.isTrue(Exit.isFailure(exit));

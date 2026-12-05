@@ -29,6 +29,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { runMigrations } from "../../persistence/Migrations.ts";
+import Migration0136 from "../../persistence/Migrations/136_SilanMemorySourceBlockId.ts";
 import { SILAN_MIGRATIONS_TABLE } from "../../persistence/silanMigrations.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
@@ -284,6 +285,8 @@ describe("Migration 125_SilanUnifiedMemory", () => {
         // Execute Migration 125!
         const applied = yield* runMigrations({ silanToMigrationInclusive: 125 });
         assert.deepStrictEqual(applied, [[125, "SilanUnifiedMemory"]]);
+        // Apply column-only migration 136 so SilanMemoryStore reads the 125 rows without running 133's matter cleanup.
+        yield* Migration0136;
 
         const store = yield* SilanMemoryStore;
 

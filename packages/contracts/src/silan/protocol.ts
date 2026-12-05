@@ -124,6 +124,7 @@ export const SILAN_WS_METHODS = {
   silanGetNoteHistory: "silan.getNoteHistory",
   silanMutateNotes: "silan.mutateNotes",
   silanRewriteNoteSelection: "silan.rewriteNoteSelection",
+  silanRememberNoteSelection: "silan.rememberNoteSelection",
   silanApplyNoteRewrite: "silan.applyNoteRewrite",
   silanListMemoryEntries: "silan.listMemoryEntries",
   silanSearchMemoryEntries: "silan.searchMemoryEntries",
