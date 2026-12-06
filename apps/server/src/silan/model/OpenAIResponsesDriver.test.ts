@@ -917,6 +917,55 @@ it.effect(
 );
 
 it.effect(
+  "falls back to omitting reasoning completely on /responses when both minimal and low return 400",
+  () =>
+    Effect.gen(function* () {
+      const sentReasoning: Array<unknown> = [];
+      const upstream: typeof globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          reasoning?: { effort?: unknown; summary?: unknown };
+        };
+        sentReasoning.push(body.reasoning);
+        if (body.reasoning !== undefined) {
+          return Response.json(
+            {
+              error: {
+                message: "Unsupported parameter: 'reasoning' is not supported with this model.",
+              },
+            },
+            { status: 400 },
+          );
+        }
+        return reply(created + text("ok") + completed())(url, init);
+      };
+      const binding = yield* bind({
+        baseUrl: "https://non-reasoning-responses-fallback.test/v1/",
+        model: "gpt-4.1",
+        reasoningEffort: "low",
+      });
+      const minimalReq = {
+        selection: binding.selection,
+        messages,
+        reasoningEffort: "minimal" as const,
+      };
+      const first = yield* binding
+        .stream(minimalReq)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(first.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+
+      const second = yield* binding
+        .stream(minimalReq)
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(second.at(-1)).toMatchObject({ type: "completed", finishReason: "stop" });
+
+      // First call tries minimal -> low (with/without summary) -> undefined; second call uses cached omission directly.
+      expect(sentReasoning.at(-2)).toBeUndefined();
+      expect(sentReasoning.at(-1)).toBeUndefined();
+      expect(sentReasoning.slice(0, -1).some((r) => r !== undefined)).toBe(true);
+    }),
+);
+
+it.effect(
   "keeps leading system messages in instructions and emits mid-conversation system messages in-place as developer items",
   () =>
     Effect.gen(function* () {

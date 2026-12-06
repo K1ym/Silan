@@ -116,7 +116,26 @@ const decodeArguments = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.
 const isIndex = Schema.is(NonNegativeInt);
 const summaryUnsupported = new Set<string>();
 const minimalReasoningUnsupported = new Set<string>();
+const reasoningEffortUnsupported = new Set<string>();
 const MAX_UNSUPPORTED_CACHE = 64;
+
+const GPT5_MINIMAL_REASONING_MODEL = /^gpt-5(?:-(?:mini|nano))?(?:-\d{4}-\d{2}-\d{2})?$/;
+const LOW_EFFORT_REASONING_MODEL =
+  /^(?:gpt-5(?:\.\d+|-codex|-pro)?|o[134](?:-mini|-pro)?)(?:-\d{4}-\d{2}-\d{2})?$/;
+
+export function resolveLightweightReasoningEffort(
+  model: string,
+  configuredEffort?: SilanReasoningEffort | null,
+): SilanReasoningEffort | null | undefined {
+  if (configuredEffort === "none") return "none";
+  if (configuredEffort === null) return null;
+  const normalized = (model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model)
+    .trim()
+    .toLowerCase();
+  if (GPT5_MINIMAL_REASONING_MODEL.test(normalized)) return "minimal";
+  if (LOW_EFFORT_REASONING_MODEL.test(normalized)) return "low";
+  return undefined;
+}
 
 function rememberUnsupported(cache: Set<string>, key: string) {
   if (cache.size >= MAX_UNSUPPORTED_CACHE) {
@@ -543,10 +562,15 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
       ? connection.reasoningEffort
       : "low";
   const initialEffort: SilanReasoningEffort | undefined =
-    requestedEffort === "minimal" && minimalReasoningUnsupported.has(cacheKey)
-      ? fallbackEffort
-      : requestedEffort;
-  const wantSummary = initialEffort !== "none" && !summaryUnsupported.has(cacheKey);
+    requestedEffort !== undefined && reasoningEffortUnsupported.has(cacheKey)
+      ? undefined
+      : requestedEffort === "minimal" && minimalReasoningUnsupported.has(cacheKey)
+        ? fallbackEffort
+        : requestedEffort;
+  const wantSummary =
+    initialEffort !== "none" &&
+    !reasoningEffortUnsupported.has(cacheKey) &&
+    !summaryUnsupported.has(cacheKey);
 
   const makeRequest = (includeSummary: boolean, effort: SilanReasoningEffort | undefined) => {
     const reasoning =
@@ -584,6 +608,17 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
       hasImages,
     });
 
+  const retryWithoutReasoning = () =>
+    openStream(false, undefined).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          rememberUnsupported(reasoningEffortUnsupported, cacheKey);
+          rememberUnsupported(summaryUnsupported, cacheKey);
+          rememberUnsupported(minimalReasoningUnsupported, cacheKey);
+        }),
+      ),
+    );
+
   const opened = yield* openStream(wantSummary, initialEffort).pipe(
     Effect.catchIf(
       (error) => initialEffort === "minimal" && isUnsupportedParamError(error),
@@ -594,23 +629,41 @@ export const connect = Effect.fn("OpenAIResponsesDriver.connect")(function* (
           ),
           Effect.catchIf(
             (error) => wantSummary && isUnsupportedParamError(error),
-            () => {
-              rememberUnsupported(summaryUnsupported, cacheKey);
-              return openStream(false, fallbackEffort).pipe(
+            () =>
+              openStream(false, fallbackEffort).pipe(
                 Effect.tap(() =>
-                  Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey)),
+                  Effect.sync(() => {
+                    rememberUnsupported(summaryUnsupported, cacheKey);
+                    rememberUnsupported(minimalReasoningUnsupported, cacheKey);
+                  }),
                 ),
-              );
-            },
+                Effect.catchIf(isUnsupportedParamError, retryWithoutReasoning),
+              ),
+          ),
+          Effect.catchIf(
+            (error) => !wantSummary && isUnsupportedParamError(error),
+            retryWithoutReasoning,
           ),
         ),
     ),
     Effect.catchIf(
       (error) => wantSummary && initialEffort !== "minimal" && isUnsupportedParamError(error),
-      () => {
-        rememberUnsupported(summaryUnsupported, cacheKey);
-        return openStream(false, initialEffort);
-      },
+      () =>
+        openStream(false, initialEffort).pipe(
+          Effect.tap(() => Effect.sync(() => rememberUnsupported(summaryUnsupported, cacheKey))),
+          Effect.catchIf(
+            (error) => initialEffort !== undefined && isUnsupportedParamError(error),
+            retryWithoutReasoning,
+          ),
+        ),
+    ),
+    Effect.catchIf(
+      (error) =>
+        !wantSummary &&
+        initialEffort !== undefined &&
+        initialEffort !== "minimal" &&
+        isUnsupportedParamError(error),
+      retryWithoutReasoning,
     ),
   );
   const argLimits = buildToolArgumentByteLimits(input.tools);

@@ -493,3 +493,74 @@ it("creates notes in a space, moves root+descendant subtrees together without re
     { action: "edit", objectId: childId, expectedRevision: 5, title: "Detached child" },
   ]);
 });
+
+it("preserves cover_image across local edits, saves, and remote reloads", async () => {
+  const commands: SilanMutateNotesInput[] = [];
+  const coverImage = {
+    path: "files/nf0123456789abcdef0123456789abcdef/cover.png",
+    owner: "owner",
+    name: "cover.png",
+    size: 128,
+    type: "image/png",
+    width: 640,
+    height: 360,
+  };
+  let remote: Awaited<ReturnType<SilanNotesEditorTransport["read"]>> = page(1, "Cover Note");
+  const editor = new SilanNotesEditor({
+    list: async () => ({ pages: [remote.page], nextCursor: null }),
+    read: async () => remote,
+    mutate: async (command) => {
+      commands.push(command);
+      return receipt(command, 2);
+    },
+  });
+
+  await editor.refresh(objectId);
+  editor.commit(
+    pagePatchWrites(
+      editor.getState(),
+      objectId,
+      { cover_image: coverImage, cover: undefined },
+      { id: "owner", name: "owner" },
+    ),
+  );
+  await editor.save();
+
+  expect(commands[0]?.mutations).toEqual([
+    {
+      action: "edit",
+      objectId,
+      expectedRevision: 1,
+      fields: { cover_image: coverImage },
+    },
+  ]);
+
+  remote = {
+    ...remote,
+    page: {
+      ...remote.page,
+      revision: revision(2),
+      fields: { cover_image: coverImage },
+    },
+  };
+  await editor.refresh(objectId);
+  expect(editor.getState().pages[objectId]?.cover_image).toEqual(coverImage);
+
+  editor.commit(
+    pagePatchWrites(
+      editor.getState(),
+      objectId,
+      { cover_image: undefined },
+      { id: "owner", name: "owner" },
+    ),
+  );
+  await editor.save();
+  expect(commands[1]?.mutations).toEqual([
+    {
+      action: "edit",
+      objectId,
+      expectedRevision: 2,
+      fields: { cover_image: null },
+    },
+  ]);
+});

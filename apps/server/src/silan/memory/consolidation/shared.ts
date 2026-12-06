@@ -143,10 +143,13 @@ export interface RestorationRow {
 }
 
 export interface RunMemoryGuard {
+  readonly runId?: SilanRunId | undefined;
   readonly startedAt: string;
   readonly capturedBeforeRows: Map<SilanMemoryId, EntryRow>;
   readonly capturedBlockSuppressions: Set<string>;
   readonly clientIntentionalRemovals: Set<string>;
+  readonly authorizedRetractIds: Set<SilanMemoryId>;
+  readonly authorizeRetraction: (memoryId: SilanMemoryId) => void;
   readonly release: () => void;
 }
 

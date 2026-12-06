@@ -49,14 +49,18 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import { forkParked } from "../../serverActivation.ts";
 import {
   redactCredentialValues,
   type RedactableSecret,
@@ -69,6 +73,7 @@ export { redactCredentialValues, type RedactableSecret };
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
 const CREDENTIAL_REQUEST_TTL_HOURS = 24;
+const EXPIRED_PURGE_INTERVAL = Duration.hours(1);
 const DEFAULT_ALLOWED_TARGETS: ReadonlyArray<SilanCredentialTarget> = ["silanMcp", "work", "bot"];
 const KNOWN_TOKEN_PREFIXES = [
   "github_pat_",
@@ -378,6 +383,8 @@ const make = Effect.gen(function* () {
   const resolver = yield* Effect.serviceOption(SecretResolver.SecretResolver);
   const runtimeLeases = yield* Effect.serviceOption(RuntimeCredentialLease.RuntimeCredentialLease);
   const gate = yield* Semaphore.make(1);
+  const purgeWakeup = yield* Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown);
+  const signalPurgeSweep = () => Queue.offer(purgeWakeup, undefined).pipe(Effect.asVoid);
   // In-memory origin map for bridged Bot secret_request records (no extra DB column needed).
   const originByRequestKey = new Map<string, SilanCredentialRequestOrigin>();
   const requestMapKey = (
@@ -432,7 +439,7 @@ const make = Effect.gen(function* () {
     silan_credentials.updated_at AS updatedAt
   `;
 
-  const selectCredentialsFrom = (owner: SilanOwner) => sql`
+  const selectCredentialsFrom = (owner: Pick<SilanOwner, "environmentId" | "ownerScope">) => sql`
     SELECT ${credentialColumns}
     FROM silan_credentials
     LEFT JOIN silan_credential_audit last_used
@@ -501,7 +508,10 @@ const make = Effect.gen(function* () {
     if (!row) return yield* fail("invalidScope");
   });
 
-  const readRow = Effect.fnUntraced(function* (owner: SilanOwner, credentialId: SilanCredentialId) {
+  const readRow = Effect.fnUntraced(function* (
+    owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
+    credentialId: SilanCredentialId,
+  ) {
     const [row] = yield* sql<CredentialRow>`
       ${selectCredentialsFrom(owner)}
       WHERE silan_credentials.environment_id = ${owner.environmentId}
@@ -1496,6 +1506,9 @@ const make = Effect.gen(function* () {
         AND expires_at <= ${now}
       RETURNING ${requestColumns}
     `.pipe(Effect.mapError(() => fail("storageFailed")));
+    if (expiredRows.length > 0) {
+      yield* signalPurgeSweep();
+    }
     return expiredRows.map((row) => toRequestRecord(owner, row));
   }, gate.withPermit);
 
@@ -1513,6 +1526,9 @@ const make = Effect.gen(function* () {
         AND expires_at <= ${now}
       RETURNING ${requestColumns}
     `.pipe(Effect.mapError(() => fail("storageFailed")));
+      if (expiredRows.length > 0) {
+        yield* signalPurgeSweep();
+      }
       return expiredRows.map((row) =>
         toRequestRecord(
           {
@@ -1562,6 +1578,7 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.mapError(() => fail("storageFailed")));
         const expiredRow = yield* readRequestRow(owner, input.requestId);
         if (!expiredRow) return yield* fail("storageFailed");
+        yield* signalPurgeSweep();
         return {
           request: toRequestRecord(owner, expiredRow, origin),
           outcome: "expired",
@@ -1591,6 +1608,7 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.mapError(() => fail("storageFailed")));
         const updated = yield* readRequestRow(owner, input.requestId);
         if (!updated) return yield* fail("storageFailed");
+        yield* signalPurgeSweep();
         return {
           request: toRequestRecord(owner, updated, origin),
           outcome: "declined",
@@ -1744,6 +1762,9 @@ const make = Effect.gen(function* () {
 
       const updated = yield* readRequestRow(owner, input.requestId);
       if (!updated) return yield* fail("storageFailed");
+      if (updated.expiresAt !== null) {
+        yield* signalPurgeSweep();
+      }
       return {
         request: toRequestRecord(owner, updated, origin),
         outcome: "answered",
@@ -1880,6 +1901,145 @@ const make = Effect.gen(function* () {
     }
     return deleted.length;
   }, gate.withPermit);
+
+  // Automatic sweep purges expired resolved/oneTime/cancelled/expired rows across all owners while
+  // leaving 'pending' rows intact so explicit expiry/late-answer paths can resume waiting runs.
+  const hasCredentialRequestsTable = Effect.fnUntraced(function* () {
+    const [row] = yield* sql<{ readonly present: number }>`
+      SELECT 1 AS present
+      FROM sqlite_master
+      WHERE type = 'table' AND name = 'silan_credential_requests'
+      LIMIT 1
+    `.pipe(Effect.orDie);
+    return row !== undefined;
+  });
+
+  const purgeAllExpiredRequests = Effect.fn("SilanCredentials.purgeAllExpiredRequests")(
+    function* () {
+      if (!(yield* hasCredentialRequestsTable())) return 0;
+      const now = yield* nowIso();
+      const expiredOneTimeCreds = yield* sql<{
+        readonly environmentId: string;
+        readonly ownerScope: string;
+        readonly credentialId: string;
+      }>`
+      SELECT DISTINCT
+        environment_id AS environmentId,
+        owner_scope AS ownerScope,
+        credential_id AS credentialId
+      FROM silan_credential_requests
+      WHERE status != 'pending'
+        AND save_mode = 'oneTime'
+        AND credential_id IS NOT NULL
+        AND expires_at IS NOT NULL
+        AND expires_at <= ${now}
+    `.pipe(Effect.orDie);
+      for (const entry of expiredOneTimeCreds) {
+        const ownerScope = {
+          environmentId: EnvironmentId.make(entry.environmentId),
+          ownerScope: SilanScopeId.make(entry.ownerScope),
+        };
+        const credRow = yield* readRow(ownerScope, SilanCredentialId.make(entry.credentialId));
+        if (credRow) {
+          yield* wipeSecretStorage(credRow);
+        }
+      }
+      const deleted = yield* sql<{
+        readonly environmentId: string;
+        readonly ownerScope: string;
+        readonly requestId: string;
+      }>`
+      DELETE FROM silan_credential_requests
+      WHERE status != 'pending'
+        AND expires_at IS NOT NULL
+        AND expires_at <= ${now}
+      RETURNING
+        environment_id AS environmentId,
+        owner_scope AS ownerScope,
+        request_id AS requestId
+    `.pipe(Effect.mapError(() => fail("storageFailed")));
+      for (const entry of expiredOneTimeCreds) {
+        yield* sql`
+        DELETE FROM silan_credential_audit
+        WHERE environment_id = ${entry.environmentId}
+          AND owner_scope = ${entry.ownerScope}
+          AND credential_id = ${entry.credentialId}
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+        yield* sql`
+        DELETE FROM silan_credentials
+        WHERE environment_id = ${entry.environmentId}
+          AND owner_scope = ${entry.ownerScope}
+          AND credential_id = ${entry.credentialId}
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+      }
+      for (const entry of deleted) {
+        originByRequestKey.delete(
+          requestMapKey(
+            {
+              environmentId: EnvironmentId.make(entry.environmentId),
+              ownerScope: SilanScopeId.make(entry.ownerScope),
+            },
+            entry.requestId,
+          ),
+        );
+      }
+      return deleted.length;
+    },
+    gate.withPermit,
+  );
+
+  const nextExpiringRequestDelayMs = Effect.fnUntraced(function* () {
+    if (!(yield* hasCredentialRequestsTable())) return null;
+    const [row] = yield* sql<{ readonly nextExpiresAt: string | null }>`
+      SELECT MIN(expires_at) AS nextExpiresAt
+      FROM silan_credential_requests
+      WHERE status != 'pending'
+        AND expires_at IS NOT NULL
+    `.pipe(Effect.orDie);
+    if (!row?.nextExpiresAt) return null;
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const targetMs = Date.parse(row.nextExpiresAt);
+    if (!Number.isFinite(targetMs)) return 0;
+    return Math.max(0, Math.min(targetMs - nowMs, Duration.toMillis(EXPIRED_PURGE_INTERVAL)));
+  });
+
+  const sweepExpiredRequests = purgeAllExpiredRequests().pipe(
+    Effect.as(true),
+    Effect.catch((cause) =>
+      Effect.logWarning("Failed to purge expired Silan credential requests", { cause }).pipe(
+        Effect.as(false),
+      ),
+    ),
+  );
+  yield* sweepExpiredRequests;
+  yield* forkParked(
+    Effect.gen(function* () {
+      const delayMs = yield* nextExpiringRequestDelayMs();
+      if (delayMs === null) {
+        yield* Queue.take(purgeWakeup);
+        return;
+      }
+      if (delayMs > 0) {
+        yield* Queue.take(purgeWakeup).pipe(
+          Effect.asVoid,
+          Effect.timeoutOrElse({
+            duration: Duration.millis(delayMs),
+            orElse: () => Effect.void,
+          }),
+        );
+      }
+      const succeeded = yield* sweepExpiredRequests;
+      if (!succeeded) {
+        yield* Queue.take(purgeWakeup).pipe(
+          Effect.asVoid,
+          Effect.timeoutOrElse({
+            duration: EXPIRED_PURGE_INTERVAL,
+            orElse: () => Effect.void,
+          }),
+        );
+      }
+    }).pipe(Effect.repeat(Schedule.forever)),
+  );
 
   return {
     list,

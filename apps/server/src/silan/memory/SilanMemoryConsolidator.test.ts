@@ -1169,3 +1169,212 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect(
+  "isolates concurrent run guards by runId and propagates authorized retractions without resurrecting intentional deletions",
+  () =>
+    Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const consolidator = yield* SilanMemoryConsolidator;
+      const memoryStore = yield* SilanMemoryStore;
+      const convA = SilanConversationId.make("conv-concurrent-a");
+      const convB = SilanConversationId.make("conv-concurrent-b");
+      const created = yield* service.createConversation(ownerSession, {
+        commandId: CommandId.make("create-concurrent-a"),
+        conversationId: convA,
+      });
+      const owner = {
+        environmentId: created.conversation.environmentId,
+        ownerScope: created.conversation.ownerScope,
+        principalId: created.conversation.createdByPrincipalId,
+      };
+      const memA = yield* memoryStore.record(owner, {
+        scope: { kind: "global" },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "user", principalId: owner.principalId },
+        body: "Authorized deletion in Run A while Run B is concurrent.",
+        confirmed: true,
+      });
+      const memB = yield* memoryStore.record(owner, {
+        scope: { kind: "global" },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "user", principalId: owner.principalId },
+        body: "Authorized deletion via Run C reconcile while Run D is concurrent.",
+        confirmed: true,
+      });
+      const memSilent = yield* memoryStore.record(owner, {
+        scope: { kind: "global" },
+        kind: "fact",
+        origin: "userStated",
+        author: { kind: "user", principalId: owner.principalId },
+        body: "Unauthorized silent deletion during concurrent runs.",
+        confirmed: true,
+      });
+
+      // Scenario 1: Run A authorizes retraction of memA, Run B finishes FIRST with empty authorizedRetractIds.
+      const runAId = SilanRunId.make("run-concurrent-a");
+      const runBId = SilanRunId.make("run-concurrent-b");
+      const guardA = yield* consolidator.beginRunMemoryGuard(owner, runAId);
+      const guardB = yield* consolidator.beginRunMemoryGuard(owner, runBId);
+
+      guardA.authorizeRetraction(memA.id);
+      yield* memoryStore.retract(owner, {
+        memoryId: memA.id,
+        expectedRevision: memA.revision,
+      });
+
+      const restoredByB = yield* consolidator.reconcilePostRun(owner, {
+        runId: runBId,
+        conversationId: convB,
+        guard: guardB,
+        authorizedRetractIds: new Set(),
+      });
+      guardB.release();
+      assert.equal(restoredByB.length, 0);
+
+      const restoredByA = yield* consolidator.reconcilePostRun(owner, {
+        runId: runAId,
+        conversationId: convA,
+        guard: guardA,
+        authorizedRetractIds: new Set([memA.id]),
+      });
+      guardA.release();
+      assert.equal(restoredByA.length, 0);
+      assert.equal((yield* memoryStore.get(owner, memA.id))?.status, "retracted");
+
+      // Scenario 2: Run C finishes FIRST passing authorizedRetractIds, Run D finishes SECOND with empty set.
+      const runCId = SilanRunId.make("run-concurrent-c");
+      const runDId = SilanRunId.make("run-concurrent-d");
+      const guardC = yield* consolidator.beginRunMemoryGuard(owner, runCId);
+      const guardD = yield* consolidator.beginRunMemoryGuard(owner, runDId);
+
+      yield* memoryStore.retract(owner, {
+        memoryId: memB.id,
+        expectedRevision: memB.revision,
+      });
+      const restoredByC = yield* consolidator.reconcilePostRun(owner, {
+        runId: runCId,
+        conversationId: convA,
+        guard: guardC,
+        authorizedRetractIds: new Set([memB.id]),
+      });
+      guardC.release();
+      assert.equal(restoredByC.length, 0);
+
+      const restoredByD = yield* consolidator.reconcilePostRun(owner, {
+        runId: runDId,
+        conversationId: convB,
+        guard: guardD,
+        authorizedRetractIds: new Set(),
+      });
+      guardD.release();
+      assert.equal(restoredByD.length, 0);
+      assert.equal((yield* memoryStore.get(owner, memB.id))?.status, "retracted");
+
+      // Scenario 3: Unauthorized silent retraction during concurrent runs is still caught and restored.
+      const runEId = SilanRunId.make("run-concurrent-e");
+      const runFId = SilanRunId.make("run-concurrent-f");
+      const guardE = yield* consolidator.beginRunMemoryGuard(owner, runEId);
+      const guardF = yield* consolidator.beginRunMemoryGuard(owner, runFId);
+
+      yield* memoryStore.retract(owner, {
+        memoryId: memSilent.id,
+        expectedRevision: memSilent.revision,
+      });
+      const restoredByE = yield* consolidator.reconcilePostRun(owner, {
+        runId: runEId,
+        conversationId: convA,
+        guard: guardE,
+        authorizedRetractIds: new Set(),
+      });
+      guardE.release();
+      const restoredByF = yield* consolidator.reconcilePostRun(owner, {
+        runId: runFId,
+        conversationId: convB,
+        guard: guardF,
+        authorizedRetractIds: new Set(),
+      });
+      guardF.release();
+      assert.equal(restoredByE.length, 1);
+      assert.equal(restoredByE[0]?.memoryId, memSilent.id);
+      assert.equal(restoredByF.length, 0);
+      assert.equal((yield* memoryStore.get(owner, memSilent.id))?.status, "active");
+    }).pipe(Effect.provide(makeLayer(() => textReply('{"summary":"","operations":[]}')))),
+);
+
+it.effect(
+  "only sends minimal reasoningEffort during LLM consolidation for gpt-5 family models",
+  () =>
+    Effect.gen(function* () {
+      const seenByModel = new Map<string, SilanModelRequest["reasoningEffort"]>();
+      const runWithModel = (model: string) =>
+        Effect.gen(function* () {
+          yield* registerOwner();
+          const service = yield* SilanService.SilanService;
+          const consolidator = yield* SilanMemoryConsolidator;
+          const memoryStore = yield* SilanMemoryStore;
+          const created = yield* service.createConversation(ownerSession, {
+            commandId: CommandId.make(`create-consol-model-${model}`),
+          });
+          const owner = {
+            environmentId: created.conversation.environmentId,
+            ownerScope: created.conversation.ownerScope,
+            principalId: created.conversation.createdByPrincipalId,
+          };
+          for (let i = 0; i < 2; i += 1) {
+            yield* memoryStore.record(owner, {
+              scope: { kind: "global" },
+              kind: "fact",
+              origin: "userStated",
+              author: { kind: "user", principalId: owner.principalId },
+              body: `Consolidation model check ${model} #${i}`,
+              confirmed: true,
+            });
+          }
+          yield* consolidator.runLlmConsolidation(owner, { trigger: "manual" });
+        }).pipe(
+          Effect.provide(
+            Silan.layerServices.pipe(
+              Layer.provide(
+                Layer.succeed(SilanModelDriver, {
+                  binding: Effect.succeed({
+                    selection: { ...selection, model },
+                    stream: (request: SilanModelRequest) => {
+                      seenByModel.set(model, request.reasoningEffort);
+                      return textReply('{"summary":"","operations":[]}');
+                    },
+                  }),
+                }),
+              ),
+              Layer.provide(
+                Layer.mock(ServerSettings.ServerSettingsService)({
+                  getSettings: Effect.succeed({
+                    ...DEFAULT_SERVER_SETTINGS,
+                    silanMemoryConsolidation: {
+                      ...DEFAULT_SILAN_MEMORY_CONSOLIDATION_SETTINGS,
+                      llmEnabled: true,
+                      dailyMaxCalls: 5,
+                    },
+                  }),
+                }),
+              ),
+              Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
+              Layer.provideMerge(SqlitePersistence.layerMemory),
+            ),
+          ),
+        );
+
+      yield* runWithModel("gpt-5");
+      yield* runWithModel("gpt-5.4");
+      yield* runWithModel("gpt-4.1");
+      yield* runWithModel("deepseek-chat");
+
+      assert.equal(seenByModel.get("gpt-5"), "minimal");
+      assert.equal(seenByModel.get("gpt-5.4"), "low");
+      assert.isUndefined(seenByModel.get("gpt-4.1"));
+      assert.isUndefined(seenByModel.get("deepseek-chat"));
+    }),
+);

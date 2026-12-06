@@ -35,14 +35,36 @@ export function makeMemoryAntiDelete(deps: {
   readonly shared: SilanMemoryStoreShared;
 }) {
   const { sql, random, store, shared } = deps;
-  const activeGuardsByOwner = new Map<string, Set<RunMemoryGuard>>();
+  const activeGuardsByRunKey = new Map<
+    string,
+    { readonly ownerKey: string; readonly guard: RunMemoryGuard }
+  >();
+  const activeRunKeysByOwner = new Map<string, Set<string>>();
+  let anonymousGuardSequence = 0;
+
+  const activeGuardsForOwner = (ownerKey: string): ReadonlyArray<RunMemoryGuard> => {
+    const runKeys = activeRunKeysByOwner.get(ownerKey);
+    if (!runKeys || runKeys.size === 0) return [];
+    const guards: RunMemoryGuard[] = [];
+    for (const runKey of runKeys) {
+      const entry = activeGuardsByRunKey.get(runKey);
+      if (entry) guards.push(entry.guard);
+    }
+    return guards;
+  };
+
+  const propagateAuthorizedRetraction = (ownerKey: string, memoryId: SilanMemoryId) => {
+    for (const activeGuard of activeGuardsForOwner(ownerKey)) {
+      activeGuard.authorizedRetractIds.add(memoryId);
+    }
+  };
 
   const handlePreRemovalEvent = (event: SilanMemoryPreRemovalEvent) => {
-    const bucket = activeGuardsByOwner.get(ownerBucketKey(event.owner));
-    if (!bucket || bucket.size === 0) return;
+    const guards = activeGuardsForOwner(ownerBucketKey(event.owner));
+    if (guards.length === 0) return;
     if (event.kind === "entry") {
       const id = SilanMemoryId.make(event.row.id);
-      for (const guard of bucket) {
+      for (const guard of guards) {
         if (!guard.capturedBeforeRows.has(id)) {
           guard.capturedBeforeRows.set(id, event.row);
         }
@@ -50,15 +72,15 @@ export function makeMemoryAntiDelete(deps: {
       return;
     }
     const key = suppressionKey(event.scopeKind, event.scopeId, event.ruleKey);
-    for (const guard of bucket) {
+    for (const guard of guards) {
       guard.capturedBlockSuppressions.add(key);
     }
   };
 
   const recordClientIntentionalRemoval = (owner: SilanMemoryOwner, id: string) => {
-    const bucket = activeGuardsByOwner.get(ownerBucketKey(owner));
-    if (!bucket || bucket.size === 0) return;
-    for (const guard of bucket) {
+    const guards = activeGuardsForOwner(ownerBucketKey(owner));
+    if (guards.length === 0) return;
+    for (const guard of guards) {
       guard.clientIntentionalRemovals.add(id);
     }
   };
@@ -67,30 +89,50 @@ export function makeMemoryAntiDelete(deps: {
   // Never scans untouched memories before a run.
   const beginRunMemoryGuard = Effect.fn("SilanMemoryConsolidator.beginRunMemoryGuard")(function* (
     owner: SilanMemoryOwner,
+    runId?: SilanRunId,
   ) {
     const startedAt = DateTime.formatIso(yield* DateTime.now);
-    const key = ownerBucketKey(owner);
+    const ownerKey = ownerBucketKey(owner);
+    const runKey =
+      runId !== undefined
+        ? `${ownerKey}\0${runId}`
+        : `${ownerKey}\0anon-${++anonymousGuardSequence}`;
+    const existing = activeGuardsByRunKey.get(runKey);
+    if (existing) {
+      existing.guard.release();
+    }
     let released = false;
+    const authorizedRetractIds = new Set<SilanMemoryId>();
     const guard: RunMemoryGuard = {
+      ...(runId === undefined ? {} : { runId }),
       startedAt,
       capturedBeforeRows: new Map(),
       capturedBlockSuppressions: new Set(),
       clientIntentionalRemovals: new Set(),
+      authorizedRetractIds,
+      authorizeRetraction: (memoryId: SilanMemoryId) => {
+        authorizedRetractIds.add(memoryId);
+        propagateAuthorizedRetraction(ownerKey, memoryId);
+      },
       release: () => {
         if (released) return;
         released = true;
-        const bucket = activeGuardsByOwner.get(key);
+        if (activeGuardsByRunKey.get(runKey)?.guard === guard) {
+          activeGuardsByRunKey.delete(runKey);
+        }
+        const bucket = activeRunKeysByOwner.get(ownerKey);
         if (!bucket) return;
-        bucket.delete(guard);
-        if (bucket.size === 0) activeGuardsByOwner.delete(key);
+        bucket.delete(runKey);
+        if (bucket.size === 0) activeRunKeysByOwner.delete(ownerKey);
       },
     };
-    let bucket = activeGuardsByOwner.get(key);
+    activeGuardsByRunKey.set(runKey, { ownerKey, guard });
+    let bucket = activeRunKeysByOwner.get(ownerKey);
     if (!bucket) {
       bucket = new Set();
-      activeGuardsByOwner.set(key, bucket);
+      activeRunKeysByOwner.set(ownerKey, bucket);
     }
-    bucket.add(guard);
+    bucket.add(runKey);
     return guard;
   });
 
@@ -156,6 +198,13 @@ export function makeMemoryAntiDelete(deps: {
   ) {
     const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
     const { guard } = input;
+    const ownerKey = ownerBucketKey(owner);
+    for (const authorizedId of input.authorizedRetractIds) {
+      guard.authorizedRetractIds.add(authorizedId);
+      propagateAuthorizedRetraction(ownerKey, authorizedId);
+    }
+    const isAuthorizedRetraction = (id: SilanMemoryId) =>
+      input.authorizedRetractIds.has(id) || guard.authorizedRetractIds.has(id);
 
     const changedRows = yield* sql<EntryRow>`
       SELECT ${shared.columns}
@@ -222,7 +271,7 @@ export function makeMemoryAntiDelete(deps: {
       const currentFromWindow = changedById.get(memoryId);
       const lineageId = beforeRow?.lineageId ?? currentFromWindow?.lineageId ?? memoryId;
 
-      if (input.authorizedRetractIds.has(memoryId)) continue;
+      if (isAuthorizedRetraction(memoryId)) continue;
       if (
         guard.clientIntentionalRemovals.has(memoryId) ||
         guard.clientIntentionalRemovals.has(lineageId)
@@ -363,7 +412,7 @@ export function makeMemoryAntiDelete(deps: {
         if (livingSuccessor) continue;
         if (
           current.supersededBy !== null &&
-          input.authorizedRetractIds.has(SilanMemoryId.make(current.supersededBy))
+          isAuthorizedRetraction(SilanMemoryId.make(current.supersededBy))
         ) {
           continue;
         }

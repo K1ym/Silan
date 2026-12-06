@@ -34,6 +34,7 @@ import * as Stream from "effect/Stream";
 import * as ServerSettings from "../../serverSettings.ts";
 import { SilanPrompts } from "../context/SilanPrompts.ts";
 import { SilanStore, type SilanOwner } from "../foundation/SilanStore.ts";
+import { resolveLightweightReasoningEffort } from "../model/OpenAIResponsesDriver.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
 import { makeMemoryAntiDelete } from "./consolidation/antiDelete.ts";
 import {
@@ -554,6 +555,10 @@ const make = Effect.gen(function* () {
         chars += serialized.length;
         items.push(item);
       }
+      const reasoningEffort = resolveLightweightReasoningEffort(
+        binding.selection.model,
+        binding.reasoningEffort,
+      );
       const request: SilanModelRequest = {
         selection: binding.selection,
         messages: [
@@ -562,7 +567,7 @@ const make = Effect.gen(function* () {
         ],
         // Reply-only: no tools are exposed during consolidation.
         maxTokens: SILAN_CONSOLIDATION_MAX_OUTPUT_TOKENS,
-        reasoningEffort: "minimal",
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       };
 
       let rawText = "";

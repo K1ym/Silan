@@ -99,12 +99,26 @@ export const SilanWorkObject = Schema.Struct({
 });
 export type SilanWorkObject = typeof SilanWorkObject.Type;
 
+export const SilanNoteStoredFile = Schema.Struct({
+  path: Schema.String,
+  owner: Schema.String,
+  space: Schema.optionalKey(Schema.String),
+  name: Schema.String,
+  size: Schema.Finite,
+  type: Schema.String,
+  width: Schema.optionalKey(Schema.Finite),
+  height: Schema.optionalKey(Schema.Finite),
+  preview: Schema.optionalKey(Schema.String),
+});
+export type SilanNoteStoredFile = typeof SilanNoteStoredFile.Type;
+
 export const SilanNotePageFields = Schema.Struct({
   kind: Schema.optionalKey(Schema.Literals(["document", "database"])),
   parent_id: Schema.optionalKey(Schema.NullOr(SilanWorkObjectId)),
   icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   title_content: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Json))),
   cover: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  cover_image: Schema.optionalKey(Schema.NullOr(SilanNoteStoredFile)),
   font: Schema.optionalKey(Schema.NullOr(Schema.Literals(["default", "serif", "mono"]))),
   full_width: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   layout: Schema.optionalKey(Schema.NullOr(Schema.Literals(["list", "gallery"]))),

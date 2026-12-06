@@ -7,6 +7,7 @@ import {
   SilanExperienceId,
   SilanMemoryId,
   SilanMessageId,
+  SilanNoteBlockId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
@@ -2102,6 +2103,122 @@ describe("canAccessMemory privacy and scope gatekeeper (D-07)", () => {
           yield* store.listTransitions(owner, { lineageId: drinkNew.lineageId }),
           [],
         );
+      }).pipe(Effect.provide(storeTestLayer)),
+  );
+
+  it.effect(
+    "readEvidence resolves note block plain text when source.blockId is set and falls back to ordered page body or title",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* SilanMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedScope(sql);
+
+        const noteId = SilanWorkObjectId.make("note-evidence-1");
+        const emptyNoteId = SilanWorkObjectId.make("note-evidence-empty");
+        const blockA = SilanNoteBlockId.make("blk-a");
+        const blockB = SilanNoteBlockId.make("blk-b");
+        const deletedBlock = SilanNoteBlockId.make("blk-deleted");
+
+        yield* sql`
+          INSERT INTO silan_work_objects (
+            environment_id, owner_scope, object_id, kind, revision, lifecycle, read_only,
+            created_at, updated_at, created_actor, updated_actor, has_other_actor, space_id
+          ) VALUES
+            (${envId}, ${ownerScope}, ${noteId}, 'note', 2, 'active', 0, ${now}, ${now}, 'client', 'client', 0, NULL),
+            (${envId}, ${ownerScope}, ${emptyNoteId}, 'note', 1, 'active', 0, ${now}, ${now}, 'client', 'client', 0, NULL)
+        `;
+        yield* sql`
+          INSERT INTO silan_note_pages (environment_id, owner_scope, object_id, page_json) VALUES
+            (${envId}, ${ownerScope}, ${noteId}, ${JSON.stringify({ id: noteId, title: "部署规范", kind: "document", icon: "" })}),
+            (${envId}, ${ownerScope}, ${emptyNoteId}, ${JSON.stringify({ id: emptyNoteId, title: "空白规范标题", kind: "document", icon: "" })})
+        `;
+        yield* sql`
+          INSERT INTO silan_note_blocks (
+            environment_id, owner_scope, object_id, block_id, revision, parent_id, block_json, created_actor, updated_actor
+          ) VALUES
+            (${envId}, ${ownerScope}, ${noteId}, ${blockA}, 2, NULL,
+              ${JSON.stringify({ id: blockA, kind: "text", order: 1, content: [{ text: "第一段：灰度必须先跑烟测。" }] })},
+              'client', 'client'),
+            (${envId}, ${ownerScope}, ${noteId}, ${blockB}, 2, NULL,
+              ${JSON.stringify({ id: blockB, kind: "text", order: 2, content: [{ text: "第二段：回滚窗口固定在周五下午前。" }] })},
+              'client', 'client')
+        `;
+
+        const actor = { kind: "silan" as const, spaceId: null };
+
+        // 1. Specific blockId resolves that block's plain text (never raw page_json) and retains blockId.
+        const blockMem = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "回滚窗口固定在周五下午前",
+          confirmed: true,
+          source: { kind: "note", id: noteId, revision: SilanRevision.make(2), blockId: blockB },
+          now,
+        });
+        const blockEv = yield* store.readEvidence(owner, { memoryId: blockMem.id, actor, now });
+        assert.equal(blockEv.status, "ok");
+        if (blockEv.status === "ok") {
+          assert.deepStrictEqual(blockEv.result.sources, [
+            {
+              kind: "note",
+              id: noteId,
+              revision: SilanRevision.make(2),
+              blockId: blockB,
+              excerpt: "第二段：回滚窗口固定在周五下午前。",
+            },
+          ]);
+        }
+
+        // 2. Missing/deleted blockId falls back to ordered page body plain text without JSON braces.
+        const pageMem = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "部署规范总览",
+          confirmed: true,
+          source: {
+            kind: "note",
+            id: noteId,
+            revision: SilanRevision.make(2),
+            blockId: deletedBlock,
+          },
+          now,
+        });
+        const pageEv = yield* store.readEvidence(owner, { memoryId: pageMem.id, actor, now });
+        assert.equal(pageEv.status, "ok");
+        if (pageEv.status === "ok") {
+          assert.equal(pageEv.result.sources.length, 1);
+          assert.equal(pageEv.result.sources[0]?.kind, "note");
+          assert.isUndefined(pageEv.result.sources[0]?.blockId);
+          assert.include(pageEv.result.sources[0]?.excerpt ?? "", "第一段：灰度必须先跑烟测。");
+          assert.include(
+            pageEv.result.sources[0]?.excerpt ?? "",
+            "第二段：回滚窗口固定在周五下午前。",
+          );
+          assert.notInclude(pageEv.result.sources[0]?.excerpt ?? "", '"page_json"');
+          assert.notInclude(pageEv.result.sources[0]?.excerpt ?? "", '"kind":"document"');
+        }
+
+        // 3. Empty page body falls back to page title rather than raw JSON.
+        const emptyMem = yield* store.record(owner, {
+          scope: { kind: "global" },
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId },
+          body: "空白规范",
+          confirmed: true,
+          source: { kind: "note", id: emptyNoteId, revision: SilanRevision.make(1) },
+          now,
+        });
+        const emptyEv = yield* store.readEvidence(owner, { memoryId: emptyMem.id, actor, now });
+        assert.equal(emptyEv.status, "ok");
+        if (emptyEv.status === "ok") {
+          assert.equal(emptyEv.result.sources[0]?.excerpt, "空白规范标题");
+        }
       }).pipe(Effect.provide(storeTestLayer)),
   );
 });

@@ -106,6 +106,7 @@ import {
   type YieldForWork,
 } from "../execution/SilanWorkerScheduler.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
+import { resolveLightweightReasoningEffort } from "../model/OpenAIResponsesDriver.ts";
 import {
   SilanModelDriver,
   resolveSilanModelWindow,
@@ -156,8 +157,7 @@ const SUBTASK_ROUNDS = 4;
 const SUBTASK_TOKENS = 8_192;
 // Reasoning models spend hidden tokens before the summary JSON; the reserve
 // keeps max_tokens from truncating the reply while the 2048-byte text cap still
-// bounds the summary body. Effort is also lowered where the endpoint honors it.
-const SUMMARY_REASONING_EFFORT = "minimal" as const;
+// bounds the summary body. Effort is also lowered where the model family honors it.
 const SUMMARY_REASONING_RESERVE_TOKENS = 1_024;
 const subtaskPrompt = {
   role: "system",
@@ -670,8 +670,12 @@ const make = Effect.gen(function* () {
     usageByRun.set(initial.id, usage);
     const runMemoryAccesses: UnifiedMemoryStore.SilanMemoryAccessLogInput[] = [];
     memoryAccessesByRun.set(initial.id, runMemoryAccesses);
-    const runGuard = yield* consolidator.beginRunMemoryGuard(initial);
+    const runGuard = yield* consolidator.beginRunMemoryGuard(initial, initial.id);
     const authorizedRetractIds = new Set<SilanMemoryId>();
+    const authorizeRetraction = (memoryId: SilanMemoryId) => {
+      authorizedRetractIds.add(memoryId);
+      runGuard.authorizeRetraction(memoryId);
+    };
     memoryGuardByRun.set(initial.id, { guard: runGuard, authorizedRetractIds });
     const trackMemoryAccess = (entry: UnifiedMemoryStore.SilanMemoryAccessLogInput) => {
       runMemoryAccesses.push(entry);
@@ -2293,7 +2297,7 @@ const make = Effect.gen(function* () {
                           : contextBasis.input,
                       })
                     ) {
-                      authorizedRetractIds.add(input.memoryId);
+                      authorizeRetraction(input.memoryId);
                     }
                     yield* bumpEpoch;
                     result = { entry };
@@ -2315,7 +2319,7 @@ const make = Effect.gen(function* () {
                       userEvidenceText: steered.length ? steered.at(-1)!.input : contextBasis.input,
                     });
                     if (blockAuthorized) {
-                      authorizedRetractIds.add(input.memoryId);
+                      authorizeRetraction(input.memoryId);
                     }
                     const ruleKey =
                       existing.ruleKey ??
@@ -2333,7 +2337,7 @@ const make = Effect.gen(function* () {
                     });
                     if (blockAuthorized) {
                       for (const sibling of retractedSiblings) {
-                        authorizedRetractIds.add(sibling.id);
+                        authorizeRetraction(sibling.id);
                       }
                     }
                     yield* unifiedMemory.upsertSuppression(owner, {
@@ -2362,7 +2366,7 @@ const make = Effect.gen(function* () {
                     });
                     if (blockAuthorized) {
                       for (const sibling of retractedSiblings) {
-                        authorizedRetractIds.add(sibling.id);
+                        authorizeRetraction(sibling.id);
                       }
                     }
                     yield* unifiedMemory.upsertSuppression(owner, {
@@ -2702,6 +2706,10 @@ const make = Effect.gen(function* () {
 
     let outputBytes = 0;
     const firstOutputMs = binding.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
+    const summaryReasoningEffort = resolveLightweightReasoningEffort(
+      binding.selection.model,
+      binding.reasoningEffort,
+    );
     const summary = yield* round(
       {
         selection: binding.selection,
@@ -2710,7 +2718,9 @@ const make = Effect.gen(function* () {
           SUMMARY_OUTPUT_TOKENS + SUMMARY_REASONING_RESERVE_TOKENS,
           silanOutputBudget(summaryWindow.contextWindowTokens, summaryWindow.maxOutputTokens),
         ),
-        reasoningEffort: binding.reasoningEffort === "none" ? "none" : SUMMARY_REASONING_EFFORT,
+        ...(summaryReasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: summaryReasoningEffort }),
       },
       binding,
       signal,

@@ -210,6 +210,7 @@ export interface SilanMemoryEvidenceRecord {
   readonly kind: SilanMemorySource["kind"];
   readonly id: string;
   readonly revision: SilanRevision;
+  readonly blockId?: SilanNoteBlockId | undefined;
   readonly conversationId?: SilanConversationId | null | undefined;
   readonly messageId?: string | undefined;
   readonly workId?: string | undefined;

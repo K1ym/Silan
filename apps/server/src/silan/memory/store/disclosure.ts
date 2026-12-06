@@ -19,6 +19,7 @@ import type { SilanMemoryTemporalFacet } from "@t3tools/contracts/silan/temporal
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { extractNoteBlockPlainText } from "../../workspace/noteSearchText.ts";
 import { canAccessMemory, type SilanMemoryAccessActor } from "./access.ts";
 import { compareRankedMemories, computeCompositeMemoryScore } from "./scoring.ts";
 import type { SilanMemoryStoreShared } from "./shared.ts";
@@ -41,6 +42,85 @@ import {
 
 const WORKING_RULES_L0_LIMIT = 12;
 const EVIDENCE_EXCERPT_MAX_CHARS = 800;
+
+function extractStoredNoteBlockText(blockJson: string): string {
+  try {
+    return extractNoteBlockPlainText(JSON.parse(blockJson));
+  } catch {
+    return "";
+  }
+}
+
+function extractNotePageTitle(pageJson: string): string {
+  try {
+    const parsed = JSON.parse(pageJson) as { title?: unknown; title_content?: unknown };
+    if (typeof parsed.title === "string" && parsed.title.trim().length > 0) {
+      return parsed.title.trim();
+    }
+    const fromRuns = extractNoteBlockPlainText({ content: parsed.title_content });
+    if (fromRuns.length > 0) return fromRuns;
+  } catch {
+    // Ignore malformed page JSON rather than exposing raw JSON metadata.
+  }
+  return "";
+}
+
+function extractOrderedNoteBodyText(
+  rows: ReadonlyArray<{
+    readonly blockId: string;
+    readonly parentId: string | null;
+    readonly blockJson: string;
+  }>,
+): string {
+  interface ParsedEvidenceBlock {
+    readonly blockId: string;
+    readonly parentId: string | null;
+    readonly order: number;
+    readonly text: string;
+  }
+  const blocks: ParsedEvidenceBlock[] = [];
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.blockJson) as { order?: unknown };
+      const order =
+        typeof parsed.order === "number" && Number.isFinite(parsed.order) ? parsed.order : 0;
+      blocks.push({
+        blockId: row.blockId,
+        parentId: row.parentId,
+        order,
+        text: extractNoteBlockPlainText(parsed),
+      });
+    } catch {
+      // Skip malformed blocks.
+    }
+  }
+  const knownIds = new Set(blocks.map((block) => block.blockId));
+  const byParent = new Map<string | null, ParsedEvidenceBlock[]>();
+  for (const block of blocks) {
+    const key = block.parentId !== null && knownIds.has(block.parentId) ? block.parentId : null;
+    const list = byParent.get(key);
+    if (list) list.push(block);
+    else byParent.set(key, [block]);
+  }
+  for (const siblings of byParent.values()) {
+    siblings.sort((a, b) => a.order - b.order || a.blockId.localeCompare(b.blockId));
+  }
+  const lines: string[] = [];
+  const visited = new Set<string>();
+  const walk = (parentId: string | null) => {
+    for (const block of byParent.get(parentId) ?? []) {
+      if (visited.has(block.blockId)) continue;
+      visited.add(block.blockId);
+      if (block.text.length > 0) lines.push(block.text);
+      walk(block.blockId);
+    }
+  };
+  walk(null);
+  for (const block of blocks) {
+    if (!visited.has(block.blockId) && block.text.length > 0) lines.push(block.text);
+  }
+  return lines.join("\n").trim();
+}
 
 export interface SilanMemoryDisclosureQueryInput {
   readonly spaceId?: SilanSpaceId | null | undefined;
@@ -284,11 +364,45 @@ export function makeMemoryStoreDisclosure(
         LIMIT 1
       `;
     if (!noteRow) return null;
+
+    if (source.blockId !== undefined) {
+      const [blockRow] = yield* sql<{ readonly blockJson: string | null }>`
+          SELECT block_json AS blockJson FROM silan_note_blocks
+          WHERE ${scoped(owner)} AND object_id = ${source.id}
+            AND block_id = ${source.blockId} AND block_json IS NOT NULL
+          LIMIT 1
+        `;
+      if (blockRow?.blockJson) {
+        const blockText = extractStoredNoteBlockText(blockRow.blockJson);
+        if (blockText.length > 0) {
+          return {
+            kind: "note",
+            id: source.id,
+            revision: source.revision,
+            blockId: source.blockId,
+            excerpt: summarizeSilanMemoryBody(blockText, EVIDENCE_EXCERPT_MAX_CHARS),
+          } satisfies SilanMemoryEvidenceRecord;
+        }
+      }
+    }
+
+    const blockRows = yield* sql<{
+      readonly blockId: string;
+      readonly parentId: string | null;
+      readonly blockJson: string;
+    }>`
+        SELECT block_id AS blockId, parent_id AS parentId, block_json AS blockJson
+        FROM silan_note_blocks
+        WHERE ${scoped(owner)} AND object_id = ${source.id}
+          AND block_json IS NOT NULL
+      `;
+    const bodyText = extractOrderedNoteBodyText(blockRows);
+    const fallbackText = bodyText.length > 0 ? bodyText : extractNotePageTitle(noteRow.pageJson);
     return {
       kind: "note",
       id: source.id,
       revision: source.revision,
-      excerpt: summarizeSilanMemoryBody(noteRow.pageJson, EVIDENCE_EXCERPT_MAX_CHARS),
+      excerpt: summarizeSilanMemoryBody(fallbackText, EVIDENCE_EXCERPT_MAX_CHARS),
     } satisfies SilanMemoryEvidenceRecord;
   }, Effect.orDie);
 

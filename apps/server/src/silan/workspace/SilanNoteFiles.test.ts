@@ -628,3 +628,63 @@ it.live("serves same-origin uploads and reads only to authorized owner sessions"
     Effect.provide(Layer.mergeAll(driver, testSessionAuth, NodeHttpServer.layerTest)),
   ),
 );
+
+it.effect("persists page cover_image and keeps it referenced across garbage collection", () =>
+  Effect.gen(function* () {
+    yield* registerSession(ownerSession);
+    const notes = yield* SilanNotes;
+    const noteFiles = yield* SilanNoteFiles;
+    const store = yield* SilanStore.SilanStore;
+    const fs = yield* FileSystem.FileSystem;
+    const routeOwner = store.resolveOwnerPrincipal(ownerSession);
+    const resolvedOwner = yield* routeOwner;
+
+    yield* notes.createPage(
+      routeOwner,
+      { commandId: nextCommandId(), objectId, title: "封面页" },
+      "client",
+    );
+    const uploaded = yield* noteFiles.upload(routeOwner, {
+      objectId,
+      fileName: "cover.png",
+      mimeType: "image/png",
+      body: PNG_1X1,
+      width: 640,
+      height: 360,
+    });
+    const coverImage = {
+      path: uploaded.file.path,
+      owner: "owner",
+      name: "cover.png",
+      size: PNG_1X1.byteLength,
+      type: "image/png",
+      width: 640,
+      height: 360,
+    };
+
+    yield* notes.mutate(
+      routeOwner,
+      {
+        commandId: nextCommandId(),
+        mutations: [
+          {
+            action: "edit",
+            objectId,
+            expectedRevision: SilanRevision.make(1),
+            fields: { cover_image: coverImage },
+          },
+        ],
+      },
+      "client",
+    );
+
+    const loaded = yield* notes.get(ownerSession, { objectId });
+    assert.deepEqual(loaded.page.fields?.cover_image, coverImage);
+
+    yield* TestClock.adjust(Duration.minutes(16));
+    assert.equal(yield* noteFiles.collectGarbage(resolvedOwner), 0);
+
+    const opened = yield* noteFiles.open(routeOwner, uploaded.file.fileId);
+    assert.isTrue(yield* fs.exists(opened.path));
+  }).pipe(Effect.provide(driver)),
+);

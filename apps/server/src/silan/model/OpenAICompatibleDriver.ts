@@ -552,6 +552,7 @@ function toChatMessages(messages: ReadonlyArray<SilanModelMessage>): Array<ChatM
 
 const geminiThoughtsUnsupported = new Set<string>();
 const minimalReasoningUnsupported = new Set<string>();
+const reasoningEffortUnsupported = new Set<string>();
 const MAX_UNSUPPORTED_CACHE = 64;
 
 function rememberUnsupported(cache: Set<string>, key: string) {
@@ -585,9 +586,11 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
       ? connection.reasoningEffort
       : "low";
   const initialEffort: SilanReasoningEffort | undefined =
-    requestedEffort === "minimal" && minimalReasoningUnsupported.has(cacheKey)
-      ? fallbackEffort
-      : requestedEffort;
+    requestedEffort !== undefined && reasoningEffortUnsupported.has(cacheKey)
+      ? undefined
+      : requestedEffort === "minimal" && minimalReasoningUnsupported.has(cacheKey)
+        ? fallbackEffort
+        : requestedEffort;
   const isGoogleEndpoint = isGoogleGeminiEndpoint(connection.baseUrl);
   const geminiThinkingMode: "googleExtraBody" | "topLevelThinkingConfig" | "standard" =
     initialEffort === "none" || geminiThoughtsUnsupported.has(cacheKey)
@@ -657,9 +660,15 @@ export const connect = Effect.fn("OpenAICompatibleDriver.connect")(function* (
           Effect.tap(() =>
             Effect.sync(() => rememberUnsupported(minimalReasoningUnsupported, cacheKey)),
           ),
-          Effect.catchIf(
-            (error) => connection.reasoningEffort === undefined && isUnsupportedParamError(error),
-            () => openWithEffort("standard", undefined),
+          Effect.catchIf(isUnsupportedParamError, () =>
+            openWithEffort("standard", undefined).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  rememberUnsupported(reasoningEffortUnsupported, cacheKey);
+                  rememberUnsupported(minimalReasoningUnsupported, cacheKey);
+                }),
+              ),
+            ),
           ),
         ),
     ),

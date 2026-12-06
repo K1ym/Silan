@@ -3432,7 +3432,7 @@ it.effect.each(["timeout", "epoch", "truncated"] as const)(
             return reply("Here is my response.");
           }
           assert.include(request.messages[1]?.content, summarizedId);
-          assert.equal(request.reasoningEffort, "minimal");
+          assert.isUndefined(request.reasoningEffort);
           assert.isAtLeast(request.maxTokens ?? 0, 512 + 1);
           const summary = JSON.stringify({
             anchors: [

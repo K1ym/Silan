@@ -17,6 +17,7 @@ import {
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -863,5 +864,95 @@ describe("SilanCredentials", () => {
         });
         assert.isUndefined(byId.get(unused.credential.id)?.lastUsedBy);
       }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "automatically purges expired oneTime credential ciphertexts on periodic sweep without manual calls",
+    () =>
+      Effect.gen(function* () {
+        const purgedKey = yield* Deferred.make<string>();
+        const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "silan-cred-purge-" });
+        const rawSecretStoreLayer = ServerSecretStore.layer.pipe(
+          Layer.provide(configLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const observedSecretStoreLayer = Layer.effect(
+          ServerSecretStore.ServerSecretStore,
+          Effect.gen(function* () {
+            const inner = yield* ServerSecretStore.ServerSecretStore;
+            return {
+              ...inner,
+              remove: (key) =>
+                inner
+                  .remove(key)
+                  .pipe(Effect.tap(() => Deferred.succeed(purgedKey, key).pipe(Effect.asVoid))),
+            };
+          }),
+        ).pipe(Layer.provide(rawSecretStoreLayer));
+        const testLayer = SilanCredentials.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              SqlitePersistence.layerMemory,
+              observedSecretStoreLayer,
+              makeResolverHarness().layer,
+              NodeCrypto.layer,
+            ),
+          ),
+          Layer.provide(NodeServices.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* seedSpaces;
+          const creds = yield* SilanCredentials.SilanCredentials;
+          const store = yield* ServerSecretStore.ServerSecretStore;
+          const sql = yield* SqlClient.SqlClient;
+          const t0 = Date.parse("2026-12-05T00:00:00.000Z");
+          yield* TestClock.setTime(t0);
+
+          const createdReq = yield* creds.createCredentialRequest(owner, {
+            conversationId: SilanConversationId.make("conv-onetime-autopurge"),
+            runId: SilanRunId.make("run-onetime-autopurge"),
+            spaceId: null,
+            label: "One-Time Token",
+            reason: "Run single check",
+            serviceKind: "github",
+            suggestedScope: "global",
+          });
+          const oneTimeSecret = ["ghp_", "oneTimeAutoPurgeSecret9999"].join("");
+          const resolved = yield* creds.resolveCredentialRequest(owner, {
+            commandId: CommandId.make("cmd-onetime-autopurge"),
+            requestId: createdReq.request.id,
+            reply: {
+              action: "saveNew",
+              secret: oneTimeSecret,
+              name: "One-Time Deploy Token",
+              scope: "global",
+              saveMode: "oneTime",
+            },
+          });
+          assert.isDefined(resolved.credential);
+          const credId = resolved.credential!.id;
+          const secretKey = SilanCredentials.credentialSecretKey(credId);
+          assert.isTrue(Option.isSome(yield* store.get(secretKey)));
+
+          // Advance past the 24h TTL + periodic sweep interval without manually calling purgeExpiredRequests.
+          yield* TestClock.adjust("25 hours");
+          const removedKey = yield* Deferred.await(purgedKey);
+          assert.strictEqual(removedKey, secretKey);
+
+          // Acquire the service gate via expirePendingRequests so the sweep's trailing SQL deletes have committed.
+          yield* creds.expirePendingRequests(owner);
+
+          assert.isTrue(Option.isNone(yield* store.get(secretKey)));
+          assert.deepStrictEqual(
+            yield* sql`SELECT credential_id FROM silan_credentials WHERE credential_id = ${credId}`,
+            [],
+          );
+          assert.deepStrictEqual(
+            yield* sql`SELECT request_id FROM silan_credential_requests WHERE request_id = ${createdReq.request.id}`,
+            [],
+          );
+        }).pipe(Effect.provide(testLayer));
+      }),
   );
 });
