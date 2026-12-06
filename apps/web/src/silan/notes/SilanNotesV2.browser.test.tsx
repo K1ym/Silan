@@ -12,11 +12,13 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import type {
   SilanMutateNotesInput,
+  SilanNoteBacklink,
   SilanNoteBlockData,
   SilanNotePage,
 } from "@t3tools/contracts/silan/notes";
 import { SilanSpaceGoal, type SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { createBlock } from "@t3tools/notes/core/block-tree";
+import { MENTION_CHAR } from "@t3tools/notes/core/inline-content";
 import { AtomRegistry } from "effect/reactivity";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -31,6 +33,7 @@ const mockHarness = {
     typeof import("@t3tools/client-runtime/state/silanNotes").SilanNotesEditor
   > | null,
   spaces: [] as ReadonlyArray<SilanSpaceEntry>,
+  backlinksByTarget: new Map<string, ReadonlyArray<SilanNoteBacklink>>(),
 };
 
 vi.mock(import("../../state/silan"), async () => {
@@ -61,6 +64,12 @@ vi.mock(import("../../state/silan"), async () => {
       notesCapability: () => EffectAtom.make(true),
       notes: {
         editor: () => mockHarness.editor,
+        listBacklinks: ({ input }: { readonly input: { readonly objectId: string } }) =>
+          EffectAtom.make(
+            AsyncResult.success({
+              backlinks: mockHarness.backlinksByTarget.get(input.objectId) ?? [],
+            }),
+          ),
         mutate: {
           permissionAtom: () => EffectAtom.make(true),
         },
@@ -128,6 +137,7 @@ import { SilanNotesSidebar } from "./SilanNotesSidebar";
 
 function createTestHarness() {
   localStorage.clear();
+  mockHarness.backlinksByTarget = new Map();
   const envId = EnvironmentId.make("env-notes-v2");
   const owner = SilanPrincipalId.make("owner");
   const scope = SilanScopeId.make("owner");
@@ -382,7 +392,17 @@ function createTestHarness() {
     },
   });
 
-  return { envId, editor, mainId, looseId, spaceSilanId, spaceEspId, mutationsLog };
+  return {
+    envId,
+    editor,
+    mainId,
+    childId,
+    looseId,
+    archivedId,
+    spaceSilanId,
+    spaceEspId,
+    mutationsLog,
+  };
 }
 
 describe("Notes nested sidebar space filtering, space moves, and co-editing main surface", () => {
@@ -764,5 +784,111 @@ describe("Notes nested sidebar space filtering, space moves, and co-editing main
     await expect.element(page.getByText('Deleted "Discarded scratch" permanently')).toBeVisible();
     await expect.element(dialog).not.toBeInTheDocument();
     await expect.element(trashView.getByText("Discarded scratch")).not.toBeInTheDocument();
+  });
+
+  it("renders B2 quiet footer backlinks (omitted at 0), jumps to source block, and handles active/archived inline wikilinks", async () => {
+    await page.viewport(1360, 860);
+    const { envId, editor, mainId, childId, looseId, archivedId } = createTestHarness();
+    const registry = AtomRegistry.make();
+    const spaceSilanId = SilanSpaceId.make("space-silan");
+    const blockId = "b-user" as import("@t3tools/contracts/silan/domain").SilanNoteBlockId;
+
+    // Seed archived note + inline active & archived mentions inside mainId's first block.
+    await editor.listAllLifecycles();
+    await editor.refresh(mainId);
+    await editor.refresh(childId);
+    const currentMain = editor.getState().pages[mainId]!;
+    const firstBlock = currentMain.block_tree.by_id["b-user"]!;
+    editor.commit(
+      [
+        {
+          type: "set",
+          path: ["pages", mainId, "block_tree", "by_id", "b-user"],
+          value: {
+            ...firstBlock,
+            content: [
+              { text: "See " },
+              { text: MENTION_CHAR, mention: { kind: "page", page_id: childId } },
+              { text: " and archived " },
+              { text: MENTION_CHAR, mention: { kind: "page", page_id: archivedId } },
+              { text: "." },
+            ],
+          },
+        },
+      ],
+      false,
+    );
+
+    // 1. Zero backlinks on looseId -> footer section MUST NOT render at all.
+    mockHarness.backlinksByTarget = new Map([
+      [
+        childId,
+        [
+          {
+            sourceObjectId: mainId,
+            sourceTitle: "Migration check",
+            sourceSpaceId: spaceSilanId,
+            sourceBlockId: blockId,
+            excerpt: "See 11/21 Sync and archived Old roadmap.",
+            updatedAt: "2026-11-24T14:20:00.000Z",
+          },
+        ],
+      ],
+    ]);
+
+    useRightPanelStore.getState().updateSilanNotesPanel(envId, { pageId: looseId });
+    await using screen = await render(
+      <ToastProvider>
+        <RegistryContext value={registry}>
+          <SidebarProvider>
+            <div className="flex h-dvh w-full">
+              <SilanNotesPanel environmentId={envId} online />
+            </div>
+          </SidebarProvider>
+        </RegistryContext>
+      </ToastProvider>,
+      { router: "/notes" },
+    );
+
+    await expect.element(screen.getByText("Body of Weekend Hangzhou route")).toBeVisible();
+    expect(screen.container.querySelector('[data-testid="silan-note-backlinks"]')).toBeNull();
+
+    // 2. Switch to mainId: verify active & degraded archived inline wikilinks.
+    useRightPanelStore.getState().updateSilanNotesPanel(envId, { pageId: mainId });
+    await vi.waitFor(() => {
+      const archivedMention = screen.container.querySelector<HTMLElement>(
+        `.mention[data-mention="page"][data-page="${archivedId}"]`,
+      );
+      expect(archivedMention?.dataset.state).toBe("trashed");
+    });
+
+    // Clicking degraded archived link does NOT switch away from mainId.
+    const archivedMentionEl = screen.container.querySelector<HTMLElement>(
+      `.mention[data-mention="page"][data-page="${archivedId}"]`,
+    )!;
+    archivedMentionEl.click();
+    expect(useRightPanelStore.getState().silanNotesByEnvironment[envId]?.pageId).toBe(mainId);
+
+    // Clicking active inline wikilink switches to childId.
+    const activeMentionEl = screen.container.querySelector<HTMLElement>(
+      `.mention[data-mention="page"][data-page="${childId}"]`,
+    )!;
+    activeMentionEl.click();
+    await vi.waitFor(() => {
+      expect(useRightPanelStore.getState().silanNotesByEnvironment[envId]?.pageId).toBe(childId);
+    });
+
+    // 3. On childId, quiet footer backlinks render with "Mentioned in" + source title + excerpt.
+    const backlinksSection = screen.getByTestId("silan-note-backlinks");
+    await expect.element(backlinksSection).toBeVisible();
+    await expect.element(backlinksSection.getByText("Mentioned in")).toBeVisible();
+    await expect.element(backlinksSection.getByText("Migration check")).toBeVisible();
+    await expect.element(backlinksSection.getByText(/and archived Old roadmap/)).toBeVisible();
+
+    // Clicking backlink row switches back to source note mainId.
+    await userEvent.click(backlinksSection.getByTestId("silan-note-backlink-row"));
+    await vi.waitFor(() => {
+      expect(useRightPanelStore.getState().silanNotesByEnvironment[envId]?.pageId).toBe(mainId);
+    });
   });
 });

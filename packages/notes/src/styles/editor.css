@@ -3625,6 +3625,98 @@
     white-space: nowrap;
   }
 
+  .mention-menu--narrowed {
+    width: 312px;
+    padding: 4px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--silan-paper, var(--paper));
+    box-shadow: var(
+      --silan-overlay-shadow,
+      0 8px 24px rgba(27, 27, 27, 0.08),
+      0 0 0 1px rgba(27, 27, 27, 0.075)
+    );
+  }
+
+  .mention-menu--narrowed .mention-menu__list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .mention-menu--narrowed .mention-menu__row {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--foreground, var(--ink));
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: left;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 400;
+  }
+
+  .mention-menu--narrowed .mention-menu__row.is-active {
+    background: var(--color-silan-row, var(--fill-hover));
+  }
+
+  .mention-menu--narrowed .mention-menu__row:active {
+    background: var(--color-silan-row-on, var(--fill-active));
+    transform: scale(0.99);
+  }
+
+  .mention-menu--narrowed .mention-menu__title {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 400;
+  }
+
+  .mention-menu--narrowed .mention-menu__row.is-active .mention-menu__title {
+    font-weight: 500;
+  }
+
+  .mention-menu--narrowed .mention-menu__match {
+    color: var(--primary, var(--blue));
+    font-weight: 500;
+  }
+
+  .mention-menu--narrowed .mention-menu__meta {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted-foreground, var(--ink-3));
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .mention-menu--narrowed .mention-menu__divider {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--border, var(--hairline));
+  }
+
+  .mention-menu--narrowed .mention-menu__row--create,
+  .mention-menu--narrowed .mention-menu__row--create .mention-menu__title {
+    color: var(--primary, var(--blue));
+  }
+
+  .mention-menu--narrowed .mention-menu__empty {
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--muted-foreground, var(--ink-3));
+  }
+
   .doc__backlinks {
     margin: 2px 0 4px;
   }

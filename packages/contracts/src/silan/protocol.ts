@@ -120,6 +120,7 @@ export const SILAN_WS_METHODS = {
   silanMutateSpaceMount: "silan.mutateSpaceMount",
   silanListNotes: "silan.listNotes",
   silanGetNote: "silan.getNote",
+  silanListNoteBacklinks: "silan.listNoteBacklinks",
   silanListNoteHistory: "silan.listNoteHistory",
   silanGetNoteHistory: "silan.getNoteHistory",
   silanMutateNotes: "silan.mutateNotes",

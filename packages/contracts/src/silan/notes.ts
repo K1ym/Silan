@@ -135,6 +135,27 @@ export const SilanListNotesResult = Schema.Struct({
 });
 export type SilanListNotesResult = typeof SilanListNotesResult.Type;
 
+export const SilanNoteBacklink = Schema.Struct({
+  sourceObjectId: SilanWorkObjectId,
+  sourceTitle: title,
+  sourceSpaceId: Schema.NullOr(SilanSpaceId),
+  sourceBlockId: SilanNoteBlockId,
+  excerpt: Schema.String,
+  updatedAt: IsoDateTime,
+});
+export type SilanNoteBacklink = typeof SilanNoteBacklink.Type;
+
+export const SilanListNoteBacklinksInput = Schema.Struct({
+  objectId: SilanWorkObjectId,
+  limit: Schema.optionalKey(PositiveInt.check(Schema.isLessThanOrEqualTo(64))),
+});
+export type SilanListNoteBacklinksInput = typeof SilanListNoteBacklinksInput.Type;
+
+export const SilanListNoteBacklinksResult = Schema.Struct({
+  backlinks: Schema.Array(SilanNoteBacklink),
+});
+export type SilanListNoteBacklinksResult = typeof SilanListNoteBacklinksResult.Type;
+
 const blockCursor = Schema.Struct({ revision: SilanRevision, id: SilanNoteBlockId });
 export const SilanGetNoteInput = Schema.Struct({
   objectId: SilanWorkObjectId,

@@ -1447,6 +1447,7 @@ export function silanNotesRpcHandlers(
   return WsSilanNotesRpcGroup.of({
     [WS_METHODS.silanListNotes]: (input) => silan.listNotes(session, input),
     [WS_METHODS.silanGetNote]: (input) => silan.getNote(session, input),
+    [WS_METHODS.silanListNoteBacklinks]: (input) => silan.listNoteBacklinks(session, input),
     [WS_METHODS.silanListNoteHistory]: (input) => silan.listNoteHistory(session, input),
     [WS_METHODS.silanGetNoteHistory]: (input) => silan.getNoteHistory(session, input),
     [WS_METHODS.silanMutateNotes]: (input) => silan.mutateNotes(session, input),

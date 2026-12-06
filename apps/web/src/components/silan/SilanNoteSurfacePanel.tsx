@@ -4,14 +4,15 @@ import {
   SilanBotId,
   SilanConversationId,
   SilanWorkObjectId,
+  type SilanNoteBlockId,
   type SilanRevision,
+  type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
-import { SilanObjectRef } from "@t3tools/contracts/silan/notes";
+import { SilanObjectRef, type SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { UiProvider } from "@t3tools/notes/app/ui-context";
 import { WorkspaceProvider, useWorkspace } from "@t3tools/notes/app/workspace-context";
 import { pageName } from "@t3tools/notes/core/block-tree";
 import { DocumentEditor } from "@t3tools/notes/editor/DocumentEditor";
-import { createReadingFolds } from "@t3tools/notes/editor/folds";
 import { LAND_EVENT, requestLanding } from "@t3tools/notes/editor/landing";
 import { Link, useLocation } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
@@ -27,6 +28,10 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { SilanNoteAuthorshipLayer } from "../../silan/notes/SilanNoteAuthorshipLayer";
+import {
+  SilanNoteBacklinksFooter,
+  useSilanWikiLinkOptions,
+} from "../../silan/notes/SilanNoteBacklinksFooter";
 import { SilanSelectionActions } from "../../silan/notes/SilanSelectionActions";
 import {
   mergeRestoredSilanBlockAuthors,
@@ -34,8 +39,10 @@ import {
   resolveSilanNoteAuthorship,
   type SilanNoteBlockAuthorRecord,
 } from "../../silan/notes/silanNotes.logic";
+import { useSilanNoteFocus } from "../../silan/notes/silanNotesBlockFocus";
 import { deleteSilanAuthoredBlockWithUndo } from "../../silan/notes/silanNotesGuards";
 import {
+  loadSilanNoteReadingFolds,
   useSilanNotesRestoredAuthors,
   useSilanNotesReviewed,
 } from "../../silan/notes/silanNotesStorage";
@@ -56,31 +63,7 @@ const validRef = Schema.is(SilanObjectRef);
 const validId = Schema.is(SilanWorkObjectId);
 const validConversationId = Schema.is(SilanConversationId);
 const unloadGuards = new WeakSet<object>();
-const foldsByEditor = new WeakMap<object, ReturnType<typeof createReadingFolds>>();
-
-function loadReadingFolds(environmentId: EnvironmentId) {
-  const key = (pageId: string) => `t3code:silan-note-folds:${environmentId}:${pageId}`;
-  return createReadingFolds({
-    read(pageId) {
-      try {
-        const stored: unknown = JSON.parse(localStorage.getItem(key(pageId)) ?? "[]");
-        return Array.isArray(stored)
-          ? stored.filter((id): id is string => typeof id === "string")
-          : [];
-      } catch {
-        return [];
-      }
-    },
-    write(pageId, ids) {
-      try {
-        if (ids.size) localStorage.setItem(key(pageId), JSON.stringify([...ids]));
-        else localStorage.removeItem(key(pageId));
-      } catch {
-        // Ignore storage write failures in private/restricted browsers.
-      }
-    },
-  });
-}
+const foldsByEditor = new WeakMap<object, ReturnType<typeof loadSilanNoteReadingFolds>>();
 
 export default function SilanNoteSurfacePanel({
   hostRef,
@@ -117,6 +100,7 @@ export default function SilanNoteSurfacePanel({
   const updatePanel = useRightPanelStore((store) => store.updateSilanNotesPanel);
   const viewportRef = useRef<HTMLDivElement>(null);
   const [activeReviewBlockId, setActiveReviewBlockId] = useState<string | null>(null);
+  const [focusBlockId, setFocusBlockId] = useState<SilanNoteBlockId | undefined>(undefined);
 
   const botRosterResult = useAtomValue(silan.botRosterAtom(environmentId));
   const botRoster = AsyncResult.isSuccess(botRosterResult) ? botRosterResult.value : null;
@@ -187,6 +171,7 @@ export default function SilanNoteSurfacePanel({
   const choosePage = useStableCallback((id: string) => {
     if (!validId(id)) return;
     setActiveReviewBlockId(null);
+    setFocusBlockId(undefined);
     const targetPage = state.pages[id];
     useRightPanelStore.getState().openSilanNote(hostRef, {
       pageId: id,
@@ -194,9 +179,21 @@ export default function SilanNoteSurfacePanel({
     });
   });
 
+  const openBacklink = useStableCallback(
+    (sourceObjectId: SilanWorkObjectId, sourceBlockId: SilanNoteBlockId) => {
+      setActiveReviewBlockId(null);
+      setFocusBlockId(sourceBlockId);
+      const targetPage = state.pages[sourceObjectId];
+      useRightPanelStore.getState().openSilanNote(hostRef, {
+        pageId: sourceObjectId,
+        ...(targetPage ? { title: pageName(targetPage) } : {}),
+      });
+    },
+  );
+
   let folds = foldsByEditor.get(editor);
   if (!folds) {
-    folds = loadReadingFolds(environmentId);
+    folds = loadSilanNoteReadingFolds(environmentId);
     foldsByEditor.set(editor, folds);
   }
 
@@ -366,8 +363,16 @@ export default function SilanNoteSurfacePanel({
               {page && !page.body_unread && !page.archived ? (
                 <SidePanelDocumentBody
                   environmentId={environmentId}
+                  editor={editor}
                   page={page}
                   pageRevision={pageSummary?.revision}
+                  focusBlockId={focusBlockId}
+                  activeSpaceId={activeSpaceId}
+                  pages={state.pages}
+                  summaries={snapshot.summaries}
+                  pendingSpaces={snapshot.pendingSpaces}
+                  online={online}
+                  canWrite={canWrite && online}
                   readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
                   viewportRef={viewportRef}
                   blockAuthors={mergedBlockAuthors}
@@ -379,6 +384,8 @@ export default function SilanNoteSurfacePanel({
                   onKeepBlock={(blockId, rev) => {
                     markBlocksReviewed(page.id, [{ blockId, revision: rev }]);
                   }}
+                  onOpenLinkedPage={(targetId) => choosePage(targetId)}
+                  onSelectBacklink={openBacklink}
                   onAskSilan={(blockIds, promptText) => {
                     const selected = {
                       kind: "note" as const,
@@ -449,8 +456,16 @@ export default function SilanNoteSurfacePanel({
 
 function SidePanelDocumentBody({
   environmentId,
+  editor,
   page,
   pageRevision,
+  focusBlockId,
+  activeSpaceId,
+  pages,
+  summaries,
+  pendingSpaces,
+  online,
+  canWrite,
   readOnly,
   viewportRef,
   blockAuthors,
@@ -460,13 +475,28 @@ function SidePanelDocumentBody({
   onBlockCollapseChange,
   onClearActiveReviewBlock,
   onKeepBlock,
+  onOpenLinkedPage,
+  onSelectBacklink,
   onAskSilan,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly editor: ReturnType<typeof silan.notes.editor>;
   readonly page: NonNullable<
     ReturnType<ReturnType<typeof silan.notes.editor>["getState"]>["pages"][string]
   >;
   readonly pageRevision: SilanRevision | undefined;
+  readonly focusBlockId?: SilanNoteBlockId | undefined;
+  readonly activeSpaceId: SilanSpaceId | null;
+  readonly pages: Readonly<
+    Record<
+      string,
+      NonNullable<ReturnType<ReturnType<typeof silan.notes.editor>["getState"]>["pages"][string]>
+    >
+  >;
+  readonly summaries: ReadonlyMap<SilanWorkObjectId, SilanNotePage>;
+  readonly pendingSpaces: ReadonlyMap<SilanWorkObjectId, SilanSpaceId | null>;
+  readonly online: boolean;
+  readonly canWrite: boolean;
   readonly readOnly: boolean;
   readonly viewportRef: React.RefObject<HTMLDivElement | null>;
   readonly blockAuthors: ReadonlyMap<string, SilanNoteBlockAuthorRecord> | undefined;
@@ -476,9 +506,27 @@ function SidePanelDocumentBody({
   readonly onBlockCollapseChange: (blockId: string, collapsing: boolean) => void;
   readonly onClearActiveReviewBlock: () => void;
   readonly onKeepBlock: (blockId: string, revision: number) => void;
+  readonly onOpenLinkedPage: (pageId: string, options: { readonly split: boolean }) => void;
+  readonly onSelectBacklink: (
+    sourceObjectId: SilanWorkObjectId,
+    sourceBlockId: SilanNoteBlockId,
+  ) => void;
   readonly onAskSilan: (blockIds: readonly string[], promptText?: string) => void;
 }) {
   const { applyBlockMutations } = useWorkspace();
+  const wikiLinks = useSilanWikiLinkOptions({
+    environmentId,
+    editor,
+    pageId: page.id,
+    activeSpaceId,
+    pages,
+    summaries,
+    pendingSpaces,
+    canWrite,
+    onOpenLinkedPage,
+  });
+
+  useSilanNoteFocus({ viewportRef, page, readOnly, focusBlockId });
 
   return (
     <>
@@ -497,6 +545,19 @@ function SidePanelDocumentBody({
             onAskSilan={(blockIds, promptText) => onAskSilan(blockIds, promptText)}
           />
         )}
+        wikiLinks={wikiLinks}
+        footer={
+          validId(page.id) ? (
+            <SilanNoteBacklinksFooter
+              environmentId={environmentId}
+              pageId={page.id}
+              targetTitle={pageName(page)}
+              online={online}
+              compact
+              onSelectBacklink={onSelectBacklink}
+            />
+          ) : null
+        }
       />
       <SilanNoteAuthorshipLayer
         viewportRef={viewportRef}

@@ -122,6 +122,7 @@ export interface Editor {
     kind?: NotePage["kind"],
     options?: CreatePageOptions,
   ): string | null;
+  createLinkedPage?: ((title: string) => string | null) | undefined;
   checkpointHistory(focus?: HistoryFocus | null): void;
   annotateHistory(input: HistoryInput): void;
   write(

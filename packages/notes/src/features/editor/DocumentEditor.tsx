@@ -171,7 +171,7 @@ import { PageMenu, PageNameEditor } from "./PageMenu.tsx";
 import { HISTORY_REPLAY_EVENT, SELECT_BLOCK_EVENT } from "./history-cursor.ts";
 import { MoveToMenu } from "./MoveToMenu.tsx";
 import type { TypingResume } from "./inline-markdown.ts";
-import { MentionMenu } from "./MentionMenu.tsx";
+import { MentionMenu, type NarrowedMentionLabels } from "./MentionMenu.tsx";
 import { PageContents, type ContentsEntry } from "./PageContents.tsx";
 import { useReadingFolds } from "./folds.ts";
 import { LAND_EVENT, requestLanding, takeLanding } from "./landing.ts";
@@ -378,16 +378,47 @@ export interface DocumentSelectionToolbarActions {
   close(): void;
 }
 
+export interface DocumentWikiLinkCandidate {
+  readonly page: NotePage;
+  readonly name: string;
+  readonly meta?: string | undefined;
+}
+
+export interface DocumentWikiLinkOptions {
+  readonly narrowed?: boolean | undefined;
+  readonly resolveCandidates?:
+    | ((query: string) => readonly DocumentWikiLinkCandidate[])
+    | undefined;
+  readonly createLinkedPage?: ((title: string) => string | null) | undefined;
+  readonly onOpenLinkedPage?:
+    | ((pageId: string, options: { readonly split: boolean }) => void)
+    | undefined;
+  readonly onClickMissingLink?:
+    | ((info: {
+        readonly pageId: string;
+        readonly label: string;
+        readonly state: "trashed" | "missing";
+      }) => void)
+    | undefined;
+  readonly labels?:
+    | (NarrowedMentionLabels & {
+        readonly missingFallbackLabel?: string | undefined;
+      })
+    | undefined;
+}
+
 export function DocumentEditor({
   page,
   readOnly = false,
   historical = false,
   properties,
+  footer,
   embed,
   contents = false,
   onUseSelection,
   useSelectionLabel,
   renderSelectionToolbar,
+  wikiLinks,
 }: {
   page: NotePage;
   readOnly?: boolean | undefined;
@@ -396,6 +427,8 @@ export function DocumentEditor({
    *  database page's properties, so its name, its status and its body read as
    *  one page rather than a form above a document. */
   properties?: ReactNode;
+  /** Drawn directly below the blocks inside the reading column, sharing the same x=0 left axis. */
+  footer?: ReactNode;
   /** Set when the editor is a page shown in place in another page by a link:
    *  the page being read, and the pages already shown around this one — never
    *  shown again inside it. */
@@ -408,6 +441,7 @@ export function DocumentEditor({
   renderSelectionToolbar?:
     | ((state: FormatState, actions: DocumentSelectionToolbarActions) => ReactNode)
     | undefined;
+  wikiLinks?: DocumentWikiLinkOptions | undefined;
 }) {
   const {
     annotateHistory,
@@ -669,9 +703,16 @@ export function DocumentEditor({
      second time inside this editor. */
   const shownKey = [...(embed?.shownPages ?? []), ...composite.sources.keys()].join(" ");
   const shownPages = useMemo(() => shownKey.split(" ").filter(Boolean), [shownKey]);
+  const missingMentionLabel = wikiLinks?.labels?.missingFallbackLabel;
   const describeMention = useMemo(
-    () => mentionDescriber(() => pagesRef.current, undefined, shownPages),
-    [shownPages],
+    () =>
+      mentionDescriber(
+        () => pagesRef.current,
+        undefined,
+        shownPages,
+        missingMentionLabel ? { missingLabel: missingMentionLabel } : undefined,
+      ),
+    [missingMentionLabel, shownPages],
   );
   /* The headings the page's contents list: those drawn here, in reading
      order, by their words as they read. */
@@ -688,7 +729,8 @@ export function DocumentEditor({
         : [],
     [contents, describeMention, rows],
   );
-  const lineQuery = mention?.trigger === "[[" ? mention.query.trim() : "";
+  const narrowedWikiLinks = Boolean(wikiLinks?.narrowed);
+  const lineQuery = !narrowedWikiLinks && mention?.trigger === "[[" ? mention.query.trim() : "";
   const searchWords = lineQuery.split(/\s+/);
   const lineSearch = searchWords.length > 1 ? searchWords.slice(0, -1).join(" ") : lineQuery;
   const [foundLines, setFoundLines] = useState<FoundLine[]>([]);
@@ -732,13 +774,29 @@ export function DocumentEditor({
     const readings = foundPages.split(",").map((id) => workspace.openBody(id));
     return () => readings.forEach((reading) => reading.release());
   }, [foundPages, workspace]);
-  const mentionOptions = useMemo(
-    () =>
-      mention
-        ? mentionItems(mention.query, mention.trigger, pages, page.id, undefined, foundLines)
-        : [],
-    [foundLines, mention, page.id, pages],
-  );
+  const mentionOptions = useMemo(() => {
+    if (!mention) return [];
+    if (narrowedWikiLinks && mention.trigger === "[[") {
+      const candidates = wikiLinks?.resolveCandidates
+        ? wikiLinks.resolveCandidates(mention.query).map((entry) => ({
+            key: `page:${entry.page.id}`,
+            kind: "page" as const,
+            page: entry.page,
+            name: entry.name,
+            context: "",
+            meta: entry.meta,
+          }))
+        : mentionItems(mention.query, "[[", pages, page.id).filter((item) => item.kind === "page");
+      const trimmed = mention.query.trim();
+      const hasExactMatch =
+        trimmed.length > 0 &&
+        candidates.some((item) => item.name.trim().toLowerCase() === trimmed.toLowerCase());
+      return trimmed.length > 0 && !hasExactMatch
+        ? [...candidates, { key: "new", kind: "new" as const, title: trimmed }]
+        : candidates;
+    }
+    return mentionItems(mention.query, mention.trigger, pages, page.id, undefined, foundLines);
+  }, [foundLines, mention, narrowedWikiLinks, page.id, pages, wikiLinks]);
   const backlinks = useMemo(() => backlinksTo(pages, page), [page, pages]);
   /* Every link to every page and block, across the workspace. */
   const references = useMemo(() => referenceIndex(pages), [pages]);
@@ -1727,6 +1785,7 @@ export function DocumentEditor({
     titleOf,
     anchorFor,
     createPage,
+    createLinkedPage: wikiLinks?.createLinkedPage,
     checkpointHistory,
     annotateHistory,
     write,
@@ -2263,6 +2322,30 @@ export function DocumentEditor({
         }
         return;
       }
+      if (kind === "page" && narrowedWikiLinks) {
+        const state = token.dataset.state;
+        if (state === "trashed" || state === "missing") {
+          event.preventDefault();
+          wikiLinks?.onClickMissingLink?.({
+            pageId: pageId ?? "",
+            label: token.dataset.label ?? "",
+            state,
+          });
+          return;
+        }
+        const targetPage = pageId ? pagesRef.current[pageId] : undefined;
+        if (!pageId || !targetPage || targetPage.archived) {
+          event.preventDefault();
+          return;
+        }
+        event.preventDefault();
+        if (wikiLinks?.onOpenLinkedPage) {
+          wikiLinks.onOpenLinkedPage(pageId, { split: event.metaKey || event.ctrlKey });
+        } else {
+          selectPage(pageId);
+        }
+        return;
+      }
       // The mark before a link to a page shows it here, or folds it; the words
       // take you to it.
       if (kind === "page") {
@@ -2284,7 +2367,18 @@ export function DocumentEditor({
       event.preventDefault();
       followLink(pageId, event.metaKey || event.ctrlKey);
     },
-    [followLink, here, openParagraph, readOnly, retries, setViewing, toggleShownAt],
+    [
+      followLink,
+      here,
+      narrowedWikiLinks,
+      openParagraph,
+      readOnly,
+      retries,
+      selectPage,
+      setViewing,
+      toggleShownAt,
+      wikiLinks,
+    ],
   );
 
   /* Shift+click selects blocks: from the selected ones, or from the block that
@@ -3343,6 +3437,10 @@ export function DocumentEditor({
               items={mentionOptions}
               activeIndex={mentionIndex}
               onSelect={(item) => chooseMention(row.block, item)}
+              narrowed={narrowedWikiLinks && mention.trigger === "[["}
+              query={mention.query}
+              onHoverIndex={setMentionIndex}
+              labels={wikiLinks?.labels}
             />
           </Popover>
         ) : undefined
@@ -3851,14 +3949,16 @@ export function DocumentEditor({
   const overlays = (
     <>
       {linkHover.hovered?.pageId ? (
-        <PagePreviewCard
-          link={linkHover.hovered}
-          pageId={linkHover.hovered.pageId}
-          onKeep={linkHover.keep}
-          onRelease={linkHover.release}
-          onClose={linkHover.close}
-          onOpen={(pageId, full) => followLink(pageId, full)}
-        />
+        narrowedWikiLinks ? null : (
+          <PagePreviewCard
+            link={linkHover.hovered}
+            pageId={linkHover.hovered.pageId}
+            onKeep={linkHover.keep}
+            onRelease={linkHover.release}
+            onClose={linkHover.close}
+            onOpen={(pageId, full) => followLink(pageId, full)}
+          />
+        )
       ) : linkHover.hovered ? (
         <LinkHoverCard
           link={linkHover.hovered}
@@ -4499,7 +4599,7 @@ export function DocumentEditor({
 
           {/* Notion's backlinks: the pages that link here from outside,
               under the title, folded to a count until asked for. */}
-          {backlinks.length ? (
+          {!narrowedWikiLinks && backlinks.length ? (
             <div className="doc__backlinks">
               <button
                 type="button"
@@ -4535,6 +4635,8 @@ export function DocumentEditor({
         {properties}
 
         {page.body_unread ? null : blocksContainer}
+
+        {page.body_unread ? null : footer}
 
         <div
           className="doc__pad"

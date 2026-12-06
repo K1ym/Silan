@@ -20,7 +20,6 @@ import { WorkspaceProvider, useWorkspace } from "@t3tools/notes/app/workspace-co
 import { pageName } from "@t3tools/notes/core/block-tree";
 import type { NotePage } from "@t3tools/notes/core/types";
 import { DocumentEditor } from "@t3tools/notes/editor/DocumentEditor";
-import { createReadingFolds } from "@t3tools/notes/editor/folds";
 import { LAND_EVENT, requestLanding } from "@t3tools/notes/editor/landing";
 import { exportMarkdown } from "@t3tools/notes/model/operations";
 import { newPageWrites, pagePatchWrites } from "@t3tools/notes/model/actions";
@@ -28,14 +27,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import {
-  CheckIcon,
-  ClockIcon,
-  EllipsisIcon,
-  PanelRightIcon,
-  PlusIcon,
-  RefreshCwIcon,
-} from "lucide-react";
+import { CheckIcon, ClockIcon, EllipsisIcon, PanelRightIcon, PlusIcon } from "lucide-react";
 import {
   useContext,
   useEffect,
@@ -55,6 +47,12 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { SilanNoteAuthorshipLayer } from "../../silan/notes/SilanNoteAuthorshipLayer";
+import {
+  SilanNoteBacklinksFooter,
+  useSilanWikiLinkOptions,
+} from "../../silan/notes/SilanNoteBacklinksFooter";
+import { SilanNoteToc } from "../../silan/notes/SilanNoteToc";
+import { SilanNotesCompactToolbar } from "../../silan/notes/SilanNotesCompactToolbar";
 import { SilanSelectionActions } from "../../silan/notes/SilanSelectionActions";
 import {
   buildNoteBreadcrumbSegments,
@@ -67,7 +65,6 @@ import {
   SILAN_NOTE_PINNED_PROP,
   withNotePropertyPatch,
   type SilanNoteBlockAuthorRecord,
-  type SilanNoteTocEntry,
   type SilanNotesSpaceDescriptor,
 } from "../../silan/notes/silanNotes.logic";
 import {
@@ -76,6 +73,7 @@ import {
 } from "../../silan/notes/silanNotesGuards";
 import { useSilanNoteFocus } from "../../silan/notes/silanNotesBlockFocus";
 import {
+  loadSilanNoteReadingFolds,
   requestSilanNoteTitleFocus,
   useSilanNotesRestoredAuthors,
   useSilanNotesReviewed,
@@ -105,7 +103,6 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { formatShortSilanMonthDay } from "./SilanConversation.logic";
 import { NotesSurface } from "./NotesSurface";
@@ -115,33 +112,9 @@ import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
 const validRef = Schema.is(SilanObjectRef);
 const validId = Schema.is(SilanWorkObjectId);
 const unloadGuards = new WeakSet<object>();
-const foldsByEditor = new WeakMap<object, ReturnType<typeof createReadingFolds>>();
+const foldsByEditor = new WeakMap<object, ReturnType<typeof loadSilanNoteReadingFolds>>();
 const emptyRunsAtom = Atom.make<ReadonlyMap<SilanMessageId, SilanRunSummary>>(new Map());
 const emptyActiveToolsAtom = Atom.make<ReadonlyArray<SilanActiveTool>>([]);
-
-function loadReadingFolds(environmentId: EnvironmentId) {
-  const key = (pageId: string) => `t3code:silan-note-folds:${environmentId}:${pageId}`;
-  return createReadingFolds({
-    read(pageId) {
-      try {
-        const stored: unknown = JSON.parse(localStorage.getItem(key(pageId)) ?? "[]");
-        return Array.isArray(stored)
-          ? stored.filter((id): id is string => typeof id === "string")
-          : [];
-      } catch {
-        return [];
-      }
-    },
-    write(pageId, ids) {
-      try {
-        if (ids.size) localStorage.setItem(key(pageId), JSON.stringify([...ids]));
-        else localStorage.removeItem(key(pageId));
-      } catch {
-        // The view keeps its reading state when browser storage is unavailable.
-      }
-    },
-  });
-}
 
 function formatUpdatedMeta(iso: string | undefined, gt: ReturnType<typeof useGT>): string | null {
   if (!iso) return null;
@@ -237,6 +210,7 @@ export default function SilanNotesPanel({
   const loadStatus = pageId ? editor.pageLoadStatus(pageId) : "idle";
   const viewportRef = useRef<HTMLDivElement>(null);
   const [activeReviewBlockId, setActiveReviewBlockId] = useState<string | null>(null);
+  const [sideFocusBlockId, setSideFocusBlockId] = useState<SilanNoteBlockId | undefined>(undefined);
 
   const notesPanelRef = silanNotesPanelRef(environmentId);
   const notesRightPanelState = useRightPanelStore((store) =>
@@ -316,6 +290,7 @@ export default function SilanNotesPanel({
 
   const choosePage = useStableCallback((id: string) => {
     setActiveReviewBlockId(null);
+    setSideFocusBlockId(undefined);
     if (!validId(id)) return;
     if (onClose) {
       updatePanel(environmentId, { pageId: id });
@@ -329,9 +304,41 @@ export default function SilanNotesPanel({
     });
   });
 
+  const openBacklink = useStableCallback(
+    (sourceObjectId: SilanWorkObjectId, sourceBlockId: SilanNoteBlockId) => {
+      setActiveReviewBlockId(null);
+      if (onClose) {
+        setSideFocusBlockId(sourceBlockId);
+        updatePanel(environmentId, { pageId: sourceObjectId });
+        return;
+      }
+      void openSilanNote(navigate, {
+        environmentId,
+        explicitEnvironmentId,
+        pageId: sourceObjectId,
+        blockId: sourceBlockId,
+      });
+    },
+  );
+
+  const openLinkedPage = useStableCallback(
+    (targetId: string, options: { readonly split: boolean }) => {
+      if (!validId(targetId)) return;
+      if (options.split && !onClose) {
+        const targetPage = state.pages[targetId];
+        useRightPanelStore.getState().openSilanNote(notesPanelRef, {
+          pageId: targetId,
+          ...(targetPage ? { title: pageName(targetPage) } : {}),
+        });
+        return;
+      }
+      choosePage(targetId);
+    },
+  );
+
   let folds = foldsByEditor.get(editor);
   if (!folds) {
-    folds = loadReadingFolds(environmentId);
+    folds = loadSilanNoteReadingFolds(environmentId);
     foldsByEditor.set(editor, folds);
   }
 
@@ -533,7 +540,7 @@ export default function SilanNotesPanel({
       selectPage={choosePage}
     >
       {isSidePanel ? (
-        <NotesPanelCompactToolbar
+        <SilanNotesCompactToolbar
           pageId={pageId}
           pages={pages.map((item) => ({
             id: item.id,
@@ -793,9 +800,18 @@ export default function SilanNotesPanel({
                   <NoteDocumentWithCoEditing
                     page={page}
                     pageSummary={pageSummary}
-                    focusBlockId={urlBlockId}
+                    focusBlockId={isSidePanel ? sideFocusBlockId : urlBlockId}
                     activeSpace={activeSpace}
+                    activeSpaceId={activeNoteSpaceId}
                     spaces={spaceDescriptors}
+                    pages={state.pages}
+                    summaries={snapshot.summaries}
+                    pendingSpaces={snapshot.pendingSpaces}
+                    editor={editor}
+                    online={online}
+                    canWrite={canWrite && online}
+                    isSidePanel={isSidePanel}
+                    isArchivedPreview={isArchivedPreview}
                     otherLabel={otherBreadcrumbLabel}
                     canMoveSpace={canWrite && online && !isSidePanel && !isArchivedPreview}
                     readOnly={!editor.canEdit(page.id) || (online && !canWrite)}
@@ -816,6 +832,8 @@ export default function SilanNotesPanel({
                     onAskSilan={(blockIds, promptText) => {
                       if (validId(page.id)) openNoteInChat(page.id, blockIds, promptText);
                     }}
+                    onOpenLinkedPage={openLinkedPage}
+                    onSelectBacklink={openBacklink}
                   />
                 </div>
                 {tocEntries.length > 0 ? (
@@ -873,7 +891,16 @@ function NoteDocumentWithCoEditing({
   pageSummary,
   focusBlockId,
   activeSpace,
+  activeSpaceId,
   spaces,
+  pages,
+  summaries,
+  pendingSpaces,
+  editor,
+  online,
+  canWrite,
+  isSidePanel,
+  isArchivedPreview,
   otherLabel,
   canMoveSpace,
   readOnly,
@@ -890,12 +917,23 @@ function NoteDocumentWithCoEditing({
   onClearActiveReviewBlock,
   onKeepBlock,
   onAskSilan,
+  onOpenLinkedPage,
+  onSelectBacklink,
 }: {
   readonly page: NotePage;
   readonly pageSummary: SilanNotePage | undefined;
   readonly focusBlockId?: SilanNoteBlockId | undefined;
   readonly activeSpace: SilanNotesSpaceDescriptor | null;
+  readonly activeSpaceId: SilanSpaceId | null;
   readonly spaces: readonly SilanNotesSpaceDescriptor[];
+  readonly pages: Readonly<Record<string, NotePage>>;
+  readonly summaries: ReadonlyMap<SilanWorkObjectId, SilanNotePage>;
+  readonly pendingSpaces: ReadonlyMap<SilanWorkObjectId, SilanSpaceId | null>;
+  readonly editor: ReturnType<typeof silan.notes.editor>;
+  readonly online: boolean;
+  readonly canWrite: boolean;
+  readonly isSidePanel: boolean;
+  readonly isArchivedPreview: boolean;
   readonly otherLabel: string;
   readonly canMoveSpace: boolean;
   readonly readOnly: boolean;
@@ -912,11 +950,27 @@ function NoteDocumentWithCoEditing({
   readonly onClearActiveReviewBlock: () => void;
   readonly onKeepBlock: (blockId: string, revision: number) => void;
   readonly onAskSilan: (blockIds: readonly string[], promptText?: string) => void;
+  readonly onOpenLinkedPage: (pageId: string, options: { readonly split: boolean }) => void;
+  readonly onSelectBacklink: (
+    sourceObjectId: SilanWorkObjectId,
+    sourceBlockId: SilanNoteBlockId,
+  ) => void;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
   const { applyBlockMutations } = useWorkspace();
   const updatedText = formatUpdatedMeta(pageSummary?.updatedAt ?? page.updated_at, gt);
+  const wikiLinks = useSilanWikiLinkOptions({
+    environmentId,
+    editor,
+    pageId: page.id,
+    activeSpaceId,
+    pages,
+    summaries,
+    pendingSpaces,
+    canWrite,
+    onOpenLinkedPage,
+  });
 
   useSilanNoteFocus({ viewportRef, page, readOnly, focusBlockId });
 
@@ -1030,6 +1084,19 @@ function NoteDocumentWithCoEditing({
             onAskSilan={(blockIds, promptText) => onAskSilan(blockIds, promptText)}
           />
         )}
+        wikiLinks={wikiLinks}
+        footer={
+          !isArchivedPreview && validId(page.id) ? (
+            <SilanNoteBacklinksFooter
+              environmentId={environmentId}
+              pageId={page.id}
+              targetTitle={pageName(page)}
+              online={online}
+              compact={isSidePanel}
+              onSelectBacklink={onSelectBacklink}
+            />
+          ) : null
+        }
       />
       <SilanNoteAuthorshipLayer
         viewportRef={viewportRef}
@@ -1450,150 +1517,5 @@ function NotesMainTopBar({
         </div>
       ) : null}
     </header>
-  );
-}
-
-function SilanNoteToc({
-  entries,
-  viewportRef,
-}: {
-  readonly entries: readonly SilanNoteTocEntry[];
-  readonly viewportRef: RefObject<HTMLDivElement | null>;
-}) {
-  const gt = useGT();
-  const [activeId, setActiveId] = useState<string>(entries[0]?.id ?? "__title__");
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track active heading while scrolling the note viewport.
-  useEffect(() => {
-    const scroller = viewportRef.current;
-    if (!scroller || entries.length === 0) return;
-
-    let frame = 0;
-    const measure = () => {
-      frame = 0;
-      const scrollerTop = scroller.getBoundingClientRect().top + 96;
-      let current = entries[0]?.id ?? "__title__";
-      for (const entry of entries) {
-        if (entry.id === "__title__") continue;
-        const el = scroller.querySelector<HTMLElement>(
-          `.block[data-block-id="${CSS.escape(entry.id)}"]`,
-        );
-        if (el && el.getBoundingClientRect().top <= scrollerTop) {
-          current = entry.id;
-        }
-      }
-      setActiveId(current);
-    };
-
-    const onScroll = () => {
-      if (!frame) frame = window.requestAnimationFrame(measure);
-    };
-
-    measure();
-    scroller.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      scroller.removeEventListener("scroll", onScroll);
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, [entries, viewportRef]);
-
-  return (
-    <aside
-      aria-label={gt("On this page", { $context: "silan notes toc" })}
-      data-testid="silan-note-toc"
-      className="sticky top-11 hidden w-42 shrink-0 flex-col gap-1.5 bg-background pt-11 pr-4 text-xs text-muted-foreground xl:flex"
-    >
-      <div className="mb-0.5 text-xs text-muted-foreground/80">
-        {gt("On this page", { $context: "silan notes toc" })}
-      </div>
-      {entries.map((entry) => {
-        const isCurrent = entry.id === activeId;
-        return (
-          <button
-            key={entry.id}
-            type="button"
-            aria-current={isCurrent ? "location" : undefined}
-            style={{
-              paddingInlineStart: `${10 + Math.max(0, entry.level - 1) * 8}px`,
-            }}
-            onClick={() => {
-              const scroller = viewportRef.current;
-              if (!scroller) return;
-              const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-              if (entry.id === "__title__") {
-                scroller.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
-              } else {
-                const target = scroller.querySelector<HTMLElement>(
-                  `.block[data-block-id="${CSS.escape(entry.id)}"]`,
-                );
-                target?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
-              }
-              setActiveId(entry.id);
-            }}
-            className={cn(
-              "cursor-pointer truncate border-s-2 py-0.5 text-start transition-colors outline-hidden",
-              isCurrent
-                ? "border-primary font-medium text-foreground"
-                : "border-border text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {entry.text}
-          </button>
-        );
-      })}
-    </aside>
-  );
-}
-
-function NotesPanelCompactToolbar({
-  pageId,
-  pages,
-  choosePage,
-  canWrite,
-  onRefresh,
-}: {
-  pageId: SilanWorkObjectId | null;
-  pages: { id: string; label: string }[];
-  choosePage: (id: string) => void;
-  canWrite: boolean;
-  onRefresh: () => void;
-}) {
-  const gt = useGT();
-  const { createPage } = useWorkspace();
-  return (
-    <div className="mx-auto flex w-full max-w-(--silan-paper-note-width) flex-wrap items-center gap-1.5 px-6 py-2">
-      <div className="w-60 max-w-full">
-        <Select
-          items={pages.map(({ id, label }) => ({ value: id, label }))}
-          value={pageId}
-          onValueChange={(id) => {
-            if (id) choosePage(id);
-          }}
-        >
-          <SelectTrigger size="sm" aria-label={gt("Choose note")}>
-            <SelectValue placeholder={gt("Choose note")} />
-          </SelectTrigger>
-          <SelectPopup>
-            {pages.map(({ id, label }) => (
-              <SelectItem key={id} value={id}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      </div>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        aria-label={gt("New note")}
-        disabled={!canWrite}
-        onClick={() => createPage()}
-      >
-        <PlusIcon />
-      </Button>
-      <Button size="icon-sm" variant="ghost" aria-label={gt("Refresh notes")} onClick={onRefresh}>
-        <RefreshCwIcon />
-      </Button>
-    </div>
   );
 }

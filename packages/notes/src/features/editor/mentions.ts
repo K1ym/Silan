@@ -39,6 +39,7 @@ export function mentionDescriber(
   pages: () => Record<string, NotePage>,
   now: () => Date = () => new Date(),
   here: readonly string[] = [],
+  options?: { readonly missingLabel?: string | undefined },
 ): DescribeMention {
   const describe: DescribeMention = (mention) => {
     if (mention.kind === "date") return { label: dateLabel(mention.date, now()) };
@@ -50,7 +51,7 @@ export function mentionDescriber(
       // Out of reach — but a published page keeps the names of the pages it
       // links to (spec/notes-publish), which read as named and closed.
       const named = publishedName(pages(), mention.page_id);
-      if (!named) return { label: "No access", state: "missing" };
+      if (!named) return { label: options?.missingLabel ?? "No access", state: "missing" };
       return {
         label: named.name,
         ...(named.icon ? { icon: named.icon } : {}),
@@ -106,7 +107,14 @@ export function readableDescriber(titleOf: (pageId: string) => string): Describe
 }
 
 export type MentionItem =
-  | { key: string; kind: "page"; page: NotePage; name: string; context: string }
+  | {
+      key: string;
+      kind: "page";
+      page: NotePage;
+      name: string;
+      context: string;
+      meta?: string | undefined;
+    }
   | { key: string; kind: "block"; page: NotePage; blockId: string; text: string; context: string }
   | { key: string; kind: "date"; date: string; label: string }
   | { key: string; kind: "new"; title: string };

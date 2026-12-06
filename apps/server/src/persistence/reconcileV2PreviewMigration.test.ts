@@ -122,6 +122,7 @@ describe("V2 preview upgrade", () => {
         [134, "SilanMemoryTransitions"],
         [135, "SilanNotesFullText"],
         [136, "SilanMemorySourceBlockId"],
+        [137, "SilanNoteBacklinks"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -298,6 +299,7 @@ describe("V2 preview upgrade", () => {
         [134, "SilanMemoryTransitions"],
         [135, "SilanNotesFullText"],
         [136, "SilanMemorySourceBlockId"],
+        [137, "SilanNoteBacklinks"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -425,6 +427,7 @@ it.effect(
         [134, "SilanMemoryTransitions"],
         [135, "SilanNotesFullText"],
         [136, "SilanMemorySourceBlockId"],
+        [137, "SilanNoteBacklinks"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -483,6 +486,7 @@ it.effect(
         [134, "SilanMemoryTransitions"],
         [135, "SilanNotesFullText"],
         [136, "SilanMemorySourceBlockId"],
+        [137, "SilanNoteBacklinks"],
       ]);
 
       assert.deepEqual(
@@ -553,6 +557,7 @@ it.effect(
         [134, "SilanMemoryTransitions"],
         [135, "SilanNotesFullText"],
         [136, "SilanMemorySourceBlockId"],
+        [137, "SilanNoteBacklinks"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -655,6 +660,7 @@ it.effect(
         [134, "SilanMemoryTransitions"],
         [135, "SilanNotesFullText"],
         [136, "SilanMemorySourceBlockId"],
+        [137, "SilanNoteBacklinks"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -1115,6 +1121,7 @@ it.effect(
         [134, "SilanMemoryTransitions"],
         [135, "SilanNotesFullText"],
         [136, "SilanMemorySourceBlockId"],
+        [137, "SilanNoteBacklinks"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -1263,6 +1270,7 @@ it.effect(
         [134, "SilanMemoryTransitions"],
         [135, "SilanNotesFullText"],
         [136, "SilanMemorySourceBlockId"],
+        [137, "SilanNoteBacklinks"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 

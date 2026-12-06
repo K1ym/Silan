@@ -150,6 +150,8 @@ import {
   SilanGetNoteResult,
   SilanGetNoteHistoryInput,
   SilanGetNoteHistoryResult,
+  SilanListNoteBacklinksInput,
+  SilanListNoteBacklinksResult,
   SilanListNotesInput,
   SilanListNotesResult,
   SilanListNoteHistoryInput,
@@ -2688,6 +2690,12 @@ const WsSilanGetNoteRpc = Rpc.make(WS_METHODS.silanGetNote, {
   error: SilanNoteReadError,
 });
 
+const WsSilanListNoteBacklinksRpc = Rpc.make(WS_METHODS.silanListNoteBacklinks, {
+  payload: SilanListNoteBacklinksInput,
+  success: SilanListNoteBacklinksResult,
+  error: SilanNoteReadError,
+});
+
 const WsSilanListNoteHistoryRpc = Rpc.make(WS_METHODS.silanListNoteHistory, {
   payload: SilanListNoteHistoryInput,
   success: SilanListNoteHistoryResult,
@@ -2924,6 +2932,7 @@ const WsSilanAppendBotSkillNoteRpc = Rpc.make(WS_METHODS.silanAppendBotSkillNote
 export const WsSilanNotesRpcGroup = RpcGroup.make(
   WsSilanListNotesRpc,
   WsSilanGetNoteRpc,
+  WsSilanListNoteBacklinksRpc,
   WsSilanListNoteHistoryRpc,
   WsSilanGetNoteHistoryRpc,
   WsSilanMutateNotesRpc,

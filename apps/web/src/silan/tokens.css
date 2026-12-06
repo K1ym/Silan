@@ -2659,6 +2659,95 @@ button[data-silan-fchip]:hover,
   letter-spacing: var(--silan-type-h1-ls);
 }
 
+/* B2 · Narrowed inline wikilinks: pure cobalt prose text, zero icon, zero pill, degraded muted state. */
+[data-silan-notes-surface] .mention[data-mention="page"] {
+  display: inline;
+  padding: 1px 2px;
+  margin: 0 -2px;
+  border-radius: 4px;
+  background: transparent;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition:
+    background-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-notes-surface] .mention[data-mention="page"]::before,
+[data-silan-notes-surface]
+  .blocks:not(.is-read-only)
+  .mention[data-mention="page"]:not([data-state]):hover::before,
+[data-silan-notes-surface] .mention[data-mention="page"][data-expanded]:not([data-state])::before {
+  display: none;
+  content: none;
+}
+
+[data-silan-notes-surface]
+  .mention[data-mention="page"]:not([data-state="trashed"]):not([data-state="missing"]) {
+  color: var(--primary);
+  cursor: pointer;
+}
+
+[data-silan-notes-surface]
+  .mention[data-mention="page"]:not([data-state="trashed"]):not([data-state="missing"])::after {
+  content: attr(data-label);
+  color: var(--primary);
+  font-weight: 400;
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: transparent;
+  transition:
+    text-decoration-color var(--silan-dur-press) var(--silan-ease-out),
+    color var(--silan-dur-press) var(--silan-ease-out);
+}
+
+[data-silan-notes-surface]
+  .mention[data-mention="page"]:not([data-state="trashed"]):not([data-state="missing"]):hover {
+  background-color: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+
+[data-silan-notes-surface]
+  .mention[data-mention="page"]:not([data-state="trashed"]):not(
+    [data-state="missing"]
+  ):hover::after {
+  text-decoration-color: color-mix(in srgb, var(--primary) 40%, transparent);
+}
+
+[data-silan-notes-surface] .mention[data-mention="page"][data-state="trashed"],
+[data-silan-notes-surface] .mention[data-mention="page"][data-state="missing"] {
+  color: var(--muted-foreground);
+  cursor: default;
+  background-color: transparent;
+}
+
+[data-silan-notes-surface] .mention[data-mention="page"][data-state="trashed"]:hover,
+[data-silan-notes-surface] .mention[data-mention="page"][data-state="missing"]:hover {
+  background-color: transparent;
+}
+
+[data-silan-notes-surface] .mention[data-mention="page"][data-state="trashed"]::after {
+  content: attr(data-label) var(--silan-wikilink-archived-suffix, " (Archived)");
+  color: var(--muted-foreground);
+  font-weight: 400;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--muted-foreground) 48%, transparent);
+}
+
+[data-silan-notes-surface] .mention[data-mention="page"][data-state="missing"]::after {
+  content: attr(data-label) var(--silan-wikilink-deleted-suffix, " (Deleted)");
+  color: var(--muted-foreground);
+  font-weight: 400;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--muted-foreground) 48%, transparent);
+}
+
 [data-silan-notes-sec-hd] {
   color: var(--silan-neutral-500);
 }

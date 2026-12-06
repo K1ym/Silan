@@ -90,6 +90,7 @@ export function blockTyping(
     pendingTextSelection,
     ownerOf,
     createPage,
+    createLinkedPage,
     checkpointHistory,
     annotateHistory,
     execute,
@@ -259,10 +260,12 @@ export function blockTyping(
       target = { kind: "page", page_id: item.page.id, block_id: item.blockId };
     else if (item.kind === "date") target = { kind: "date", date: item.date };
     else {
-      const created = createPage(ownerOf(block.id), "document", {
-        select: false,
-        title: item.title,
-      });
+      const created = createLinkedPage
+        ? createLinkedPage(item.title)
+        : createPage(ownerOf(block.id), "document", {
+            select: false,
+            title: item.title,
+          });
       if (!created) return;
       target = { kind: "page", page_id: created };
     }

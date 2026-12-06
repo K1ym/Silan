@@ -2,11 +2,12 @@ import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
 import type { SilanNoteChange, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
 import type {
   SilanGetNoteInput,
+  SilanListNoteBacklinksInput,
   SilanListNotesInput,
   SilanNoteReadError,
 } from "@t3tools/contracts/silan/notes";
 import * as Effect from "effect/Effect";
-import type { Atom, AtomRegistry } from "effect/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -29,8 +30,10 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
   createEnvironmentCommand,
+  createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
+  withEnvironmentRpcPermissions,
 } from "../state/runtime.ts";
 
 const requestNotes = Effect.fn("SilanNotesClient.request")(function* <T extends SilanUnaryRpcTag>(
@@ -73,6 +76,27 @@ function recordFailure(
 export function createSilanNotesOperations<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  const backlinksRefreshAtom = Atom.family((_environmentId: EnvironmentId) => Atom.make(0));
+  const backlinksTrigger = ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
+    backlinksRefreshAtom(environmentId);
+  const bumpBacklinks = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) => {
+    const atom = backlinksRefreshAtom(environmentId);
+    registry.set(atom, registry.get(atom) + 1);
+  };
+  const readBacklinks = Effect.fn("SilanNotesClient.listBacklinks")(function* (
+    input: SilanListNoteBacklinksInput,
+  ) {
+    const registry = yield* AtomRegistry.AtomRegistry;
+    const session = yield* currentSession();
+    const config = yield* session.initialConfig.pipe(Effect.orElseSucceed(() => null));
+    if (config?.silanNotes !== true) {
+      return { backlinks: [] };
+    }
+    return yield* requestInSession(session, WS_METHODS.silanListNoteBacklinks, input).pipe(
+      withEnvironmentRpcPermissions(runtime, registry),
+    );
+  });
+
   const loadPage = createEnvironmentCommand(runtime, {
     label: "silan-load-note",
     execute: Effect.fn("SilanNotesClient.loadPage")(function* (
@@ -122,6 +146,7 @@ export function createSilanNotesOperations<R, E>(
           const atom = silanNoteAtom(environmentId, change.objectId);
           registry.set(atom, observeSilanNoteChange(registry.get(atom), change));
         }
+        if (result.changes.length > 0) bumpBacklinks(registry, environmentId);
         const workspace = editors.get(registry)?.get(environmentId);
         if (workspace) void workspace.observeChanges(result.changes);
       }),
@@ -175,6 +200,7 @@ export function createSilanNotesOperations<R, E>(
           const atom = silanNoteAtom(environmentId, change.objectId);
           registry.set(atom, observeSilanNoteChange(registry.get(atom), change));
         }
+        if (result.changes.length > 0) bumpBacklinks(registry, environmentId);
         const workspace = editors.get(registry)?.get(environmentId);
         if (workspace) void workspace.observeChanges(result.changes);
       }),
@@ -278,6 +304,7 @@ export function createSilanNotesOperations<R, E>(
       environmentId: EnvironmentId,
       changes: readonly SilanNoteChange[],
     ) {
+      if (changes.length > 0) bumpBacklinks(registry, environmentId);
       const workspace = editors.get(registry)?.get(environmentId);
       if (!workspace) return;
       for (const change of changes) {
@@ -297,6 +324,11 @@ export function createSilanNotesOperations<R, E>(
     list: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "silan-list-notes",
       tag: WS_METHODS.silanListNotes,
+    }),
+    listBacklinks: createEnvironmentQueryAtomFamily(runtime, {
+      label: "silan-list-note-backlinks",
+      execute: readBacklinks,
+      refreshTrigger: backlinksTrigger,
     }),
     listHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "silan-list-note-history",

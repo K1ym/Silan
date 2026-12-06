@@ -48,6 +48,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.silanListMessages]: "silan",
   [WS_METHODS.silanListNotes]: "silan",
   [WS_METHODS.silanGetNote]: "silan",
+  [WS_METHODS.silanListNoteBacklinks]: "silan",
   [WS_METHODS.silanListNoteHistory]: "silan",
   [WS_METHODS.silanGetNoteHistory]: "silan",
   [WS_METHODS.silanMutateNotes]: "silan",

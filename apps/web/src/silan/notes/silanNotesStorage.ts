@@ -5,6 +5,7 @@ import {
   SilanRevision,
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
+import { createReadingFolds } from "@t3tools/notes/editor/folds";
 import * as Schema from "effect/Schema";
 
 import { useLocalStorage, writeLocalStorageValue } from "../../hooks/useLocalStorage";
@@ -248,4 +249,28 @@ export function useSilanNotesSidebarPrefs(environmentId: EnvironmentId | null) {
     togglePageCollapsed,
     ensurePageExpanded,
   };
+}
+
+export function loadSilanNoteReadingFolds(environmentId: EnvironmentId) {
+  const key = (pageId: string) => `t3code:silan-note-folds:${environmentId}:${pageId}`;
+  return createReadingFolds({
+    read(pageId) {
+      try {
+        const stored: unknown = JSON.parse(localStorage.getItem(key(pageId)) ?? "[]");
+        return Array.isArray(stored)
+          ? stored.filter((id): id is string => typeof id === "string")
+          : [];
+      } catch {
+        return [];
+      }
+    },
+    write(pageId, ids) {
+      try {
+        if (ids.size) localStorage.setItem(key(pageId), JSON.stringify([...ids]));
+        else localStorage.removeItem(key(pageId));
+      } catch {
+        // The view keeps its reading state when browser storage is unavailable.
+      }
+    },
+  });
 }

@@ -24,6 +24,8 @@ import {
   type SilanGetNoteHistoryResult,
   type SilanGetNoteInput,
   type SilanGetNoteResult,
+  type SilanListNoteBacklinksInput,
+  type SilanListNoteBacklinksResult,
   type SilanListNoteHistoryInput,
   type SilanListNoteHistoryResult,
   type SilanListNotesInput,
@@ -81,6 +83,12 @@ import type * as SqlError from "effect/sql/SqlError";
 import { silanFtsLiteralQuery, silanFtsTerms } from "../foundation/SilanFtsTerms.ts";
 import * as SilanStore from "../foundation/SilanStore.ts";
 import { buildNoteSnippet, extractNoteBlockPlainText } from "./noteSearchText.ts";
+import {
+  extractNoteBlockBacklinkExcerpt,
+  extractNoteBlockPageLinks,
+  extractWikilinkCandidateTitles,
+  resolveWikilinksInBlock,
+} from "./noteLinks.ts";
 import * as SilanNoteFiles from "./SilanNoteFiles.ts";
 import * as SilanWorkObjects from "./SilanWorkObjects.ts";
 
@@ -234,6 +242,7 @@ export class SilanNotes extends Context.Service<
     readonly moveBlocks: NoteWrite<SilanMoveNoteBlocksInput>;
     readonly list: Read<SilanListNotesInput, SilanListNotesResult>;
     readonly get: Read<SilanGetNoteInput, SilanGetNoteResult>;
+    readonly listBacklinks: Read<SilanListNoteBacklinksInput, SilanListNoteBacklinksResult>;
     readonly listHistory: Read<SilanListNoteHistoryInput, SilanListNoteHistoryResult>;
     readonly getHistory: Read<SilanGetNoteHistoryInput, SilanGetNoteHistoryResult>;
     readonly mutate: (
@@ -539,6 +548,179 @@ const make = Effect.gen(function* () {
     }
     yield* syncBlocksSearchIndex(owner, id, liveBlocks, []);
   });
+
+  const dropPageLinks = Effect.fn("SilanNotes.dropPageLinks")(function* (
+    owner: SilanStore.SilanOwner,
+    id: SilanWorkObjectId,
+  ) {
+    yield* sql`
+      DELETE FROM silan_note_links
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND source_object_id = ${id}
+    `;
+  });
+
+  const syncBlocksLinks = Effect.fn("SilanNotes.syncBlocksLinks")(function* (
+    owner: SilanStore.SilanOwner,
+    id: SilanWorkObjectId,
+    changedBlocks: ReadonlyArray<Block>,
+    removedBlockIds: ReadonlyArray<string>,
+  ) {
+    const touchedIds = [...changedBlocks.map((block) => block.id), ...removedBlockIds];
+    if (touchedIds.length === 0) return;
+    yield* sql`
+      DELETE FROM silan_note_links
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND source_object_id = ${id}
+        AND source_block_id IN ${sql.in(touchedIds)}
+    `;
+    const blockTargets: Array<{ readonly block: Block; readonly targets: readonly string[] }> = [];
+    const allTargetIds = new Set<string>();
+    for (const block of changedBlocks) {
+      const targets = extractNoteBlockPageLinks(block, id);
+      if (targets.length === 0) continue;
+      blockTargets.push({ block, targets });
+      for (const targetId of targets) allTargetIds.add(targetId);
+    }
+    if (blockTargets.length === 0) return;
+    const titleRows = yield* sql<{ readonly objectId: string; readonly title: string | null }>`
+      SELECT object_id AS objectId, json_extract(page_json, '$.title') AS title
+      FROM silan_note_pages
+      WHERE ${scope(owner)} AND object_id IN ${sql.in([...allTargetIds])}
+    `;
+    const titleById = new Map<string, string>();
+    for (const row of titleRows) {
+      if (typeof row.title === "string" && row.title.trim().length > 0) {
+        titleById.set(row.objectId, row.title);
+      }
+    }
+    for (const { block, targets } of blockTargets) {
+      const excerpt = extractNoteBlockBacklinkExcerpt(block, (pageId) => titleById.get(pageId));
+      for (const targetObjectId of targets) {
+        yield* sql`
+          INSERT OR REPLACE INTO silan_note_links (
+            environment_id, owner_scope, source_object_id, source_block_id, target_object_id, excerpt
+          ) VALUES (
+            ${owner.environmentId},
+            ${owner.ownerScope},
+            ${id},
+            ${block.id},
+            ${targetObjectId},
+            ${excerpt}
+          )
+        `;
+      }
+    }
+  });
+
+  const rebuildPageLinks = Effect.fn("SilanNotes.rebuildPageLinks")(function* (
+    owner: SilanStore.SilanOwner,
+    id: SilanWorkObjectId,
+  ) {
+    yield* dropPageLinks(owner, id);
+    const rows = yield* sql<{ readonly blockJson: string }>`
+      SELECT block_json AS blockJson
+      FROM silan_note_blocks
+      WHERE ${target(owner, id)} AND block_json IS NOT NULL
+      ORDER BY block_id ASC
+    `;
+    const liveBlocks: Block[] = [];
+    for (const row of rows) {
+      const parsed = decodeJsonOption(row.blockJson);
+      if (Option.isSome(parsed)) {
+        liveBlocks.push(parsed.value as Block);
+      }
+    }
+    yield* syncBlocksLinks(owner, id, liveBlocks, []);
+  });
+
+  const refreshIncomingLinkExcerpts = Effect.fn("SilanNotes.refreshIncomingLinkExcerpts")(
+    function* (owner: SilanStore.SilanOwner, targetId: SilanWorkObjectId) {
+      const incoming = yield* sql<{
+        readonly sourceObjectId: SilanWorkObjectId;
+        readonly sourceBlockId: string;
+        readonly blockJson: string | null;
+      }>`
+        SELECT
+          l.source_object_id AS sourceObjectId,
+          l.source_block_id AS sourceBlockId,
+          b.block_json AS blockJson
+        FROM silan_note_links l
+        JOIN silan_note_blocks b
+          ON b.environment_id = l.environment_id
+         AND b.owner_scope = l.owner_scope
+         AND b.object_id = l.source_object_id
+         AND b.block_id = l.source_block_id
+        WHERE l.environment_id = ${owner.environmentId}
+          AND l.owner_scope = ${owner.ownerScope}
+          AND l.target_object_id = ${targetId}
+          AND b.block_json IS NOT NULL
+      `;
+      if (incoming.length === 0) return;
+      const bySource = new Map<SilanWorkObjectId, Block[]>();
+      for (const row of incoming) {
+        if (!row.blockJson) continue;
+        const parsed = decodeJsonOption(row.blockJson);
+        if (Option.isNone(parsed)) continue;
+        const list = bySource.get(row.sourceObjectId) ?? [];
+        list.push(parsed.value as Block);
+        bySource.set(row.sourceObjectId, list);
+      }
+      for (const [sourceObjectId, blocks] of bySource) {
+        yield* syncBlocksLinks(owner, sourceObjectId, blocks, []);
+      }
+    },
+  );
+
+  const resolveAgentWikilinksInBlocks = Effect.fn("SilanNotes.resolveAgentWikilinksInBlocks")(
+    function* (
+      owner: SilanStore.SilanOwner,
+      sourceSpaceId: SilanSpaceId | null,
+      blocks: ReadonlyArray<Block>,
+    ) {
+      const candidateTitles = extractWikilinkCandidateTitles(blocks);
+      if (candidateTitles.length === 0) return blocks;
+      const spaceFilter =
+        sourceSpaceId === null
+          ? sql`AND o.space_id IS NULL`
+          : sql`AND (o.space_id = ${sourceSpaceId} OR o.space_id IS NULL)`;
+      const matches = yield* sql<{
+        readonly objectId: SilanWorkObjectId;
+        readonly title: string;
+        readonly spaceId: SilanSpaceId | null;
+        readonly updatedAt: string;
+      }>`
+        SELECT
+          p.object_id AS objectId,
+          json_extract(p.page_json, '$.title') AS title,
+          o.space_id AS spaceId,
+          o.updated_at AS updatedAt
+        FROM silan_note_pages p
+        JOIN silan_work_objects o USING (environment_id, owner_scope, object_id)
+        WHERE p.environment_id = ${owner.environmentId}
+          AND p.owner_scope = ${owner.ownerScope}
+          AND o.lifecycle = 'active'
+          ${spaceFilter}
+          AND json_extract(p.page_json, '$.title') IN ${sql.in(candidateTitles)}
+        ORDER BY
+          CASE WHEN o.space_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+          o.updated_at DESC,
+          p.object_id ASC
+      `;
+      if (matches.length === 0) return blocks;
+      const titleToPageId = new Map<string, string>();
+      for (const row of matches) {
+        const key = row.title.trim();
+        if (key && !titleToPageId.has(key)) {
+          titleToPageId.set(key, row.objectId);
+        }
+      }
+      if (titleToPageId.size === 0) return blocks;
+      return blocks.map((block) => resolveWikilinksInBlock(block, titleToPageId));
+    },
+  );
 
   const findPages = Effect.fn("SilanNotes.findPages")(function* (
     authorize: Authorize,
@@ -937,6 +1119,66 @@ const make = Effect.gen(function* () {
     };
   }, store.readSnapshot);
 
+  const listBacklinks = Effect.fn("SilanNotes.listBacklinks")(function* (
+    caller: SilanStore.SilanCaller,
+    { objectId, limit = 32 }: SilanListNoteBacklinksInput,
+  ) {
+    const owner = yield* store.resolveOwnerPrincipal(caller);
+    const targetObject = yield* objects.read(owner, objectId);
+    const targetSpaceId = targetObject.spaceId ?? null;
+    const spaceIsolation =
+      targetSpaceId === null
+        ? sql`AND src_obj.space_id IS NULL`
+        : sql`AND (src_obj.space_id = ${targetSpaceId} OR src_obj.space_id IS NULL)`;
+    const rows = yield* sql<{
+      readonly sourceObjectId: SilanWorkObjectId;
+      readonly sourceTitle: string;
+      readonly sourceSpaceId: SilanSpaceId | null;
+      readonly sourceBlockId: SilanNoteBlockId;
+      readonly excerpt: string;
+      readonly updatedAt: string;
+    }>`
+      SELECT
+        l.source_object_id AS sourceObjectId,
+        COALESCE(json_extract(src_page.page_json, '$.title'), '') AS sourceTitle,
+        src_obj.space_id AS sourceSpaceId,
+        l.source_block_id AS sourceBlockId,
+        l.excerpt AS excerpt,
+        src_obj.updated_at AS updatedAt
+      FROM silan_note_links l
+      JOIN silan_work_objects src_obj
+        ON src_obj.environment_id = l.environment_id
+       AND src_obj.owner_scope = l.owner_scope
+       AND src_obj.object_id = l.source_object_id
+      JOIN silan_note_pages src_page
+        ON src_page.environment_id = l.environment_id
+       AND src_page.owner_scope = l.owner_scope
+       AND src_page.object_id = l.source_object_id
+      WHERE l.environment_id = ${owner.environmentId}
+        AND l.owner_scope = ${owner.ownerScope}
+        AND l.target_object_id = ${objectId}
+        AND l.source_object_id <> ${objectId}
+        AND src_obj.lifecycle = 'active'
+        ${spaceIsolation}
+      ORDER BY
+        CASE WHEN src_obj.space_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+        src_obj.updated_at DESC,
+        l.source_object_id ASC,
+        l.source_block_id ASC
+      LIMIT ${limit}
+    `.pipe(Effect.orDie);
+    return {
+      backlinks: rows.map((row) => ({
+        sourceObjectId: row.sourceObjectId,
+        sourceTitle: row.sourceTitle,
+        sourceSpaceId: row.sourceSpaceId,
+        sourceBlockId: row.sourceBlockId,
+        excerpt: row.excerpt,
+        updatedAt: row.updatedAt,
+      })),
+    };
+  }, store.readSnapshot);
+
   const listHistory = Effect.fn("SilanNotes.listHistory")(function* (
     caller: SilanStore.SilanCaller,
     { objectId, before, limit = 16 }: SilanListNoteHistoryInput,
@@ -1138,6 +1380,7 @@ const make = Effect.gen(function* () {
     let revision: SilanRevision;
     let lifecycle: SilanWorkObject["lifecycle"] = "active";
     let shouldPropagateSpace: { readonly spaceId: SilanSpaceId | null } | undefined;
+    let titleChanged = false;
 
     if (action === "create") {
       if (removedBlockIds.length) return yield* invalid;
@@ -1176,6 +1419,7 @@ const make = Effect.gen(function* () {
         if (actor !== "client") return yield* readOnlyError;
         revision = yield* objects.revise(current, "deleted", current.readOnly, actor, now);
         yield* dropPageSearchIndex(owner, id);
+        yield* dropPageLinks(owner, id);
         yield* sql`DELETE FROM silan_note_pages WHERE ${target(owner, id)}`;
         yield* noteFiles.dropPageReferences(owner, id);
         return { objectId: id, revision, lifecycle: null };
@@ -1205,6 +1449,8 @@ const make = Effect.gen(function* () {
         return yield* invalid;
       }
       const storedPage = yield* readPage(owner, id);
+      titleChanged =
+        action === "edit" && change.title !== undefined && change.title !== storedPage.title;
       const currentSpaceId = current.spaceId ?? null;
       let nextSpaceId = currentSpaceId;
       if (action === "edit") {
@@ -1278,15 +1524,17 @@ const make = Effect.gen(function* () {
     );
     if (action === "archive" || action === "trash") {
       yield* dropPageSearchIndex(owner, id);
+      yield* dropPageLinks(owner, id);
     } else if (action === "restore") {
       yield* rebuildPageSearchIndex(owner, id);
+      yield* rebuildPageLinks(owner, id);
     } else if (lifecycle === "active") {
-      yield* syncBlocksSearchIndex(
-        owner,
-        id,
-        Object.values(version.snapshot.block_tree.by_id),
-        removedBlockIds,
-      );
+      const updatedBlocks = Object.values(version.snapshot.block_tree.by_id);
+      yield* syncBlocksSearchIndex(owner, id, updatedBlocks, removedBlockIds);
+      yield* syncBlocksLinks(owner, id, updatedBlocks, removedBlockIds);
+    }
+    if (titleChanged) {
+      yield* refreshIncomingLinkExcerpts(owner, id);
     }
     // These versions contain changed blocks only. The history entry records deletions alongside them.
     yield* writeHistory(owner, id, version, {
@@ -1484,13 +1732,19 @@ const make = Effect.gen(function* () {
             AND block_id IN ${sql.in(ids)} LIMIT 1
         `;
           if (existing) return yield* invalid;
+          const resolvedAdditions = yield* resolveAgentWikilinksInBlocks(
+            owner,
+            current.spaceId ?? null,
+            additions as unknown as ReadonlyArray<Block>,
+          );
+          if (!resolvedAdditions.every(validBlock)) return yield* invalid;
           const change = yield* mutateObject(
             owner,
             {
               action: "edit",
               objectId,
               expectedRevision,
-              blocks: additions.map((block) => ({ action: "put" as const, block })),
+              blocks: resolvedAdditions.map((block) => ({ action: "put" as const, block })),
             },
             actor,
             now,
@@ -1734,6 +1988,15 @@ const make = Effect.gen(function* () {
           const createdBlockIds = puts
             .filter((block) => !Object.hasOwn(page.block_tree.by_id, block.id))
             .map((block) => block.id);
+          const resolvedPuts =
+            op === "updateBlocks" && puts.length > 0
+              ? yield* resolveAgentWikilinksInBlocks(
+                  owner,
+                  current.spaceId ?? null,
+                  puts as unknown as ReadonlyArray<Block>,
+                )
+              : puts;
+          if (!resolvedPuts.every(validBlock)) return yield* invalid;
           const change = yield* mutateObject(
             owner,
             {
@@ -1741,7 +2004,7 @@ const make = Effect.gen(function* () {
               objectId: input.objectId,
               expectedRevision: input.expectedRevision,
               blocks: [
-                ...puts.map((block) => ({ action: "put" as const, block })),
+                ...resolvedPuts.map((block) => ({ action: "put" as const, block })),
                 ...deletes.map((blockId) => ({ action: "delete" as const, blockId })),
               ],
             },
@@ -1852,6 +2115,7 @@ const make = Effect.gen(function* () {
   return SilanNotes.of({
     list,
     get,
+    listBacklinks,
     listHistory,
     getHistory,
     mutate,

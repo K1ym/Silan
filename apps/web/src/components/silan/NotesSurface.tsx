@@ -32,6 +32,12 @@ export function NotesSurface({
   const calloutPlaceholder = gt("Callout", { $context: "notes block placeholder" });
   const codePlaceholder = gt("Code", { $context: "notes block placeholder" });
   const captionPlaceholder = gt("Caption", { $context: "notes block placeholder" });
+  const archivedLinkSuffix = gt(" (Archived)", {
+    $context: "silan note inline wikilink archived suffix",
+  });
+  const deletedLinkSuffix = gt(" (Deleted)", {
+    $context: "silan note inline wikilink deleted suffix",
+  });
   return (
     <NotesSurfaceContext value={surface}>
       <NotesThemeContext value={theme}>
@@ -54,6 +60,8 @@ export function NotesSurface({
               "--notes-callout-placeholder": JSON.stringify(calloutPlaceholder),
               "--notes-code-placeholder": JSON.stringify(codePlaceholder),
               "--notes-caption-placeholder": JSON.stringify(captionPlaceholder),
+              "--silan-wikilink-archived-suffix": JSON.stringify(archivedLinkSuffix),
+              "--silan-wikilink-deleted-suffix": JSON.stringify(deletedLinkSuffix),
             } as CSSProperties
           }
         >

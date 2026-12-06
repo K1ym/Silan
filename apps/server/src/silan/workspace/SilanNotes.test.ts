@@ -1,5 +1,11 @@
 import { assert, expect, it } from "@effect/vitest";
-import { CommandId, EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  AuthSessionId,
+  AuthStandardClientScopes,
+  CommandId,
+  EnvironmentId,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import {
   SilanBotId,
   SilanNoteBlockId,
@@ -9,7 +15,9 @@ import {
   SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
+import { MENTION_CHAR } from "@t3tools/notes/core/inline-content";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -17,9 +25,14 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as AuthSessions from "../../persistence/AuthSessions.ts";
+import { runMigrations } from "../../persistence/Migrations.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { SilanModelDriver } from "../model/SilanModelDriver.ts";
+import * as SilanStore from "../foundation/SilanStore.ts";
 import type { SilanOwner } from "../foundation/SilanStore.ts";
 import * as Silan from "../layer.ts";
 import { SilanNotes } from "./SilanNotes.ts";
@@ -767,4 +780,460 @@ it.effect("records revision conflict attributes on the note commit span", () =>
       });
     }).pipe(Effect.withTracer(tracer));
   }).pipe(Effect.provide(driver)),
+);
+
+it.effect(
+  "migration 137 backfills active page mentions and skips self-links and archived notes",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 136 });
+      const ts = "2026-12-05T10:00:00.000Z";
+      const targetId = "note-target-137";
+      const activeSourceId = "note-active-137";
+      const archivedSourceId = "note-archived-137";
+
+      const insertObj = (id: string, lifecycle: "active" | "archived", title: string) =>
+        Effect.gen(function* () {
+          yield* sql`
+          INSERT INTO silan_work_objects (
+            environment_id, owner_scope, object_id, kind, space_id, revision, lifecycle,
+            read_only, created_at, updated_at, created_actor, updated_actor, has_other_actor
+          ) VALUES (
+            ${owner.environmentId}, ${owner.ownerScope}, ${id}, 'note', NULL, 1, ${lifecycle},
+            0, ${ts}, ${ts}, 'client', 'client', 0
+          )
+        `;
+          yield* sql`
+          INSERT INTO silan_note_pages (environment_id, owner_scope, object_id, page_json)
+          VALUES (
+            ${owner.environmentId}, ${owner.ownerScope}, ${id},
+            ${JSON.stringify({ id, kind: "document", parent_id: null, title, created_at: ts, updated_at: ts })}
+          )
+        `;
+        });
+
+      yield* sql`
+        INSERT INTO silan_scope_states (
+          environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence,
+          created_at, updated_at
+        ) VALUES (
+          ${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId}, 0, 0, ${ts}, ${ts}
+        )
+      `;
+
+      yield* insertObj(targetId, "active", "青禾咖啡秋季方案");
+      yield* insertObj(activeSourceId, "active", "烘焙供应商评估纪要");
+      yield* insertObj(archivedSourceId, "archived", "旧方案草稿");
+
+      const longLead =
+        "华东两家烘焙厂试样结果已汇总，详细指标与批次检验标准将直接影响最终定档，".repeat(6);
+      const activeBlock = {
+        id: "blk-ref-1",
+        parent_id: null,
+        order: 1,
+        kind: "text",
+        content: [
+          { text: `${longLead}参考 ` },
+          { text: MENTION_CHAR, mention: { kind: "page", page_id: targetId } },
+          { text: " 的拼配定价。" },
+        ],
+      };
+      const selfBlock = {
+        id: "blk-self-1",
+        parent_id: null,
+        order: 1,
+        kind: "text",
+        content: [
+          { text: "自引用 " },
+          { text: MENTION_CHAR, mention: { kind: "page", page_id: targetId } },
+        ],
+      };
+      const archivedBlock = {
+        id: "blk-arch-1",
+        parent_id: null,
+        order: 1,
+        kind: "text",
+        content: [
+          { text: "已归档引用 " },
+          { text: MENTION_CHAR, mention: { kind: "page", page_id: targetId } },
+        ],
+      };
+
+      yield* sql`
+      INSERT INTO silan_note_blocks (
+        environment_id, owner_scope, object_id, block_id, revision, parent_id, block_json, created_actor, updated_actor
+      ) VALUES
+        (${owner.environmentId}, ${owner.ownerScope}, ${activeSourceId}, 'blk-ref-1', 1, NULL, ${JSON.stringify(activeBlock)}, 'client', 'client'),
+        (${owner.environmentId}, ${owner.ownerScope}, ${targetId}, 'blk-self-1', 1, NULL, ${JSON.stringify(selfBlock)}, 'client', 'client'),
+        (${owner.environmentId}, ${owner.ownerScope}, ${archivedSourceId}, 'blk-arch-1', 1, NULL, ${JSON.stringify(archivedBlock)}, 'client', 'client')
+    `;
+
+      yield* runMigrations({ silanToMigrationInclusive: 137 });
+
+      const backfilled = yield* sql<{
+        readonly sourceObjectId: string;
+        readonly sourceBlockId: string;
+        readonly targetObjectId: string;
+        readonly excerpt: string;
+      }>`
+      SELECT
+        source_object_id AS sourceObjectId,
+        source_block_id AS sourceBlockId,
+        target_object_id AS targetObjectId,
+        excerpt
+      FROM silan_note_links
+      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
+    `;
+      expect(backfilled).toHaveLength(1);
+      expect(backfilled[0]?.sourceObjectId).toBe(activeSourceId);
+      expect(backfilled[0]?.sourceBlockId).toBe("blk-ref-1");
+      expect(backfilled[0]?.targetObjectId).toBe(targetId);
+      expect(backfilled[0]?.excerpt.length).toBeLessThanOrEqual(160);
+      expect(backfilled[0]?.excerpt.endsWith("…")).toBe(true);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "syncs note backlinks live, resolves agent [[wikilinks]], and enforces strict space isolation",
+  () =>
+    Effect.gen(function* () {
+      const notes = yield* SilanNotes;
+      const store = yield* SilanStore.SilanStore;
+      const sessions = yield* AuthSessions.AuthSessionRepository;
+      const sql = yield* SqlClient.SqlClient;
+
+      const caller: AuthenticatedSession = {
+        sessionId: AuthSessionId.make("backlinks-owner-session"),
+        subject: "one-time-token",
+        method: "bearer-access-token",
+        scopes: AuthStandardClientScopes,
+      };
+      const issuedAt = yield* DateTime.now;
+      yield* sessions.create({
+        ...caller,
+        scopes: [...caller.scopes],
+        issuedAt,
+        expiresAt: DateTime.add(issuedAt, { days: 7 }),
+        client: {
+          label: null,
+          ipAddress: null,
+          userAgent: null,
+          deviceType: "desktop",
+          os: null,
+          browser: null,
+        },
+      });
+      const resolvedOwner = yield* store.resolveOwnerPrincipal(caller);
+      const auth = Effect.succeed(resolvedOwner);
+
+      const spaceA = SilanSpaceId.make("space-qinghe");
+      const spaceB = SilanSpaceId.make("space-chaxi");
+      const ts = "2026-12-05T10:00:00.000Z";
+      yield* sql`
+        INSERT OR IGNORE INTO silan_scope_states (
+          environment_id, owner_scope, owner_principal_id, scope_context_epoch, event_sequence,
+          created_at, updated_at
+        ) VALUES (
+          ${resolvedOwner.environmentId}, ${resolvedOwner.ownerScope}, ${resolvedOwner.principalId},
+          0, 0, ${ts}, ${ts}
+        )
+      `;
+      yield* sql`
+        INSERT INTO silan_spaces (
+          environment_id, owner_scope, space_id, author_principal_id, revision,
+          title, goal, origin, status, adopted, created_at, updated_at
+        ) VALUES
+          (${resolvedOwner.environmentId}, ${resolvedOwner.ownerScope}, ${spaceA}, ${resolvedOwner.principalId}, 1,
+            '青禾品牌', '秋季方案', 'userStated', 'active', 1, ${ts}, ${ts}),
+          (${resolvedOwner.environmentId}, ${resolvedOwner.ownerScope}, ${spaceB}, ${resolvedOwner.principalId}, 1,
+            '茶席企划', '茶席私密空间', 'userStated', 'active', 1, ${ts}, ${ts})
+      `;
+
+      const targetA = SilanWorkObjectId.make("note-target-a");
+      const sourceA = SilanWorkObjectId.make("note-source-a");
+      const sourceGlobal = SilanWorkObjectId.make("note-source-global");
+      const sourceB = SilanWorkObjectId.make("note-source-b");
+      const targetGlobal = SilanWorkObjectId.make("note-target-global");
+      const sharedTitleInA = SilanWorkObjectId.make("note-shared-a");
+      const sharedTitleGlobal = SilanWorkObjectId.make("note-shared-global");
+
+      yield* notes.createPage(
+        auth,
+        {
+          commandId: CommandId.make("bl-c-target-a"),
+          objectId: targetA,
+          spaceId: spaceA,
+          title: "青禾咖啡秋季方案",
+        },
+        "client",
+      );
+      yield* notes.createPage(
+        auth,
+        {
+          commandId: CommandId.make("bl-c-source-a"),
+          objectId: sourceA,
+          spaceId: spaceA,
+          title: "烘焙供应商评估纪要",
+        },
+        "client",
+      );
+      yield* notes.createPage(
+        auth,
+        {
+          commandId: CommandId.make("bl-c-source-g"),
+          objectId: sourceGlobal,
+          spaceId: null,
+          title: "随手记",
+        },
+        "client",
+      );
+      yield* notes.createPage(
+        auth,
+        {
+          commandId: CommandId.make("bl-c-source-b"),
+          objectId: sourceB,
+          spaceId: spaceB,
+          title: "客户 B 机密方案",
+        },
+        "client",
+      );
+      yield* notes.createPage(
+        auth,
+        {
+          commandId: CommandId.make("bl-c-target-g"),
+          objectId: targetGlobal,
+          spaceId: null,
+          title: "公共备忘",
+        },
+        "client",
+      );
+      yield* notes.createPage(
+        auth,
+        {
+          commandId: CommandId.make("bl-c-shared-g"),
+          objectId: sharedTitleGlobal,
+          spaceId: null,
+          title: "同名清单",
+        },
+        "client",
+      );
+      yield* notes.createPage(
+        auth,
+        {
+          commandId: CommandId.make("bl-c-shared-a"),
+          objectId: sharedTitleInA,
+          spaceId: spaceA,
+          title: "同名清单",
+        },
+        "client",
+      );
+
+      // Agent Markdown resolves visible [[Title]] (same-space over unfiled) and keeps cross-space/missing literal.
+      const imported = yield* notes.importMarkdown(
+        auth,
+        {
+          commandId: CommandId.make("bl-import-a"),
+          objectId: sourceA,
+          expectedRevision: SilanRevision.make(1),
+          markdown:
+            "华东试样将决定 [[青禾咖啡秋季方案]] 的定价，参考 [[同名清单]]，不解析 [[客户 B 机密方案]] 和 [[不存在的笔记]]。",
+        },
+        "silan",
+      );
+      const importedBlockId = imported.result.createdBlockIds![0]!;
+      const sourceADoc = yield* notes.get(caller, { objectId: sourceA });
+      const importedBlock = sourceADoc.blocks.find((b) => b.id === importedBlockId);
+      expect(importedBlock && importedBlock.data !== null).toBe(true);
+      const mentions = (
+        importedBlock!.data!.content as Array<{
+          mention?: { kind?: string; page_id?: string };
+          text?: string;
+        }>
+      ).filter((run) => run.mention?.kind === "page");
+      expect(mentions.map((run) => run.mention?.page_id)).toEqual([targetA, sharedTitleInA]);
+      const fullText = (importedBlock!.data!.content as Array<{ text?: string }>)
+        .map((run) => run.text ?? "")
+        .join("");
+      expect(fullText).toContain("[[客户 B 机密方案]]");
+      expect(fullText).toContain("[[不存在的笔记]]");
+
+      // Code blocks must NOT resolve [[Title]].
+      const codeBlockRes = yield* notes.createBlock(
+        auth,
+        {
+          commandId: CommandId.make("bl-code-a"),
+          objectId: sourceA,
+          expectedRevision: SilanRevision.make(2),
+          kind: "code",
+          text: "const ref = '[[青禾咖啡秋季方案]]';",
+        },
+        "silan",
+      );
+      const codeBlockId = codeBlockRes.result.createdBlockIds![0]!;
+
+      // Direct mentions across spaces and a self-link verify strict space isolation and self-exclusion.
+      yield* notes.mutate(
+        auth,
+        {
+          commandId: CommandId.make("bl-direct-links"),
+          mutations: [
+            {
+              action: "edit",
+              objectId: sourceGlobal,
+              expectedRevision: SilanRevision.make(1),
+              blocks: [
+                {
+                  action: "put",
+                  block: {
+                    id: SilanNoteBlockId.make("sg-1"),
+                    parent_id: null,
+                    order: 1,
+                    kind: "text",
+                    content: [
+                      { text: "全局笔记提及 " },
+                      { text: MENTION_CHAR, mention: { kind: "page", page_id: targetA } },
+                      { text: " 与 " },
+                      { text: MENTION_CHAR, mention: { kind: "page", page_id: targetGlobal } },
+                    ],
+                  },
+                },
+              ],
+            },
+            {
+              action: "edit",
+              objectId: sourceB,
+              expectedRevision: SilanRevision.make(1),
+              blocks: [
+                {
+                  action: "put",
+                  block: {
+                    id: SilanNoteBlockId.make("sb-1"),
+                    parent_id: null,
+                    order: 1,
+                    kind: "text",
+                    content: [
+                      { text: "客户 B 机密摘录 " },
+                      { text: MENTION_CHAR, mention: { kind: "page", page_id: targetA } },
+                    ],
+                  },
+                },
+              ],
+            },
+            {
+              action: "edit",
+              objectId: targetA,
+              expectedRevision: SilanRevision.make(1),
+              blocks: [
+                {
+                  action: "put",
+                  block: {
+                    id: SilanNoteBlockId.make("ta-self"),
+                    parent_id: null,
+                    order: 1,
+                    kind: "text",
+                    content: [
+                      { text: "自己引用 " },
+                      { text: MENTION_CHAR, mention: { kind: "page", page_id: targetA } },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        "client",
+      );
+
+      // Source in Space A links to unfiled targetGlobal via updateBlocks [[公共备忘]].
+      yield* notes.updateBlocks(
+        auth,
+        {
+          commandId: CommandId.make("bl-upd-a-to-global"),
+          objectId: sourceA,
+          expectedRevision: SilanRevision.make(3),
+          blocks: [{ blockId: codeBlockId, kind: "text", text: "空间内引用 [[公共备忘]]" }],
+        },
+        "silan",
+      );
+
+      // Space isolation check 1: targetA (Space A) sees sourceA (Space A, first) + sourceGlobal (unfiled),
+      // NEVER sourceB (Space B) and NEVER self (targetA).
+      const targetABacklinks = yield* notes.listBacklinks(caller, { objectId: targetA });
+      expect(targetABacklinks.backlinks.map((item) => item.sourceObjectId)).toEqual([
+        sourceA,
+        sourceGlobal,
+      ]);
+      expect(targetABacklinks.backlinks[0]).toMatchObject({
+        sourceObjectId: sourceA,
+        sourceTitle: "烘焙供应商评估纪要",
+        sourceSpaceId: spaceA,
+        sourceBlockId: importedBlockId,
+      });
+      expect(targetABacklinks.backlinks[0]?.excerpt).toContain("青禾咖啡秋季方案");
+      expect(targetABacklinks.backlinks[1]?.sourceSpaceId).toBeNull();
+
+      // Space isolation check 2: targetGlobal (unfiled) sees ONLY sourceGlobal (unfiled),
+      // NEVER sourceA (Space A private note)!
+      const globalBacklinks = yield* notes.listBacklinks(caller, { objectId: targetGlobal });
+      expect(globalBacklinks.backlinks.map((item) => item.sourceObjectId)).toEqual([sourceGlobal]);
+
+      // 3. Target rename refreshes incoming backlink excerpts.
+      yield* notes.updatePage(
+        auth,
+        {
+          commandId: CommandId.make("bl-rename-target"),
+          objectId: targetA,
+          expectedRevision: SilanRevision.make(2),
+          title: "青禾咖啡冬秋联合方案",
+        },
+        "client",
+      );
+      const afterRename = yield* notes.listBacklinks(caller, { objectId: targetA });
+      expect(afterRename.backlinks[0]?.excerpt).toContain("青禾咖啡冬秋联合方案");
+
+      // 4. Archiving sourceA removes it from backlinks; restoring brings it back.
+      yield* notes.setPageLifecycle(
+        auth,
+        {
+          commandId: CommandId.make("bl-archive-source-a"),
+          objectId: sourceA,
+          expectedRevision: SilanRevision.make(4),
+          lifecycle: "archived",
+        },
+        "client",
+      );
+      const afterArchive = yield* notes.listBacklinks(caller, { objectId: targetA });
+      expect(afterArchive.backlinks.map((item) => item.sourceObjectId)).toEqual([sourceGlobal]);
+
+      yield* notes.setPageLifecycle(
+        auth,
+        {
+          commandId: CommandId.make("bl-restore-source-a"),
+          objectId: sourceA,
+          expectedRevision: SilanRevision.make(5),
+          lifecycle: "active",
+        },
+        "client",
+      );
+      const afterRestore = yield* notes.listBacklinks(caller, { objectId: targetA });
+      expect(afterRestore.backlinks.map((item) => item.sourceObjectId)).toEqual([
+        sourceA,
+        sourceGlobal,
+      ]);
+
+      // 5. Deleting the mentioning block removes the backlink immediately.
+      yield* notes.deleteBlocks(
+        auth,
+        {
+          commandId: CommandId.make("bl-del-block"),
+          objectId: sourceA,
+          expectedRevision: SilanRevision.make(6),
+          blockIds: [importedBlockId],
+        },
+        "client",
+      );
+      const afterBlockDelete = yield* notes.listBacklinks(caller, { objectId: targetA });
+      expect(afterBlockDelete.backlinks.map((item) => item.sourceObjectId)).toEqual([sourceGlobal]);
+    }).pipe(Effect.provide(driver)),
 );

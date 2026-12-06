@@ -528,6 +528,7 @@ export class SilanService extends Context.Service<
     ) => Effect.Effect<SilanProposeFromRunResult, SilanBotRpcError>;
     readonly listNotes: SilanNotes.SilanNotes["Service"]["list"];
     readonly getNote: SilanNotes.SilanNotes["Service"]["get"];
+    readonly listNoteBacklinks: SilanNotes.SilanNotes["Service"]["listBacklinks"];
     readonly listNoteHistory: SilanNotes.SilanNotes["Service"]["listHistory"];
     readonly getNoteHistory: SilanNotes.SilanNotes["Service"]["getHistory"];
     readonly findNotePages: (
@@ -3317,6 +3318,7 @@ const make = Effect.gen(function* () {
     ),
     listNotes: notes.list,
     getNote: notes.get,
+    listNoteBacklinks: notes.listBacklinks,
     listNoteHistory: notes.listHistory,
     getNoteHistory: notes.getHistory,
     findNotePages: Effect.fn("SilanService.findNotePages")((caller, input) =>
