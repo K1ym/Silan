@@ -1,0 +1,496 @@
+import type { SilanObjectRef, SilanRunId } from "@t3tools/contracts/silan/domain";
+import { hasSilanErrorTag } from "@t3tools/client-runtime/state/silan";
+import { T, useGT } from "gt-react";
+import { ArrowUpIcon, NotebookPenIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
+import type { ReactNode, RefObject } from "react";
+
+import type { SendShortcut } from "@t3tools/contracts/settings";
+import { Button, InlineButton } from "../../../components/ui/button";
+import { SILAN_COMPOSER_TEXTAREA_CLASS } from "../../../components/silan/SilanComposerBox";
+import {
+  SilanAttachmentTray,
+  SilanNonVisionGuardBar,
+} from "../../../components/silan/SilanComposerPillControls";
+import {
+  shouldSubmitSilanComposerKeyDown,
+  type SilanComposerAttachmentItem,
+  type SilanComposerModelChoice,
+} from "../../../components/silan/silanComposerPill.logic";
+import type { ComposerMenuOption, ComposerSelectedMention } from "../types";
+
+export function resolveSilanComposerSaveError(
+  failure: unknown,
+  gt: ReturnType<typeof useGT>,
+): {
+  readonly shouldSettleFalse: boolean;
+  readonly shouldNotifyConflict: boolean;
+  readonly message: string;
+} {
+  if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) {
+    return {
+      shouldSettleFalse: true,
+      shouldNotifyConflict: true,
+      message: gt("The conversation changed. Try saving again."),
+    };
+  }
+  if (
+    hasSilanErrorTag(failure, "SilanRunRequestError") &&
+    failure &&
+    typeof failure === "object" &&
+    "reason" in failure
+  ) {
+    switch (failure.reason) {
+      case "busy":
+        return {
+          shouldSettleFalse: true,
+          shouldNotifyConflict: false,
+          message: gt("Wait for the current response before sending another message."),
+        };
+      case "oversizedInput":
+        return {
+          shouldSettleFalse: true,
+          shouldNotifyConflict: false,
+          message: gt("Shorten the message to send it to the model."),
+        };
+      case "unconfigured":
+        return {
+          shouldSettleFalse: true,
+          shouldNotifyConflict: false,
+          message: gt("The selected model is unavailable."),
+        };
+      case "invalidContinuation":
+        return {
+          shouldSettleFalse: true,
+          shouldNotifyConflict: true,
+          message: gt("The conversation changed. Try saving again."),
+        };
+      default:
+        return {
+          shouldSettleFalse: true,
+          shouldNotifyConflict: false,
+          message: gt("Choose a UTF-8 text file up to 32 KB."),
+        };
+    }
+  }
+  if (
+    hasSilanErrorTag(failure, "SilanValidationError") &&
+    failure &&
+    typeof failure === "object" &&
+    "reason" in failure &&
+    (failure.reason === "invalidNoteReference" ||
+      failure.reason === "invalidAttachments" ||
+      failure.reason === "invalidMount")
+  ) {
+    return {
+      shouldSettleFalse: true,
+      shouldNotifyConflict: false,
+      message:
+        failure.reason === "invalidAttachments"
+          ? gt("One or more attachments expired or could not be used. Remove and re-attach them.")
+          : failure.reason === "invalidMount"
+            ? gt("The selected mount is no longer available in this space.")
+            : gt("The selected note or blocks are unavailable."),
+    };
+  }
+  const shouldSettleFalse = [
+    "SilanValidationError",
+    "SilanCommandConflictError",
+    "SilanConversationNotFoundError",
+  ].some((tag) => hasSilanErrorTag(failure, tag));
+  return {
+    shouldSettleFalse,
+    shouldNotifyConflict: false,
+    message: gt("Could not save the message. Your text is still here."),
+  };
+}
+
+export function SilanComposerTopTray({
+  showPendingBanner,
+  pendingContent,
+  pendingMaterialNames,
+  hasDraftPending,
+  saving,
+  attachedNote,
+  attachedNoteTitle,
+  visibleMentions,
+  allAttachments,
+  showNonVisionGuard,
+  activeModelLabel,
+  readyImageCount,
+  fallbackVisionModel,
+  onDiscardPending,
+  onClearAttachedNote,
+  onRemoveMention,
+  onRemoveAttachment,
+  onRetryAttachment,
+  onSwitchVisionModel,
+  onRemoveImages,
+}: {
+  readonly showPendingBanner: boolean;
+  readonly pendingContent: string | undefined;
+  readonly pendingMaterialNames: ReadonlyArray<string> | undefined;
+  readonly hasDraftPending: boolean;
+  readonly saving: boolean;
+  readonly attachedNote: SilanObjectRef | null | undefined;
+  readonly attachedNoteTitle: string | null;
+  readonly visibleMentions: ReadonlyArray<ComposerSelectedMention>;
+  readonly allAttachments: ReadonlyArray<SilanComposerAttachmentItem>;
+  readonly showNonVisionGuard: boolean;
+  readonly activeModelLabel: string;
+  readonly readyImageCount: number;
+  readonly fallbackVisionModel: SilanComposerModelChoice | null;
+  readonly onDiscardPending: () => void;
+  readonly onClearAttachedNote: (ref: SilanObjectRef) => void;
+  readonly onRemoveMention: (mention: ComposerSelectedMention) => void;
+  readonly onRemoveAttachment: (id: string) => void;
+  readonly onRetryAttachment: (id: string) => void;
+  readonly onSwitchVisionModel: (modelId: string) => void;
+  readonly onRemoveImages: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <div data-silan-pill-top="">
+      {showPendingBanner ? (
+        <div role="status" className="rounded-xl border border-border p-2.5 text-sm">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              {pendingContent !== undefined ? (
+                <>
+                  <T>
+                    A previous message is awaiting confirmation. Retry confirms that exact message;
+                    your edits below are kept separately.
+                  </T>
+                  <p className="mt-1 whitespace-pre-wrap">{pendingContent}</p>
+                </>
+              ) : (
+                <T>Continue</T>
+              )}
+            </div>
+            <span className="shrink-0 text-xs">
+              <InlineButton tone="muted" disabled={saving} onClick={onDiscardPending}>
+                {gt("Discard")}
+              </InlineButton>
+            </span>
+          </div>
+          {pendingMaterialNames?.length ? (
+            <p className="mt-1 text-xs text-muted-foreground">{pendingMaterialNames.join(", ")}</p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!saving && (attachedNote || visibleMentions.length > 0) ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {attachedNote ? (
+            <span className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary">
+              <NotebookPenIcon aria-hidden="true" className="size-3" />
+              <span className="max-w-44 truncate">
+                {attachedNoteTitle ??
+                  (attachedNote.blockIds ? gt("Shared blocks") : gt("Shared note"))}
+              </span>
+              {!hasDraftPending ? (
+                <button
+                  type="button"
+                  aria-label={gt("Clear selection")}
+                  className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
+                  onClick={() => onClearAttachedNote(attachedNote)}
+                >
+                  <XIcon aria-hidden="true" className="size-2.5" />
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+          {visibleMentions
+            .filter(
+              (mention) =>
+                mention.noteId === undefined || mention.noteId !== attachedNote?.objectId,
+            )
+            .map((mention) => (
+              <span
+                key={mention.key}
+                className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary"
+              >
+                <span className="max-w-40 truncate">{mention.label}</span>
+                <button
+                  type="button"
+                  aria-label={gt("Remove")}
+                  className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
+                  onClick={() => onRemoveMention(mention)}
+                >
+                  <XIcon aria-hidden="true" className="size-2.5" />
+                </button>
+              </span>
+            ))}
+        </div>
+      ) : null}
+
+      <SilanAttachmentTray
+        items={saving ? [] : allAttachments}
+        onRemove={onRemoveAttachment}
+        onRetry={onRetryAttachment}
+      />
+
+      {showNonVisionGuard ? (
+        <SilanNonVisionGuardBar
+          modelLabel={activeModelLabel}
+          imageCount={readyImageCount}
+          fallbackVisionModel={fallbackVisionModel}
+          onSwitchModel={onSwitchVisionModel}
+          onRemoveImages={onRemoveImages}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export function SilanComposerToolbar({
+  modelConfigured,
+  hasBlockingAttachments,
+  error,
+  replying,
+  hasRetryOrContinue,
+  latestRunId,
+  canRetry,
+  canSubmit,
+  saving,
+  hasDraftPending,
+  trailingStartSlot,
+  modelEffortPills,
+  expanded,
+  composerAction,
+  canStop,
+  stopping,
+  sendDisabled,
+  submitLabel,
+  onPickFiles,
+  onRetryOrContinue,
+  onStop,
+}: {
+  readonly modelConfigured: boolean;
+  readonly hasBlockingAttachments: boolean;
+  readonly error: string | null;
+  readonly replying: boolean;
+  readonly hasRetryOrContinue: boolean;
+  readonly latestRunId: SilanRunId | null;
+  readonly canRetry: boolean;
+  readonly canSubmit: boolean;
+  readonly saving: boolean;
+  readonly hasDraftPending: boolean;
+  readonly trailingStartSlot?: ReactNode | undefined;
+  readonly modelEffortPills: ReactNode;
+  readonly expanded: boolean;
+  readonly composerAction: "send" | "stop";
+  readonly canStop: boolean;
+  readonly stopping: boolean;
+  readonly sendDisabled: boolean;
+  readonly submitLabel: string;
+  readonly onPickFiles: () => void;
+  readonly onRetryOrContinue: (runId: SilanRunId) => void;
+  readonly onStop: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <div data-silan-composer-toolbar="">
+      <div data-silan-composer-toolbar-left="">
+        {modelConfigured ? (
+          <button
+            type="button"
+            data-silan-pill-ic=""
+            aria-label={gt("Attach image or document")}
+            onClick={onPickFiles}
+          >
+            <PlusIcon aria-hidden="true" className="size-4" strokeWidth={1.75} />
+          </button>
+        ) : null}
+        {hasBlockingAttachments ? (
+          <span className="text-xs text-muted-foreground" role="status">
+            {gt("Wait for upload or remove failed files to send")}
+          </span>
+        ) : error ? (
+          <p className="text-xs text-destructive" role="status">
+            {error}
+          </p>
+        ) : replying ? (
+          <span className="text-xs font-medium text-primary">
+            {gt("Replying, sends when finished")}
+          </span>
+        ) : null}
+      </div>
+
+      <div data-silan-pill-trailing="">
+        {hasRetryOrContinue && latestRunId ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            type="button"
+            disabled={!canSubmit || saving || hasDraftPending}
+            onClick={() => onRetryOrContinue(latestRunId)}
+          >
+            {canRetry ? <T>Retry response</T> : <T>Continue</T>}
+          </Button>
+        ) : null}
+        {trailingStartSlot}
+        {modelEffortPills}
+        {expanded && replying && composerAction === "send" ? (
+          <span className="me-1 text-xs">
+            <InlineButton tone="muted" disabled={!canStop || stopping} onClick={onStop}>
+              {gt("Stop")}
+            </InlineButton>
+          </span>
+        ) : null}
+        {composerAction === "stop" ? (
+          <button
+            type="button"
+            data-silan-pill-send=""
+            data-state="stop"
+            aria-label={gt("Stop")}
+            disabled={!canStop || stopping}
+            onClick={onStop}
+          >
+            <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            data-silan-pill-send=""
+            data-state={sendDisabled ? "disabled" : "ready"}
+            aria-label={submitLabel}
+            aria-busy={saving}
+            disabled={sendDisabled}
+          >
+            <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function SilanComposerTextarea({
+  textareaRef,
+  replying,
+  placeholderOverride,
+  value,
+  modelConfigured,
+  hasActiveMenu,
+  menuOptions,
+  clampedOptionIndex,
+  sendShortcut,
+  isComposing,
+  onCompositionStart,
+  onCompositionEnd,
+  onChangeValue,
+  onCaretChange,
+  onAttachFiles,
+  onNavigateMenu,
+  onApplyMenuOption,
+  onDismissMenu,
+  onRequestSubmit,
+}: {
+  readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
+  readonly replying: boolean;
+  readonly placeholderOverride?: string | undefined;
+  readonly value: string;
+  readonly modelConfigured: boolean;
+  readonly hasActiveMenu: boolean;
+  readonly menuOptions: ReadonlyArray<ComposerMenuOption>;
+  readonly clampedOptionIndex: number;
+  readonly sendShortcut: SendShortcut;
+  readonly isComposing: () => boolean;
+  readonly onCompositionStart: () => void;
+  readonly onCompositionEnd: () => void;
+  readonly onChangeValue: (nextValue: string, selectionStart: number) => void;
+  readonly onCaretChange: (offset: number) => void;
+  readonly onAttachFiles: (files: ReadonlyArray<File>) => void;
+  readonly onNavigateMenu: (direction: "next" | "prev") => void;
+  readonly onApplyMenuOption: (option: ComposerMenuOption) => void;
+  readonly onDismissMenu: () => void;
+  readonly onRequestSubmit: () => void;
+}) {
+  const gt = useGT();
+  const defaultPlaceholder = gt("Write a message…", { $context: "silan composer placeholder" });
+  return (
+    <textarea
+      ref={textareaRef}
+      data-silan-composer-input=""
+      aria-label={
+        replying ? gt("Send to chime in") : (placeholderOverride ?? gt("Message for Silan"))
+      }
+      placeholder={replying ? gt("Send to chime in") : (placeholderOverride ?? defaultPlaceholder)}
+      value={value}
+      maxLength={32000}
+      rows={1}
+      spellCheck={false}
+      className={SILAN_COMPOSER_TEXTAREA_CLASS}
+      onCompositionStart={onCompositionStart}
+      onCompositionEnd={onCompositionEnd}
+      onChange={(event) => {
+        const nextValue = event.target.value;
+        onChangeValue(nextValue, event.target.selectionStart ?? nextValue.length);
+      }}
+      onSelect={(event) => {
+        onCaretChange(event.currentTarget.selectionStart ?? 0);
+      }}
+      onPaste={(event) => {
+        if (!modelConfigured) return;
+        const pastedFiles: File[] = [];
+        for (const item of Array.from(event.clipboardData?.items ?? [])) {
+          if (item.kind === "file") {
+            const file = item.getAsFile();
+            if (file) pastedFiles.push(file);
+          }
+        }
+        if (pastedFiles.length > 0) {
+          event.preventDefault();
+          onAttachFiles(pastedFiles);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (
+          hasActiveMenu &&
+          menuOptions.length > 0 &&
+          !event.nativeEvent.isComposing &&
+          event.keyCode !== 229
+        ) {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            onNavigateMenu("next");
+            return;
+          }
+          if (event.key === "ArrowUp") {
+            event.preventDefault();
+            onNavigateMenu("prev");
+            return;
+          }
+          if (event.key === "Enter" || event.key === "Tab") {
+            event.preventDefault();
+            const selected = menuOptions[clampedOptionIndex];
+            if (selected) onApplyMenuOption(selected);
+            return;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onDismissMenu();
+            return;
+          }
+        }
+        if (
+          shouldSubmitSilanComposerKeyDown({
+            key: event.key,
+            shiftKey: event.shiftKey,
+            metaKey: event.metaKey,
+            ctrlKey: event.ctrlKey,
+            altKey: event.altKey,
+            isComposing: isComposing() || event.nativeEvent.isComposing,
+            keyCode: event.keyCode,
+            sendShortcut,
+            text: value,
+            platform: typeof navigator === "undefined" ? "" : navigator.platform,
+          })
+        ) {
+          event.preventDefault();
+          onRequestSubmit();
+        }
+      }}
+    />
+  );
+}

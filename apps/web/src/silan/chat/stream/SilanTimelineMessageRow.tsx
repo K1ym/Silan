@@ -1,0 +1,476 @@
+import type { ChatFileAttachment, EnvironmentId } from "@t3tools/contracts";
+import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import type {
+  SilanCredentialRequestRecord,
+  SilanCredentialSummary,
+} from "@t3tools/contracts/silan/credentials";
+import type {
+  SilanCodingProviderSetupCard,
+  SilanConversation as Conversation,
+  SilanConversationId,
+  SilanConversationMessage,
+  SilanMessageId,
+  SilanObjectRef,
+  SilanRunId,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
+import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import type { SilanSpace } from "@t3tools/contracts/silan/spaces";
+import type { SilanWork } from "@t3tools/contracts/silan/work";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { isSilanAccessDenied } from "@t3tools/client-runtime/state/silan";
+import { detectHighConfidenceSecrets } from "@t3tools/shared/secretDetector";
+import { T, useGT } from "gt-react";
+import { ArrowDownIcon, GitForkIcon } from "lucide-react";
+import { useState } from "react";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
+
+import type { silanTopicPanelRef, SilanWorkSubtab } from "../../../rightPanelStore";
+import { silan } from "../../../state/silan";
+import { useAtomCommand } from "../../../state/use-atom-command";
+import { formatDayAwareTimestamp } from "../../../timestampFormat";
+import { Button } from "../../../components/ui/button";
+import type { CodingProviderSetupReadyItem } from "../../../components/silan/CodingProviderSetupCard";
+import { SilanMessageAttachments } from "../../../components/silan/SilanComposerPillControls";
+import type { SilanCitationEntity, SilanEntityPauseState } from "./SilanEntityChip";
+import { WorkEntries } from "../thinking/WorkApproval";
+import type { SilanOptimisticUserMessage } from "../types";
+import { startsNewDay } from "./citations.logic";
+import { CopyMessageButton } from "./CopyMessageButton";
+import { ForkMessage } from "./ForkMessage";
+import { SilanResponse } from "./SilanResponse";
+import { SilanUserBubble } from "./SilanUserBubble";
+import { SilanUserMessageText } from "../credentials/SilanCredentialRefChip";
+import { SilanCredentialRequestCard } from "../credentials/SilanCredentialRequestCard";
+import { SilanPostSendSecretNotice } from "../credentials/SilanPostSendSecretNotice";
+
+interface SilanTimelineBotEntry {
+  readonly id: SilanBotId;
+  readonly name: string;
+  readonly summary: string;
+  readonly avatar: { readonly seed: string };
+  readonly defaultRunner: { readonly instanceId: string };
+}
+
+export interface SilanTimelineMessageRowProps {
+  readonly environmentId: EnvironmentId;
+  readonly explicitEnvironmentId?: EnvironmentId | undefined;
+  readonly conversationId: SilanConversationId | null;
+  readonly hostRef: ReturnType<typeof silanTopicPanelRef>;
+  readonly conversations: ReadonlyArray<Conversation>;
+  readonly message: SilanConversationMessage;
+  readonly previousMessageCreatedAt?: string | undefined;
+  readonly nextMessageCreatedAt?: string | undefined;
+  readonly isLatest: boolean;
+  readonly availableFileAttachments: ReadonlyArray<ChatFileAttachment>;
+  readonly notes: ReadonlyArray<SilanNotePage>;
+  readonly memories: ReadonlyArray<SilanMemoryEntry>;
+  readonly bots: ReadonlyArray<SilanTimelineBotEntry>;
+  readonly botNameById: ReadonlyMap<SilanBotId, string>;
+  readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
+  readonly anchoredCredentialRequests?: ReadonlyArray<SilanCredentialRequestRecord> | undefined;
+  readonly credentials: ReadonlyArray<SilanCredentialSummary>;
+  readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
+  readonly spacesById: ReadonlyMap<string, SilanSpace>;
+  readonly activeNoteReference: SilanObjectRef | null;
+  readonly timestampFormat: TimestampFormat;
+  readonly lastLandedContent: string | null;
+  readonly isDismissedPostSendSecret: boolean;
+  readonly onDismissPostSendSecret: (messageId: SilanMessageId) => void;
+  readonly isFocusMessage: boolean;
+  readonly focusRunId?: SilanRunId | undefined;
+  readonly messageRunId?: SilanRunId | undefined;
+  readonly isArrived: boolean;
+  readonly canFork: boolean;
+  readonly canMutateMemory: boolean;
+  readonly retainedPausedEntityKeys?: ReadonlySet<string> | undefined;
+  readonly getEntityPauseState: (entity: SilanCitationEntity) => SilanEntityPauseState | undefined;
+  readonly onOpenNotes: (pageId?: SilanWorkObjectId, title?: string) => void;
+  readonly onOpenWorkInPanel: (work: SilanWork, subtab?: SilanWorkSubtab) => void;
+  readonly onWriteReplyToNote?: ((markdown: string) => Promise<boolean>) | undefined;
+  readonly onOpenEntity: (entity: SilanCitationEntity) => void;
+  readonly onClearNoteReference: () => void;
+  readonly onPauseEntity: (entity: SilanCitationEntity, action: "pause" | "resume") => void;
+  readonly busy: boolean;
+  readonly modelConfigured: boolean;
+  readonly canSubmit: boolean;
+  readonly recoveryError: string | null;
+  readonly onRecover: (
+    runId: SilanRunId,
+    action: "continue" | "continueNewTurn" | "resend",
+    sourceMessage: SilanConversationMessage,
+  ) => void;
+  readonly onContinueAfterProviderReady: (
+    runId: SilanRunId,
+    card: SilanCodingProviderSetupCard,
+    readyProviders: ReadonlyArray<CodingProviderSetupReadyItem>,
+  ) => void;
+  readonly onOpenModelPicker?: (() => void) | undefined;
+  readonly followEnd: (countAsUpdate?: boolean) => void;
+  readonly refreshWorks: () => void;
+  readonly isWorkExpanded: (workId: SilanWork["id"]) => boolean;
+  readonly onToggleWorkExpanded: (workId: SilanWork["id"]) => void;
+  readonly onRetryFailedWork: (work: SilanWork) => void;
+}
+
+export function SilanTimelineMessageRow({
+  environmentId,
+  explicitEnvironmentId,
+  conversationId,
+  hostRef,
+  conversations,
+  message,
+  previousMessageCreatedAt,
+  nextMessageCreatedAt,
+  isLatest,
+  availableFileAttachments,
+  notes,
+  memories,
+  bots,
+  botNameById,
+  anchoredWorks,
+  anchoredCredentialRequests,
+  credentials,
+  conversationTitles,
+  spacesById,
+  activeNoteReference,
+  timestampFormat,
+  lastLandedContent,
+  isDismissedPostSendSecret,
+  onDismissPostSendSecret,
+  isFocusMessage,
+  focusRunId,
+  messageRunId,
+  isArrived,
+  canFork,
+  canMutateMemory,
+  retainedPausedEntityKeys,
+  getEntityPauseState,
+  onOpenNotes,
+  onOpenWorkInPanel,
+  onWriteReplyToNote,
+  onOpenEntity,
+  onClearNoteReference,
+  onPauseEntity,
+  busy,
+  modelConfigured,
+  canSubmit,
+  recoveryError,
+  onRecover,
+  onContinueAfterProviderReady,
+  onOpenModelPicker,
+  followEnd,
+  refreshWorks,
+  isWorkExpanded,
+  onToggleWorkExpanded,
+  onRetryFailedWork,
+}: SilanTimelineMessageRowProps) {
+  const gt = useGT();
+  const detectedPostSendSecrets =
+    message.content.trim().length > 0 && !isDismissedPostSendSecret
+      ? detectHighConfidenceSecrets(message.content)
+      : [];
+  const anchorOnReply =
+    isFocusMessage &&
+    focusRunId !== undefined &&
+    conversationId !== null &&
+    messageRunId !== undefined;
+  const anchorOnUser = isFocusMessage && !anchorOnReply;
+  const forkAnchorCaption = (
+    <div className="silan-fork-anchor-caption-wrap" aria-hidden={!isArrived}>
+      <div>
+        <div className="silan-fork-anchor-caption">
+          <GitForkIcon aria-hidden="true" strokeWidth={1.5} className="size-3 shrink-0" />
+          <span>{gt("Forked here", { $context: "silan fork anchor arrival caption" })}</span>
+        </div>
+      </div>
+    </div>
+  );
+  const userArticle = (
+    <article
+      className="group/timeline-row flex items-center justify-end gap-2"
+      aria-label={gt("You")}
+    >
+      {message.content.trim().length > 0 ||
+      (conversationId && canFork && message.lifecycle === "active") ? (
+        <span className="inline-flex items-center gap-0.5 opacity-0 transition-opacity duration-(--silan-dur-press,120ms) ease-out motion-reduce:transition-none group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
+          {message.content.trim().length > 0 ? <CopyMessageButton text={message.content} /> : null}
+          {conversationId && canFork && message.lifecycle === "active" ? (
+            <ForkMessage
+              environmentId={environmentId}
+              explicitEnvironmentId={explicitEnvironmentId}
+              message={message}
+            />
+          ) : null}
+        </span>
+      ) : null}
+      <div className="flex max-w-3/4 flex-col items-end gap-1.5">
+        {message.attachments && message.attachments.length > 0 ? (
+          <SilanMessageAttachments
+            environmentId={environmentId}
+            attachments={message.attachments}
+          />
+        ) : null}
+        {message.content.trim().length > 0 ? (
+          <SilanUserBubble
+            data-silan-cloud-landed={
+              isLatest && lastLandedContent === message.content ? "true" : undefined
+            }
+          >
+            <SilanUserMessageText
+              text={message.content}
+              credentials={credentials}
+              spacesById={spacesById}
+            />
+          </SilanUserBubble>
+        ) : null}
+        {detectedPostSendSecrets.length > 0 ? (
+          <SilanPostSendSecretNotice
+            matches={detectedPostSendSecrets}
+            onDismiss={() => onDismissPostSendSecret(message.id)}
+          />
+        ) : null}
+      </div>
+    </article>
+  );
+  const responseNode = conversationId ? (
+    <SilanResponse
+      environmentId={environmentId}
+      explicitEnvironmentId={explicitEnvironmentId}
+      conversationId={conversationId}
+      hostRef={hostRef}
+      conversations={conversations}
+      message={message}
+      notes={notes}
+      memories={memories}
+      bots={bots}
+      anchoredWorks={anchoredWorks}
+      credentials={credentials}
+      conversationTitles={conversationTitles}
+      spacesById={spacesById}
+      fileAttachments={availableFileAttachments}
+      activeNoteReference={activeNoteReference}
+      canPauseMemory={canMutateMemory}
+      retainedPausedEntityKeys={retainedPausedEntityKeys}
+      getEntityPauseState={getEntityPauseState}
+      onOpenNotes={onOpenNotes}
+      onOpenWorkInPanel={onOpenWorkInPanel}
+      onWriteReplyToNote={onWriteReplyToNote}
+      onOpenEntity={onOpenEntity}
+      onClearNoteReference={onClearNoteReference}
+      onPauseEntity={onPauseEntity}
+      isLatest={isLatest}
+      nextMessageCreatedAt={nextMessageCreatedAt}
+      busy={busy}
+      modelConfigured={modelConfigured}
+      canSubmit={canSubmit}
+      recoveryError={recoveryError}
+      onRecover={(runId, action) => onRecover(runId, action, message)}
+      onContinueAfterProviderReady={onContinueAfterProviderReady}
+      onOpenModelPicker={onOpenModelPicker}
+      followEnd={followEnd}
+      canFork={canFork}
+    />
+  ) : null;
+
+  return (
+    <div data-silan-message-id={message.id} className="flex flex-col gap-6">
+      {startsNewDay(previousMessageCreatedAt, message.createdAt) ? (
+        <p className="text-center text-xs text-muted-foreground">
+          {formatDayAwareTimestamp(message.createdAt, timestampFormat)}
+        </p>
+      ) : null}
+      {anchorOnUser ? (
+        <div
+          className="silan-fork-anchor-target"
+          data-silan-fork-anchor="true"
+          data-arrived={isArrived ? "true" : "false"}
+        >
+          {forkAnchorCaption}
+          {userArticle}
+        </div>
+      ) : (
+        userArticle
+      )}
+      {anchorOnReply && responseNode ? (
+        <div
+          className="silan-fork-anchor-target"
+          data-silan-fork-anchor="true"
+          data-silan-run-id={messageRunId}
+          data-arrived={isArrived ? "true" : "false"}
+        >
+          {forkAnchorCaption}
+          {responseNode}
+        </div>
+      ) : (
+        responseNode
+      )}
+      {anchoredCredentialRequests?.map((request) => (
+        <SilanCredentialRequestCard
+          key={request.id}
+          environmentId={environmentId}
+          request={request}
+          credentials={credentials}
+          spacesById={spacesById}
+          botName={
+            request.origin?.kind === "botThread" && request.origin.botId
+              ? botNameById.get(request.origin.botId)
+              : undefined
+          }
+        />
+      ))}
+      {anchoredWorks ? (
+        <WorkEntries
+          environmentId={environmentId}
+          explicitEnvironmentId={explicitEnvironmentId}
+          works={anchoredWorks}
+          refresh={refreshWorks}
+          isExpanded={isWorkExpanded}
+          onToggleExpanded={onToggleWorkExpanded}
+          onRetryFailedWork={onRetryFailedWork}
+          onOpenWorkInPanel={onOpenWorkInPanel}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export function SilanOptimisticMessageRow({
+  environmentId,
+  optimisticMessage,
+  lastLandedContent,
+  credentials,
+  spacesById,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly optimisticMessage: SilanOptimisticUserMessage;
+  readonly lastLandedContent: string | null;
+  readonly credentials: ReadonlyArray<SilanCredentialSummary>;
+  readonly spacesById: ReadonlyMap<string, SilanSpace>;
+}) {
+  const gt = useGT();
+  return (
+    <div data-silan-optimistic-message="" className="flex flex-col gap-6">
+      <article
+        className="group/timeline-row flex items-center justify-end gap-2"
+        aria-label={gt("You")}
+      >
+        <div className="flex max-w-3/4 flex-col items-end gap-1.5">
+          {optimisticMessage.attachments && optimisticMessage.attachments.length > 0 ? (
+            <SilanMessageAttachments
+              environmentId={environmentId}
+              attachments={optimisticMessage.attachments}
+            />
+          ) : null}
+          {optimisticMessage.content.trim().length > 0 ? (
+            <SilanUserBubble
+              data-silan-cloud-landed={
+                lastLandedContent === optimisticMessage.content ? "true" : undefined
+              }
+            >
+              <SilanUserMessageText
+                text={optimisticMessage.content}
+                credentials={credentials}
+                spacesById={spacesById}
+              />
+            </SilanUserBubble>
+          ) : null}
+        </div>
+      </article>
+    </div>
+  );
+}
+
+export function SilanTimelineLoadMore(
+  props:
+    | {
+        readonly onDenied: () => void;
+        readonly command: "conversations";
+        readonly target: { readonly environmentId: EnvironmentId; readonly input: undefined };
+      }
+    | {
+        readonly onDenied: () => void;
+        readonly command: "messages";
+        readonly target: {
+          readonly environmentId: EnvironmentId;
+          readonly input: SilanConversationId;
+        };
+      },
+) {
+  const loadConversations = useAtomCommand(silan.loadMoreConversations);
+  const loadMessages = useAtomCommand(silan.loadMoreMessages);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="flex flex-col items-center gap-2">
+      {failed ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          <T>Could not load more.</T>
+        </p>
+      ) : null}
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={pending}
+        onClick={async () => {
+          setPending(true);
+          const result = await (props.command === "conversations"
+            ? loadConversations(props.target)
+            : loadMessages(props.target));
+          if (result._tag === "Failure" && isSilanAccessDenied(squashAtomCommandFailure(result))) {
+            props.onDenied();
+          } else {
+            setFailed(result._tag === "Failure");
+          }
+          setPending(false);
+        }}
+      >
+        {props.command === "conversations" ? <T>More conversations</T> : <T>Older messages</T>}
+      </Button>
+    </div>
+  );
+}
+
+export function SilanTimelineJumpPill({
+  waitingOnYouCount,
+  runningUpdatesCount,
+  onJumpToLatest,
+}: {
+  readonly waitingOnYouCount: number;
+  readonly runningUpdatesCount: number;
+  readonly onJumpToLatest: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className="chat-scroll-to-bottom pointer-events-none absolute bottom-2 flex justify-center">
+      <span className="pointer-events-auto">
+        <Button size="sm" variant="outline" onClick={onJumpToLatest}>
+          <ArrowDownIcon />
+          {waitingOnYouCount > 0 && runningUpdatesCount > 0 ? (
+            <span>
+              {gt("{waiting} waiting on you · {updates} new updates", {
+                waiting: waitingOnYouCount,
+                updates: runningUpdatesCount,
+              })}
+            </span>
+          ) : waitingOnYouCount > 0 ? (
+            <span>
+              {gt("{count, plural, one {# waiting on you} other {# waiting on you}}", {
+                count: waitingOnYouCount,
+              })}
+            </span>
+          ) : runningUpdatesCount > 0 ? (
+            <span>
+              {gt("{count, plural, one {# new update} other {# new updates}}", {
+                count: runningUpdatesCount,
+              })}
+            </span>
+          ) : (
+            <T>Jump to latest</T>
+          )}
+        </Button>
+      </span>
+    </div>
+  );
+}

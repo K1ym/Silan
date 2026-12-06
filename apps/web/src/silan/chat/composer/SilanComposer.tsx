@@ -5,7 +5,7 @@ import {
   makeSilanPendingMessage,
   resolveSilanClientTimeZone,
 } from "@t3tools/client-runtime/operations/silan";
-import { hasSilanErrorTag, isSilanAccessDenied } from "@t3tools/client-runtime/state/silan";
+import { isSilanAccessDenied } from "@t3tools/client-runtime/state/silan";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   type SilanConversation as Conversation,
@@ -17,16 +17,10 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
-import type { SilanListSpacesResult } from "@t3tools/contracts/silan/spaces";
 import { SilanCommandId, isSilanRunRetryable } from "@t3tools/contracts/silan/protocol";
-import {
-  detectHighConfidenceSecrets,
-  type DetectedSecretMatch,
-} from "@t3tools/shared/secretDetector";
 import { useRouter } from "@tanstack/react-router";
-import { AsyncResult, Atom } from "effect/reactivity";
-import { T, useGT } from "gt-react";
-import { ArrowUpIcon, NotebookPenIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
+import { AsyncResult } from "effect/reactivity";
+import { useGT } from "gt-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { isElectron } from "../../../env";
 import { useClientSettings } from "../../../hooks/useSettings";
@@ -36,12 +30,8 @@ import { useRightPanelStore } from "../../../rightPanelStore";
 import { serverEnvironment } from "../../../state/server";
 import { silan, silanDrafts } from "../../../state/silan";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { Button, InlineButton } from "../../../components/ui/button";
-import { SILAN_COMPOSER_TEXTAREA_CLASS } from "../../../components/silan/SilanComposerBox";
 import {
-  SilanAttachmentTray,
   SilanComposerModelEffortPills,
-  SilanNonVisionGuardBar,
   type SilanComposerPopoverKind,
 } from "../../../components/silan/SilanComposerPillControls";
 import {
@@ -58,7 +48,6 @@ import {
   recordRecentSilanModel,
   resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
-  shouldSubmitSilanComposerKeyDown,
   toggleFavoriteSilanModel,
   type SilanComposerOverrideState,
 } from "../../../components/silan/silanComposerPill.logic";
@@ -77,10 +66,6 @@ import { useComposerAttachments } from "../attachments/useComposerAttachments";
 import { ComposerMentionPopover } from "../attachments/ComposerMentionPopover";
 import { useComposerMentions } from "../attachments/useComposerMentions";
 import { SilanComposerSecretBar } from "../credentials/SilanComposerSecretBar";
-import {
-  evaluateComposerSecretInterception,
-  stripDetectedSecretsFromDraft,
-} from "../credentials/silanChatCredentials.logic";
 import { noRun } from "../state";
 import type { SilanOptimisticUserMessage } from "../types";
 import {
@@ -91,10 +76,14 @@ import {
   useComposerOverrideState,
   writeComposerOverrideState,
 } from "./composerOverridesStore";
+import {
+  resolveSilanComposerSaveError,
+  SilanComposerTextarea,
+  SilanComposerToolbar,
+  SilanComposerTopTray,
+} from "./SilanComposerChrome";
 import { useSilanComposerQueue } from "./useSilanComposerQueue";
-
-const noSecretPermissionAtom = Atom.make(false);
-const emptySpacesResultAtom = Atom.make(AsyncResult.initial<SilanListSpacesResult>());
+import { useSilanComposerSecretGuard } from "./useSilanComposerSecretGuard";
 
 export function SilanComposer({
   environmentId,
@@ -231,26 +220,7 @@ export function SilanComposer({
   const canCreate = useAtomValue(silan.createConversation.permissionAtom(environmentId));
   const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
   const canStop = useAtomValue(silan.stopRun.permissionAtom(environmentId));
-  const canStoreSecret = useAtomValue(
-    typeof silan.storeDetectedSecret?.permissionAtom === "function"
-      ? silan.storeDetectedSecret.permissionAtom(environmentId)
-      : noSecretPermissionAtom,
-  );
   const effectiveSpaceId = conversation?.spaceId ?? draftSpaceId ?? null;
-  const spacesSupported = useAtomValue(
-    effectiveSpaceId !== null && typeof silan.spacesCapability === "function"
-      ? silan.spacesCapability(environmentId)
-      : noSecretPermissionAtom,
-  );
-  const spacesResult = useAtomValue(
-    effectiveSpaceId !== null && spacesSupported && typeof silan.spacesAtom === "function"
-      ? silan.spacesAtom(environmentId)
-      : emptySpacesResultAtom,
-  );
-  const effectiveSpaceTitle =
-    effectiveSpaceId !== null && AsyncResult.isSuccess(spacesResult)
-      ? (spacesResult.value.entries.find((space) => space.id === effectiveSpaceId)?.title ?? null)
-      : null;
   const activeRun = useAtomValue(
     conversationId ? silan.activeRun(environmentId)(conversationId) : noRun,
   );
@@ -265,20 +235,9 @@ export function SilanComposer({
   const createConversation = useAtomCommand(silan.createConversation, { reportFailure: false });
   const appendUserMessage = useAtomCommand(silan.appendUserMessage, { reportFailure: false });
   const mutateQueue = useAtomCommand(silan.mutateQueue, { reportFailure: false });
-  const storeDetectedSecret = useAtomCommand(silan.storeDetectedSecret, {
-    label: "silan-store-detected-secret",
-    // Keep detected secret values out of console errors and diagnostic reports.
-    reportFailure: false,
-    reportDefect: false,
-  });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [secretInterception, setSecretInterception] =
-    useState<ReadonlyArray<DetectedSecretMatch> | null>(null);
-  const [secretSaving, setSecretSaving] = useState(false);
-  const [secretError, setSecretError] = useState<string | null>(null);
   const isComposingRef = useRef(false);
-  const acknowledgedSecretTextRef = useRef<string | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -421,6 +380,30 @@ export function SilanComposer({
     onDraftBot,
     onOpenNotes,
   });
+  const {
+    canStoreSecret,
+    effectiveSpaceTitle,
+    secretInterception,
+    secretSaving,
+    secretError,
+    interceptBeforeSend,
+    resetInterception,
+    handleDraftTextChanged,
+    handleSaveSecretAndReplace,
+    handleStripSecretAndSend,
+    handleSendSecretAnyway,
+    dismissInterception,
+  } = useSilanComposerSecretGuard({
+    environmentId,
+    conversationId,
+    effectiveSpaceId,
+    isComposingRef,
+    isSavingRef: isSaving,
+    readyChatAttachmentCount: readyChatAttachments.length,
+    syncMentionsWithText,
+    onBypassSave: () => void save(undefined, { bypassSecretCheck: true }),
+    onDenied,
+  });
 
   async function stop() {
     if (!conversationId || !activeRun || !canStop || stopping) return;
@@ -442,20 +425,9 @@ export function SilanComposer({
     if (!canSubmit || isSaving.current || hasBlockingAttachments || isComposingRef.current) return;
     const current = registry.get(draftAtom);
     if (!continueFromRunId && current.pending === null && !options?.bypassSecretCheck) {
-      const decision = evaluateComposerSecretInterception({
-        text: current.text,
-        isComposing: isComposingRef.current,
-        acknowledgedText: acknowledgedSecretTextRef.current,
-      });
-      if (decision.kind === "intercept") {
-        setSecretInterception(decision.matches);
-        setSecretError(null);
-        return;
-      }
+      if (interceptBeforeSend(current.text)) return;
     }
-    setSecretInterception(null);
-    setSecretError(null);
-    acknowledgedSecretTextRef.current = null;
+    resetInterception();
     if (
       (replying || queueState.items.length > 0) &&
       !continueFromRunId &&
@@ -649,138 +621,10 @@ export function SilanComposer({
       onDenied();
       return;
     }
-    if (hasSilanErrorTag(failure, "SilanRevisionConflictError")) {
-      settleDraft(false);
-      onConflict();
-      setError(gt("The conversation changed. Try saving again."));
-    } else if (
-      hasSilanErrorTag(failure, "SilanRunRequestError") &&
-      failure &&
-      typeof failure === "object" &&
-      "reason" in failure
-    ) {
-      settleDraft(false);
-      switch (failure.reason) {
-        case "busy":
-          setError(gt("Wait for the current response before sending another message."));
-          break;
-        case "oversizedInput":
-          setError(gt("Shorten the message to send it to the model."));
-          break;
-        case "unconfigured":
-          setError(gt("The selected model is unavailable."));
-          break;
-        case "invalidContinuation":
-          onConflict();
-          setError(gt("The conversation changed. Try saving again."));
-          break;
-        default:
-          setError(gt("Choose a UTF-8 text file up to 32 KB."));
-      }
-    } else if (
-      hasSilanErrorTag(failure, "SilanValidationError") &&
-      failure &&
-      typeof failure === "object" &&
-      "reason" in failure &&
-      (failure.reason === "invalidNoteReference" ||
-        failure.reason === "invalidAttachments" ||
-        failure.reason === "invalidMount")
-    ) {
-      settleDraft(false);
-      setError(
-        failure.reason === "invalidAttachments"
-          ? gt("One or more attachments expired or could not be used. Remove and re-attach them.")
-          : failure.reason === "invalidMount"
-            ? gt("The selected mount is no longer available in this space.")
-            : gt("The selected note or blocks are unavailable."),
-      );
-    } else {
-      if (
-        [
-          "SilanValidationError",
-          "SilanCommandConflictError",
-          "SilanConversationNotFoundError",
-        ].some((tag) => hasSilanErrorTag(failure, tag))
-      ) {
-        settleDraft(false);
-      }
-      setError(gt("Could not save the message. Your text is still here."));
-    }
-  }
-
-  async function handleSaveSecretAndReplace(options: {
-    readonly name: string;
-    readonly scope: "space" | "global";
-  }) {
-    if (!canStoreSecret || secretSaving || isSaving.current) return;
-    const current = registry.get(draftAtom);
-    const liveMatches = detectHighConfidenceSecrets(current.text);
-    const primary = liveMatches[0];
-    if (!primary) {
-      setSecretInterception(null);
-      setSecretError(null);
-      void save(undefined, { bypassSecretCheck: true });
-      return;
-    }
-    setSecretSaving(true);
-    setSecretError(null);
-    const result = await storeDetectedSecret({
-      environmentId,
-      input: {
-        draft: current.text,
-        match: primary,
-        name: options.name,
-        spaceId: options.scope === "space" ? effectiveSpaceId : null,
-      },
-    });
-    setSecretSaving(false);
-    if (result._tag === "Failure") {
-      const failure = squashAtomCommandFailure(result);
-      if (isSilanAccessDenied(failure)) {
-        onDenied();
-        return;
-      }
-      setSecretError(gt("Could not save the credential to the vault. Try again."));
-      return;
-    }
-    const nextDraft = result.value.nextDraft;
-    silanDrafts.setText(registry, environmentId, conversationId, nextDraft);
-    syncMentionsWithText(nextDraft);
-    const remaining = detectHighConfidenceSecrets(nextDraft);
-    if (remaining.length > 0) {
-      setSecretInterception(remaining);
-      return;
-    }
-    setSecretInterception(null);
-    setSecretError(null);
-    void save(undefined, { bypassSecretCheck: true });
-  }
-
-  function handleStripSecretAndSend() {
-    if (secretSaving || isSaving.current) return;
-    const current = registry.get(draftAtom);
-    const liveMatches = detectHighConfidenceSecrets(current.text);
-    const cleaned = stripDetectedSecretsFromDraft(
-      current.text,
-      liveMatches,
-      gt("[removed secret]"),
-    ).trim();
-    silanDrafts.setText(registry, environmentId, conversationId, cleaned);
-    syncMentionsWithText(cleaned);
-    setSecretInterception(null);
-    setSecretError(null);
-    if (cleaned.length > 0 || readyChatAttachments.length > 0) {
-      void save(undefined, { bypassSecretCheck: true });
-    }
-  }
-
-  function handleSendSecretAnyway() {
-    if (secretSaving || isSaving.current) return;
-    const current = registry.get(draftAtom);
-    acknowledgedSecretTextRef.current = current.text;
-    setSecretInterception(null);
-    setSecretError(null);
-    void save(undefined, { bypassSecretCheck: true });
+    const resolvedError = resolveSilanComposerSaveError(failure, gt);
+    if (resolvedError.shouldSettleFalse) settleDraft(false);
+    if (resolvedError.shouldNotifyConflict) onConflict();
+    setError(resolvedError.message);
   }
 
   function discardPending() {
@@ -836,42 +680,6 @@ export function SilanComposer({
     hasFooterNotice: Boolean(error) || Boolean(hasRetryOrContinue) || replying,
   });
 
-  const attachButton = modelConfigured ? (
-    <button
-      type="button"
-      data-silan-pill-ic=""
-      aria-label={gt("Attach image or document")}
-      onClick={() => fileInput.current?.click()}
-    >
-      <PlusIcon aria-hidden="true" className="size-4" strokeWidth={1.75} />
-    </button>
-  ) : null;
-
-  const sendOrStopButton =
-    composerAction === "stop" ? (
-      <button
-        type="button"
-        data-silan-pill-send=""
-        data-state="stop"
-        aria-label={gt("Stop")}
-        disabled={!canStop || stopping}
-        onClick={() => void stop()}
-      >
-        <SquareIcon aria-hidden="true" className="size-3 fill-current" />
-      </button>
-    ) : (
-      <button
-        type="submit"
-        data-silan-pill-send=""
-        data-state={sendDisabled ? "disabled" : "ready"}
-        aria-label={submitLabel}
-        aria-busy={saving}
-        disabled={sendDisabled}
-      >
-        <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
-      </button>
-    );
-
   const modelEffortPills = modelConfigured ? (
     <SilanComposerModelEffortPills
       choices={modelChoices}
@@ -900,111 +708,48 @@ export function SilanComposer({
     />
   ) : null;
 
-  const defaultPlaceholder = gt("Write a message…", { $context: "silan composer placeholder" });
   const textareaNode = (
-    <textarea
-      ref={textareaRef}
-      data-silan-composer-input=""
-      aria-label={
-        replying ? gt("Send to chime in") : (placeholderOverride ?? gt("Message for Silan"))
-      }
-      placeholder={replying ? gt("Send to chime in") : (placeholderOverride ?? defaultPlaceholder)}
+    <SilanComposerTextarea
+      textareaRef={textareaRef}
+      replying={replying}
+      placeholderOverride={placeholderOverride}
       value={draft.text}
-      maxLength={32000}
-      rows={1}
-      spellCheck={false}
-      className={SILAN_COMPOSER_TEXTAREA_CLASS}
+      modelConfigured={modelConfigured}
+      hasActiveMenu={Boolean(activeTrigger)}
+      menuOptions={menuOptions}
+      clampedOptionIndex={clampedOptionIndex}
+      sendShortcut={sendShortcut}
+      isComposing={() => isComposingRef.current}
       onCompositionStart={() => {
         isComposingRef.current = true;
       }}
       onCompositionEnd={() => {
         isComposingRef.current = false;
       }}
-      onChange={(event) => {
-        const nextValue = event.target.value;
-        setCaretOffset(event.target.selectionStart ?? nextValue.length);
+      onChangeValue={(nextValue, selectionStart) => {
+        setCaretOffset(selectionStart);
         setActiveOptionIndex(0);
         setDismissedTriggerKey(null);
         if (openPopover !== null) setOpenPopover(null);
-        if (
-          acknowledgedSecretTextRef.current !== null &&
-          acknowledgedSecretTextRef.current !== nextValue
-        ) {
-          acknowledgedSecretTextRef.current = null;
-        }
-        if (secretInterception !== null && !isComposingRef.current) {
-          const nextMatches = detectHighConfidenceSecrets(nextValue);
-          setSecretInterception(nextMatches.length > 0 ? nextMatches : null);
-          if (nextMatches.length === 0) setSecretError(null);
-        }
+        handleDraftTextChanged(nextValue);
         silanDrafts.setText(registry, environmentId, conversationId, nextValue);
         syncMentionsWithText(nextValue);
         if (draft.text === "" && nextValue !== "") void pinEnvironment();
       }}
-      onSelect={(event) => {
-        setCaretOffset(event.currentTarget.selectionStart ?? 0);
-      }}
-      onPaste={(event) => {
-        if (!modelConfigured) return;
-        const pastedFiles: File[] = [];
-        for (const item of Array.from(event.clipboardData?.items ?? [])) {
-          if (item.kind === "file") {
-            const file = item.getAsFile();
-            if (file) pastedFiles.push(file);
-          }
-        }
-        if (pastedFiles.length > 0) {
-          event.preventDefault();
-          handleAttachFiles(pastedFiles);
-        }
-      }}
-      onKeyDown={(event) => {
-        if (
-          activeTrigger &&
-          menuOptions.length > 0 &&
-          !event.nativeEvent.isComposing &&
-          event.keyCode !== 229
-        ) {
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
-            setActiveOptionIndex((prev) => (prev + 1) % menuOptions.length);
-            return;
-          }
-          if (event.key === "ArrowUp") {
-            event.preventDefault();
-            setActiveOptionIndex((prev) => (prev <= 0 ? menuOptions.length - 1 : prev - 1));
-            return;
-          }
-          if (event.key === "Enter" || event.key === "Tab") {
-            event.preventDefault();
-            const selected = menuOptions[clampedOptionIndex];
-            if (selected) applyMenuOption(selected);
-            return;
-          }
-          if (event.key === "Escape") {
-            event.preventDefault();
-            setDismissedTriggerKey(triggerKey);
-            return;
-          }
-        }
-        if (
-          shouldSubmitSilanComposerKeyDown({
-            key: event.key,
-            shiftKey: event.shiftKey,
-            metaKey: event.metaKey,
-            ctrlKey: event.ctrlKey,
-            altKey: event.altKey,
-            isComposing: isComposingRef.current || event.nativeEvent.isComposing,
-            keyCode: event.keyCode,
-            sendShortcut,
-            text: draft.text,
-            platform: typeof navigator === "undefined" ? "" : navigator.platform,
-          })
-        ) {
-          event.preventDefault();
-          form.current?.requestSubmit();
-        }
-      }}
+      onCaretChange={setCaretOffset}
+      onAttachFiles={handleAttachFiles}
+      onNavigateMenu={(direction) =>
+        setActiveOptionIndex((prev) =>
+          direction === "next"
+            ? (prev + 1) % menuOptions.length
+            : prev <= 0
+              ? menuOptions.length - 1
+              : prev - 1,
+        )
+      }
+      onApplyMenuOption={applyMenuOption}
+      onDismissMenu={() => setDismissedTriggerKey(triggerKey)}
+      onRequestSubmit={() => form.current?.requestSubmit()}
     />
   );
 
@@ -1076,10 +821,7 @@ export function SilanComposer({
           onSaveAndReplace={(options) => void handleSaveSecretAndReplace(options)}
           onStripAndSend={handleStripSecretAndSend}
           onSendAnyway={handleSendSecretAnyway}
-          onDismiss={() => {
-            setSecretInterception(null);
-            setSecretError(null);
-          }}
+          onDismiss={dismissInterception}
         />
       ) : null}
 
@@ -1115,149 +857,56 @@ export function SilanComposer({
           void save();
         }}
       >
-        <div data-silan-pill-top="">
-          {showPendingBanner ? (
-            <div role="status" className="rounded-xl border border-border p-2.5 text-sm">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  {pendingMessage ? (
-                    <>
-                      <T>
-                        A previous message is awaiting confirmation. Retry confirms that exact
-                        message; your edits below are kept separately.
-                      </T>
-                      <p className="mt-1 whitespace-pre-wrap">{pendingMessage.content}</p>
-                    </>
-                  ) : (
-                    <T>Continue</T>
-                  )}
-                </div>
-                <span className="shrink-0 text-xs">
-                  <InlineButton tone="muted" disabled={saving} onClick={discardPending}>
-                    {gt("Discard")}
-                  </InlineButton>
-                </span>
-              </div>
-              {pendingMaterialNames?.length ? (
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {pendingMaterialNames.join(", ")}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-
-          {!saving && (attachedNote || visibleMentions.length > 0) ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {attachedNote ? (
-                <span className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary">
-                  <NotebookPenIcon aria-hidden="true" className="size-3" />
-                  <span className="max-w-44 truncate">
-                    {attachedNoteTitle ??
-                      (attachedNote.blockIds ? gt("Shared blocks") : gt("Shared note"))}
-                  </span>
-                  {!draft.pending ? (
-                    <button
-                      type="button"
-                      aria-label={gt("Clear selection")}
-                      className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
-                      onClick={() => clearAttachedNote(attachedNote)}
-                    >
-                      <XIcon aria-hidden="true" className="size-2.5" />
-                    </button>
-                  ) : null}
-                </span>
-              ) : null}
-              {visibleMentions
-                .filter(
-                  (mention) =>
-                    mention.noteId === undefined || mention.noteId !== attachedNote?.objectId,
-                )
-                .map((mention) => (
-                  <span
-                    key={mention.key}
-                    className="inline-flex h-5.5 items-center gap-1 rounded-full bg-silan-accent-surface px-2.5 text-xs font-medium text-primary"
-                  >
-                    <span className="max-w-40 truncate">{mention.label}</span>
-                    <button
-                      type="button"
-                      aria-label={gt("Remove")}
-                      className="inline-grid size-4 cursor-pointer place-items-center rounded-full hover:bg-silan-row"
-                      onClick={() => removeMention(mention)}
-                    >
-                      <XIcon aria-hidden="true" className="size-2.5" />
-                    </button>
-                  </span>
-                ))}
-            </div>
-          ) : null}
-
-          <SilanAttachmentTray
-            items={saving ? [] : allAttachments}
-            onRemove={removeAttachment}
-            onRetry={retryAttachment}
-          />
-
-          {showNonVisionGuard ? (
-            <SilanNonVisionGuardBar
-              modelLabel={resolvedSelection.activeModelLabel}
-              imageCount={readyImageCount}
-              fallbackVisionModel={fallbackVisionModel}
-              onSwitchModel={(modelId) =>
-                updateOverrideState((prev) => applyNonVisionFallbackModelSelection(prev, modelId))
-              }
-              onRemoveImages={removeReadyImages}
-            />
-          ) : null}
-        </div>
+        <SilanComposerTopTray
+          showPendingBanner={showPendingBanner}
+          pendingContent={pendingMessage?.content}
+          pendingMaterialNames={pendingMaterialNames}
+          hasDraftPending={Boolean(draft.pending)}
+          saving={saving}
+          attachedNote={attachedNote}
+          attachedNoteTitle={attachedNoteTitle}
+          visibleMentions={visibleMentions}
+          allAttachments={allAttachments}
+          showNonVisionGuard={showNonVisionGuard}
+          activeModelLabel={resolvedSelection.activeModelLabel}
+          readyImageCount={readyImageCount}
+          fallbackVisionModel={fallbackVisionModel}
+          onDiscardPending={discardPending}
+          onClearAttachedNote={clearAttachedNote}
+          onRemoveMention={removeMention}
+          onRemoveAttachment={removeAttachment}
+          onRetryAttachment={retryAttachment}
+          onSwitchVisionModel={(modelId) =>
+            updateOverrideState((prev) => applyNonVisionFallbackModelSelection(prev, modelId))
+          }
+          onRemoveImages={removeReadyImages}
+        />
 
         <div data-silan-composer-input-wrap="">{textareaNode}</div>
 
-        <div data-silan-composer-toolbar="">
-          <div data-silan-composer-toolbar-left="">
-            {attachButton}
-            {hasBlockingAttachments ? (
-              <span className="text-xs text-muted-foreground" role="status">
-                {gt("Wait for upload or remove failed files to send")}
-              </span>
-            ) : error ? (
-              <p className="text-xs text-destructive" role="status">
-                {error}
-              </p>
-            ) : replying ? (
-              <span className="text-xs font-medium text-primary">
-                {gt("Replying, sends when finished")}
-              </span>
-            ) : null}
-          </div>
-
-          <div data-silan-pill-trailing="">
-            {hasRetryOrContinue && latestRun ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                type="button"
-                disabled={!canSubmit || saving || draft.pending !== null}
-                onClick={() => void save(latestRun.id)}
-              >
-                {canRetry ? <T>Retry response</T> : <T>Continue</T>}
-              </Button>
-            ) : null}
-            {trailingStartSlot}
-            {modelEffortPills}
-            {expanded && replying && composerAction === "send" ? (
-              <span className="me-1 text-xs">
-                <InlineButton
-                  tone="muted"
-                  disabled={!canStop || stopping}
-                  onClick={() => void stop()}
-                >
-                  {gt("Stop")}
-                </InlineButton>
-              </span>
-            ) : null}
-            {sendOrStopButton}
-          </div>
-        </div>
+        <SilanComposerToolbar
+          modelConfigured={modelConfigured}
+          hasBlockingAttachments={hasBlockingAttachments}
+          error={error}
+          replying={replying}
+          hasRetryOrContinue={Boolean(hasRetryOrContinue)}
+          latestRunId={latestRun?.id ?? null}
+          canRetry={canRetry}
+          canSubmit={canSubmit}
+          saving={saving}
+          hasDraftPending={draft.pending !== null}
+          trailingStartSlot={trailingStartSlot}
+          modelEffortPills={modelEffortPills}
+          expanded={expanded}
+          composerAction={composerAction}
+          canStop={canStop}
+          stopping={stopping}
+          sendDisabled={sendDisabled}
+          submitLabel={submitLabel}
+          onPickFiles={() => fileInput.current?.click()}
+          onRetryOrContinue={(runId) => void save(runId)}
+          onStop={() => void stop()}
+        />
       </form>
     </div>
   );
