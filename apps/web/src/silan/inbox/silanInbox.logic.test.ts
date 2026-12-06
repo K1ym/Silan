@@ -425,7 +425,7 @@ describe("silanInbox.logic", () => {
     });
     expect(askCard.actions.map((a) => a.customLabel)).toEqual(["先做 SSD1680", "先做 UC8151D"]);
 
-    // Check code branch acceptance test summary + diff summary + branch chip
+    // Check code branch acceptance test summary + diff summary + branch chip + honest actions (no fake merge / bare thread jump)
     const codeAccept = allView.visibleCards[3]!;
     expect(codeAccept.branchChip).toBe("silan/mig-118");
     expect(codeAccept.headerRightMeta).toEqual({
@@ -435,6 +435,30 @@ describe("silanInbox.logic", () => {
       diffSummary: "+84 −19",
     });
     expect(codeAccept.sourceLink?.kind).toBe("workDiff");
+    expect(
+      codeAccept.actions.map((a) => ({
+        id: a.id,
+        labelKind: a.labelKind,
+        shortcutHint: a.shortcutHint,
+        mutationKind: a.mutation.kind,
+        workAction: a.mutation.kind === "workDecision" ? a.mutation.action : null,
+      })),
+    ).toEqual([
+      {
+        id: "reject",
+        labelKind: "returnForChanges",
+        shortcutHint: "reject",
+        mutationKind: "workDecision",
+        workAction: "reject",
+      },
+      {
+        id: "accept",
+        labelKind: "acceptChanges",
+        shortcutHint: "enter",
+        mutationKind: "workDecision",
+        workAction: "accept",
+      },
+    ]);
 
     // Check note acceptance matched note page link
     const noteAccept = allView.visibleCards[4]!;
@@ -741,9 +765,22 @@ describe("silanInbox.logic", () => {
 
     // topDoneThread + unconsumedWorkClean count (2); childDoneThread and consumedWork are suppressed.
     expect(view.completedTodayCount).toBe(2);
-    // Child Bot waiting for approval still produces an urgent approve card.
+    // Child Bot waiting for approval still produces an urgent approve card routed to its Silan Bot (never a bare T3 thread).
     expect(view.visibleCards.map((c) => [c.key, c.category])).toEqual([
       [`thread:${childWaitingThreadId}`, "approve"],
+    ]);
+    expect(view.visibleCards[0]?.sourceLink).toEqual({
+      kind: "bot",
+      botId: botHelper.id,
+      title: botHelper.name,
+    });
+    expect(view.visibleCards[0]?.actions).toEqual([
+      {
+        id: "open-target",
+        tone: "primary",
+        labelKind: "openBot",
+        mutation: { kind: "openBot", botId: botHelper.id },
+      },
     ]);
   });
 });

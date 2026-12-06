@@ -385,7 +385,7 @@ export function workAskKeyboardAction(input: {
     return !input.onInteractiveChild && input.canPrimary ? "primary" : null;
   }
   if (input.key === "Escape") {
-    return input.canSecondary ? "secondary" : null;
+    return null;
   }
   return null;
 }

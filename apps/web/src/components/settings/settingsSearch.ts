@@ -1625,6 +1625,8 @@ const HIDDEN_SILAN_SEARCH_ITEM_IDS: ReadonlySet<string> = new Set([
   "unpin-confirmation",
   "archive-confirmation",
   "delete-confirmation",
+  "terminal-close-confirmation",
+  "pull-request-links-open-in-app",
   "text-generation-model",
   "thread-title-instructions",
   "automatic-pull",
@@ -1637,8 +1639,12 @@ const HIDDEN_SILAN_SEARCH_ITEM_IDS: ReadonlySet<string> = new Set([
   "pull-request-routing",
 ]);
 
+export function isSilanVisibleSearchItemId(id: string): boolean {
+  return !HIDDEN_SILAN_SEARCH_ITEM_IDS.has(id);
+}
+
 function isSilanVisibleSearchItem(item: SettingsSearchItem): boolean {
-  return !HIDDEN_SILAN_SETTINGS_PATHS.has(item.to) && !HIDDEN_SILAN_SEARCH_ITEM_IDS.has(item.id);
+  return !HIDDEN_SILAN_SETTINGS_PATHS.has(item.to) && isSilanVisibleSearchItemId(item.id);
 }
 
 const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {

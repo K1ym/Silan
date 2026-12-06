@@ -1,10 +1,8 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import type { SilanBotRosterEntry, SilanBotThreadAssignment } from "@t3tools/contracts/silan/bots";
 import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
-import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { ArrowUpRightIcon, CheckIcon, GitBranchIcon } from "lucide-react";
+import { CheckIcon, GitBranchIcon } from "lucide-react";
 
 import ChatMarkdown from "../../../components/ChatMarkdown";
 import {
@@ -14,7 +12,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../../components/ui/select";
-import { buildThreadRouteParams } from "../../../threadRoutes";
 import {
   deriveBotAvatarRingState,
   stripBotGuidancePrefix,
@@ -41,8 +38,8 @@ type TurnItemLike =
   | { readonly type: string; readonly id?: string };
 
 export function BotDirectThreadMessagesView({
-  environmentId,
-  threadId,
+  environmentId: _environmentId,
+  threadId: _threadId,
   turnItems,
   bot,
   spaceTitle,
@@ -60,7 +57,6 @@ export function BotDirectThreadMessagesView({
   readonly cwd: string | undefined;
 }) {
   const gt = useGT();
-  const threadParams = buildThreadRouteParams(scopeThreadRef(environmentId, threadId));
 
   return (
     <div className="flex flex-col gap-4">
@@ -159,14 +155,6 @@ export function BotDirectThreadMessagesView({
             </span>
           ) : null}
         </div>
-        <Link
-          to="/$environmentId/$threadId"
-          params={threadParams}
-          className="inline-flex items-center gap-1 text-primary hover:underline"
-        >
-          {gt("Open thread")}
-          <ArrowUpRightIcon className="size-3" />
-        </Link>
       </div>
     </div>
   );

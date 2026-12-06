@@ -28,6 +28,10 @@ import type {
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import {
+  resolveInboxDecisionFallbackLink,
+  resolveInboxThreadSilanDestination,
+} from "./silanInboxTargets.logic";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import type { SilanWork, SilanWorkId, SilanWorkProgress } from "@t3tools/contracts/silan/work";
 import * as Option from "effect/Option";
@@ -93,8 +97,13 @@ export type SilanInboxSourceLink =
       readonly title: string;
     }
   | {
-      readonly kind: "thread";
-      readonly threadId: ThreadId;
+      readonly kind: "bot";
+      readonly botId: SilanBotId;
+      readonly title: string;
+    }
+  | {
+      readonly kind: "space";
+      readonly spaceId: SilanSpaceId;
       readonly title: string;
     }
   | {
@@ -134,13 +143,20 @@ export type SilanInboxActionMutation =
       readonly attempt?: number | undefined;
     }
   | {
-      readonly kind: "openThread";
-      readonly threadId: ThreadId;
-      readonly conversationId?: SilanConversationId | undefined;
-    }
-  | {
       readonly kind: "openConversation";
       readonly conversationId: SilanConversationId;
+    }
+  | {
+      readonly kind: "openGroup";
+      readonly groupId: SilanBotGroupId;
+    }
+  | {
+      readonly kind: "openBot";
+      readonly botId: SilanBotId;
+    }
+  | {
+      readonly kind: "openSpace";
+      readonly spaceId: SilanSpaceId;
     };
 
 export interface SilanInboxCardButton {
@@ -156,9 +172,10 @@ export interface SilanInboxCardButton {
     | "customChoice"
     | "confirmContinue"
     | "replyInTopic"
-    | "openThread"
-    | "keepOnBranch"
-    | "acceptMergeMain"
+    | "openGroup"
+    | "openBot"
+    | "openSpace"
+    | "acceptChanges"
     | "returnForChanges"
     | "acceptKeep";
   readonly customLabel?: string | undefined;
@@ -549,11 +566,7 @@ export function projectSilanInboxView(input: {
                 groupId: assignment.groupId,
                 title: groupsById.get(assignment.groupId)!.title,
               }
-            : {
-                kind: "thread",
-                threadId: decision.threadId,
-                title: assignment?.headline ?? parsed.title,
-              };
+            : resolveInboxDecisionFallbackLink({ bot, spaceBadge });
 
     const actions: ReadonlyArray<SilanInboxCardButton> = isAsk
       ? parsed.extractedChoices.length === 2
@@ -1016,30 +1029,23 @@ export function projectSilanInboxView(input: {
         actions.push({
           id: "reject",
           tone: "secondary",
-          labelKind: hasCodeBranch ? "keepOnBranch" : "returnForChanges",
-          ...(!hasCodeBranch ? { shortcutHint: "reject" as const } : {}),
-          mutation:
-            hasCodeBranch && work.delegation.threadId
-              ? {
-                  kind: "openThread",
-                  threadId: work.delegation.threadId,
-                  conversationId: work.conversationId,
-                }
-              : {
-                  kind: "workDecision",
-                  action: "reject",
-                  conversationId: work.conversationId,
-                  workId: work.id,
-                  expectedRevision: work.revision,
-                  attempt: work.delegation.attempt,
-                },
+          labelKind: "returnForChanges",
+          shortcutHint: "reject",
+          mutation: {
+            kind: "workDecision",
+            action: "reject",
+            conversationId: work.conversationId,
+            workId: work.id,
+            expectedRevision: work.revision,
+            attempt: work.delegation.attempt,
+          },
         });
       }
       if (canAccept && work.delegation) {
         actions.push({
           id: "accept",
           tone: "primary",
-          labelKind: hasCodeBranch ? "acceptMergeMain" : "acceptKeep",
+          labelKind: hasCodeBranch ? "acceptChanges" : "acceptKeep",
           shortcutHint: "enter",
           mutation: {
             kind: "workDecision",
@@ -1190,6 +1196,16 @@ export function projectSilanInboxView(input: {
         category === "accept" ? "idle" : "wait",
       );
 
+      const threadConvId = assignment?.conversationId ?? null;
+      const { sourceLink, actions: threadActions } = resolveInboxThreadSilanDestination({
+        title,
+        conversationId: threadConvId,
+        conversationTitle: threadConvId ? conversationsById.get(threadConvId)?.title : null,
+        group: assignment?.groupId ? groupsById.get(assignment.groupId) : undefined,
+        bot,
+        spaceBadge,
+      });
+
       allCards.push({
         key: `thread:${thread.id}`,
         category,
@@ -1210,23 +1226,8 @@ export function projectSilanInboxView(input: {
         title,
         description: null,
         fileChips: [],
-        sourceLink: {
-          kind: "thread",
-          threadId: thread.id,
-          title,
-        },
-        actions: [
-          {
-            id: "open-thread",
-            tone: "primary",
-            labelKind: "openThread",
-            mutation: {
-              kind: "openThread",
-              threadId: thread.id,
-              ...(assignment?.conversationId ? { conversationId: assignment.conversationId } : {}),
-            },
-          },
-        ],
+        sourceLink,
+        actions: threadActions,
       });
       continue;
     }
@@ -1370,18 +1371,16 @@ export function resolveSilanInboxKeyboardAction(input: {
   readonly canReject: boolean;
   readonly cardCount: number;
 }): SilanInboxKeyboardAction {
-  if (input.defaultPrevented || input.onTextInput || input.onInteractiveChild) {
-    return null;
-  }
-  // Reuse `workAskKeyboardAction` for IME and modifier guards instead of duplicating them.
-  const plainKeyAllowed =
-    workAskKeyboardAction({
-      ...input,
-      key: "Escape",
-      canPrimary: false,
-      canSecondary: true,
-    }) === "secondary";
-  if (!plainKeyAllowed) {
+  if (
+    input.defaultPrevented ||
+    input.onTextInput ||
+    input.onInteractiveChild ||
+    input.isComposing ||
+    input.metaKey ||
+    input.ctrlKey ||
+    input.altKey ||
+    input.shiftKey
+  ) {
     return null;
   }
 

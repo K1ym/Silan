@@ -1,5 +1,5 @@
 import type { ChatFileAttachment, EnvironmentId } from "@t3tools/contracts";
-import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import type { SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
 import type {
   SilanCredentialRequestRecord,
   SilanCredentialSummary,
@@ -12,6 +12,7 @@ import type {
   SilanMessageId,
   SilanObjectRef,
   SilanRunId,
+  SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
@@ -45,14 +46,6 @@ import { SilanUserMessageText } from "../credentials/SilanCredentialRefChip";
 import { SilanCredentialRequestCard } from "../credentials/SilanCredentialRequestCard";
 import { SilanPostSendSecretNotice } from "../credentials/SilanPostSendSecretNotice";
 
-interface SilanTimelineBotEntry {
-  readonly id: SilanBotId;
-  readonly name: string;
-  readonly summary: string;
-  readonly avatar: { readonly seed: string };
-  readonly defaultRunner: { readonly instanceId: string };
-}
-
 export interface SilanTimelineMessageRowProps {
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
@@ -66,13 +59,13 @@ export interface SilanTimelineMessageRowProps {
   readonly availableFileAttachments: ReadonlyArray<ChatFileAttachment>;
   readonly notes: ReadonlyArray<SilanNotePage>;
   readonly memories: ReadonlyArray<SilanMemoryEntry>;
-  readonly bots: ReadonlyArray<SilanTimelineBotEntry>;
+  readonly bots: ReadonlyArray<SilanBotRosterEntry>;
   readonly botNameById: ReadonlyMap<SilanBotId, string>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
   readonly anchoredCredentialRequests?: ReadonlyArray<SilanCredentialRequestRecord> | undefined;
   readonly credentials: ReadonlyArray<SilanCredentialSummary>;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;
-  readonly spacesById: ReadonlyMap<string, SilanSpace>;
+  readonly spacesById: ReadonlyMap<SilanSpaceId, SilanSpace>;
   readonly activeNoteReference: SilanObjectRef | null;
   readonly timestampFormat: TimestampFormat;
   readonly lastLandedContent: string | null;
@@ -347,7 +340,7 @@ export function SilanOptimisticMessageRow({
   readonly optimisticMessage: SilanOptimisticUserMessage;
   readonly lastLandedContent: string | null;
   readonly credentials: ReadonlyArray<SilanCredentialSummary>;
-  readonly spacesById: ReadonlyMap<string, SilanSpace>;
+  readonly spacesById: ReadonlyMap<SilanSpaceId, SilanSpace>;
 }) {
   const gt = useGT();
   return (

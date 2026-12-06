@@ -4,7 +4,6 @@ import { T, useGT } from "gt-react";
 import { ArrowUpIcon, NotebookPenIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 
-import type { SendShortcut } from "@t3tools/contracts/settings";
 import { Button, InlineButton } from "../../../components/ui/button";
 import { SILAN_COMPOSER_TEXTAREA_CLASS } from "../../../components/silan/SilanComposerBox";
 import {
@@ -394,7 +393,7 @@ export function SilanComposerTextarea({
   readonly hasActiveMenu: boolean;
   readonly menuOptions: ReadonlyArray<ComposerMenuOption>;
   readonly clampedOptionIndex: number;
-  readonly sendShortcut: SendShortcut;
+  readonly sendShortcut: Parameters<typeof shouldSubmitSilanComposerKeyDown>[0]["sendShortcut"];
   readonly isComposing: () => boolean;
   readonly onCompositionStart: () => void;
   readonly onCompositionEnd: () => void;

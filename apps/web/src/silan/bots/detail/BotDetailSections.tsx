@@ -1,4 +1,3 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import type {
   SilanBotDecision,
@@ -31,7 +30,6 @@ import { Input } from "../../../components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../../components/ui/menu";
 import { cn } from "../../../lib/utils";
 import { type deriveProviderInstanceEntries } from "../../../providerInstances";
-import { buildThreadRouteParams } from "../../../threadRoutes";
 import { silanEnvironmentSearch, silanHomeSearch } from "../../shell/silanSearch";
 import { SilanSpaceSeal } from "../../spaces/SilanSpaceSeal";
 import { BotDecisionCard } from "../BotDecisionCard";
@@ -476,17 +474,6 @@ export function BotMasthead({
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              {bot.holds[0]?.reason === "consecutiveFailures" && bot.holds[0].threadId ? (
-                <Link
-                  to="/$environmentId/$threadId"
-                  params={buildThreadRouteParams(
-                    scopeThreadRef(environmentId, bot.holds[0].threadId),
-                  )}
-                  className="text-xs text-primary hover:underline"
-                >
-                  {gt("Inspect last failure")}
-                </Link>
-              ) : null}
               {bot.holds[0]?.reason === "budgetExceeded" ? (
                 <Button size="xs" variant="ghost" onClick={onOpenAccessTab}>
                   {gt("Raise limit")}
@@ -600,18 +587,34 @@ export function BotTasksTab({
               {gt("Open Group")}
             </Link>
           ) : null}
-          <Link
-            to="/$environmentId/$threadId"
-            params={buildThreadRouteParams(scopeThreadRef(environmentId, assignment.threadId))}
-            className={
-              done
-                ? "inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                : "inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-            }
-          >
-            {gt("Open thread")}
-            <ArrowUpRightIcon className="size-3" />
-          </Link>
+          {assignment.conversationId ? (
+            <Link
+              to="/silan"
+              search={{ environmentId, conversationId: assignment.conversationId }}
+              className={
+                done
+                  ? "inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                  : "inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              }
+            >
+              {gt("Open topic")}
+              <ArrowUpRightIcon className="size-3" />
+            </Link>
+          ) : !group && assignment.spaceId ? (
+            <Link
+              to="/spaces/$spaceId"
+              params={{ spaceId: assignment.spaceId }}
+              search={{ environmentId }}
+              className={
+                done
+                  ? "inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                  : "inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              }
+            >
+              {gt("Open space")}
+              <ArrowUpRightIcon className="size-3" />
+            </Link>
+          ) : null}
         </div>
       </div>
     );

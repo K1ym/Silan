@@ -125,7 +125,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
-import { useSearchableSetting } from "./settingsSearch";
+import { isSilanVisibleSearchItemId, useSearchableSetting } from "./settingsSearch";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
@@ -1350,36 +1350,13 @@ export function ChatSettingsPanel() {
           }
         />
         {isElectron ? <BrowserLinkTargetSetting disabled={false} /> : null}
-        <PullRequestLinksOpenInAppSetting />
+        {isSilanVisibleSearchItemId("pull-request-links-open-in-app") ? (
+          <PullRequestLinksOpenInAppSetting />
+        ) : null}
       </SettingsSection>
 
-      <SettingsSection id="confirmations" title={gt("Confirmations")}>
-        <SettingsRow
-          {...setting("terminal-close-confirmation")}
-          description={<T>Ask before closing terminals and stopping their running processes.</T>}
-          resetAction={
-            settings.confirmTerminalClose !== DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose ? (
-              <SettingResetButton
-                ariaLabel={gt("Reset terminal close confirmation to default")}
-                onClick={() =>
-                  updateSettings({
-                    confirmTerminalClose: DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.confirmTerminalClose}
-              onCheckedChange={(checked) =>
-                updateSettings({ confirmTerminalClose: Boolean(checked) })
-              }
-              aria-label={gt("Confirm terminal closing")}
-            />
-          }
-        />
-        {isElectron ? (
+      {isElectron ? (
+        <SettingsSection id="confirmations" title={gt("Confirmations")}>
           <SettingsRow
             {...setting("quit-confirmation")}
             description={<T>Hold mode also quits on two quick presses.</T>}
@@ -1421,8 +1398,8 @@ export function ChatSettingsPanel() {
               </Select>
             }
           />
-        ) : null}
-      </SettingsSection>
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection id="screen-reader" title={gt("Accessibility")}>
         <AdvancedSettings

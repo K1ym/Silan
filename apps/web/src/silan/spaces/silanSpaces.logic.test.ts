@@ -16,6 +16,7 @@ import {
   applyProposalReceiptToPrefs,
   applySpaceCreationMounts,
   buildSilanSpacesView,
+  resolveSilanConversationMount,
   computeMountSharingMap,
   EMPTY_SILAN_SPACE_PREFS,
   executeSpaceDialogSubmit,
@@ -778,5 +779,30 @@ describe("silanSpaces.logic", () => {
         createAndAttachProject: async () => ({ _tag: "Success" }),
       }),
     ).resolves.toEqual({ ok: true });
+  });
+
+  it("resolves conversation.mountId to the matching secondary mount before falling back to isDefault", () => {
+    const primaryMount = { id: "mnt-primary", isDefault: true, projectId: "proj-main" };
+    const secondaryMount = { id: "mnt-relay", isDefault: false, projectId: "proj-relay" };
+    const mounts = [primaryMount, secondaryMount] as const;
+
+    // Topic explicitly bound to the 2nd mount must NOT be misdisplayed as the primary mount.
+    expect(resolveSilanConversationMount(mounts, "mnt-relay")).toBe(secondaryMount);
+    // Missing or stale mountId falls back to isDefault, then mounts[0].
+    expect(resolveSilanConversationMount(mounts, null)).toBe(primaryMount);
+    expect(resolveSilanConversationMount(mounts, "mnt-removed")).toBe(primaryMount);
+    expect(
+      resolveSilanConversationMount(
+        [
+          { id: "mnt-a", isDefault: false },
+          { id: "mnt-b", isDefault: true },
+        ],
+        undefined,
+      )?.id,
+    ).toBe("mnt-b");
+    expect(resolveSilanConversationMount([{ id: "mnt-only", isDefault: false }], null)?.id).toBe(
+      "mnt-only",
+    );
+    expect(resolveSilanConversationMount([], "mnt-relay")).toBeNull();
   });
 });

@@ -6,21 +6,18 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { BotDecisionCardView } from "./BotDecisionCard";
 
-it("gates keyboard hints on focus, handles Enter/Esc safely, and stops Esc propagation", async () => {
+it("gates keyboard hints on focus, handles Enter safely, and never denies on Esc", async () => {
   const onApprove = vi.fn();
   const onDeny = vi.fn();
-  const onOuterKeyDown = vi.fn();
   await using screen = await render(
-    <div onKeyDown={onOuterKeyDown}>
-      <BotDecisionCardView
-        decision={{ id: SilanBotDecisionId.make("d1"), prompt: "Push to main", reason: null }}
-        botName="Ada"
-        timestamp={null}
-        pending={false}
-        onApprove={onApprove}
-        onDeny={onDeny}
-      />
-    </div>,
+    <BotDecisionCardView
+      decision={{ id: SilanBotDecisionId.make("d1"), prompt: "Push to main", reason: null }}
+      botName="Ada"
+      timestamp={null}
+      pending={false}
+      onApprove={onApprove}
+      onDeny={onDeny}
+    />,
   );
 
   const card = screen.getByTestId("bot-decision-card-d1").element() as HTMLElement;
@@ -29,14 +26,14 @@ it("gates keyboard hints on focus, handles Enter/Esc safely, and stops Esc propa
   await userEvent.tab();
   await expect.element(screen.getByTestId("bot-decision-card-d1")).toHaveFocus();
   await vi.waitFor(() => {
-    expect(card.querySelectorAll("kbd").length).toBe(2);
+    expect(card.querySelectorAll("kbd").length).toBe(1);
+    expect(card.querySelector("kbd")?.textContent).toBe("⏎");
   });
 
   await userEvent.tab();
   await expect.element(screen.getByRole("button", { name: /Deny/ })).toHaveFocus();
   await vi.waitFor(() => {
-    expect(card.querySelectorAll("kbd").length).toBe(1);
-    expect(card.querySelector("kbd")?.textContent).toBe("Esc");
+    expect(card.querySelectorAll("kbd").length).toBe(0);
   });
   await userEvent.keyboard("{Enter}");
   expect(onDeny).toHaveBeenCalledTimes(1);
@@ -44,17 +41,15 @@ it("gates keyboard hints on focus, handles Enter/Esc safely, and stops Esc propa
 
   card.focus();
   await vi.waitFor(() => {
-    expect(card.querySelectorAll("kbd").length).toBe(2);
+    expect(card.querySelectorAll("kbd").length).toBe(1);
   });
   await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
   expect(onApprove).not.toHaveBeenCalled();
   await userEvent.keyboard("{Enter}");
   expect(onApprove).toHaveBeenCalledTimes(1);
 
-  onOuterKeyDown.mockClear();
   await userEvent.keyboard("{Escape}");
-  expect(onDeny).toHaveBeenCalledTimes(2);
-  expect(onOuterKeyDown).not.toHaveBeenCalled();
+  expect(onDeny).toHaveBeenCalledTimes(1);
 
   card.blur();
   await vi.waitFor(() => {

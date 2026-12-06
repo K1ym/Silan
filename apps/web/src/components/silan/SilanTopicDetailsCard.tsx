@@ -16,6 +16,7 @@ import {
   type SilanConversationMessage,
   type SilanMessageId,
   type SilanSpaceId,
+  type SilanSpaceMountId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
@@ -66,7 +67,12 @@ import {
   setSilanActivePanel,
 } from "../../silan/shell/silanShellState";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
-import { SilanCreateSpaceDialog, SilanSpaceSeal, useSilanSpacesState } from "../../silan/spaces";
+import {
+  resolveSilanConversationMount,
+  SilanCreateSpaceDialog,
+  SilanSpaceSeal,
+  useSilanSpacesState,
+} from "../../silan/spaces";
 import { useEnvironmentQuery } from "../../state/query";
 import {
   primaryServerKeybindingsAtom,
@@ -151,6 +157,7 @@ export function SilanTopicDetailsCard({
   explicitEnvironmentId,
   conversationId,
   conversationSpaceId,
+  conversationMountId,
   conversationTitle,
   editable,
   messages,
@@ -174,6 +181,7 @@ export function SilanTopicDetailsCard({
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
   readonly conversationId: SilanConversationId;
   readonly conversationSpaceId: SilanSpaceId | null;
+  readonly conversationMountId?: SilanSpaceMountId | null | undefined;
   readonly conversationTitle?: string | null | undefined;
   readonly editable: boolean;
   readonly messages: ReadonlyArray<SilanConversationMessage>;
@@ -222,9 +230,7 @@ export function SilanTopicDetailsCard({
     (sp) =>
       (sp.status === "active" || sp.status === "paused") && sp.id !== (conversationSpaceId ?? null),
   );
-  const defaultMount = topicSpace?.mounts.find((m) => m.isDefault) ?? topicSpace?.mounts[0] ?? null;
-
-  // Git branch & worktree status from active delegated work or Space default mount
+  const defaultMount = resolveSilanConversationMount(topicSpace?.mounts, conversationMountId);
   const workWithThread = works.find((work) => work.delegation?.threadId !== undefined) ?? null;
   const gitThreadRef = workWithThread?.delegation?.threadId
     ? scopeThreadRef(environmentId, workWithThread.delegation.threadId)
@@ -233,20 +239,13 @@ export function SilanTopicDetailsCard({
     workWithThread?.resource.kind === "projectWorktree" ? workWithThread.resource.directory : null;
   const gitCwd = worktreeCwd ?? defaultMount?.workspaceRoot ?? null;
   const gitStatusQuery = useEnvironmentQuery(
-    gitCwd !== null
-      ? vcsEnvironment.status({
-          environmentId,
-          input: { cwd: gitCwd },
-        })
-      : null,
+    gitCwd !== null ? vcsEnvironment.status({ environmentId, input: { cwd: gitCwd } }) : null,
   );
   const isGitRepo = gitStatusQuery.data?.isRepo === true;
   const branchName =
     gitStatusQuery.data?.refName ??
     (workWithThread?.resource.kind === "projectWorktree" ? workWithThread.resource.branch : null);
-  const mountDisplayTitle = defaultMount
-    ? (defaultMount.label ?? defaultMount.repoTitle ?? null)
-    : null;
+  const mountDisplayTitle = defaultMount?.label ?? defaultMount?.repoTitle ?? null;
 
   // Understanding & memory mutations (unified memory entries)
   const canMutateMemory = useAtomValue(silan.mutateMemoryEntry.permissionAtom(environmentId));

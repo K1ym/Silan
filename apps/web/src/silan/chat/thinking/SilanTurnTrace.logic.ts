@@ -2,7 +2,11 @@ import type { SilanBotId } from "@t3tools/contracts/silan/bots";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
-import type { SilanRunActivity, SilanRunSummary } from "@t3tools/contracts/silan/protocol";
+import type {
+  SilanRunActivity,
+  SilanRunRecovery,
+  SilanRunSummary,
+} from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
 
 import {

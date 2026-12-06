@@ -905,3 +905,17 @@ export function resolveSilanTopicDisplayTitle(input: {
   }
   return input.fallback;
 }
+
+export function resolveSilanConversationMount<
+  TMount extends { readonly id: string; readonly isDefault?: boolean },
+>(
+  mounts: ReadonlyArray<TMount> | null | undefined,
+  mountId: string | null | undefined,
+): TMount | null {
+  if (!mounts || mounts.length === 0) return null;
+  if (mountId) {
+    const matched = mounts.find((mount) => mount.id === mountId);
+    if (matched) return matched;
+  }
+  return mounts.find((mount) => mount.isDefault) ?? mounts[0] ?? null;
+}

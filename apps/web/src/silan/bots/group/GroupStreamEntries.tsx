@@ -41,7 +41,7 @@ function formatGroupRoleTag(
   return { label: gt("Helping"), variant: "" };
 }
 
-export function GroupUserBubble({
+function GroupUserBubble({
   text,
   knownNames,
   landed,
@@ -105,7 +105,7 @@ export function createGroupInlineNotice(
   };
 }
 
-export function GroupInlineNoticeRow({
+function GroupInlineNoticeRow({
   environmentId,
   notice,
   knownMentionNames,
@@ -214,7 +214,7 @@ export function GroupInlineNoticeRow({
   );
 }
 
-export function GroupSilanAssistantRow({
+function GroupSilanAssistantRow({
   environmentId,
   conversationId,
   run,

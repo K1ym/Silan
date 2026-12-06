@@ -86,7 +86,6 @@ export function BotDecisionCardView({
       <div className="flex items-center justify-end gap-2 pt-1">
         <Button size="xs" variant="secondary" disabled={pending} onClick={onDeny}>
           {gt("Deny", { $context: "silan decision deny" })}
-          {focusScope !== "none" ? <Kbd aria-hidden="true">Esc</Kbd> : null}
         </Button>
         <Button size="xs" variant="default" disabled={pending} onClick={onApprove}>
           {gt("Allow")}

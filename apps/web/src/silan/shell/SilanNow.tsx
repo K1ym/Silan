@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   formatSilanRunnerName,
   resolveSilanSurfaceGate,
@@ -60,7 +59,6 @@ import {
   useSilanRememberedConversationId,
   useSilanShellEnvironmentState,
 } from "./silanShellState";
-import { recordSilanExpandToThread } from "./silanThreadReturn";
 import { resolveSilanUnconnectedNowMode } from "./silanUnconnectedSidebar.logic";
 
 const noPermissionAtom = Atom.make(false);
@@ -396,6 +394,7 @@ export function SilanNow({
     environmentId,
     activeConversationId,
     selection,
+    botRoster,
     nowState,
   } = useSilanShellEnvironmentState();
   const { spaces } = useSilanSpacesState(environmentId);
@@ -515,27 +514,44 @@ export function SilanNow({
       return;
     }
     if (targetEnvId === null) return;
-    if (target.conversationId !== undefined) {
+    const envSearch =
+      explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId };
+    const assignment = botRoster?.threadAssignments.find((a) => a.threadId === target.threadId);
+    const targetConvId = target.conversationId ?? assignment?.conversationId ?? null;
+    if (targetConvId !== null) {
       rememberSilanRouteSelection({
         explicitEnvironmentId,
         resolvedEnvironmentId: targetEnvId,
-        conversationId: target.conversationId,
+        conversationId: targetConvId,
       });
+      void navigate({ to: "/silan", search: { ...envSearch, conversationId: targetConvId } });
+      return;
     }
-    const originConversationId = target.conversationId ?? activeConversationId;
-    recordSilanExpandToThread({
-      threadRef: scopeThreadRef(targetEnvId, target.threadId),
-      origin: {
-        kind: "topic",
-        explicitEnvironmentId,
-        ...(originConversationId === undefined ? {} : { conversationId: originConversationId }),
-      },
-      scrollEnvironmentId: targetEnvId,
-    });
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId: targetEnvId, threadId: target.threadId },
-    });
+    if (assignment?.groupId) {
+      void navigate({
+        to: "/groups/$groupId",
+        params: { groupId: assignment.groupId },
+        search: envSearch,
+      });
+      return;
+    }
+    if (assignment?.botId) {
+      void navigate({
+        to: "/bots/$botId",
+        params: { botId: assignment.botId },
+        search: envSearch,
+      });
+      return;
+    }
+    if (assignment?.spaceId) {
+      void navigate({
+        to: "/spaces/$spaceId",
+        params: { spaceId: assignment.spaceId },
+        search: envSearch,
+      });
+      return;
+    }
+    void navigate({ to: "/inbox", search: envSearch });
   };
 
   const returnToChat = useSilanReturnToChat();

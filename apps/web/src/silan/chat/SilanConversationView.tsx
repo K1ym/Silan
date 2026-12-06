@@ -65,6 +65,7 @@ import {
 import { SilanRightPanelHost } from "../../components/silan/SilanRightPanelHost";
 import { type TopicBotSummary } from "../../components/silan/SilanTopicDetailsCard";
 import { SilanTopicsPopover } from "../../components/silan/SilanTopicsPopover";
+import { resolveSilanConversationMount } from "../spaces/silanSpaces.logic";
 import { classifySilanWork, type WorkAvatarState } from "./thinking/WorkApproval.logic";
 import {
   emptyNotes,
@@ -280,9 +281,11 @@ export function SilanConversation({
       if (work.projectId) return work.projectId;
       if (work.resource.kind === "projectWorktree") return work.resource.projectId;
     }
-    const spaceDefaultMount =
-      currentSpace?.mounts.find((m) => m.isDefault) ?? currentSpace?.mounts[0] ?? null;
-    if (spaceDefaultMount) return spaceDefaultMount.projectId;
+    const activeMount = resolveSilanConversationMount(
+      currentSpace?.mounts,
+      currentConversation?.mountId ?? null,
+    );
+    if (activeMount) return activeMount.projectId;
     return null;
   })();
   const selectedProject =

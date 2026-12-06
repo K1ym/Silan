@@ -5,7 +5,6 @@ import type { SilanWork, SilanWorkProgress } from "@t3tools/contracts/silan/work
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import { T, useGT } from "gt-react";
 import {
-  ArrowUpRightIcon,
   CheckIcon,
   ChevronRightIcon,
   CircleIcon,
@@ -312,40 +311,20 @@ export function WorkItemRow({
               </span>
             </button>
           ) : null}
-          {delegation?.threadId ? (
-            onOpenWorkInPanel ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{ environmentId, threadId: delegation.threadId }}
-                      data-silan-pill-btn=""
-                      onClick={onRememberSelection}
-                      aria-label={gt("Expand to thread")}
-                      className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
-                    />
-                  }
-                >
-                  <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
-                </TooltipTrigger>
-                <TooltipPopup>{gt("Expand to thread")}</TooltipPopup>
-              </Tooltip>
-            ) : (
-              <Link
-                to="/$environmentId/$threadId"
-                params={{ environmentId, threadId: delegation.threadId }}
-                data-silan-pill-btn=""
-                onClick={onRememberSelection}
-                aria-label={gt("Expand to thread")}
-                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
-              >
-                <PanelRightIcon aria-hidden="true" className="size-3" />
-                <span>
-                  {changedFiles.length > 0 ? gt("View diff in panel") : gt("Expand to thread")}
-                </span>
-              </Link>
-            )
+          {!onOpenWorkInPanel && delegation?.threadId ? (
+            <Link
+              to="/$environmentId/$threadId"
+              params={{ environmentId, threadId: delegation.threadId }}
+              data-silan-pill-btn=""
+              onClick={onRememberSelection}
+              aria-label={gt("Expand to thread")}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
+            >
+              <PanelRightIcon aria-hidden="true" className="size-3" />
+              <span>
+                {changedFiles.length > 0 ? gt("View diff in panel") : gt("Expand to thread")}
+              </span>
+            </Link>
           ) : null}
           {canStop ? (
             <Tooltip>

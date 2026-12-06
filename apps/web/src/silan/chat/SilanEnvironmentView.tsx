@@ -457,6 +457,7 @@ export function SilanEnvironmentView({
             explicitEnvironmentId={explicitEnvironmentId}
             conversationId={conversationId}
             conversationSpaceId={active?.conversation?.spaceId ?? null}
+            conversationMountId={active?.conversation?.mountId ?? null}
             conversationTitle={active?.conversation?.title ?? null}
             editable={active?.conversation?.lifecycle === "active"}
             messages={active?.messages ?? emptyMessages}

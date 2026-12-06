@@ -575,8 +575,7 @@ function WorkFailureCard({
               <InlineButton tone="muted" onClick={() => onOpenWorkInPanel(work, "terminal")}>
                 <T>Open in panel</T>
               </InlineButton>
-            ) : null}
-            {delegation?.threadId ? (
+            ) : delegation?.threadId ? (
               <InlineButton
                 tone="muted"
                 onClick={onRememberSelection}

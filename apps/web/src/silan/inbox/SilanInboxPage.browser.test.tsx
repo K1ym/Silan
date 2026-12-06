@@ -569,8 +569,10 @@ describe("SilanInboxPage", () => {
       });
     });
 
-    // Accept verified code branch work
-    const acceptWorkButton = screen.getByRole("button", { name: "Accept and merge to main" });
+    // Return for changes calls rejectWork; Accept changes calls acceptWork (never claims git merge)
+    const rejectWorkButton = screen.getByRole("button", { name: "Return for changes" });
+    await expect.element(rejectWorkButton).toBeEnabled();
+    const acceptWorkButton = screen.getByRole("button", { name: "Accept changes" });
     await expect.element(acceptWorkButton).toBeEnabled();
     await userEvent.click(acceptWorkButton);
     await vi.waitFor(() => {

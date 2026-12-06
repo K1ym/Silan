@@ -74,7 +74,7 @@ const sampleProposal: SilanWork = {
   },
 };
 
-it("approves on Enter, denies on Escape, and ignores Cmd+Enter or focused child buttons", async () => {
+it("approves on Enter, does not deny on Escape, and ignores Cmd+Enter or focused child buttons", async () => {
   const onPrimary = vi.fn();
   const onSecondary = vi.fn();
   await using screen = await render(
@@ -98,7 +98,7 @@ it("approves on Enter, denies on Escape, and ignores Cmd+Enter or focused child 
   card!.focus();
   expect(document.activeElement).toBe(card);
   await vi.waitFor(() => {
-    expect(screen.container.querySelectorAll("[data-silan-card-kcap]").length).toBe(2);
+    expect(screen.container.querySelectorAll("[data-silan-card-kcap]").length).toBe(1);
   });
 
   // Cmd+Enter is reserved for composer send and must not trigger the approval card.
@@ -109,18 +109,19 @@ it("approves on Enter, denies on Escape, and ignores Cmd+Enter or focused child 
   expect(onPrimary).toHaveBeenCalledTimes(1);
   expect(onSecondary).not.toHaveBeenCalled();
 
+  // Escape must not silently reject or revoke a pending approval.
   await userEvent.keyboard("{Escape}");
-  expect(onSecondary).toHaveBeenCalledTimes(1);
+  expect(onSecondary).not.toHaveBeenCalled();
 
   // When focus moves onto the secondary button, Enter activates that button rather than Allow,
-  // so only the Esc keycap stays visible.
+  // so the primary Enter keycap hides.
   const noButton = screen.getByRole("button", { name: "No" });
   (await noButton.element()).focus();
   await vi.waitFor(() => {
-    expect(screen.container.querySelectorAll("[data-silan-card-kcap]").length).toBe(1);
+    expect(screen.container.querySelectorAll("[data-silan-card-kcap]").length).toBe(0);
   });
   await userEvent.keyboard("{Enter}");
-  expect(onSecondary).toHaveBeenCalledTimes(2);
+  expect(onSecondary).toHaveBeenCalledTimes(1);
   expect(onPrimary).toHaveBeenCalledTimes(1);
 
   (await noButton.element()).blur();

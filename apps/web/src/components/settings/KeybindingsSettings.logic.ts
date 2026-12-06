@@ -227,22 +227,40 @@ export interface KeybindingGroup {
   readonly rows: ReadonlyArray<KeybindingRow>;
 }
 
-const HIDDEN_SILAN_KEYBINDING_COMMANDS: ReadonlySet<string> = new Set([
-  "theme.select",
-  "themeEditor.toggle",
-  "composer.dictation",
-  "thread.settle",
-  "thread.pin",
-  "chat.new",
-  "chat.newLocal",
-  "chat.newWithoutProject",
+const SILAN_VISIBLE_KEYBINDING_COMMANDS: ReadonlySet<string> = new Set([
+  "silan.open",
+  "silan.new",
+  "commandPalette.toggle",
+  "sidebar.toggle",
+  "rightPanel.toggle",
+  "rightPanel.new",
+  "rightPanel.toggleMaximized",
+  "rightPanel.close",
+  "navigation.back",
+  "navigation.forward",
+  "workspace.focusNext",
+  "workspace.focusPrevious",
+  "chat.find",
+  "composer.stash",
+  "composer.sendAlternate",
+  "composer.effort",
+  "composer.increaseEffort",
+  "composer.decreaseEffort",
+  "modelPicker.toggle",
+  "thread.stop",
+  "thread.steerQueuedMessage",
+  "thread.editQueuedMessage",
+  "thread.previous",
+  "thread.next",
+  "thread.copyReference",
+  "thread.regenerateTitle",
+  "thread.undo",
+  "appearance.cycle",
+  "usage.open",
 ]);
 
 export function isSilanVisibleKeybindingCommand(command: KeybindingCommand): boolean {
-  const raw = String(command);
-  if (HIDDEN_SILAN_KEYBINDING_COMMANDS.has(raw)) return false;
-  if (raw.startsWith("thread.jump.")) return false;
-  return true;
+  return SILAN_VISIBLE_KEYBINDING_COMMANDS.has(String(command));
 }
 
 const KEYBINDING_GROUPS = [

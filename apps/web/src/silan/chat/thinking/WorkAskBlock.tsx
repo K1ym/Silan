@@ -511,7 +511,7 @@ export function WorkAskBlock({
               <T>View diff in panel</T>
             </InlineButton>
           ) : null}
-          {work.delegation?.threadId ? (
+          {!onOpenWorkInPanel && work.delegation?.threadId ? (
             <InlineButton
               tone="default"
               onClick={onRememberSelection}
@@ -541,11 +541,6 @@ export function WorkAskBlock({
                 onClick={onSecondary}
               >
                 <span>{secondaryLabel}</span>
-                {focusScope !== "none" ? (
-                  <kbd data-silan-card-kcap="" aria-hidden="true">
-                    Esc
-                  </kbd>
-                ) : null}
               </button>
             ) : null}
             {onPrimary ? (

@@ -49,13 +49,7 @@ import { CreateBotDialog } from "./CreateBotDialog";
 import { SilanBotAvatar, SilanGroupAvatar } from "./SilanBotAvatar";
 import { CreateGroupDialog } from "./SilanGroupPage";
 
-export {
-  formatBotActivityShort,
-  formatBotRoleLabel,
-  formatBotShortRoleBadge,
-  formatBotSourceBadge,
-  KeepTemporaryBotDialog,
-} from "./BotProposalAndKeepDialogs";
+export { formatBotSourceBadge, KeepTemporaryBotDialog } from "./BotProposalAndKeepDialogs";
 export { CreateBotDialog } from "./CreateBotDialog";
 
 const emptyProviders = Atom.make<ReadonlyArray<never>>([]);

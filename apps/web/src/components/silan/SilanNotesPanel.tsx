@@ -15,7 +15,6 @@ import { UiProvider } from "@t3tools/notes/app/ui-context";
 import { WorkspaceProvider } from "@t3tools/notes/app/workspace-context";
 import { pageName } from "@t3tools/notes/core/block-tree";
 import { LAND_EVENT, requestLanding } from "@t3tools/notes/editor/landing";
-import { exportMarkdown } from "@t3tools/notes/model/operations";
 import { newPageWrites, pagePatchWrites } from "@t3tools/notes/model/actions";
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -33,6 +32,7 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { SilanNoteToc } from "../../silan/notes/SilanNoteToc";
+import { exportSilanNoteMarkdown } from "../../silan/notes/silanNoteExport.logic";
 import { SilanNotesCompactToolbar } from "../../silan/notes/SilanNotesCompactToolbar";
 import {
   extractNoteTocEntries,
@@ -568,17 +568,12 @@ export default function SilanNotesPanel({
           markdownCopied={markdownCopied}
           onCopyMarkdown={() => {
             if (!page) return;
-            const md = exportMarkdown(
-              {
-                state: { ...editor.getState(), pages: { [page.id]: page } },
-                selectedPageId: page.id,
-                author: { id: environmentId, name: environmentId },
-                canEdit: () => false,
-                commit: () => undefined,
-              },
-              { page_id: page.id },
-            );
-            copyMarkdownToClipboard(md.markdown, undefined);
+            const markdown = exportSilanNoteMarkdown({
+              state: editor.getState(),
+              page,
+              authorId: environmentId,
+            });
+            copyMarkdownToClipboard(markdown, undefined);
           }}
           onArchive={() => {
             if (!pageId) return;

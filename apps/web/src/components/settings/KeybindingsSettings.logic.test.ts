@@ -1,5 +1,9 @@
 import { assert, describe, expect, it } from "vite-plus/test";
-import type { ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import {
+  STATIC_KEYBINDING_COMMANDS,
+  type KeybindingCommand,
+  type ResolvedKeybindingsConfig,
+} from "@t3tools/contracts";
 import {
   compileResolvedKeybindingsConfig,
   parseKeybindingShortcut,
@@ -10,6 +14,7 @@ import { resolveShortcutCommand } from "../../keybindings";
 import {
   buildKeybindingRows,
   buildWhenVariableOptions,
+  isSilanVisibleKeybindingCommand,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
@@ -311,5 +316,60 @@ describe("KeybindingsSettings.logic", () => {
     );
 
     expect(rows.map((row) => row.conflicts)).toEqual([[], []]);
+  });
+
+  it("uses an explicit Silan allowlist that keeps core shortcuts and hides T3 IDE commands", () => {
+    for (const allowed of [
+      "silan.open",
+      "silan.new",
+      "commandPalette.toggle",
+      "sidebar.toggle",
+      "rightPanel.toggle",
+      "navigation.back",
+      "navigation.forward",
+      "chat.find",
+      "composer.sendAlternate",
+      "composer.effort",
+      "thread.stop",
+      "thread.copyReference",
+      "appearance.cycle",
+      "usage.open",
+    ] as const satisfies ReadonlyArray<KeybindingCommand>) {
+      expect(isSilanVisibleKeybindingCommand(allowed), allowed).toBe(true);
+    }
+
+    for (const hidden of [
+      "terminal.toggle",
+      "terminal.split",
+      "filePicker.toggle",
+      "projectSearch.toggle",
+      "preview.toggle",
+      "diff.toggle",
+      "pullRequest.copyNumber",
+      "composer.sendBackground",
+      "composer.sendAndNewThread",
+      "composer.previousWorktree",
+      "composer.branch",
+      "composer.host",
+      "composer.mode",
+      "chat.new",
+      "chat.newLocal",
+      "theme.select",
+      "themeEditor.toggle",
+      "thread.jump.1",
+      "modelPicker.jump.1",
+      "usage.period.day",
+      "script.test.run",
+    ] as const satisfies ReadonlyArray<KeybindingCommand>) {
+      expect(isSilanVisibleKeybindingCommand(hidden), hidden).toBe(false);
+    }
+
+    const visibleStatic = STATIC_KEYBINDING_COMMANDS.filter(isSilanVisibleKeybindingCommand);
+    expect(visibleStatic.length).toBeLessThanOrEqual(30);
+    expect(
+      visibleStatic.filter((cmd) =>
+        /^(?:terminal|preview|diff|pullRequest|filePicker|projectSearch|script)\./.test(cmd),
+      ),
+    ).toEqual([]);
   });
 });

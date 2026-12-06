@@ -1,6 +1,5 @@
 // @effect-diagnostics globalDate:off -- Inbox relative day/time labels follow the user's device calendar.
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   SILAN_FLOWER_PATH,
   summarizeSilanEnvironmentFacts,
@@ -37,7 +36,6 @@ import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { formatDayAwareTimestamp, parseTimestampDate } from "../../timestampFormat";
-import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   extractBotCommandErrorMessage,
   silanBots,
@@ -49,10 +47,10 @@ import {
   rememberSilanRouteSelection,
   silanEnvironmentSelectionAtom,
 } from "../shell/silanShellState";
-import { recordSilanExpandToThread } from "../shell/silanThreadReturn";
 import { SilanEmptyIllustration } from "../silanEmptyIllustration";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
+import { formatInboxActionButtonLabel, formatInboxKindLabel } from "./silanInboxLabels";
 import {
   parseSilanInboxSpaceFilter,
   projectSilanInboxView,
@@ -338,20 +336,29 @@ function SilanInboxConnectedView({
       return;
     }
 
-    if (mutation.kind === "openThread") {
-      const threadRef = scopeThreadRef(environmentId, mutation.threadId);
-      recordSilanExpandToThread({
-        threadRef,
-        origin: {
-          kind: "inbox",
-          explicitEnvironmentId,
-          ...(search.space === undefined ? {} : { space: search.space }),
-        },
-        scrollEnvironmentId: environmentId,
-      });
+    if (mutation.kind === "openGroup") {
       void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(threadRef),
+        to: "/groups/$groupId",
+        params: { groupId: mutation.groupId },
+        search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
+      });
+      return;
+    }
+
+    if (mutation.kind === "openBot") {
+      void navigate({
+        to: "/bots/$botId",
+        params: { botId: mutation.botId },
+        search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
+      });
+      return;
+    }
+
+    if (mutation.kind === "openSpace") {
+      void navigate({
+        to: "/spaces/$spaceId",
+        params: { spaceId: mutation.spaceId },
+        search: explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
       });
       return;
     }
@@ -559,23 +566,22 @@ function SilanInboxConnectedView({
             explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
         });
         return;
-      case "thread": {
-        const threadRef = scopeThreadRef(environmentId, sourceLink.threadId);
-        recordSilanExpandToThread({
-          threadRef,
-          origin: {
-            kind: "inbox",
-            explicitEnvironmentId,
-            ...(search.space === undefined ? {} : { space: search.space }),
-          },
-          scrollEnvironmentId: environmentId,
-        });
+      case "bot":
         void navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(threadRef),
+          to: "/bots/$botId",
+          params: { botId: sourceLink.botId },
+          search:
+            explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
         });
         return;
-      }
+      case "space":
+        void navigate({
+          to: "/spaces/$spaceId",
+          params: { spaceId: sourceLink.spaceId },
+          search:
+            explicitEnvironmentId === undefined ? {} : { environmentId: explicitEnvironmentId },
+        });
+        return;
       case "workDiff":
         if (sourceLink.projectId) {
           setActivePanelProjectId(sourceLink.projectId);
@@ -594,51 +600,11 @@ function SilanInboxConnectedView({
     }
   };
 
-  const renderKindLabel = (category: SilanInboxCategory): string => {
-    switch (category) {
-      case "approve":
-        return gt("Delegation approval");
-      case "propose":
-        return gt("Bot proposal");
-      case "ask":
-        return gt("Bot question");
-      case "accept":
-        return gt("Acceptance");
-    }
-  };
+  const renderKindLabel = (category: SilanInboxCategory): string =>
+    formatInboxKindLabel(category, gt);
 
-  const renderActionButtonLabel = (btn: SilanInboxCardButton): string => {
-    switch (btn.labelKind) {
-      case "allow":
-        return gt("Allow");
-      case "allowDelete":
-        return gt("Allow delete");
-      case "deny":
-        return gt("Deny", { $context: "silan inbox" });
-      case "dismissProposal":
-        return gt("Dismiss", { $context: "silan inbox" });
-      case "editProposal":
-        return gt("Edit details…");
-      case "acceptProposal":
-        return gt("Create and enable");
-      case "customChoice":
-        return btn.customLabel ?? gt("Confirm");
-      case "confirmContinue":
-        return gt("Confirm and continue");
-      case "replyInTopic":
-        return gt("Reply in topic");
-      case "openThread":
-        return gt("Open thread");
-      case "keepOnBranch":
-        return gt("Keep on branch");
-      case "acceptMergeMain":
-        return gt("Accept and merge to main");
-      case "returnForChanges":
-        return gt("Return for changes");
-      case "acceptKeep":
-        return gt("Accept and keep");
-    }
-  };
+  const renderActionButtonLabel = (btn: SilanInboxCardButton): string =>
+    formatInboxActionButtonLabel(btn, gt);
 
   const renderProposalDescription = (card: SilanInboxCard) => {
     const meta = card.proposalMeta;
@@ -756,6 +722,19 @@ function SilanInboxConnectedView({
         </button>
       );
     }
+    if (sourceLink.kind === "bot") {
+      return (
+        <button
+          type="button"
+          data-silan-inb-txt-btn="muted"
+          className="focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
+          onClick={() => handleOpenSourceLink(sourceLink)}
+        >
+          <span className="max-w-72 truncate">{gt("Open {bot}", { bot: sourceLink.title })}</span>
+          <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
+        </button>
+      );
+    }
     return (
       <button
         type="button"
@@ -763,7 +742,7 @@ function SilanInboxConnectedView({
         className="focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset outline-none"
         onClick={() => handleOpenSourceLink(sourceLink)}
       >
-        <span>{gt("Inspect in thread")}</span>
+        <span className="max-w-72 truncate">{gt("In “{space}”", { space: sourceLink.title })}</span>
         <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
       </button>
     );

@@ -396,7 +396,7 @@ describe("Work card", () => {
     expect(partitioned.trailing).toEqual([selfApproved, proposal]);
   });
 
-  it("maps Enter and Escape on the approval block while ignoring Cmd+Enter and child buttons", () => {
+  it("maps Enter on the approval block while never rejecting on Escape or Cmd+Enter", () => {
     const base = {
       metaKey: false,
       ctrlKey: false,
@@ -408,13 +408,11 @@ describe("Work card", () => {
       canSecondary: true,
     };
     expect(workAskKeyboardAction({ ...base, key: "Enter" })).toBe("primary");
-    expect(workAskKeyboardAction({ ...base, key: "Escape" })).toBe("secondary");
+    expect(workAskKeyboardAction({ ...base, key: "Escape" })).toBeNull();
     expect(workAskKeyboardAction({ ...base, key: "Enter", metaKey: true })).toBeNull();
     expect(workAskKeyboardAction({ ...base, key: "Enter", ctrlKey: true })).toBeNull();
     expect(workAskKeyboardAction({ ...base, key: "Enter", onInteractiveChild: true })).toBeNull();
-    expect(workAskKeyboardAction({ ...base, key: "Escape", onInteractiveChild: true })).toBe(
-      "secondary",
-    );
+    expect(workAskKeyboardAction({ ...base, key: "Escape", onInteractiveChild: true })).toBeNull();
     expect(formatWorkRunnerName("acpRegistry_devin")).toBe("Devin");
     expect(formatWorkRunnerName("claudeAgent")).toBe("Claude");
   });

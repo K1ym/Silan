@@ -6,5 +6,9 @@ export {
   type SilanSpaceSealSize,
   type SilanSpaceSealTarget,
 } from "./SilanSpaceSeal";
-export { validateSpaceRouteSearch, type SpaceRouteSearch } from "./silanSpaces.logic";
+export {
+  resolveSilanConversationMount,
+  validateSpaceRouteSearch,
+  type SpaceRouteSearch,
+} from "./silanSpaces.logic";
 export { useSilanSpacesState } from "./silanSpacesState";

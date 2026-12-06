@@ -10,8 +10,10 @@ import {
 } from "../../../components/silan/SilanComposerPillControls";
 import {
   shouldSubmitSilanComposerKeyDown,
+  type SilanComposerEffortValue,
   type SilanComposerModelChoice,
   type SilanComposerOverrideScope,
+  type SilanModelThinkingSpec,
 } from "../../../components/silan/silanComposerPill.logic";
 import { SilanQueueCloud } from "../../../components/silan/SilanQueueCloud";
 import {
@@ -99,8 +101,8 @@ export function GroupComposerSection({
     readonly activeModelLabel: string;
     readonly modelIsOnce: boolean;
     readonly supportedEfforts: ReadonlyArray<SilanReasoningEffort>;
-    readonly thinking: boolean;
-    readonly activeEffort: SilanReasoningEffort | null;
+    readonly thinking: SilanModelThinkingSpec;
+    readonly activeEffort: SilanComposerEffortValue;
     readonly effortIsOnce: boolean;
     readonly defaultEffort: SilanReasoningEffort | null;
   };
@@ -113,7 +115,7 @@ export function GroupComposerSection({
   readonly onChangeCaretOffset: (offset: number) => void;
   readonly onSelectModel: (modelId: string, scope: SilanComposerOverrideScope) => void;
   readonly onSelectEffort: (
-    effort: SilanReasoningEffort | null,
+    effort: SilanComposerEffortValue,
     scope: SilanComposerOverrideScope,
   ) => void;
   readonly onToggleFavoriteModel: (modelId: string) => void;
