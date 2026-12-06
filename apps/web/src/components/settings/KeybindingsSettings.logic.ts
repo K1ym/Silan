@@ -252,7 +252,6 @@ const SILAN_VISIBLE_KEYBINDING_COMMANDS: ReadonlySet<string> = new Set([
   "thread.editQueuedMessage",
   "thread.previous",
   "thread.next",
-  "thread.copyReference",
   "thread.regenerateTitle",
   "thread.undo",
   "appearance.cycle",

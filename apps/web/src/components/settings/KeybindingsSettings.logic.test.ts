@@ -331,7 +331,6 @@ describe("KeybindingsSettings.logic", () => {
       "composer.sendAlternate",
       "composer.effort",
       "thread.stop",
-      "thread.copyReference",
       "appearance.cycle",
       "usage.open",
     ] as const satisfies ReadonlyArray<KeybindingCommand>) {
@@ -346,6 +345,7 @@ describe("KeybindingsSettings.logic", () => {
       "preview.toggle",
       "diff.toggle",
       "pullRequest.copyNumber",
+      "thread.copyReference",
       "composer.sendBackground",
       "composer.sendAndNewThread",
       "composer.previousWorktree",

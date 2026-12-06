@@ -25,7 +25,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
       label: "Build workstation",
       serverConfig: {
         keybindings: compileResolvedKeybindingsConfig([
-          { command: "composer.sendBackground", key: "mod+alt+enter", when: "false" },
+          { command: "composer.sendAlternate", key: "mod+enter", when: "false" },
         ]),
         keybindingsConfigPath: null,
         availableEditors: [],
@@ -133,7 +133,7 @@ it("unassigns a default shortcut and restores its condition when one is assigned
       });
 
       const unassigned = screen.getByRole("button", {
-        name: "Edit shortcut for Composer: Start in Background: Unassigned",
+        name: "Edit shortcut for Composer: Opposite Queue or Steer Action: Unassigned",
       });
       const save = screen.getByRole("button", { name: "Save" });
       await unassigned.click();
@@ -148,9 +148,9 @@ it("unassigns a default shortcut and restores its condition when one is assigned
       expect(mutate).toHaveBeenLastCalledWith({
         environmentId: "env",
         input: expect.objectContaining({
-          command: "composer.sendBackground",
-          when: "composerFocus && draftThreadRoute",
-          replace: { command: "composer.sendBackground", key: "mod+alt+enter", when: "false" },
+          command: "composer.sendAlternate",
+          when: "composerFocus && turnRunning",
+          replace: { command: "composer.sendAlternate", key: "mod+enter", when: "false" },
         }),
       });
     },
