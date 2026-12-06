@@ -377,6 +377,7 @@ it.effect(
         "readWorkFile",
         "recordJudgement",
         "appendToNote",
+        "replaceNoteMarkdown",
         "updateNote",
         "moveNote",
         "setNoteLifecycle",
@@ -606,6 +607,7 @@ it("prunes unreachable tools dynamically and achieves substantial per-round toke
   }).map((t) => t.name);
   assert.includeMembers(withNotes, [
     "appendToNote",
+    "replaceNoteMarkdown",
     "updateNote",
     "moveNote",
     "setNoteLifecycle",

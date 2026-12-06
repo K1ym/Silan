@@ -39,6 +39,9 @@ export const layer = McpToolAccess.toLayer(SilanNotesToolkit, {
   t3_notes_import_markdown: ownerOperation((service, caller, input) =>
     service.importNoteMarkdown(caller, input),
   ),
+  t3_notes_replace_markdown: ownerOperation((service, caller, input) =>
+    service.replaceNoteMarkdown(caller, input),
+  ),
   t3_notes_update_page: ownerOperation((service, caller, input) =>
     service.updateNotePage(caller, input),
   ),

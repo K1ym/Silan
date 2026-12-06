@@ -214,7 +214,7 @@ const blockChange = Schema.Union([
   Schema.Struct({ action: Schema.Literal("put"), block: SilanNoteBlockData }),
   Schema.Struct({ action: Schema.Literal("delete"), blockId: SilanNoteBlockId }),
 ]);
-export const SilanNoteBlockChanges = Schema.Array(blockChange).check(Schema.isMaxLength(32));
+export const SilanNoteBlockChanges = Schema.Array(blockChange).check(Schema.isMaxLength(64));
 export type SilanNoteBlockChanges = typeof SilanNoteBlockChanges.Type;
 const blockChanges = Schema.optionalKey(SilanNoteBlockChanges);
 const target = { objectId: SilanWorkObjectId, expectedRevision: SilanRevision };
@@ -243,14 +243,14 @@ const mutation = Schema.Union([
 export type SilanNoteMutation = typeof mutation.Type;
 export const SilanMutateNotesInput = Schema.Struct({
   commandId: CommandId.check(Schema.isMaxLength(128)),
-  mutations: Schema.NonEmptyArray(mutation).check(Schema.isMaxLength(16)),
+  mutations: Schema.NonEmptyArray(mutation).check(Schema.isMaxLength(64)),
 }).check(
   Schema.makeFilter(
     ({ mutations }) =>
       mutations.reduce(
         (count, change) => count + ("blocks" in change ? (change.blocks?.length ?? 0) : 0),
         0,
-      ) <= 32,
+      ) <= 64,
   ),
 );
 export type SilanMutateNotesInput = typeof SilanMutateNotesInput.Type;
@@ -313,6 +313,7 @@ export class SilanNoteError extends Schema.TaggedError<SilanNoteError>()("SilanN
   deletedRevision: Schema.optionalKey(SilanRevision),
   reason: Schema.Literals([
     "notFound",
+    "blockNotFound",
     "exists",
     "readOnly",
     "invalidChange",
@@ -496,10 +497,38 @@ export const SilanExportNoteMarkdownInput = Schema.Struct({
   cursor: Schema.optionalKey(exportCursor),
   limitBytes: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 4, maximum: 8192 }))),
 });
+export const SilanNoteBlockColor = Schema.Literals([
+  "",
+  "gray",
+  "brown",
+  "orange",
+  "yellow",
+  "green",
+  "blue",
+  "purple",
+  "pink",
+  "red",
+  "gray_background",
+  "brown_background",
+  "orange_background",
+  "yellow_background",
+  "green_background",
+  "blue_background",
+  "purple_background",
+  "pink_background",
+  "red_background",
+]);
+export type SilanNoteBlockColor = typeof SilanNoteBlockColor.Type;
+
 const exportNoteBlock = Schema.Struct({
   id: SilanNoteBlockId,
   kind: Schema.String,
   text: Schema.String,
+  color: Schema.optionalKey(SilanNoteBlockColor),
+  icon: Schema.optionalKey(Schema.String),
+  checked: Schema.optionalKey(Schema.Boolean),
+  language: Schema.optionalKey(Schema.String),
+  parentBlockId: Schema.optionalKey(SilanNoteBlockId),
 });
 export const SilanExportNoteMarkdownResult = Schema.Struct({
   objectId: SilanWorkObjectId,
@@ -536,17 +565,42 @@ export const SilanCreateNoteBlockInput = Schema.Struct({
       "bullet",
       "numbered",
       "quote",
+      "callout",
       "divider",
       "code",
     ]),
   ),
   text: noteText,
+  icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  color: Schema.optionalKey(SilanNoteBlockColor),
 }).check(Schema.makeFilter((input) => !(input.parentBlockId && input.afterBlockId)));
 export const SilanImportNoteMarkdownInput = Schema.Struct({
   commandId,
   ...target,
   markdown: noteText,
 });
+const replaceMarkdown = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isPattern(/\S/u),
+  Schema.makeFilter(isWellFormedUnicode),
+  Schema.isMaxLength(65_536),
+  Schema.makeFilter((value) => new TextEncoder().encode(value).length <= 131_072),
+);
+export const SilanReplaceNoteMarkdownInput = Schema.Struct({
+  commandId,
+  ...target,
+  markdown: replaceMarkdown,
+  targetBlockIds: Schema.optionalKey(
+    Schema.NonEmptyArray(SilanNoteBlockId).check(Schema.isMaxLength(128)),
+  ),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.targetBlockIds === undefined ||
+      new Set(input.targetBlockIds).size === input.targetBlockIds.length ||
+      "targetBlockIds must not contain duplicates",
+  ),
+);
 export const SilanUpdateNotePageInput = Schema.Struct({
   commandId,
   ...target,
@@ -573,27 +627,6 @@ export const SilanSetNotePageLifecycleInput = Schema.Struct({
   ...target,
   lifecycle: Schema.Literals(["archived", "trashed", "active"]),
 });
-const blockColor = Schema.Literals([
-  "",
-  "gray",
-  "brown",
-  "orange",
-  "yellow",
-  "green",
-  "blue",
-  "purple",
-  "pink",
-  "red",
-  "gray_background",
-  "brown_background",
-  "orange_background",
-  "yellow_background",
-  "green_background",
-  "blue_background",
-  "purple_background",
-  "pink_background",
-  "red_background",
-]);
 export const SilanNoteBlockPatch = Schema.Struct({
   blockId: SilanNoteBlockId,
   text: Schema.optionalKey(noteText),
@@ -601,7 +634,7 @@ export const SilanNoteBlockPatch = Schema.Struct({
   kind: SilanCreateNoteBlockInput.fields.kind,
   checked: Schema.optionalKey(Schema.Boolean),
   language: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
-  color: Schema.optionalKey(blockColor),
+  color: Schema.optionalKey(SilanNoteBlockColor),
   icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
 }).check(
   Schema.makeFilter(
@@ -621,7 +654,7 @@ const blockIds = Schema.NonEmptyArray(SilanNoteBlockId).check(Schema.isMaxLength
 export const SilanUpdateNoteBlocksInput = Schema.Struct({
   commandId,
   ...target,
-  blocks: Schema.NonEmptyArray(SilanNoteBlockPatch).check(Schema.isMaxLength(32)),
+  blocks: Schema.NonEmptyArray(SilanNoteBlockPatch).check(Schema.isMaxLength(64)),
 });
 export const SilanDeleteNoteBlocksInput = Schema.Struct({
   commandId,
@@ -651,6 +684,7 @@ export type SilanExportNoteMarkdownResult = typeof SilanExportNoteMarkdownResult
 export type SilanCreateNotePageInput = typeof SilanCreateNotePageInput.Type;
 export type SilanCreateNoteBlockInput = typeof SilanCreateNoteBlockInput.Type;
 export type SilanImportNoteMarkdownInput = typeof SilanImportNoteMarkdownInput.Type;
+export type SilanReplaceNoteMarkdownInput = typeof SilanReplaceNoteMarkdownInput.Type;
 export type SilanUpdateNotePageInput = typeof SilanUpdateNotePageInput.Type;
 export type SilanMoveNotePageInput = typeof SilanMoveNotePageInput.Type;
 export type SilanSetNotePageLifecycleInput = typeof SilanSetNotePageLifecycleInput.Type;
@@ -661,6 +695,7 @@ export type SilanMoveNoteBlocksInput = typeof SilanMoveNoteBlocksInput.Type;
 export type SilanNoteWriteInput =
   | SilanCreateNoteBlockInput
   | SilanImportNoteMarkdownInput
+  | SilanReplaceNoteMarkdownInput
   | SilanUpdateNotePageInput
   | SilanMoveNotePageInput
   | SilanSetNotePageLifecycleInput

@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts/silan/protocol";
 import { blocksInOrder } from "@t3tools/notes/core/block-tree";
 import { inlinePlainText } from "@t3tools/notes/core/inline-content";
+import { tableCells, tableGrid, tableToTabs } from "@t3tools/notes/core/simple-table";
 import type { Block, HistoryPart, NotePage } from "@t3tools/notes/core/types";
 import { emptyWorkspace } from "@t3tools/notes/core/workspace-state";
 import type { PagePatch, pageVersion } from "@t3tools/notes/model/actions";
@@ -257,11 +258,21 @@ export function makeNoteHistory(deps: NoteHistoryDeps) {
     const body = encoder.encode([rendered.markdown, ...markers].filter(Boolean).join("\n"));
     const blockTextCap = Math.min(maxExportBlockTextBytes, limitBytes);
     const allBlocks = Array.from(blocksInOrder(page.block_tree), (block) => {
-      const rawText = inlinePlainText(block.content) || block.name || "";
+      const rawText =
+        block.kind === "table" && block.table
+          ? tableToTabs(tableCells(tableGrid(block.table)))
+          : inlinePlainText(block.content) || block.name || "";
       return {
         id: SilanNoteBlockId.make(block.id),
         kind: block.kind,
         text: utf8Prefix(rawText, blockTextCap),
+        ...(block.color ? { color: block.color } : {}),
+        ...(block.icon ? { icon: block.icon } : {}),
+        ...(block.kind === "todo" && typeof block.checked === "boolean"
+          ? { checked: block.checked }
+          : {}),
+        ...(block.language ? { language: block.language } : {}),
+        ...(block.parent_id ? { parentBlockId: SilanNoteBlockId.make(block.parent_id) } : {}),
       };
     });
     const offset = cursor?.offset ?? 0;

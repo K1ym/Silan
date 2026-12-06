@@ -312,6 +312,8 @@ export function buildForegroundToolActions(
         ),
       appendToNote: (input) =>
         service.appendRunNote(job, run, { ...input, commandId }, namedNotes.has(input.objectId)),
+      replaceNoteMarkdown: (input) =>
+        service.replaceRunNote(job, run, { ...input, commandId }, namedNotes.has(input.objectId)),
     },
     proposeWorkingRule: (proposal) =>
       service.proposeRunWorkingRule(job, run, { proposal }).pipe(

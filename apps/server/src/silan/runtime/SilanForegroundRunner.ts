@@ -1,12 +1,9 @@
 import type { SilanMemoryId, SilanRunId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
-import {
-  SILAN_REASONING_MAX_BYTES_PER_ROUND,
-  SILAN_REASONING_MAX_BYTES_PER_RUN,
-  type SilanModelMessage,
-  type SilanModelToolCall,
-  type SilanModelToolDefinition,
-  type SilanRunActivity,
-  type SilanRunBudget,
+import type {
+  SilanModelMessage,
+  SilanModelToolCall,
+  SilanModelToolDefinition,
+  SilanRunBudget,
 } from "@t3tools/contracts/silan/protocol";
 import * as Clock from "effect/Clock";
 import type * as Digest from "effect/crypto/Digest";
@@ -25,7 +22,6 @@ import {
   formatSilanLocalDateContext,
   silanExchangeBudget,
   silanOutputBudget,
-  utf8Prefix,
 } from "../context/SilanContext.ts";
 import type { SilanPrompts } from "../context/SilanPrompts.ts";
 import type { SilanExperiences } from "../memory/SilanExperiences.ts";
@@ -52,6 +48,7 @@ import {
   buildMemoryDisclosure,
   buildUpcomingContext,
   createForegroundContextLoader,
+  createRoundReasoningRecorder,
   recordInjectedMemoryAccesses,
   seedCredentialContinuationExchange,
   type PreparedSteeringItem,
@@ -62,6 +59,9 @@ import { appendSurplusCallOutcomes, createRoundToolExecutor } from "./SilanForeg
 import {
   addCallUsage,
   BUDGET_REPLY,
+  BUDGET_REPLY_ZH,
+  buildTruncationRecoveryMessages,
+  computeRoundMaxTokens,
   encodeJson,
   FINAL_REPLY_TIMEOUT,
   FINAL_REPLY_TOKENS,
@@ -70,8 +70,11 @@ import {
   MAX_RUN_COST_USD,
   MAX_RUN_TOKENS,
   MAX_TOOL_ROUNDS,
+  MAX_TRUNCATION_RECOVERIES,
   READ_TOOL_CONCURRENCY,
+  resolveFinalizingReasoningEffort,
   runStreamRound,
+  selectBudgetReply,
   type CompactedResult,
   type RunUsage,
   type SavedToolResult,
@@ -205,14 +208,11 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
     let budgetLimit: SilanRunBudget | undefined;
     let usedTokens = 0;
     let usedCostUsd = 0;
+    let truncationRecoveries = 0;
     const effectiveSelection = {
       ...binding.selection,
       model: initial.requestedModel ?? binding.selection.model,
     };
-    const requestedEffortProp =
-      initial.requestedReasoningEffort === undefined
-        ? {}
-        : { reasoningEffort: initial.requestedReasoningEffort };
     // Reserve one full request for the tools-disabled reply, even on very large models.
     const resolvedWindow =
       binding.resolveContextWindow?.(effectiveSelection.model) ??
@@ -222,10 +222,12 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         maxOutputTokens: binding.maxOutputTokens,
         modelContextWindows: binding.modelContextWindows,
       });
+    const configuredMaxOutput = resolvedWindow.maxOutputTokens ?? binding.maxOutputTokens;
     const window = Math.min(resolvedWindow.contextWindowTokens, MAX_RUN_TOKENS / 2);
     const firstOutputMs = binding.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
     const workTokenBudget = MAX_RUN_TOKENS - window;
     const callCounts = new Map<string, number>();
+    const identicalCallCounts = new Map<string, number>();
     const namedNotes = new Set<SilanWorkObjectId>();
     const workFileReads = new Set<string>();
     const crossSpaceApprovedIds = new Set<SilanMemoryId>();
@@ -269,6 +271,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
       exchange = exchange.filter((group) => !("results" in group));
       compacted = [];
       recalledResults.clear();
+      identicalCallCounts.clear();
       activeMaterial = undefined;
       recallFinished.clear();
     };
@@ -371,12 +374,10 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
       const externalByName = new Map(externalTools.map((tool) => [tool.name, tool]));
       const externalToolDefs = externalTools.map(({ name, parameters }) => ({ name, parameters }));
       const contextStartedAt = yield* Clock.currentTimeMillis;
-      const outputBudget = silanOutputBudget(
-        window,
-        finalizing
-          ? Math.min(FINAL_REPLY_TOKENS, binding.maxOutputTokens ?? FINAL_REPLY_TOKENS)
-          : binding.maxOutputTokens,
-      );
+      const effectiveOutputCap = finalizing
+        ? Math.min(FINAL_REPLY_TOKENS, configuredMaxOutput ?? FINAL_REPLY_TOKENS)
+        : silanOutputBudget(window, configuredMaxOutput);
+      const contextMaxOutput = finalizing ? effectiveOutputCap : configuredMaxOutput;
       type PreparedSteering = PreparedSteeringItem<
         Effect.Success<ReturnType<typeof pendingSteering>>[number]
       >;
@@ -463,7 +464,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
             ),
           ],
           window,
-          maxOutputTokens: outputBudget,
+          ...(contextMaxOutput === undefined ? {} : { maxOutputTokens: contextMaxOutput }),
         });
         return compiled ? { context: compiled, tools: roundTools } : undefined;
       };
@@ -534,88 +535,38 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
       }
       if (rebuilt && context?.compact) yield* outbox.wake("summary");
       const answerStart = visibleText.length;
-      const maxTokens =
-        finalizing || !context
-          ? outputBudget
-          : Math.min(
-              outputBudget,
-              workTokenBudget - usedTokens - Math.ceil(context.estimatedInput),
-            );
-      let roundReasoning = "";
-      let roundReasoningBytes = 0;
-      let roundReasoningTruncated = false;
-      let roundReasoningStartedAt: number | undefined;
-      let roundReasoningPersisted = false;
-      const roundStartedAt = yield* Clock.currentTimeMillis;
-      const pushReasoning = Effect.fnUntraced(function* (delta: string) {
-        if (!delta) return;
-        if (roundReasoningStartedAt === undefined) {
-          roundReasoningStartedAt = yield* Clock.currentTimeMillis;
-        }
-        const remainingRound = SILAN_REASONING_MAX_BYTES_PER_ROUND - roundReasoningBytes;
-        const remainingRun = SILAN_REASONING_MAX_BYTES_PER_RUN - totalReasoningBytes;
-        const allowed = Math.min(remainingRound, remainingRun);
-        if (allowed <= 0) {
-          roundReasoningTruncated = true;
-          return;
-        }
-        const deltaBytes = bytes(delta);
-        const clipped = deltaBytes > allowed ? utf8Prefix(delta, allowed) : delta;
-        if (deltaBytes > allowed) {
-          roundReasoningTruncated = true;
-        }
-        if (!clipped) return;
-        const clippedBytes = bytes(clipped);
-        roundReasoning += clipped;
-        roundReasoningBytes += clippedBytes;
-        totalReasoningBytes += clippedBytes;
-        yield* control.pushReasoning(text, iteration + 1, clipped, clippedBytes);
+      const maxTokens = computeRoundMaxTokens({
+        finalizing,
+        effectiveOutputCap,
+        window,
+        estimatedInput: context?.estimatedInput,
+        workTokenBudget,
+        usedTokens,
       });
-      const flushRoundReasoning = Effect.fn("SilanRuntime.flushRoundReasoning")(function* () {
-        const textToPersist = roundReasoning;
-        const truncated = roundReasoningTruncated;
-        const segmentStartedAt = roundReasoningStartedAt;
-        roundReasoning = "";
-        roundReasoningTruncated = false;
-        roundReasoningStartedAt = undefined;
-        if (!textToPersist.trim()) {
-          yield* control.clearLiveReasoning(text);
-          return;
-        }
-        // Measure the first reasoning segment from round start so persisted thinking
-        // duration matches firstTokenMs when a model thinks before streaming text.
-        const originMs = roundReasoningPersisted ? segmentStartedAt : roundStartedAt;
-        const durationMs =
-          originMs === undefined
-            ? undefined
-            : Math.max(0, (yield* Clock.currentTimeMillis) - originMs);
-        roundReasoningPersisted = true;
-        const activity: SilanRunActivity = {
-          kind: "reasoning",
-          round: iteration + 1,
-          text: textToPersist,
-          ...(truncated ? { truncated: true as const } : {}),
-          ...(durationMs === undefined ? {} : { durationMs }),
-        };
-        yield* control.flushText(text).pipe(Effect.ignore);
-        yield* control
-          .synchronizeText(
-            Effect.uninterruptible(
-              Effect.gen(function* () {
-                const recorded = yield* outbox.transaction(
-                  Effect.gen(function* () {
-                    const wrote = yield* runs.recordActivity(run.id, job.lease, activity);
-                    if (wrote) text.sequence = yield* runs.position(run);
-                    return wrote;
-                  }),
-                );
-                control.clearLiveReasoningUnsafe(text);
-                if (recorded) yield* runs.publish(run.conversationId);
-              }),
-            ),
+      const tokenBudgetCapped = !finalizing && workTokenBudget - usedTokens < effectiveOutputCap;
+      const roundEffort = finalizing
+        ? resolveFinalizingReasoningEffort(
+            effectiveSelection.model,
+            initial.requestedReasoningEffort ?? binding.reasoningEffort,
           )
-          .pipe(Effect.catchTags({ SqlError: Effect.die }));
+        : initial.requestedReasoningEffort;
+      const roundEffortProp = roundEffort === undefined ? {} : { reasoningEffort: roundEffort };
+      const roundStartedAt = yield* Clock.currentTimeMillis;
+      const { pushReasoning, flushRoundReasoning } = createRoundReasoningRecorder({
+        control,
+        outbox,
+        runs,
+        job,
+        run,
+        text,
+        round: iteration + 1,
+        roundStartedAt,
+        getTotalReasoningBytes: () => totalReasoningBytes,
+        addTotalReasoningBytes: (delta) => {
+          totalReasoningBytes += delta;
+        },
       });
+      const budgetReplyReserve = Math.max(bytes(BUDGET_REPLY), bytes(BUDGET_REPLY_ZH)) + 2;
       const answer = yield* Effect.gen(function* () {
         if (!finalizing && timeRemaining <= 0) return yield* Effect.fail("wallClock" as const);
         if (!context) return yield* Effect.fail("context" as const);
@@ -628,7 +579,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
                 messages: context.messages,
                 ...(finalizing ? {} : { tools: roundTools }),
                 maxTokens,
-                ...requestedEffortProp,
+                ...roundEffortProp,
                 // The call's first-output cap never outlives the run budget: the
                 // outer timeout still resolves the tighter bound as wallClock.
                 firstOutputTimeoutMs: Math.min(
@@ -647,9 +598,9 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
                   if (needsContinuationSeparator) {
                     needsContinuationSeparator = false;
                     const sep = visibleText.endsWith("\n") ? "\n" : "\n\n";
-                    yield* pushText(sep, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2);
+                    yield* pushText(sep, MAX_ANSWER_BYTES - budgetReplyReserve);
                   }
-                  yield* pushText(delta, MAX_ANSWER_BYTES - bytes(BUDGET_REPLY) - 2);
+                  yield* pushText(delta, MAX_ANSWER_BYTES - budgetReplyReserve);
                 }),
               flushRoundReasoning().pipe(Effect.andThen(control.flushText(text))),
               selected.length === 0
@@ -657,6 +608,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
                 : consumeSteering(job, run, text, selected).pipe(
                     Effect.tap(() =>
                       Effect.sync(() => {
+                        identicalCallCounts.clear();
                         steered.push(...selected);
                         exchange.push({
                           messages: selected.map(({ renderedInput, images }): SilanModelMessage =>
@@ -692,7 +644,8 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         if (Result.isFailure(answer) && answer.failure === "accessChanged")
           return yield* Effect.fail(answer.failure);
         if (Result.isFailure(answer) || !visibleText.slice(answerStart).trim()) {
-          const fallback = visibleText ? "\n\n" + BUDGET_REPLY : BUDGET_REPLY;
+          const budgetReply = selectBudgetReply(contextBasis.input);
+          const fallback = visibleText ? "\n\n" + budgetReply : budgetReply;
           if (outputBytes + bytes(fallback) <= MAX_ANSWER_BYTES)
             yield* pushText(fallback, MAX_ANSWER_BYTES);
         }
@@ -726,7 +679,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         Math.ceil((context?.estimatedInput ?? 0) + estimateSilanText(encodeJson(result)));
       usedCostUsd += result.usage?.costUsd ?? 0;
       if (usedCostUsd >= MAX_RUN_COST_USD) budgetLimit = "cost";
-      else if (usedTokens >= workTokenBudget || (result.truncated && maxTokens < outputBudget)) {
+      else if (usedTokens >= workTokenBudget || (result.truncated && tokenBudgetCapped)) {
         budgetLimit = "tokens";
       }
       if (budgetLimit) {
@@ -736,11 +689,20 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         continue;
       }
       if (result.truncated) {
+        if (truncationRecoveries < MAX_TRUNCATION_RECOVERIES) {
+          truncationRecoveries += 1;
+          yield* control.flushText(text);
+          const roundVisibleText = visibleText.slice(answerStart);
+          exchange.push({ messages: buildTruncationRecoveryMessages(roundVisibleText) });
+          if (roundVisibleText.trim()) needsContinuationSeparator = false;
+          continue;
+        }
         if (visibleText.trim()) return { truncated: true };
         yield* control.flushText(text);
         budgetLimit = "output";
         continue;
       }
+      truncationRecoveries = 0;
       if (result.calls.length === 0) {
         if (visibleText === initial.text) return yield* Effect.fail("invalidResponse" as const);
         return {};
@@ -779,6 +741,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         externalByName,
         canProposeWrite,
         callCounts,
+        identicalCallCounts,
         exchange,
         recallFinished,
         recalledResults,

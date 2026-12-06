@@ -8,6 +8,7 @@ import {
   SilanMoveNoteBlocksInput,
   SilanMoveNotePageInput,
   SilanNoteBlockPatch,
+  SilanReplaceNoteMarkdownInput,
   SilanSetNotePageLifecycleInput,
   SilanUpdateNoteBlocksInput,
   SilanUpdateNotePageInput,
@@ -25,6 +26,7 @@ import * as Schema from "effect/Schema";
 import {
   blockIdsProperty,
   cursorProperties,
+  formatToolSchemaError,
   idProperty,
   noteArgs,
   revisionProperty,
@@ -57,7 +59,7 @@ export const noteToolEntries = [
     name: "readNote",
     access: "readOnly",
     description:
-      "Read a page or selected blocks as Markdown together with ordered blocks ({id, kind, text}) for block-level edits (updateNoteBlocks, deleteNoteBlocks, moveNoteBlocks). Supply the reference revision and block IDs when reading a selection. Continue with nextCursor.",
+      "Read a page or selected blocks as Markdown together with ordered blocks ({id, kind, text} plus optional color, icon, checked, language, parentBlockId when set; table blocks include cell text) for block-level or section edits (updateNoteBlocks, deleteNoteBlocks, moveNoteBlocks, replaceNoteMarkdown). Supply the reference revision and block IDs when reading a selection. Continue with nextCursor.",
     parameters: {
       type: "object",
       properties: {
@@ -91,7 +93,7 @@ export const noteToolEntries = [
     name: "appendToNote",
     access: "write",
     description:
-      "Append Markdown or one text block to a user-referenced page or one you created in this conversation. On revision conflict, read the latest revision and decide again before appending.",
+      "Append Markdown or one block (including callout with optional icon/color) to a user-referenced page or one you created in this conversation. markdown natively supports headings, lists, todos, code blocks, quotes, [[Note Title]] wikilinks, and Markdown tables (converted to native table blocks). On revision conflict, read the latest revision and decide again before appending.",
     parameters: {
       type: "object",
       properties: {
@@ -100,10 +102,35 @@ export const noteToolEntries = [
         markdown: { type: "string", minLength: 1, maxLength: 16_384 },
         text: { type: "string", minLength: 1, maxLength: 16_384 },
         kind: { enum: noteBlockKinds },
+        icon: { type: "string", maxLength: 64 },
+        color: { enum: noteBlockColors },
         parentBlockId: idProperty,
         afterBlockId: idProperty,
       },
       required: ["objectId", "expectedRevision"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "replaceNoteMarkdown",
+    access: "write",
+    description:
+      "Atomically rewrite an entire Notes page body (when targetBlockIds is omitted) or replace a section of blocks (targetBlockIds, preserving targetBlockIds[0]'s position and removing all targetBlockIds and their children) with parsed Markdown in one revision. Resolves same-space [[Note Title]] wikilinks and converts Markdown tables to native table blocks.",
+    parameters: {
+      type: "object",
+      properties: {
+        objectId: idProperty,
+        expectedRevision: revisionProperty,
+        markdown: { type: "string", minLength: 1, maxLength: 65_536 },
+        targetBlockIds: {
+          type: "array",
+          items: idProperty,
+          minItems: 1,
+          maxItems: 128,
+          uniqueItems: true,
+        },
+      },
+      required: ["objectId", "expectedRevision", "markdown"],
       additionalProperties: false,
     },
   },
@@ -232,6 +259,7 @@ export const noteToolEntries = [
 
 export const noteWriteTools = new Set([
   "appendToNote",
+  "replaceNoteMarkdown",
   "updateNote",
   "moveNote",
   "setNoteLifecycle",
@@ -246,6 +274,7 @@ const CreateNoteArguments = Schema.Struct({ title: SilanCreateNotePageInput.fiel
 const decodeCreateNote = Schema.decodeUnknownResult(CreateNoteArguments, noteArgs);
 const { commandId: _blockCommandId, ...blockFields } = SilanCreateNoteBlockInput.fields;
 const { commandId: _importCommandId, ...importFields } = SilanImportNoteMarkdownInput.fields;
+const { commandId: _replaceCommandId, ...replaceFields } = SilanReplaceNoteMarkdownInput.fields;
 const { commandId: _updatePageCommandId, ...updatePageFields } = SilanUpdateNotePageInput.fields;
 const { commandId: _movePageCommandId, ...movePageFields } = SilanMoveNotePageInput.fields;
 const { commandId: _lifecycleCommandId, ...lifecycleFields } =
@@ -255,37 +284,71 @@ const { commandId: _updateBlocksCommandId, ...updateBlocksFields } =
 const { commandId: _deleteBlocksCommandId, ...deleteBlocksFields } =
   SilanDeleteNoteBlocksInput.fields;
 const { commandId: _moveBlocksCommandId, ...moveBlocksFields } = SilanMoveNoteBlocksInput.fields;
-const AppendNoteArguments = Schema.Union([
-  Schema.Struct(blockFields).check(
-    Schema.makeFilter((input) => !(input.parentBlockId && input.afterBlockId)),
+
+const CreateBlockArguments = Schema.Struct(blockFields).check(
+  Schema.makeFilter(
+    (input) =>
+      !(input.parentBlockId && input.afterBlockId) ||
+      "Give parentBlockId or afterBlockId, not both",
   ),
-  Schema.Struct(importFields),
-  Schema.Struct(updatePageFields).check(
-    Schema.makeFilter(
-      (input) =>
-        input.title !== undefined ||
-        input.icon !== undefined ||
-        input.favorite !== undefined ||
-        "updateNote changes at least one of title, icon or favorite",
-    ),
+);
+const ImportMarkdownArguments = Schema.Struct(importFields);
+const ReplaceNoteMarkdownArguments = Schema.Struct(replaceFields).check(
+  Schema.makeFilter(
+    (input) =>
+      input.targetBlockIds === undefined ||
+      new Set(input.targetBlockIds).size === input.targetBlockIds.length ||
+      "targetBlockIds must not contain duplicates",
   ),
-  Schema.Struct(movePageFields),
-  Schema.Struct(lifecycleFields),
-  Schema.Struct(updateBlocksFields),
-  Schema.Struct(deleteBlocksFields),
-  Schema.Struct(moveBlocksFields).check(
-    Schema.makeFilter((input) => {
-      const anchors = [input.parentBlockId, input.beforeBlockId, input.afterBlockId].filter(
-        (anchor) => anchor !== undefined,
-      ).length;
-      return (
-        anchors === 1 ||
-        "moveNoteBlocks takes exactly one of parentBlockId, beforeBlockId or afterBlockId"
-      );
-    }),
+);
+const UpdateNotePageArguments = Schema.Struct(updatePageFields).check(
+  Schema.makeFilter(
+    (input) =>
+      input.title !== undefined ||
+      input.icon !== undefined ||
+      input.favorite !== undefined ||
+      "updateNote changes at least one of title, icon or favorite",
   ),
-]);
-const decodeAppendNote = Schema.decodeUnknownResult(AppendNoteArguments, noteArgs);
+);
+const MoveNotePageArguments = Schema.Struct(movePageFields);
+const SetNoteLifecycleArguments = Schema.Struct(lifecycleFields);
+const UpdateNoteBlocksArguments = Schema.Struct(updateBlocksFields);
+const DeleteNoteBlocksArguments = Schema.Struct(deleteBlocksFields);
+const MoveNoteBlocksArguments = Schema.Struct(moveBlocksFields).check(
+  Schema.makeFilter((input) => {
+    const anchors = [input.parentBlockId, input.beforeBlockId, input.afterBlockId].filter(
+      (anchor) => anchor !== undefined,
+    ).length;
+    return (
+      anchors === 1 ||
+      "moveNoteBlocks takes exactly one of parentBlockId, beforeBlockId or afterBlockId"
+    );
+  }),
+);
+
+const decodeCreateBlock = Schema.decodeUnknownResult(CreateBlockArguments, noteArgs);
+const decodeImportMarkdown = Schema.decodeUnknownResult(ImportMarkdownArguments, noteArgs);
+const decodeReplaceNoteMarkdown = Schema.decodeUnknownResult(
+  ReplaceNoteMarkdownArguments,
+  noteArgs,
+);
+const decodeUpdateNotePage = Schema.decodeUnknownResult(UpdateNotePageArguments, noteArgs);
+const decodeMoveNotePage = Schema.decodeUnknownResult(MoveNotePageArguments, noteArgs);
+const decodeSetNoteLifecycle = Schema.decodeUnknownResult(SetNoteLifecycleArguments, noteArgs);
+const decodeUpdateNoteBlocks = Schema.decodeUnknownResult(UpdateNoteBlocksArguments, noteArgs);
+const decodeDeleteNoteBlocks = Schema.decodeUnknownResult(DeleteNoteBlocksArguments, noteArgs);
+const decodeMoveNoteBlocks = Schema.decodeUnknownResult(MoveNoteBlocksArguments, noteArgs);
+
+type AppendNoteArgumentsType =
+  | typeof CreateBlockArguments.Type
+  | typeof ImportMarkdownArguments.Type
+  | typeof UpdateNotePageArguments.Type
+  | typeof MoveNotePageArguments.Type
+  | typeof SetNoteLifecycleArguments.Type
+  | typeof UpdateNoteBlocksArguments.Type
+  | typeof DeleteNoteBlocksArguments.Type
+  | typeof MoveNoteBlocksArguments.Type;
+
 type NoteActions = {
   readonly findNotes: (
     input: SilanFindNotePagesInput,
@@ -297,7 +360,10 @@ type NoteActions = {
     input: typeof CreateNoteArguments.Type,
   ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
   readonly appendToNote: (
-    input: typeof AppendNoteArguments.Type,
+    input: AppendNoteArgumentsType,
+  ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+  readonly replaceNoteMarkdown: (
+    input: typeof ReplaceNoteMarkdownArguments.Type,
   ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
 };
 
@@ -317,6 +383,55 @@ function noteError(error: SilanNoteMutationError) {
   }
 }
 
+function invalidNoteArguments(respond: SilanToolRespond, failure: Schema.SchemaError | string) {
+  return respond({
+    error: "invalidArguments",
+    message: typeof failure === "string" ? failure : formatToolSchemaError(failure),
+  });
+}
+
+function decodeNoteWriteOperation(
+  call: SilanModelToolCall,
+  notes: NoteActions,
+): Result.Result<
+  Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>,
+  Schema.SchemaError | string
+> {
+  switch (call.toolName) {
+    case "createNote":
+      return Result.map(decodeCreateNote(call.arguments), notes.createNote);
+    case "appendToNote": {
+      const hasMarkdown = "markdown" in call.arguments;
+      const hasText = "text" in call.arguments;
+      if (hasMarkdown && hasText) {
+        return Result.fail("appendToNote takes either markdown or text, not both.");
+      }
+      if (!hasMarkdown && !hasText) {
+        return Result.fail("appendToNote requires either markdown or text.");
+      }
+      return hasMarkdown
+        ? Result.map(decodeImportMarkdown(call.arguments), notes.appendToNote)
+        : Result.map(decodeCreateBlock(call.arguments), notes.appendToNote);
+    }
+    case "replaceNoteMarkdown":
+      return Result.map(decodeReplaceNoteMarkdown(call.arguments), notes.replaceNoteMarkdown);
+    case "updateNote":
+      return Result.map(decodeUpdateNotePage(call.arguments), notes.appendToNote);
+    case "moveNote":
+      return Result.map(decodeMoveNotePage(call.arguments), notes.appendToNote);
+    case "setNoteLifecycle":
+      return Result.map(decodeSetNoteLifecycle(call.arguments), notes.appendToNote);
+    case "updateNoteBlocks":
+      return Result.map(decodeUpdateNoteBlocks(call.arguments), notes.appendToNote);
+    case "deleteNoteBlocks":
+      return Result.map(decodeDeleteNoteBlocks(call.arguments), notes.appendToNote);
+    case "moveNoteBlocks":
+      return Result.map(decodeMoveNoteBlocks(call.arguments), notes.appendToNote);
+    default:
+      return Result.fail(`Unsupported note tool: ${call.toolName}`);
+  }
+}
+
 export type { NoteActions };
 
 export const executeNoteTool = Effect.fnUntraced(function* (
@@ -324,15 +439,14 @@ export const executeNoteTool = Effect.fnUntraced(function* (
   notes: NoteActions,
   respond: SilanToolRespond,
 ): Effect.fn.Return<SilanToolResult | undefined> {
-  const actions = { notes };
   if (call.toolName === "findNotes" || call.toolName === "readNote") {
     const operation: Result.Result<
       Effect.Effect<Record<string, unknown>, SilanNoteReadError>,
       Schema.SchemaError
     > = call.toolName === "findNotes"
-      ? Result.map(decodeFindNotes(call.arguments), actions.notes.findNotes)
-      : Result.map(decodeReadNote(call.arguments), actions.notes.readNote);
-    if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
+      ? Result.map(decodeFindNotes(call.arguments), notes.findNotes)
+      : Result.map(decodeReadNote(call.arguments), notes.readNote);
+    if (Result.isFailure(operation)) return invalidNoteArguments(respond, operation.failure);
     const queryTarget =
       call.toolName === "findNotes" ? summarizeSilanToolTarget(call.arguments.query) : undefined;
     const result = yield* Effect.result(operation.success);
@@ -348,11 +462,8 @@ export const executeNoteTool = Effect.fnUntraced(function* (
     });
   }
   if (call.toolName === "createNote" || noteWriteTools.has(call.toolName)) {
-    const operation =
-      call.toolName === "createNote"
-        ? Result.map(decodeCreateNote(call.arguments), actions.notes.createNote)
-        : Result.map(decodeAppendNote(call.arguments), actions.notes.appendToNote);
-    if (Result.isFailure(operation)) return respond({ error: "invalidArguments" });
+    const operation = decodeNoteWriteOperation(call, notes);
+    if (Result.isFailure(operation)) return invalidNoteArguments(respond, operation.failure);
     const result = yield* Effect.result(operation.success);
     if (Result.isFailure(result)) return respond(noteError(result.failure));
     const { objectId, revision } = result.success.changes[0]!;

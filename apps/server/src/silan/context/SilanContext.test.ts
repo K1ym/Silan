@@ -19,10 +19,12 @@ import { expect, it } from "vite-plus/test";
 import {
   silanAnchorBudget,
   silanBaseBudget,
+  silanContextOutputReserve,
   silanExchangeBudget,
   silanMemoryL0Budget,
   silanMemoryL1Budget,
   silanOutputBudget,
+  SILAN_DEFAULT_OUTPUT_TOKENS,
   compileSilanContext,
   estimateSilanExchange,
   estimateSilanInput,
@@ -356,7 +358,22 @@ it("fills the raw recent window up to the context budget when there is no checkp
   expect(kept?.length).toBeGreaterThan(32);
   expect(kept?.at(-1)?.content).toContain("question 60");
   expect(kept?.some((message) => message.content?.startsWith("question 1 "))).toBe(false);
-  expect(context?.estimatedInput).toBeLessThanOrEqual(window - silanOutputBudget(window));
+  expect(context?.estimatedInput).toBeLessThanOrEqual(window - silanContextOutputReserve(window));
+});
+
+it("decouples input context output reserve from per-round maxTokens and honors configured maxOutputTokens above 8192", () => {
+  expect(SILAN_DEFAULT_OUTPUT_TOKENS).toBe(32_768);
+  expect(silanOutputBudget(128_000)).toBe(32_768);
+  expect(silanOutputBudget(128_000, 16_384)).toBe(16_384);
+  expect(silanOutputBudget(128_000, 32_768)).toBe(32_768);
+  expect(silanOutputBudget(128_000, 65_536)).toBe(65_536);
+  expect(silanOutputBudget(128_000, 4_096)).toBe(4_096);
+
+  expect(silanContextOutputReserve(128_000)).toBe(16_384);
+  expect(silanContextOutputReserve(128_000, 65_536)).toBe(16_384);
+  expect(silanContextOutputReserve(128_000, 4_096)).toBe(4_096);
+  expect(silanContextOutputReserve(32_000)).toBe(8_000);
+  expect(silanBaseBudget(128_000, 65_536)).toBe(silanBaseBudget(128_000, 32_768));
 });
 
 it("formats local time of day safely, emits nowSurface only when present, and appends cross-turn actionSummary", () => {

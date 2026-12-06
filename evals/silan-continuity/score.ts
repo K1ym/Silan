@@ -26,6 +26,7 @@ const NON_DURABLE_ACTIVITY_KINDS = new Set<SilanRunActivity["kind"]>([
 
 const NOTE_WRITE_TOOL_NAMES = new Set([
   "appendToNote",
+  "replaceNoteMarkdown",
   "createNote",
   "updateNote",
   "moveNote",

@@ -12,6 +12,7 @@ import {
   SilanMutateNotesResult,
   SilanNoteMutationError,
   SilanNoteReadError,
+  SilanReplaceNoteMarkdownInput,
   SilanSetNotePageLifecycleInput,
   SilanUpdateNoteBlocksInput,
   SilanUpdateNotePageInput,
@@ -43,7 +44,7 @@ export const SilanNotesToolkit = Toolkit.make(
   Tool.make("t3_notes_export_markdown", {
     ...read,
     description:
-      "Export a Notes page or selected blocks as Markdown together with ordered blocks ({id, kind, text}) and loss reports. Continue with nextCursor.",
+      "Export a Notes page or selected blocks as Markdown together with ordered blocks ({id, kind, text} plus optional color, icon, checked, language, parentBlockId when set; table blocks include cell text) and loss reports. Continue with nextCursor.",
     parameters: SilanExportNoteMarkdownInput,
     success: SilanExportNoteMarkdownResult,
   })
@@ -67,11 +68,19 @@ export const SilanNotesToolkit = Toolkit.make(
   Tool.make("t3_notes_import_markdown", {
     ...write,
     description:
-      "Append Markdown blocks to a Notes page at expectedRevision. Reuse commandId only for an exact retry.",
+      "Append Markdown blocks (including Markdown tables) to a Notes page at expectedRevision. Reuse commandId only for an exact retry.",
     parameters: SilanImportNoteMarkdownInput,
   })
     .annotate(Tool.Idempotent, true)
     .annotate(Tool.Destructive, false),
+  Tool.make("t3_notes_replace_markdown", {
+    ...write,
+    description:
+      "Atomically replace an entire Notes page body (when targetBlockIds is omitted) or replace targetBlockIds and their descendants at expectedRevision with parsed Markdown in one revision.",
+    parameters: SilanReplaceNoteMarkdownInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, true),
   Tool.make("t3_notes_update_page", {
     ...write,
     description:

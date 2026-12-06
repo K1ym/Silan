@@ -86,7 +86,8 @@ export function utf8Prefix(text: string, maxBytes: number) {
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
 export const SILAN_DEFAULT_WINDOW = 128_000;
-const SILAN_OUTPUT_TOKENS = 8_192;
+export const SILAN_DEFAULT_OUTPUT_TOKENS = 32_768;
+const SILAN_CONTEXT_OUTPUT_RESERVE_CAP = 16_384;
 const SILAN_MEMORY_L0_WORKING_RULES_LIMIT = 12;
 const SILAN_MEMORY_L0_PINNED_LIMIT = 8;
 const SILAN_MEMORY_L0_UPCOMING_LIMIT = 5;
@@ -96,12 +97,23 @@ const SILAN_CONTEXT_CREDENTIALS_LIMIT = 24;
 
 export const silanExchangeBudget = (window = SILAN_DEFAULT_WINDOW) =>
   Math.min(Math.floor(window / 4), clamp(Math.floor(window * 0.12), 4_096, 24_000));
-export const silanOutputBudget = (
+/** Input-side output reserve used during context assembly so large output caps never starve history. */
+export const silanContextOutputReserve = (
   window = SILAN_DEFAULT_WINDOW,
-  maxOutputTokens = SILAN_OUTPUT_TOKENS,
-) => Math.min(maxOutputTokens, SILAN_OUTPUT_TOKENS, Math.floor(window / 4));
+  maxOutputTokens?: number,
+) =>
+  Math.min(
+    maxOutputTokens ?? SILAN_CONTEXT_OUTPUT_RESERVE_CAP,
+    SILAN_CONTEXT_OUTPUT_RESERVE_CAP,
+    Math.floor(window / 4),
+  );
+/** Per-round output cap sent to the model; honors explicit user/model configuration. */
+export const silanOutputBudget = (window = SILAN_DEFAULT_WINDOW, maxOutputTokens?: number) =>
+  maxOutputTokens !== undefined
+    ? Math.min(maxOutputTokens, Math.max(1_024, window - 1_024))
+    : Math.min(SILAN_DEFAULT_OUTPUT_TOKENS, Math.max(1_024, Math.floor(window / 2)));
 export const silanBaseBudget = (window = SILAN_DEFAULT_WINDOW, maxOutputTokens?: number) =>
-  window - silanOutputBudget(window, maxOutputTokens) - silanExchangeBudget(window);
+  window - silanContextOutputReserve(window, maxOutputTokens) - silanExchangeBudget(window);
 export const silanMemoryL0Budget = (window = SILAN_DEFAULT_WINDOW) =>
   clamp(Math.round(window * 0.01), 300, 1_200);
 export const silanMemoryL1Budget = (window = SILAN_DEFAULT_WINDOW) =>
@@ -771,9 +783,9 @@ export function compileSilanContext(options: {
   const window = options.window ?? SILAN_DEFAULT_WINDOW;
   const base = silanBaseBudget(window, options.maxOutputTokens);
   const exchangeSize = estimateSilanExchange(options.exchange);
-  const output = silanOutputBudget(window, options.maxOutputTokens);
-  const continuationRoom = options.partialReply ? output : 0;
-  const budget = Math.min(window - output, base + exchangeSize + continuationRoom);
+  const outputReserve = silanContextOutputReserve(window, options.maxOutputTokens);
+  const continuationRoom = options.partialReply ? outputReserve : 0;
+  const budget = Math.min(window - outputReserve, base + exchangeSize + continuationRoom);
 
   const systemMessage = options.system ?? defaultSilanPrompts.system;
   let stableMessage = stableDynamic();
@@ -1193,7 +1205,7 @@ export function planSilanSummary(
   const base = silanBaseBudget(window, maxOutputTokens);
   const anchorBudget = silanAnchorBudget(window);
   const summaryBudget =
-    window - Math.min(SUMMARY_OUTPUT_TOKENS, silanOutputBudget(window, maxOutputTokens));
+    window - Math.min(SUMMARY_OUTPUT_TOKENS, silanContextOutputReserve(window, maxOutputTokens));
   // Compact the oldest complete prefix, aiming to free the 75% to 50% gap and anchor space.
   const target = base * (0.75 - 0.5) + anchorBudget;
   let sourceSize = 0;

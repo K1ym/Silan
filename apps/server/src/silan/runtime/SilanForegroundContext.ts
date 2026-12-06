@@ -2,10 +2,13 @@ import type { SilanCredentialSummary } from "@t3tools/contracts/silan/credential
 import { workingRuleParts, type SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import { SILAN_TEMPORAL_UPCOMING_MAX_LIMIT } from "@t3tools/contracts/silan/temporal";
 import {
+  SILAN_REASONING_MAX_BYTES_PER_ROUND,
+  SILAN_REASONING_MAX_BYTES_PER_RUN,
   SilanAccessDeniedError,
   type SilanModelImage,
   type SilanModelMessage,
   type SilanModelToolCall,
+  type SilanRunActivity,
 } from "@t3tools/contracts/silan/protocol";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -13,8 +16,10 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
 import {
+  bytes,
   RECENT_TURN_LIMIT,
   UNCOMPACTED_TURN_LIMIT,
+  utf8Prefix,
   type compileSilanContext,
 } from "../context/SilanContext.ts";
 import * as UnifiedMemoryStore from "../memory/SilanMemoryStore.ts";
@@ -541,3 +546,105 @@ export type PreparedSteeringItem<T> = T & {
   readonly renderedInput: string;
   readonly images: ReadonlyArray<SilanModelImage>;
 };
+
+export function createRoundReasoningRecorder(options: {
+  readonly control: SilanRunControl.SilanRunControl["Service"];
+  readonly outbox: SilanOutbox["Service"];
+  readonly runs: SilanRunStore["Service"];
+  readonly job: SilanJob;
+  readonly run: RuntimeRun;
+  readonly text: RuntimeRunText;
+  readonly round: number;
+  readonly roundStartedAt: number;
+  readonly getTotalReasoningBytes: () => number;
+  readonly addTotalReasoningBytes: (delta: number) => void;
+}) {
+  const {
+    control,
+    outbox,
+    runs,
+    job,
+    run,
+    text,
+    round,
+    roundStartedAt,
+    getTotalReasoningBytes,
+    addTotalReasoningBytes,
+  } = options;
+  let roundReasoning = "";
+  let roundReasoningBytes = 0;
+  let roundReasoningTruncated = false;
+  let roundReasoningStartedAt: number | undefined;
+  let roundReasoningPersisted = false;
+
+  const pushReasoning = Effect.fnUntraced(function* (delta: string) {
+    if (!delta) return;
+    if (roundReasoningStartedAt === undefined) {
+      roundReasoningStartedAt = yield* Clock.currentTimeMillis;
+    }
+    const remainingRound = SILAN_REASONING_MAX_BYTES_PER_ROUND - roundReasoningBytes;
+    const remainingRun = SILAN_REASONING_MAX_BYTES_PER_RUN - getTotalReasoningBytes();
+    const allowed = Math.min(remainingRound, remainingRun);
+    if (allowed <= 0) {
+      roundReasoningTruncated = true;
+      return;
+    }
+    const deltaBytes = bytes(delta);
+    const clipped = deltaBytes > allowed ? utf8Prefix(delta, allowed) : delta;
+    if (deltaBytes > allowed) {
+      roundReasoningTruncated = true;
+    }
+    if (!clipped) return;
+    const clippedBytes = bytes(clipped);
+    roundReasoning += clipped;
+    roundReasoningBytes += clippedBytes;
+    addTotalReasoningBytes(clippedBytes);
+    yield* control.pushReasoning(text, round, clipped, clippedBytes);
+  });
+
+  const flushRoundReasoning = Effect.fn("SilanRuntime.flushRoundReasoning")(function* () {
+    const textToPersist = roundReasoning;
+    const truncated = roundReasoningTruncated;
+    const segmentStartedAt = roundReasoningStartedAt;
+    roundReasoning = "";
+    roundReasoningTruncated = false;
+    roundReasoningStartedAt = undefined;
+    if (!textToPersist.trim()) {
+      yield* control.clearLiveReasoning(text);
+      return;
+    }
+    // Measure the first reasoning segment from round start so persisted thinking
+    // duration matches firstTokenMs when a model thinks before streaming text.
+    const originMs = roundReasoningPersisted ? segmentStartedAt : roundStartedAt;
+    const durationMs =
+      originMs === undefined ? undefined : Math.max(0, (yield* Clock.currentTimeMillis) - originMs);
+    roundReasoningPersisted = true;
+    const activity: SilanRunActivity = {
+      kind: "reasoning",
+      round,
+      text: textToPersist,
+      ...(truncated ? { truncated: true as const } : {}),
+      ...(durationMs === undefined ? {} : { durationMs }),
+    };
+    yield* control.flushText(text).pipe(Effect.ignore);
+    yield* control
+      .synchronizeText(
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const recorded = yield* outbox.transaction(
+              Effect.gen(function* () {
+                const wrote = yield* runs.recordActivity(run.id, job.lease, activity);
+                if (wrote) text.sequence = yield* runs.position(run);
+                return wrote;
+              }),
+            );
+            control.clearLiveReasoningUnsafe(text);
+            if (recorded) yield* runs.publish(run.conversationId);
+          }),
+        ),
+      )
+      .pipe(Effect.catchTags({ SqlError: Effect.die }));
+  });
+
+  return { pushReasoning, flushRoundReasoning };
+}

@@ -16,6 +16,7 @@ import {
   type SilanMoveNoteBlocksInput,
   SilanMoveNotePageInput,
   type SilanObjectRef,
+  type SilanReplaceNoteMarkdownInput,
   SilanSetNotePageLifecycleInput,
   type SilanUpdateNoteBlocksInput,
   SilanUpdateNotePageInput,
@@ -33,6 +34,7 @@ import {
   type SilanMutateNotesResult,
   type SilanNoteActor,
   SilanNoteBlockData,
+  SilanNoteBlockId,
   SilanNotePageFields,
   SilanNoteError,
   type SilanNoteMutation,
@@ -134,6 +136,7 @@ export class SilanNotes extends Context.Service<
     readonly createPage: NoteWrite<SilanCreateNotePageInput>;
     readonly createBlock: NoteWrite<SilanCreateNoteBlockInput>;
     readonly importMarkdown: NoteWrite<SilanImportNoteMarkdownInput>;
+    readonly replaceMarkdown: NoteWrite<SilanReplaceNoteMarkdownInput>;
     readonly updatePage: NoteWrite<SilanUpdateNotePageInput>;
     readonly movePage: NoteWrite<SilanMoveNotePageInput>;
     readonly setPageLifecycle: NoteWrite<SilanSetNotePageLifecycleInput>;
@@ -644,15 +647,13 @@ const make = Effect.gen(function* () {
           const result = yield* Effect.try({
             try: () =>
               "markdown" in payload
-                ? importModelMarkdown(
-                    model,
-                    { page_id: objectId, markdown: payload.markdown },
-                    { preserveBlank: true },
-                  )
+                ? importModelMarkdown(model, { page_id: objectId, markdown: payload.markdown })
                 : createModelBlock(model, {
                     page_id: objectId,
                     text: payload.text,
                     ...(payload.kind === undefined ? {} : { kind: payload.kind }),
+                    ...(payload.icon === undefined ? {} : { icon: payload.icon }),
+                    ...(payload.color === undefined ? {} : { color: payload.color }),
                     ...(payload.parentBlockId === undefined
                       ? {}
                       : { parent_block_id: payload.parentBlockId }),
@@ -663,22 +664,25 @@ const make = Effect.gen(function* () {
             catch: () => invalid,
           });
           const roots = new Set("block_id" in result ? [result.block_id] : result.block_ids);
-          const additions = writes.flatMap((write) => {
+          const additions: unknown[] = [];
+          const deletions: Array<SilanNoteBlockId> = [];
+          for (const write of writes) {
             if (
-              write.type !== "set" ||
               write.path.length !== 5 ||
               write.path[0] !== "pages" ||
               write.path[1] !== objectId ||
               write.path[2] !== "block_tree" ||
               write.path[3] !== "by_id"
             )
-              return [];
-            return [write.value];
-          });
+              continue;
+            if (write.type === "set") additions.push(write.value);
+            else if (write.type === "delete") deletions.push(SilanNoteBlockId.make(write.path[4]!));
+          }
           if (
             additions.length === 0 ||
             additions.length > maxImportBlocks ||
-            Object.keys(page.block_tree.by_id).length + additions.length > maxPageBlocks ||
+            Object.keys(page.block_tree.by_id).length - deletions.length + additions.length >
+              maxPageBlocks ||
             !additions.every(validBlock) ||
             additions.some(({ id }) => Object.hasOwn(page.block_tree.by_id, id)) ||
             !Array.from(roots).every((root) => additions.some(({ id }) => id === root))
@@ -703,7 +707,10 @@ const make = Effect.gen(function* () {
               action: "edit",
               objectId,
               expectedRevision,
-              blocks: resolvedAdditions.map((block) => ({ action: "put" as const, block })),
+              blocks: [
+                ...resolvedAdditions.map((block) => ({ action: "put" as const, block })),
+                ...deletions.map((blockId) => ({ action: "delete" as const, blockId })),
+              ],
             },
             actor,
             now,
@@ -859,7 +866,8 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const { updateBlocks, deleteBlocks, moveBlocks } = makeNoteBlockEdits({
+  const { updateBlocks, deleteBlocks, moveBlocks, replaceMarkdown } = makeNoteBlockEdits({
+    sql,
     store,
     objects,
     readPage,
@@ -883,6 +891,7 @@ const make = Effect.gen(function* () {
     createPage,
     createBlock,
     importMarkdown,
+    replaceMarkdown,
     updatePage,
     movePage,
     setPageLifecycle,

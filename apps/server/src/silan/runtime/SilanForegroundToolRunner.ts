@@ -115,6 +115,7 @@ export interface RoundToolExecutorDeps {
   readonly externalByName: ReadonlyMap<string, ExternalMcpTool>;
   readonly canProposeWrite: boolean;
   readonly callCounts: Map<string, number>;
+  readonly identicalCallCounts: Map<string, number>;
   readonly exchange: ReadonlyArray<RunExchange>;
   readonly recallFinished: ReadonlySet<string>;
   readonly recalledResults: ReadonlyMap<string, string>;
@@ -162,6 +163,7 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
     externalByName,
     canProposeWrite,
     callCounts,
+    identicalCallCounts,
     exchange,
     recallFinished,
     recalledResults,
@@ -184,10 +186,48 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
     const fingerprint = writeCallFingerprint(call, target);
     const count = fingerprint === undefined ? 0 : (callCounts.get(fingerprint) ?? 0);
     const repeated = count >= 2;
+    const identicalKey =
+      fingerprint === undefined && call.toolName !== "checkWork"
+        ? stableStringify([call.toolName, call.arguments])
+        : undefined;
+    let repeatedIdentical = false;
+    if (identicalKey !== undefined) {
+      const nextIdenticalCount = (identicalCallCounts.get(identicalKey) ?? 0) + 1;
+      identicalCallCounts.set(identicalKey, nextIdenticalCount);
+      repeatedIdentical = nextIdenticalCount >= 3;
+    }
     const commandId = CommandId.make(
       `silan:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
     );
     yield* fenceRunning(job, run);
+    if (repeatedIdentical) {
+      const outcome = toolResult(
+        call,
+        {
+          error: "repeatedIdenticalCall",
+          message:
+            "Identical tool call repeated 3 times without state change; use existing evidence or adjust parameters.",
+        },
+        undefined,
+        isPrivateToolCall(call),
+      );
+      const echoedCall = outcome.redactCall ? { ...call, arguments: {} } : call;
+      const argumentsDigest = yield* digest.digestHex(
+        Digest.sha256,
+        runtimeEncoder.encode(stableStringify(echoedCall.arguments)),
+      );
+      const compactedSummary = outcome.redactCall
+        ? undefined
+        : summarizeCompactedToolCall(echoedCall);
+      const reference: CompactedResult = {
+        id: `r${iteration}.${call.index}`,
+        tool: call.toolName,
+        argumentsDigest: argumentsDigest.slice(0, 16),
+        resultTokens: outcome.resultTokens,
+        ...(compactedSummary === undefined ? {} : { summary: compactedSummary }),
+      };
+      return { echoedCall, reference, nextEpoch, ...outcome };
+    }
     const external = externalByName.get(call.toolName);
     const writeExternal = external?.category === "write";
     const journalled =
@@ -377,6 +417,15 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
       ...rawOutcome,
       activity: attachActivityDuration(rawOutcome.activity, toolDurationMs),
     };
+    const activityHasError =
+      outcome.activity?.kind === "tool" && outcome.activity.error !== undefined;
+    if (
+      (isWriteSilanTool(call) || writeExternal) &&
+      !activityHasError &&
+      !outcome.response.content.includes('"error":')
+    ) {
+      identicalCallCounts.clear();
+    }
     if (state === "pending") {
       if (writeExternal) {
         yield* outbox.settleExternalAction(

@@ -12,6 +12,7 @@ import {
   type SilanMutateNotesResult,
   type SilanNoteActor,
   type SilanNoteMutationError,
+  type SilanReplaceNoteMarkdownInput,
   type SilanSetNotePageLifecycleInput,
   type SilanUpdateNoteBlocksInput,
   type SilanUpdateNotePageInput,
@@ -289,6 +290,9 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
   const importNoteMarkdown = Effect.fn("SilanService.importNoteMarkdown")(
     clientNotes(notes.importMarkdown),
   );
+  const replaceNoteMarkdown = Effect.fn("SilanService.replaceNoteMarkdown")(
+    clientNotes(notes.replaceMarkdown),
+  );
   const updateNotePage = Effect.fn("SilanService.updateNotePage")(clientNotes(notes.updatePage));
   const moveNotePage = Effect.fn("SilanService.moveNotePage")(clientNotes(notes.movePage));
   const setNotePageLifecycle = Effect.fn("SilanService.setNotePageLifecycle")(
@@ -351,6 +355,27 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
       input.title,
     );
   });
+  const authorizeRunNoteWrite = Effect.fn("SilanService.authorizeRunNoteWrite")(function* (
+    authorize: ReturnType<typeof authorizeNoteRun>,
+    run: NoteRun,
+    objectId: SilanWorkObjectId,
+    namedPage: boolean,
+  ) {
+    const owner = yield* actions.authorizeNoteAppend(authorize, run, objectId, namedPage);
+    if (!(yield* store.hasNoteReference(run, objectId))) {
+      const conversation = yield* store
+        .readConversation(owner, run.conversationId)
+        .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+      const targetObj = yield* notes
+        .readObject(owner, objectId)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (targetObj && (targetObj.spaceId ?? null) !== (conversation.spaceId ?? null)) {
+        return yield* new SilanAccessDeniedError({});
+      }
+    }
+    return owner;
+  });
+
   const appendRunNote = Effect.fn("SilanService.appendRunNote")(
     (
       job: SilanJob,
@@ -367,26 +392,7 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
       namedPage: boolean,
     ) =>
       commitRunNote(job, run, "appendToNote", input.objectId, (authorize) => {
-        const allowed = Effect.gen(function* () {
-          const owner = yield* actions.authorizeNoteAppend(
-            authorize,
-            run,
-            input.objectId,
-            namedPage,
-          );
-          if (!(yield* store.hasNoteReference(run, input.objectId))) {
-            const conversation = yield* store
-              .readConversation(owner, run.conversationId)
-              .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
-            const targetObj = yield* notes
-              .readObject(owner, input.objectId)
-              .pipe(Effect.orElseSucceed(() => undefined));
-            if (targetObj && (targetObj.spaceId ?? null) !== (conversation.spaceId ?? null)) {
-              return yield* new SilanAccessDeniedError({});
-            }
-          }
-          return owner;
-        });
+        const allowed = authorizeRunNoteWrite(authorize, run, input.objectId, namedPage);
         if ("markdown" in input) return notes.importMarkdown(allowed, input, "silan");
         if ("blocks" in input) return notes.updateBlocks(allowed, input, "silan");
         if ("blockIds" in input)
@@ -399,6 +405,16 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
           ? notes.createBlock(allowed, input, "silan")
           : notes.updatePage(allowed, input, "silan");
       }),
+  );
+  const replaceRunNote = Effect.fn("SilanService.replaceRunNote")(
+    (job: SilanJob, run: NoteRun, input: SilanReplaceNoteMarkdownInput, namedPage: boolean) =>
+      commitRunNote(job, run, "appendToNote", input.objectId, (authorize) =>
+        notes.replaceMarkdown(
+          authorizeRunNoteWrite(authorize, run, input.objectId, namedPage),
+          input,
+          "silan",
+        ),
+      ),
   );
   const mutateNotes = Effect.fn("SilanService.mutateNotes")(clientNotes(notes.mutate));
 
@@ -421,6 +437,7 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
     createNotePage,
     createNoteBlock,
     importNoteMarkdown,
+    replaceNoteMarkdown,
     updateNotePage,
     moveNotePage,
     setNotePageLifecycle,
@@ -431,6 +448,7 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
     exportRunNoteMarkdown,
     createRunNote,
     appendRunNote,
+    replaceRunNote,
     mutateNotes,
   };
 }

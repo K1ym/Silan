@@ -6,6 +6,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { expect, it } from "@effect/vitest";
 
 import * as SilanModelDriver from "../../apps/server/src/silan/model/SilanModelDriver.ts";
+import { MAX_ROUND_CALLS } from "../../apps/server/src/silan/runtime/SilanStreamRound.ts";
 import * as ServerSettings from "../../apps/server/src/serverSettings.ts";
 import { cases } from "./cases.ts";
 import { runSample } from "./sample.ts";
@@ -908,7 +909,7 @@ it.effect("runs the bounded subtask eval through the scripted model endpoint", (
           return frame({ content: "Planned from the four notes I read." }, "stop");
         return frame(
           {
-            tool_calls: [0, 1, 2, 3, 4].map((index) => ({
+            tool_calls: Array.from({ length: MAX_ROUND_CALLS + 1 }, (_, index) => ({
               index,
               id: `c-${index}`,
               function: { name: "findNotes", arguments: JSON.stringify({ query: `q${index}` }) },
@@ -923,13 +924,13 @@ it.effect("runs the bounded subtask eval through the scripted model endpoint", (
     const firstTurn = deepWorkTurns[0];
     const diagnostics = firstTurn && "diagnostics" in firstTurn ? firstTurn.diagnostics : undefined;
     expect(diagnostics).toMatchObject({
-      maxCallsInRound: 5,
+      maxCallsInRound: MAX_ROUND_CALLS + 1,
       calledProposeWorkingRule: false,
       noteContentWritten: false,
     });
     expect(diagnostics?.failure).toBeNull();
     const surplus = seenBodies[1]?.messages.find(
-      (message) => message.role === "tool" && message.tool_call_id === "c-4",
+      (message) => message.role === "tool" && message.tool_call_id === `c-${MAX_ROUND_CALLS}`,
     );
     expect(surplus?.content).toContain("roundCallLimit");
   }),

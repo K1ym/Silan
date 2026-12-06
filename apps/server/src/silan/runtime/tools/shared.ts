@@ -65,6 +65,7 @@ export function writeCallTarget(call: SilanModelToolCall) {
     case "createNote":
       return [args.title];
     case "appendToNote":
+    case "replaceNoteMarkdown":
     case "updateNote":
     case "moveNote":
     case "setNoteLifecycle":
@@ -105,6 +106,18 @@ function privateSaveMemoryCall(call: SilanModelToolCall) {
       call.arguments.origin === "thirdPartyClaim" ||
       call.arguments.inferenceCategory !== undefined)
   );
+}
+
+const MAX_SCHEMA_ERROR_CHARS = 512;
+
+export function formatToolSchemaError(error: Schema.SchemaError): string {
+  const normalized = error.message
+    .replace(/\r?\n\s+at /gu, " at ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!normalized) return "Invalid tool arguments.";
+  if (normalized.length <= MAX_SCHEMA_ERROR_CHARS) return normalized;
+  return `${normalized.slice(0, MAX_SCHEMA_ERROR_CHARS - 1).trimEnd()}…`;
 }
 
 export function summarizeSilanToolTarget(value: unknown, maxChars = 120): string | undefined {

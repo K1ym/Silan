@@ -1,3 +1,4 @@
+import type { SilanReasoningEffort } from "@t3tools/contracts";
 import { isWellFormedUnicode } from "@t3tools/contracts/silan/domain";
 import type {
   SilanModelMessage,
@@ -18,24 +19,80 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { bytes, silanOutputBudget } from "../context/SilanContext.ts";
 import type { SilanChannel } from "../foundation/SilanOutbox.ts";
+import { resolveLightweightReasoningEffort } from "../model/OpenAIResponsesDriver.ts";
 import type { SilanModelBinding } from "../model/SilanModelDriver.ts";
 import { buildToolArgumentByteLimits, SILAN_MAX_MODEL_TOOL_CALLS } from "../model/OpenAIStream.ts";
 import { summarizeSilanToolTarget } from "./SilanTools.ts";
 
 export const MAX_TOOL_ROUNDS = 64;
-export const MAX_ROUND_CALLS = 4;
-export const READ_TOOL_CONCURRENCY = 3;
+export const MAX_ROUND_CALLS = 24;
+export const READ_TOOL_CONCURRENCY = 4;
 export const TOOL_TIMEOUT = Duration.seconds(30);
 export const MAX_ANSWER_BYTES = 65_536;
 export const RUN_TIMEOUT = Duration.minutes(5);
 export const MAX_RUN_TOKENS = 1_000_000;
 export const MAX_RUN_COST_USD = 1;
-export const FINAL_REPLY_TIMEOUT = Duration.seconds(10);
+export const FINAL_REPLY_TIMEOUT = Duration.seconds(30);
 export const FINAL_REPLY_RESERVE_MS = 15_000;
-export const FINAL_REPLY_TOKENS = 512;
+export const FINAL_REPLY_TOKENS = 4_096;
+export const MAX_TRUNCATION_RECOVERIES = 2;
 export const BUDGET_REPLY = "I reached this turn’s limit and couldn’t finish.";
+export const BUDGET_REPLY_ZH = "本轮已达生成上限，未能完成全部步骤；你可以让我从当前进度继续。";
 const MAX_MODEL_EVENTS = 16_384;
 export const runtimeEncoder = new TextEncoder();
+
+export function selectBudgetReply(input: string): string {
+  return /[\u3400-\u9fff]/u.test(input) ? BUDGET_REPLY_ZH : BUDGET_REPLY;
+}
+
+export function resolveFinalizingReasoningEffort(
+  model: string,
+  configuredEffort?: SilanReasoningEffort | null,
+): SilanReasoningEffort | null | undefined {
+  const lightweight = resolveLightweightReasoningEffort(model, configuredEffort);
+  if (lightweight !== undefined) return lightweight;
+  return configuredEffort === undefined ? undefined : null;
+}
+
+export function computeRoundMaxTokens(options: {
+  readonly finalizing: boolean;
+  readonly effectiveOutputCap: number;
+  readonly window: number;
+  readonly estimatedInput: number | undefined;
+  readonly workTokenBudget: number;
+  readonly usedTokens: number;
+}): number {
+  const { finalizing, effectiveOutputCap, window, estimatedInput, workTokenBudget, usedTokens } =
+    options;
+  if (estimatedInput === undefined) return effectiveOutputCap;
+  const windowSafeCap = Math.max(1_024, window - Math.ceil(estimatedInput) - 1_024);
+  if (finalizing) return Math.min(effectiveOutputCap, windowSafeCap);
+  const remainingRunTokens = workTokenBudget - usedTokens;
+  if (remainingRunTokens <= 0) return 0;
+  return Math.min(effectiveOutputCap, windowSafeCap, remainingRunTokens);
+}
+
+export function buildTruncationRecoveryMessages(
+  roundVisibleText: string,
+): ReadonlyArray<SilanModelMessage> {
+  if (roundVisibleText.trim()) {
+    return [
+      { role: "assistant", content: roundVisibleText },
+      {
+        role: "system",
+        content:
+          "Your previous response hit the per-round output limit mid-reply. Continue seamlessly from the exact cut-off point without repeating any text already output.",
+      },
+    ];
+  }
+  return [
+    {
+      role: "system",
+      content:
+        "The previous round hit the per-round output limit before completing a tool call or visible reply. Continue with tools available: split large edits into smaller batches or use replaceNoteMarkdown for whole-page/section rewrites, and keep reasoning concise.",
+    },
+  ];
+}
 
 export type SilanWorkChannel = SilanChannel | "title";
 export type ToolResult = Extract<SilanModelMessage, { role: "tool" }>;

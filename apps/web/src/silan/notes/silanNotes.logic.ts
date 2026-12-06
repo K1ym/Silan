@@ -847,6 +847,7 @@ export function computeSelectionToolbarPosition(input: {
 
 const SILAN_NOTE_WRITE_TOOLS = new Set([
   "appendToNote",
+  "replaceNoteMarkdown",
   "updateNote",
   "moveNote",
   "setNoteLifecycle",
@@ -1016,12 +1017,8 @@ export function planSilanNoteLifecycleGuard(input: {
     readonly command: "restore" | "archive";
     readonly ids: readonly SilanWorkObjectId[];
   }> = [];
-  if (restoreIds.length > 0) {
-    undoBatches.push({ command: "restore", ids: restoreIds });
-  }
-  if (rearchiveIds.length > 0) {
-    undoBatches.push({ command: "archive", ids: rearchiveIds });
-  }
+  if (restoreIds.length > 0) undoBatches.push({ command: "restore", ids: restoreIds });
+  if (rearchiveIds.length > 0) undoBatches.push({ command: "archive", ids: rearchiveIds });
 
   return {
     action: input.action,

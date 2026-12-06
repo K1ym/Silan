@@ -113,6 +113,7 @@ import type {
   SilanRememberNoteSelectionError,
   SilanRememberNoteSelectionInput,
   SilanRememberNoteSelectionResult,
+  SilanReplaceNoteMarkdownInput,
   SilanSetNotePageLifecycleInput,
   SilanUpdateNoteBlocksInput,
   SilanUpdateNotePageInput,
@@ -500,6 +501,7 @@ export class SilanService extends Context.Service<
     readonly createNotePage: NoteOperation<SilanCreateNotePageInput>;
     readonly createNoteBlock: NoteOperation<SilanCreateNoteBlockInput>;
     readonly importNoteMarkdown: NoteOperation<SilanImportNoteMarkdownInput>;
+    readonly replaceNoteMarkdown: NoteOperation<SilanReplaceNoteMarkdownInput>;
     readonly updateNotePage: NoteOperation<SilanUpdateNotePageInput>;
     readonly moveNotePage: NoteOperation<SilanMoveNotePageInput>;
     readonly setNotePageLifecycle: NoteOperation<SilanSetNotePageLifecycleInput>;
@@ -519,7 +521,13 @@ export class SilanService extends Context.Service<
     readonly appendRunNote: (
       job: SilanJob,
       run: NoteRun,
-      input: SilanNoteWriteInput,
+      input: Exclude<SilanNoteWriteInput, SilanReplaceNoteMarkdownInput>,
+      namedPage: boolean,
+    ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+    readonly replaceRunNote: (
+      job: SilanJob,
+      run: NoteRun,
+      input: SilanReplaceNoteMarkdownInput,
       namedPage: boolean,
     ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
     readonly mutateNotes: (

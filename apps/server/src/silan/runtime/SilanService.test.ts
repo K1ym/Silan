@@ -158,6 +158,12 @@ import * as Silan from "../layer.ts";
 import * as SilanService from "./SilanService.ts";
 import { SilanRunControl } from "./SilanRunControl.ts";
 import { SilanHooks } from "./SilanHooks.ts";
+import {
+  BUDGET_REPLY_ZH,
+  FINAL_REPLY_TOKENS,
+  MAX_ROUND_CALLS,
+  MAX_TRUNCATION_RECOVERIES,
+} from "./SilanStreamRound.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
 
 const isConversationsInput = Schema.is(SilanListConversationsInput);
@@ -3579,7 +3585,7 @@ it.effect.each(["length", "usage", "budget", "malformed"] as const)(
           requests += 1;
           if (!request.tools) {
             assert.equal(failure, "budget");
-            assert.equal(request.maxTokens, 512);
+            assert.equal(request.maxTokens, FINAL_REPLY_TOKENS);
             assert.equal(request.messages.at(-1)?.content, "Partial answer");
             return reply(" I couldn’t finish.");
           }
@@ -3591,7 +3597,7 @@ it.effect.each(["length", "usage", "budget", "malformed"] as const)(
                   role === "assistant" && content?.startsWith("Partial answer"),
               )?.content,
               capped
-                ? "Partial answer\n[Response truncated at the output limit]"
+                ? "Partial answer-1-2\n[Response truncated at the output limit]"
                 : failure === "budget"
                   ? "Partial answer I couldn’t finish."
                   : undefined,
@@ -3599,9 +3605,11 @@ it.effect.each(["length", "usage", "budget", "malformed"] as const)(
             return reply("Rosa.");
           }
           requestedOutput = request.maxTokens;
+          const chunk = capped && requests > 1 ? `-${requests - 1}` : "Partial answer";
+          const outputTokens = request.maxTokens ?? 32_768;
           return Stream.fromIterable<SilanModelStreamEvent>([
             started,
-            { type: "textDelta", text: "Partial answer" },
+            { type: "textDelta", text: chunk },
             ...(capped
               ? [
                   ...(failure === "length"
@@ -3618,7 +3626,7 @@ it.effect.each(["length", "usage", "budget", "malformed"] as const)(
                   {
                     type: "completed" as const,
                     finishReason: failure === "length" ? "length" : "stop",
-                    usage: { inputTokens: 10, outputTokens: 8_192, totalTokens: 8_202 },
+                    usage: { inputTokens: 10, outputTokens, totalTokens: 10 + outputTokens },
                   },
                 ]
               : failure === "budget"
@@ -3652,11 +3660,15 @@ it.effect.each(["length", "usage", "budget", "malformed"] as const)(
         });
         assert.equal(
           detail.runs?.[0]?.text,
-          failure === "budget" ? "Partial answer I couldn’t finish." : "Partial answer",
+          failure === "budget"
+            ? "Partial answer I couldn’t finish."
+            : capped
+              ? "Partial answer-1-2"
+              : "Partial answer",
         );
         if (capped) {
           assert.include(detail.runs?.[0], { status: "completed", failure: null, truncated: true });
-          assert.equal(requestedOutput, 8_192);
+          assert.equal(requestedOutput, 32_768);
           assert.isUndefined(detail.runs?.[0]?.activity);
         } else if (failure === "budget") {
           assert.include(detail.runs?.[0], {
@@ -3679,7 +3691,10 @@ it.effect.each(["length", "usage", "budget", "malformed"] as const)(
             failure: "invalidResponse",
           });
         }
-        assert.equal(requests, failure === "budget" ? 2 : 1);
+        assert.equal(
+          requests,
+          failure === "budget" ? 2 : capped ? MAX_TRUNCATION_RECOVERIES + 1 : 1,
+        );
         const next = yield* service.appendUserMessage(owner, {
           ...generatingInput,
           commandId: CommandId.make("ask again"),
@@ -4781,14 +4796,15 @@ it.effect.each(["tokens", "cost"] as const)(
 
 it.effect("lets Silan recheck status and counts only identical writes in the current run", () => {
   const title = { expectedRevision: 1, title: "First title" };
-  const exemptCalls = [
-    ["checkWork", {}],
+  const statusCalls = [["checkWork", {}]] as const;
+  const nonWriteCalls = [
     ["findNotes", { query: "Birch", limit: 1 }],
     ["recallToolResult", { id: "r999.0" }],
     ["updatePlan", { steps: [{ step: "Check Work", status: "done" }] }],
   ] as const;
   const calls = [
-    ...exemptCalls.flatMap((call) => [call, call, call]),
+    ...statusCalls.flatMap((call) => [call, call, call]),
+    ...nonWriteCalls.flatMap((call) => [call, call]),
     ["setConversationTitle", title],
     ["setConversationTitle", { expectedRevision: 1, title: "Second title" }],
     ["setConversationTitle", { title: title.title, expectedRevision: 1 }],
@@ -7846,6 +7862,7 @@ it.effect("uses owner Notes tools without a Notes client or conversation", () =>
         "t3_notes_create_page",
         "t3_notes_create_block",
         "t3_notes_import_markdown",
+        "t3_notes_replace_markdown",
         "t3_notes_update_page",
         "t3_notes_move_page",
         "t3_notes_set_page_lifecycle",
@@ -7998,10 +8015,7 @@ it.effect("round trips structured Notes through committed append-only operations
       actualRevision: SilanRevision.make(2),
     });
     const current = yield* service.getNote(owner, { objectId });
-    assert.deepEqual(
-      current.blocks.find(({ id }) => id === original.blocks[0]?.id),
-      original.blocks[0],
-    );
+    assert.isUndefined(current.blocks.find(({ id }) => id === original.blocks[0]?.id));
     const blocks = current.blocks.flatMap(({ data }) => (data ? [data] : []));
     assert.includeMembers(
       blocks.map(({ kind }) => kind),
@@ -10453,10 +10467,11 @@ it.effect(
 );
 
 it.effect(
-  "executes up to four calls per round, returns roundCallLimit for surplus calls, and still fails duplicate ids",
+  "executes up to MAX_ROUND_CALLS calls per round, returns roundCallLimit for surplus calls, and still fails duplicate ids",
   () =>
     Effect.gen(function* () {
-      const noteIds = Array.from({ length: 5 }, (_, index) =>
+      const totalCalls = MAX_ROUND_CALLS + 1;
+      const noteIds = Array.from({ length: totalCalls }, (_, index) =>
         SilanWorkObjectId.make(`fanout-note-${index}`),
       );
       let roundIndex = 0;
@@ -10511,14 +10526,14 @@ it.effect(
             {
               type: "toolCallCompleted",
               index: 0,
-              toolCallId: "read-4-retry",
+              toolCallId: `read-${MAX_ROUND_CALLS}-retry`,
               toolName: "readNote",
-              arguments: { objectId: noteIds[4]! },
+              arguments: { objectId: noteIds[MAX_ROUND_CALLS]! },
             },
             { type: "completed", finishReason: "tool_calls" },
           ]);
         }
-        return reply("Read all five notes.");
+        return reply("Read all notes.");
       });
       yield* Effect.gen(function* () {
         const service = yield* SilanService.SilanService;
@@ -10549,7 +10564,7 @@ it.effect(
         const first = yield* service.appendUserMessage(owner, {
           ...generatingInput,
           commandId: CommandId.make("fanout-msg"),
-          content: "Summarize all five notes.",
+          content: "Summarize all notes.",
         });
         yield* runtime.drain("foreground");
         const detail = yield* service.getConversation(owner, {
@@ -10557,16 +10572,16 @@ it.effect(
           includeRuns: true,
         });
         assert.equal(detail.runs?.[0]?.status, "completed");
-        assert.equal(detail.runs?.[0]?.text, "Read all five notes.");
-        assert.equal(observedToolResults.length, 5);
-        for (let i = 0; i < 4; i += 1) {
+        assert.equal(detail.runs?.[0]?.text, "Read all notes.");
+        assert.equal(observedToolResults.length, totalCalls);
+        for (let i = 0; i < MAX_ROUND_CALLS; i += 1) {
           assert.include(observedToolResults[i]?.body as Record<string, unknown>, {
             markdown: `Body ${i}`,
           });
         }
-        assert.include(observedToolResults[4]?.body as Record<string, unknown>, {
+        assert.include(observedToolResults[MAX_ROUND_CALLS]?.body as Record<string, unknown>, {
           error: "roundCallLimit",
-          limit: 4,
+          limit: MAX_ROUND_CALLS,
         });
 
         duplicatePhase = true;
@@ -11800,3 +11815,367 @@ it.effect("pages around aroundMessageId and validates message ownership on getCo
     }
   }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
 });
+
+it.effect(
+  "returns focused schema error messages from note tools, creates styled callouts, and executes replaceNoteMarkdown",
+  () =>
+    Effect.gen(function* () {
+      let round = 0;
+      let createdNoteId = "";
+      let invalidBody: Record<string, unknown> | undefined;
+      let readAfterReplace: Record<string, unknown> | undefined;
+      const driver = makeSilanLayer((request) => {
+        round += 1;
+        if (round === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "n-create",
+              toolName: "createNote",
+              arguments: { title: "工具链验证" },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        const toolResults = request.messages.filter((m) => m.role === "tool");
+        if (round === 2) {
+          const created = JSON.parse(toolResults.at(-1)!.content) as {
+            objectId: string;
+            revision: number;
+          };
+          createdNoteId = created.objectId;
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "n-invalid-update",
+              toolName: "updateNoteBlocks",
+              arguments: {
+                objectId: createdNoteId,
+                expectedRevision: created.revision,
+                blocks: [{ blockId: "blk-1", kind: "not-a-valid-kind" }],
+              },
+            },
+            {
+              type: "toolCallCompleted",
+              index: 1,
+              toolCallId: "n-callout",
+              toolName: "appendToNote",
+              arguments: {
+                objectId: createdNoteId,
+                expectedRevision: created.revision,
+                kind: "callout",
+                text: "提示卡片",
+                icon: "💡",
+                color: "yellow_background",
+              },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (round === 3) {
+          invalidBody = JSON.parse(
+            toolResults.find((m) => m.toolCallId === "n-invalid-update")!.content,
+          ) as Record<string, unknown>;
+          const calloutResult = JSON.parse(
+            toolResults.find((m) => m.toolCallId === "n-callout")!.content,
+          ) as { revision: number };
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "n-replace",
+              toolName: "replaceNoteMarkdown",
+              arguments: {
+                objectId: createdNoteId,
+                expectedRevision: calloutResult.revision,
+                markdown: "# 整页重写\n| 列 | 值 |\n| --- | --- |\n| A | 1 |",
+              },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (round === 4) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "n-read",
+              toolName: "readNote",
+              arguments: { objectId: createdNoteId },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        readAfterReplace = JSON.parse(
+          toolResults.find((m) => m.toolCallId === "n-read")!.content,
+        ) as Record<string, unknown>;
+        return reply("已完成笔记更新。");
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+        yield* service.createConversation(owner, createInput);
+        yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("note-tools-check"),
+          content: "帮我新建一篇笔记并整理表格",
+        });
+        yield* runtime.drain("foreground");
+        assert.equal(invalidBody?.error, "invalidArguments");
+        assert.isString(invalidBody?.message);
+        const invalidMessage = typeof invalidBody?.message === "string" ? invalidBody.message : "";
+        assert.include(invalidMessage, "kind");
+        assert.isAtMost(invalidMessage.length, 512);
+        const blocks = (readAfterReplace?.blocks ?? []) as Array<Record<string, unknown>>;
+        assert.deepEqual(
+          blocks.map((b) => b.kind),
+          ["heading1", "table"],
+        );
+        assert.include(blocks[1]?.text as string, "A");
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "recovers from thinking/tool-call truncation with tools intact instead of entering finalizing",
+  () =>
+    Effect.gen(function* () {
+      let round = 0;
+      let round2HadTools = false;
+      let round2HadRecoveryHint = false;
+      const driver = makeSilanLayer((request) => {
+        round += 1;
+        if (round === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            { type: "reasoningDelta", text: "Long planning before emitting a tool call..." },
+            { type: "completed", finishReason: "length" },
+          ]);
+        }
+        if (round === 2) {
+          round2HadTools = Boolean(request.tools && request.tools.length > 0);
+          round2HadRecoveryHint = request.messages.some(
+            (m) => m.role === "system" && m.content.includes("replaceNoteMarkdown"),
+          );
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "recovered-find",
+              toolName: "findNotes",
+              arguments: {},
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        return reply("Recovered and finished cleanly.");
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+        yield* service.createConversation(owner, createInput);
+        yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("trunc-recover-tools"),
+          content: "Find my notes and summarize them.",
+        });
+        yield* runtime.drain("foreground");
+        const detail = yield* service.getConversation(owner, {
+          conversationId: createInput.conversationId,
+          includeRuns: true,
+        });
+        assert.isTrue(round2HadTools);
+        assert.isTrue(round2HadRecoveryHint);
+        assert.equal(detail.runs?.[0]?.status, "completed");
+        assert.isUndefined(detail.runs?.[0]?.truncated);
+        assert.equal(detail.runs?.[0]?.text, "Recovered and finished cleanly.");
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "blocks 3 consecutive identical read calls with repeatedIdenticalCall while allowing distinct pagination and resetting after state change",
+  () =>
+    Effect.gen(function* () {
+      let round = 0;
+      const observedBodies: Record<string, Record<string, unknown>> = {};
+      const driver = makeSilanLayer((request) => {
+        round += 1;
+        for (const msg of request.messages) {
+          if (msg.role === "tool") {
+            observedBodies[msg.toolCallId] = JSON.parse(msg.content) as Record<string, unknown>;
+          }
+        }
+        if (round === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "same-1",
+              toolName: "findNotes",
+              arguments: { query: "alpha", limit: 5 },
+            },
+            {
+              type: "toolCallCompleted",
+              index: 1,
+              toolCallId: "same-2",
+              toolName: "findNotes",
+              arguments: { limit: 5, query: "alpha" },
+            },
+            {
+              type: "toolCallCompleted",
+              index: 2,
+              toolCallId: "same-3",
+              toolName: "findNotes",
+              arguments: { query: "alpha", limit: 5 },
+            },
+            {
+              type: "toolCallCompleted",
+              index: 3,
+              toolCallId: "page-1",
+              toolName: "findNotes",
+              arguments: { limit: 1, after: "note-a" },
+            },
+            {
+              type: "toolCallCompleted",
+              index: 4,
+              toolCallId: "page-2",
+              toolName: "findNotes",
+              arguments: { limit: 1, after: "note-b" },
+            },
+            {
+              type: "toolCallCompleted",
+              index: 5,
+              toolCallId: "page-3",
+              toolName: "findNotes",
+              arguments: { limit: 1, after: "note-c" },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (round === 2) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "write-reset",
+              toolName: "createNote",
+              arguments: { title: "alpha note" },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        if (round === 3) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "same-after-write",
+              toolName: "findNotes",
+              arguments: { query: "alpha", limit: 5 },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        return reply("Done checking doom-loop guard.");
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+        yield* service.createConversation(owner, createInput);
+        yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("doom-loop-msg"),
+          content: "Search alpha notes.",
+        });
+        yield* runtime.drain("foreground");
+        assert.isUndefined(observedBodies["same-1"]?.error);
+        assert.isUndefined(observedBodies["same-2"]?.error);
+        assert.equal(observedBodies["same-3"]?.error, "repeatedIdenticalCall");
+        assert.include(observedBodies["same-3"]?.message as string, "repeated 3 times");
+        assert.isUndefined(observedBodies["page-1"]?.error);
+        assert.isUndefined(observedBodies["page-2"]?.error);
+        assert.isUndefined(observedBodies["page-3"]?.error);
+        assert.isUndefined(observedBodies["same-after-write"]?.error);
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "honors configured maxOutputTokens above 8192, downgrades reasoning effort in finalizing, and uses Chinese fallback for Chinese input",
+  () =>
+    Effect.gen(function* () {
+      const seenRequests: Array<{
+        readonly maxTokens: number | undefined;
+        readonly reasoningEffort: unknown;
+        readonly hasTools: boolean;
+      }> = [];
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: { ...binding.selection, model: "gpt-5.4" },
+          reasoningEffort: "high" as const,
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 65_536,
+          stream: (request: Parameters<SilanModelBinding["stream"]>[0]) => {
+            seenRequests.push({
+              maxTokens: request.maxTokens,
+              reasoningEffort: request.reasoningEffort,
+              hasTools: Boolean(request.tools?.length),
+            });
+            if (!request.tools?.length) {
+              // Empty finalizing output exercises localized fallback text.
+              return Stream.fromIterable<SilanModelStreamEvent>([started, completed]);
+            }
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              started,
+              { type: "textDelta", text: "x".repeat(66_000) },
+              completed,
+            ]);
+          },
+        }),
+      });
+      const driver = Silan.layerServices.pipe(
+        Layer.provide(modelLayer),
+        Layer.provide(Layer.merge(identity, NodeCrypto.layer)),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+        yield* service.createConversation(owner, createInput);
+        yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("zh-finalizing-check"),
+          content: "请把整份中文方案完整整理出来",
+          runRequest: { materials: [], reasoningEffort: "high" },
+        });
+        yield* runtime.drain("foreground");
+        const detail = yield* service.getConversation(owner, {
+          conversationId: createInput.conversationId,
+          includeRuns: true,
+        });
+        assert.equal(seenRequests.length, 2);
+        assert.equal(seenRequests[0]?.maxTokens, 65_536);
+        assert.equal(seenRequests[0]?.reasoningEffort, "high");
+        assert.isTrue(seenRequests[0]?.hasTools);
+        assert.equal(seenRequests[1]?.maxTokens, FINAL_REPLY_TOKENS);
+        assert.equal(seenRequests[1]?.reasoningEffort, "low");
+        assert.isFalse(seenRequests[1]?.hasTools);
+        assert.equal(detail.runs?.[0]?.text, BUDGET_REPLY_ZH);
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);

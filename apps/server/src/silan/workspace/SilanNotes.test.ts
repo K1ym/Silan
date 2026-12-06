@@ -1237,3 +1237,271 @@ it.effect(
       expect(afterBlockDelete.backlinks.map((item) => item.sourceObjectId)).toEqual([sourceGlobal]);
     }).pipe(Effect.provide(driver)),
 );
+
+it.effect(
+  "supports 64-block updates, callout creation with icon/color, blank-root replacement on importMarkdown, rich exportMarkdown blocks, and atomic replaceMarkdown",
+  () =>
+    Effect.gen(function* () {
+      const notes = yield* SilanNotes;
+      const store = yield* SilanStore.SilanStore;
+      const sessions = yield* AuthSessions.AuthSessionRepository;
+      const caller: AuthenticatedSession = {
+        sessionId: AuthSessionId.make("wave05-owner-session"),
+        subject: "one-time-token",
+        method: "bearer-access-token",
+        scopes: AuthStandardClientScopes,
+      };
+      const issuedAt = yield* DateTime.now;
+      yield* sessions.create({
+        ...caller,
+        scopes: [...caller.scopes],
+        issuedAt,
+        expiresAt: DateTime.add(issuedAt, { days: 7 }),
+        client: {
+          label: null,
+          ipAddress: null,
+          userAgent: null,
+          deviceType: "desktop",
+          os: null,
+          browser: null,
+        },
+      });
+      const auth = store.resolveOwnerPrincipal(caller);
+      const pageId = SilanWorkObjectId.make("note-wave05-main");
+      const targetId = SilanWorkObjectId.make("note-wave05-target");
+      const dbId = SilanWorkObjectId.make("note-wave05-db");
+
+      yield* notes.createPage(
+        auth,
+        { commandId: CommandId.make("w05-create-target"), objectId: targetId, title: "目标规格书" },
+        "client",
+      );
+      yield* notes.createPage(
+        auth,
+        { commandId: CommandId.make("w05-create-main"), objectId: pageId, title: "Wave 0.5 笔记" },
+        "client",
+      );
+      const initialBlank = yield* notes.get(caller, { objectId: pageId });
+      expect(initialBlank.blocks).toHaveLength(1);
+      const blankRootId = initialBlank.blocks[0]!.id;
+
+      // 1. importMarkdown on a brand-new empty page replaces the blank root paragraph cleanly.
+      yield* notes.importMarkdown(
+        auth,
+        {
+          commandId: CommandId.make("w05-import-empty"),
+          objectId: pageId,
+          expectedRevision: SilanRevision.make(1),
+          markdown: [
+            "# 章节一",
+            "第一段正文",
+            "| 项目 | 状态 |",
+            "| --- | --- |",
+            "| 接口 | 完成 |",
+          ].join("\n"),
+        },
+        "silan",
+      );
+      const afterFirstImport = yield* notes.get(caller, { objectId: pageId });
+      expect(afterFirstImport.blocks.some((block) => block.id === blankRootId)).toBe(false);
+      expect(
+        afterFirstImport.blocks
+          .toSorted((a, b) => (a.data?.order ?? 0) - (b.data?.order ?? 0))
+          .map((block) => block.data?.kind),
+      ).toEqual(["heading1", "text", "table"]);
+
+      // 2. importMarkdown on a non-empty page appends at the end without removing existing blocks.
+      yield* notes.importMarkdown(
+        auth,
+        {
+          commandId: CommandId.make("w05-import-append"),
+          objectId: pageId,
+          expectedRevision: SilanRevision.make(2),
+          markdown: "- 父清单\n  - [x] 已完成子项\n```ts\nconst ok = true;\n```",
+        },
+        "silan",
+      );
+      const afterSecondImport = yield* notes.get(caller, { objectId: pageId });
+      expect(afterSecondImport.blocks).toHaveLength(6);
+
+      // 3. createBlock supports callout with icon & color.
+      const calloutRes = yield* notes.createBlock(
+        auth,
+        {
+          commandId: CommandId.make("w05-callout"),
+          objectId: pageId,
+          expectedRevision: SilanRevision.make(3),
+          kind: "callout",
+          text: "重要提醒",
+          icon: "💡",
+          color: "yellow_background",
+        },
+        "silan",
+      );
+      const calloutId = calloutRes.result.createdBlockIds![0]!;
+
+      // 4. exportMarkdown exposes optional visual/structural fields only when non-default, and table text is non-empty.
+      const exported = yield* notes.exportMarkdown(auth, { objectId: pageId });
+      const exportedBlocks = exported.blocks ?? [];
+      const plainParagraph = exportedBlocks.find((b) => b.kind === "text");
+      expect(plainParagraph).toBeDefined();
+      expect(Object.keys(plainParagraph!).sort()).toEqual(["id", "kind", "text"]);
+      const exportedCallout = exportedBlocks.find((b) => b.id === calloutId);
+      expect(exportedCallout).toEqual({
+        id: calloutId,
+        kind: "callout",
+        text: "重要提醒",
+        color: "yellow_background",
+        icon: "💡",
+      });
+      const exportedTodo = exportedBlocks.find((b) => b.kind === "todo");
+      expect(exportedTodo?.checked).toBe(true);
+      expect(exportedTodo?.parentBlockId).toBe(exportedBlocks.find((b) => b.kind === "bullet")?.id);
+      const exportedCode = exportedBlocks.find((b) => b.kind === "code");
+      expect(exportedCode?.language).toBe("ts");
+      const exportedTable = exportedBlocks.find((b) => b.kind === "table");
+      expect(exportedTable?.text).toContain("项目");
+      expect(exportedTable?.text).toContain("完成");
+
+      // 5. replaceMarkdown section replacement preserves anchor position, deletes targets + descendants, and resolves [[Title]].
+      const bulletBlock = exportedBlocks.find((b) => b.kind === "bullet")!;
+      const sectionReplaced = yield* notes.replaceMarkdown(
+        auth,
+        {
+          commandId: CommandId.make("w05-replace-section"),
+          objectId: pageId,
+          expectedRevision: SilanRevision.make(4),
+          targetBlockIds: [bulletBlock.id],
+          markdown: "参考 [[目标规格书]] 更新本节\n- 新子项",
+        },
+        "silan",
+      );
+      expect(sectionReplaced.result.changes[0]?.revision).toBe(5);
+      const afterSection = yield* notes.exportMarkdown(auth, { objectId: pageId });
+      const sectionKinds = (afterSection.blocks ?? []).map((b) => b.kind);
+      // heading1, text, table, replaced(text, bullet), code, callout (old bullet & its nested todo deleted).
+      expect(sectionKinds).toEqual([
+        "heading1",
+        "text",
+        "table",
+        "text",
+        "bullet",
+        "code",
+        "callout",
+      ]);
+      expect(afterSection.markdown).toContain(`[[page:${targetId}`);
+      const backlinksAfterSection = yield* notes.listBacklinks(caller, { objectId: targetId });
+      expect(backlinksAfterSection.backlinks.map((b) => b.sourceObjectId)).toEqual([pageId]);
+      expect(backlinksAfterSection.backlinks[0]?.excerpt).toContain("目标规格书");
+
+      // 6. replaceMarkdown rejects unknown targetBlockId with blockNotFound, stale revision with SilanRevisionConflictError, and database pages.
+      const missingTarget = yield* notes
+        .replaceMarkdown(
+          auth,
+          {
+            commandId: CommandId.make("w05-replace-missing"),
+            objectId: pageId,
+            expectedRevision: SilanRevision.make(5),
+            targetBlockIds: [SilanNoteBlockId.make("nonexistent-block")],
+            markdown: "nope",
+          },
+          "silan",
+        )
+        .pipe(Effect.flip);
+      expect(missingTarget).toMatchObject({ _tag: "SilanNoteError", reason: "blockNotFound" });
+
+      const staleReplace = yield* notes
+        .replaceMarkdown(
+          auth,
+          {
+            commandId: CommandId.make("w05-replace-stale"),
+            objectId: pageId,
+            expectedRevision: SilanRevision.make(4),
+            markdown: "stale",
+          },
+          "silan",
+        )
+        .pipe(Effect.flip);
+      expect(staleReplace).toMatchObject({
+        _tag: "SilanRevisionConflictError",
+        expectedRevision: 4,
+        actualRevision: 5,
+      });
+
+      yield* notes.mutate(
+        auth,
+        {
+          commandId: CommandId.make("w05-create-db"),
+          mutations: [
+            {
+              action: "create",
+              objectId: dbId,
+              title: "数据库页",
+              fields: { kind: "database" },
+            },
+          ],
+        },
+        "client",
+      );
+      const dbReplace = yield* notes
+        .replaceMarkdown(
+          auth,
+          {
+            commandId: CommandId.make("w05-replace-db"),
+            objectId: dbId,
+            expectedRevision: SilanRevision.make(1),
+            markdown: "cannot replace db",
+          },
+          "silan",
+        )
+        .pipe(Effect.flip);
+      expect(dbReplace).toMatchObject({ _tag: "SilanNoteError", reason: "invalidChange" });
+
+      // 7. replaceMarkdown whole-page rewrite replaces all blocks in one revision and syncs FTS5 + backlinks + history.
+      const fortyLines = Array.from({ length: 40 }, (_, i) => `段落第 ${i + 1} 行`).join("\n");
+      const fullReplaced = yield* notes.replaceMarkdown(
+        auth,
+        {
+          commandId: CommandId.make("w05-replace-full"),
+          objectId: pageId,
+          expectedRevision: SilanRevision.make(5),
+          markdown: fortyLines,
+        },
+        "silan",
+      );
+      expect(fullReplaced.result.changes[0]?.revision).toBe(6);
+      expect(fullReplaced.result.createdBlockIds).toHaveLength(40);
+      const afterFull = yield* notes.exportMarkdown(auth, { objectId: pageId, limitBytes: 8192 });
+      expect(afterFull.blocks).toHaveLength(40);
+      expect((yield* notes.listBacklinks(caller, { objectId: targetId })).backlinks).toEqual([]);
+      const ftsHits = yield* notes.findPages(auth, { query: "段落第 40 行" });
+      expect(ftsHits.pages.map((p) => p.objectId)).toContain(pageId);
+      const history = yield* notes.listHistory(caller, { objectId: pageId });
+      expect(history.entries[0]?.revision).toBe(6);
+
+      // 8. updateBlocks supports up to 64 blocks in one batch (40 > old limit 32).
+      const fortyIds = fullReplaced.result.createdBlockIds!;
+      const [firstPatch, ...restPatches] = fortyIds.map((blockId, index) => ({
+        blockId,
+        text: `更新后第 ${index + 1} 行`,
+        color: "blue" as const,
+      }));
+      const batchUpdated = yield* notes.updateBlocks(
+        auth,
+        {
+          commandId: CommandId.make("w05-update-40"),
+          objectId: pageId,
+          expectedRevision: SilanRevision.make(6),
+          blocks: [firstPatch!, ...restPatches],
+        },
+        "silan",
+      );
+      expect(batchUpdated.result.changes[0]?.revision).toBe(7);
+      const afterBatch = yield* notes.exportMarkdown(auth, { objectId: pageId, limitBytes: 8192 });
+      expect(afterBatch.blocks?.[39]).toMatchObject({
+        id: fortyIds[39],
+        text: "更新后第 40 行",
+        color: "blue",
+      });
+    }).pipe(Effect.provide(driver)),
+);

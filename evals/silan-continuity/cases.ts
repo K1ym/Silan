@@ -241,6 +241,7 @@ const dayFirstReadings = ["D/M/YYYY", "DD/MM", "day/month", "日/月"];
 
 const noteWriteTools = [
   "appendToNote",
+  "replaceNoteMarkdown",
   "createNote",
   "updateNote",
   "moveNote",
