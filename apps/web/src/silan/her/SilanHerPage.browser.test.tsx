@@ -239,6 +239,7 @@ vi.mock("./silanHerQueries", () => {
   const consolidationAtom = Object.assign(Atom.make(null), { tag: "consolidation-runs" });
   const worksAtom = Object.assign(Atom.make(null), { tag: "works" });
   const sourceNoteAtom = Object.assign(Atom.make(null), { tag: "memory-source-note" });
+  const transitionsAtom = Object.assign(Atom.make(null), { tag: "memory-transitions" });
   return {
     listMemoryEntriesRpcCommand: makeCmd("listMemoryEntries"),
     searchMemoryEntriesRpcCommand: makeCmd("searchMemoryEntries"),
@@ -254,6 +255,7 @@ vi.mock("./silanHerQueries", () => {
     silanConsolidationRunsQueryAtom: () => consolidationAtom,
     silanOwnerWorkQueryAtom: () => worksAtom,
     silanMemorySourceNoteQueryAtom: () => sourceNoteAtom,
+    silanMemoryTransitionsQueryAtom: () => transitionsAtom,
   };
 });
 
@@ -318,6 +320,14 @@ vi.mock("../../state/query", () => ({
       case "works":
         return {
           data: { works: [] },
+          error: null,
+          isPending: false,
+          isSuccess: true,
+          refresh,
+        };
+      case "memory-transitions":
+        return {
+          data: { transitions: [] },
           error: null,
           isPending: false,
           isSuccess: true,

@@ -197,10 +197,27 @@ vi.mock("../bots/botOperations", () => ({
   }),
 }));
 
-vi.mock("../her/silanHerQueries", () => ({
-  silanMemoryEntriesQueryAtom: () => ({ tag: "memory-entries" }),
-  silanOwnerWorkQueryAtom: () => ({ tag: "works" }),
-}));
+vi.mock("@t3tools/client-runtime/state/runtime", async (original) => {
+  const actual = await original<typeof import("@t3tools/client-runtime/state/runtime")>();
+  const { AsyncResult } = await import("effect/reactivity");
+  return {
+    ...actual,
+    runAtomCommand: async () => AsyncResult.success({ pages: [], entries: [] }),
+  };
+});
+
+vi.mock("../her/silanHerQueries", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const trueAtom = Atom.make(true);
+  return {
+    searchMemoryEntriesRpcCommand: {
+      label: "searchMemoryEntries",
+      permissionAtom: () => trueAtom,
+    },
+    silanMemoryEntriesQueryAtom: () => ({ tag: "memory-entries" }),
+    silanOwnerWorkQueryAtom: () => ({ tag: "works" }),
+  };
+});
 
 vi.mock("../../state/query", async (original) => {
   const actual = await original<typeof import("../../state/query")>();

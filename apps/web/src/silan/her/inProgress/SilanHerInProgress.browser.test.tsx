@@ -198,6 +198,8 @@ vi.mock("../silanHerQueries", () => {
     silanOwnerWorkQueryAtom: () => Object.assign(Atom.make(null), { tag: "works" }),
     silanMemorySourceNoteQueryAtom: () =>
       Object.assign(Atom.make(null), { tag: "memory-source-note" }),
+    silanMemoryTransitionsQueryAtom: () =>
+      Object.assign(Atom.make(null), { tag: "memory-transitions" }),
   };
 });
 
@@ -267,6 +269,14 @@ vi.mock("../../../state/query", () => ({
             ).length,
             overdueCount: mockData.agendaItems.filter((item) => item.temporal.overdue).length,
           },
+          error: null,
+          isPending: false,
+          isSuccess: true,
+          refresh,
+        };
+      case "memory-transitions":
+        return {
+          data: { transitions: [] },
           error: null,
           isPending: false,
           isSuccess: true,
