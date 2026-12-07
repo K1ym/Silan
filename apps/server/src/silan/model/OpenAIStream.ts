@@ -105,6 +105,7 @@ const decodeError = Schema.decodeUnknownResult(
   Schema.fromJsonString(
     Schema.Struct({
       error: Schema.Struct({
+        type: Schema.optionalKey(Schema.String),
         message: Schema.optionalKey(Schema.String),
         code: Schema.optionalKey(Schema.Union([Schema.Number, Schema.String])),
         status: Schema.optionalKey(Schema.String),
@@ -133,14 +134,15 @@ export function providerErrorMessage(body: string, apiKey: string, plainText = f
 
 // Some OpenAI-compatible endpoints send quota and rate-limit rejections as
 // HTTP 200 with a JSON error body instead of a 429 or an SSE stream.
-const RATE_LIMIT_PATTERN = /quota|rate.?limit|usage.?limit|high.?demand|resource.?exhausted/i;
+const RATE_LIMIT_PATTERN =
+  /quota|rate.?limit|usage.?limit|high.?demand|resource.?exhausted|overloaded/i;
 
 function isRateLimitErrorBody(body: string): boolean {
   const decoded = decodeError(body);
   if (Result.isFailure(decoded)) return false;
-  const { code, status, message } = decoded.success.error;
+  const { type, code, status, message } = decoded.success.error;
   if (code === 429 || code === "429") return true;
-  return [code, status, message].some(
+  return [type, code, status, message].some(
     (value) => typeof value === "string" && RATE_LIMIT_PATTERN.test(value),
   );
 }
@@ -216,6 +218,7 @@ const statusReason = (status: number, quotaExceeded: boolean): SilanModelError["
     case 404:
       return "modelNotFound";
     case 429:
+    case 529:
       return "rateLimited";
     default:
       return "transportError";
@@ -232,13 +235,15 @@ export const openModelStream = Effect.fn("SilanOpenAI.openModelStream")(function
   apiKey: string,
   signal?: AbortSignal,
   firstOutputTimeoutMs = SILAN_FIRST_OUTPUT_TIMEOUT_MS,
-  options?: { readonly hasImages?: boolean },
+  options?: { readonly hasImages?: boolean; readonly authMode?: "bearer" | "none" },
 ) {
   const http = yield* HttpClient.HttpClient;
   const fetch = yield* FetchHttpClient.Fetch;
   const startedAt = yield* Clock.currentTimeMillis;
   request = HttpClientRequest.accept(request, "text/event-stream");
-  if (apiKey.trim() !== "") request = HttpClientRequest.bearerToken(request, apiKey);
+  if (options?.authMode !== "none" && apiKey.trim() !== "") {
+    request = HttpClientRequest.bearerToken(request, apiKey);
+  }
 
   const response = yield* HttpClient.withScope(http)
     .execute(request)

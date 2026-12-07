@@ -509,7 +509,7 @@ function toInput(messages: ReadonlyArray<SilanModelMessage>) {
         seenNonSystem = true;
         if (message.content) input.push({ role: message.role, content: message.content });
         const items = [
-          ...(message.reasoning ?? []),
+          ...(message.reasoning ?? []).filter(({ item }) => item.type === "reasoning"),
           ...(message.toolCalls ?? []).map((call) => ({
             index: call.index,
             item: {

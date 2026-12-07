@@ -10,7 +10,10 @@ import {
   type TextGeneratorModel,
   textGeneratorForSelection,
 } from "@t3tools/contracts";
-import type { SilanModelError } from "@t3tools/contracts/silan/protocol";
+import {
+  listSilanCatalogModelsByVendor,
+  type SilanModelError,
+} from "@t3tools/contracts/silan/protocol";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
@@ -25,6 +28,8 @@ import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { SECRET_REDACTED } from "../settingsSecrets.ts";
+import * as AnthropicMessagesDriver from "../silan/model/AnthropicMessagesDriver.ts";
+import { shouldUseAnthropicProtocol } from "../silan/model/AnthropicWire.ts";
 import * as OpenAICompatibleDriver from "../silan/model/OpenAICompatibleDriver.ts";
 import * as OpenAIResponsesDriver from "../silan/model/OpenAIResponsesDriver.ts";
 import {
@@ -252,9 +257,17 @@ export const make = Effect.gen(function* () {
             );
       const label = hostLabel(input.baseUrl);
       const connection: TextGeneratorConnection = { baseUrl: input.baseUrl, apiKey, label };
-      const models = yield* TEXT_GENERATOR_DRIVERS.openaiCompatible
-        .listModels(connection)
-        .pipe(Effect.provideService(HttpClient.HttpClient, http));
+      const useAnthropic = shouldUseAnthropicProtocol(input.protocol, input.baseUrl);
+      const models = yield* (
+        useAnthropic
+          ? TEXT_GENERATOR_DRIVERS.anthropic.listModels(connection).pipe(
+              Effect.catchIf(
+                (error) => error.status === 404 || error.status === 405 || error.status === 501,
+                () => Effect.succeed(listSilanCatalogModelsByVendor("anthropic")),
+              ),
+            )
+          : TEXT_GENERATOR_DRIVERS.openaiCompatible.listModels(connection)
+      ).pipe(Effect.provideService(HttpClient.HttpClient, http));
 
       if (input.testModel !== undefined) {
         const probeConnection = {
@@ -267,8 +280,9 @@ export const make = Effect.gen(function* () {
           messages: [{ role: "user" as const, content: "Reply with OK." }],
           maxTokens: 32,
         };
-        const streamEffect =
-          input.protocol === "responses"
+        const streamEffect = useAnthropic
+          ? AnthropicMessagesDriver.connect(probeConnection, probeRequest)
+          : input.protocol === "responses"
             ? OpenAIResponsesDriver.connect(probeConnection, probeRequest)
             : OpenAICompatibleDriver.connect(probeConnection, probeRequest);
         yield* streamEffect.pipe(

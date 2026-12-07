@@ -1,4 +1,5 @@
 import {
+  lookupSilanModelCatalog,
   ProviderDriverKind,
   SILAN_FIRST_OUTPUT_TIMEOUT_DEFAULT_SECONDS,
   SILAN_FIRST_OUTPUT_TIMEOUT_MAX_SECONDS,
@@ -52,7 +53,7 @@ export const SILAN_MODEL_PRESETS: ReadonlyArray<SilanModelPreset> = [
     id: "anthropic",
     label: "Anthropic",
     baseUrl: "https://api.anthropic.com/v1",
-    suggestedModel: "claude-sonnet-5-5",
+    suggestedModel: "claude-sonnet-4-5",
     driverKind: ProviderDriverKind.make("anthropic"),
   },
   {
@@ -79,6 +80,42 @@ export const SILAN_MODEL_PRESETS: ReadonlyArray<SilanModelPreset> = [
     driverKind: null,
   },
 ];
+
+export const SILAN_PROTOCOL_OPTIONS: ReadonlyArray<{
+  readonly value: SilanModelProtocol;
+  readonly label: string;
+  readonly summaryLabel: string;
+}> = [
+  {
+    value: "chatCompletions",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream protocol name
+    label: "Chat Completions",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream protocol name
+    summaryLabel: "Chat Completions",
+  },
+  {
+    value: "responses",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream protocol name
+    label: "Responses",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream protocol name
+    summaryLabel: "Responses",
+  },
+  {
+    value: "anthropicMessages",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream protocol name
+    label: "Anthropic Messages (/v1/messages)",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream protocol name
+    summaryLabel: "Anthropic Messages",
+  },
+];
+
+export function formatSilanProtocolLabel(protocol: SilanModelProtocol): string {
+  return (
+    SILAN_PROTOCOL_OPTIONS.find((option) => option.value === protocol)?.summaryLabel ??
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- upstream protocol name
+    "Chat Completions"
+  );
+}
 
 export const SILAN_SAVED_MODELS_MAX = 64;
 
@@ -116,6 +153,7 @@ function normalizeBaseUrlForMatch(url: string): string {
 
 export function detectSilanModelPreset(baseUrl: string): SilanModelPresetId {
   const normalized = normalizeBaseUrlForMatch(baseUrl);
+  if (normalized === "https://api.anthropic.com") return "anthropic";
   for (const preset of SILAN_MODEL_PRESETS) {
     if (preset.id === "custom") continue;
     if (normalizeBaseUrlForMatch(preset.baseUrl) === normalized) {
@@ -193,11 +231,21 @@ export function applySilanModelPreset(
     (previousPreset !== undefined &&
       previousPreset.suggestedModel !== "" &&
       draft.model.trim() === previousPreset.suggestedModel);
+  const nextProtocol: SilanModelProtocol =
+    presetId === "anthropic"
+      ? "anthropicMessages"
+      : presetId === "custom"
+        ? draft.protocol
+        : presetId === "openai"
+          ? draft.protocol === "anthropicMessages"
+            ? "chatCompletions"
+            : draft.protocol
+          : "chatCompletions";
   return {
     ...draft,
     preset: presetId,
     baseUrl: presetId === "custom" ? draft.baseUrl : preset.baseUrl,
-    protocol: presetId === "openai" || presetId === "custom" ? draft.protocol : "chatCompletions",
+    protocol: nextProtocol,
     models: [],
     ...(modelWasSuggested ? { model: preset.suggestedModel } : {}),
   };
@@ -370,8 +418,15 @@ export interface SilanModelCapabilities {
   readonly thinking: boolean;
 }
 
-/** Infers coarse capability tags when OpenAI-compatible `/models` lacks capability metadata. */
+/** Resolves capability tags from the official model catalog, falling back to heuristics for unknown IDs. */
 export function inferSilanModelCapabilities(modelId: string): SilanModelCapabilities {
+  const catalogMatch = lookupSilanModelCatalog(modelId);
+  if (catalogMatch !== undefined) {
+    return {
+      vision: catalogMatch.entry.supportsVision,
+      thinking: catalogMatch.entry.supportsReasoning,
+    };
+  }
   const normalized = modelId.trim().toLowerCase();
   const vision =
     /(gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|gpt-6|o3|o4-mini|claude-3|claude-4|claude-5|claude-sonnet|claude-opus|claude-fable|claude-haiku-[45]|gemini-1\.5|gemini-2|gemini-3|gemini-4|qwen2\.5-vl|qwen3-vl|grok-4|llama-4|pixtral|llava|vision)/.test(

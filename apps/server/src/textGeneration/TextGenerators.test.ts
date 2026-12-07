@@ -346,3 +346,111 @@ it.effect(
       ]);
     }),
 );
+
+it.effect(
+  "lists and probes Anthropic Silan models via /v1/models and /v1/messages, falling back to catalog candidates when /v1/models is unsupported",
+  () =>
+    Effect.gen(function* () {
+      const fakeKey = ["sk", "ant", "fixture", "probe"].join("-");
+      const seen: Array<{
+        url: string;
+        apiKey: string | null;
+        version: string | null;
+        auth: string | null;
+      }> = [];
+      const sse = (frames: ReadonlyArray<string>) =>
+        new Response(frames.join(""), {
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+      const upstream = vi.fn<typeof fetch>(async (url, init) => {
+        const target = String(url);
+        const headers = new Headers(init?.headers);
+        seen.push({
+          url: target,
+          apiKey: headers.get("x-api-key"),
+          version: headers.get("anthropic-version"),
+          auth: headers.get("authorization"),
+        });
+        if (target.startsWith("https://api.anthropic.com/v1/models")) {
+          return Response.json({
+            data: [{ id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5" }],
+            has_more: false,
+          });
+        }
+        if (target.startsWith("https://anthropic-proxy.test/v1/models")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (target.endsWith("/v1/messages")) {
+          return sse([
+            `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_p1", model: "claude-sonnet-4-5", usage: { input_tokens: 10, output_tokens: 1 } } })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "OK" } })}\n\n`,
+            `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`,
+            `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } })}\n\n`,
+            `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+          ]);
+        }
+        return new Response("not found", { status: 404 });
+      });
+
+      const generators = yield* TextGenerators.TextGenerators.pipe(
+        Effect.provide(
+          Layer.effect(TextGenerators.TextGenerators, TextGenerators.make).pipe(
+            Layer.provideMerge(ServerSettings.layerTest({})),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+          ),
+        ),
+      );
+
+      // 1. Official api.anthropic.com without /v1 normalizes to /v1/models + /v1/messages.
+      const official = yield* generators
+        .listSilanModels({
+          protocol: "anthropicMessages",
+          baseUrl: "https://api.anthropic.com",
+          apiKey: fakeKey,
+          testModel: "claude-sonnet-4-5",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(official).toEqual({
+        models: [{ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }],
+        testedModel: "claude-sonnet-4-5",
+      });
+      expect(seen[0]).toEqual({
+        url: "https://api.anthropic.com/v1/models?limit=1000",
+        apiKey: fakeKey,
+        version: "2023-06-01",
+        auth: null,
+      });
+      expect(seen[1]).toEqual({
+        url: "https://api.anthropic.com/v1/messages",
+        apiKey: fakeKey,
+        version: "2023-06-01",
+        auth: null,
+      });
+
+      // 2. Proxy without /v1/models falls back to official catalog Claude candidates and still passes testModel probe.
+      const fallback = yield* generators
+        .listSilanModels({
+          protocol: "anthropicMessages",
+          baseUrl: "https://anthropic-proxy.test/v1",
+          apiKey: fakeKey,
+          testModel: "claude-sonnet-4-5",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(fallback.testedModel).toBe("claude-sonnet-4-5");
+      expect(fallback.models.some((m) => m.id === "claude-sonnet-4-5")).toBe(true);
+      expect(fallback.models.some((m) => m.id === "claude-opus-4-6")).toBe(true);
+
+      // 3. Legacy chatCompletions targeting api.anthropic.com auto-routes to Anthropic /v1/models.
+      const legacyAnthropic = yield* generators
+        .listSilanModels({
+          protocol: "chatCompletions",
+          baseUrl: "https://api.anthropic.com/v1",
+          apiKey: fakeKey,
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(legacyAnthropic.models).toEqual([
+        { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+      ]);
+    }),
+);

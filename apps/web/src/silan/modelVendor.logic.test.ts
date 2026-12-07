@@ -14,8 +14,10 @@ describe("resolveModelVendor", () => {
     ["openai/gpt-5.4", "openai"],
     ["openrouter/openai/o3", "openai"],
     // Anthropic
+    ["claude-sonnet-4-5", "anthropic"],
     ["claude-sonnet-4-6", "anthropic"],
     ["claude-opus-4-1", "anthropic"],
+    ["claude-3-7-sonnet-20250219", "anthropic"],
     ["anthropic/claude-3.7-sonnet", "anthropic"],
     ["devin/claude-sonnet-4-6", "anthropic"],
     // Gemini / Google

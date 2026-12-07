@@ -4,6 +4,8 @@ import {
   textGeneratorForSelection,
 } from "@t3tools/contracts";
 import {
+  estimateSilanModelCostUsd,
+  lookupSilanModelCatalog,
   SilanModelError,
   type SilanModelRequest,
   type SilanModelSelection,
@@ -22,6 +24,8 @@ import { requireSettingsSecret } from "../../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { SECRET_REDACTED } from "../../settingsSecrets.ts";
 import { SILAN_DEFAULT_WINDOW } from "../context/SilanContext.ts";
+import * as AnthropicMessagesDriver from "./AnthropicMessagesDriver.ts";
+import { isOfficialAnthropicBaseUrl, shouldUseAnthropicProtocol } from "./AnthropicWire.ts";
 import { SILAN_FIRST_OUTPUT_TIMEOUT_MS } from "./OpenAIStream.ts";
 import * as OpenAICompatibleDriver from "./OpenAICompatibleDriver.ts";
 import * as OpenAIResponsesDriver from "./OpenAIResponsesDriver.ts";
@@ -352,7 +356,9 @@ export function resolveSilanModelWindow(
   catalog?: SilanModelWindowCatalog | Readonly<Record<string, number>>,
 ): SilanResolvedModelWindow {
   const trimmedModel = model.trim();
-  const maxOutputTokens = validPositiveTokens(settings?.maxOutputTokens);
+  const officialCatalogMatch = lookupSilanModelCatalog(trimmedModel);
+  const explicitMaxOutput = validPositiveTokens(settings?.maxOutputTokens);
+  const maxOutputTokens = explicitMaxOutput ?? officialCatalogMatch?.entry.maxOutputTokens;
   const maxOutputProp = maxOutputTokens === undefined ? {} : { maxOutputTokens };
   const isDefaultModel =
     settings?.defaultModel === undefined || settings.defaultModel.trim() === trimmedModel;
@@ -384,6 +390,14 @@ export function resolveSilanModelWindow(
   if (catalogHit !== undefined) {
     return {
       contextWindowTokens: catalogHit,
+      ...maxOutputProp,
+      source: "catalog",
+    };
+  }
+
+  if (officialCatalogMatch !== undefined) {
+    return {
+      contextWindowTokens: officialCatalogMatch.contextWindowTokens,
       ...maxOutputProp,
       source: "catalog",
     };
@@ -454,6 +468,34 @@ export class SilanModelDriver extends Context.Service<
   { readonly binding: Effect.Effect<SilanModelBinding, SilanModelError> }
 >()("t3/silan/model/SilanModelDriver") {}
 
+const withCatalogCostUsd =
+  (requestedModel: string) =>
+  <E, R>(
+    stream: Stream.Stream<SilanModelStreamEvent, E, R>,
+  ): Stream.Stream<SilanModelStreamEvent, E, R> =>
+    Stream.suspend(() => {
+      let servedModel = requestedModel;
+      return stream.pipe(
+        Stream.map((event) => {
+          if (event.type === "responseStarted") {
+            servedModel = event.model;
+            return event;
+          }
+          if (
+            event.type !== "completed" ||
+            event.usage === undefined ||
+            event.usage.costUsd !== undefined
+          ) {
+            return event;
+          }
+          const costUsd =
+            estimateSilanModelCostUsd(requestedModel, event.usage) ??
+            estimateSilanModelCostUsd(servedModel, event.usage);
+          return costUsd === undefined ? event : { ...event, usage: { ...event.usage, costUsd } };
+        }),
+      );
+    });
+
 const silanInstanceId = ProviderInstanceId.make("silan-model");
 
 const make = Effect.gen(function* () {
@@ -471,7 +513,9 @@ const make = Effect.gen(function* () {
     const generator = configured ?? textGeneratorForSelection(current, legacySelection.instanceId);
     if (
       !generator ||
-      ("kind" in generator && (generator.kind !== "openaiCompatible" || !generator.enabled))
+      ("kind" in generator &&
+        ((generator.kind !== "openaiCompatible" && generator.kind !== "anthropic") ||
+          !generator.enabled))
     ) {
       return yield* unconfigured;
     }
@@ -497,12 +541,17 @@ const make = Effect.gen(function* () {
       resolveSilanModelWindow(effectiveModel, windowSettings);
     const firstOutputTimeoutMs =
       (configured?.firstOutputTimeoutSeconds ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS / 1000) * 1000;
+    const useAnthropic = configured
+      ? shouldUseAnthropicProtocol(configured.protocol, generator.baseUrl)
+      : ("kind" in generator && generator.kind === "anthropic") ||
+        isOfficialAnthropicBaseUrl(generator.baseUrl);
     const stream: SilanModelBinding["stream"] = (request, signal) => {
+      const effectiveModel = request.selection.model || selection.model;
       const input: SilanModelRequest = {
         ...request,
         selection: {
           instanceId: selection.instanceId,
-          model: request.selection.model || selection.model,
+          model: effectiveModel,
         },
       };
       const connection = {
@@ -512,11 +561,15 @@ const make = Effect.gen(function* () {
         firstOutputTimeoutMs,
       };
       const acquire = (
-        configured?.protocol === "responses"
-          ? OpenAIResponsesDriver.connect(connection, input, signal)
-          : OpenAICompatibleDriver.connect(connection, input, signal)
+        useAnthropic
+          ? AnthropicMessagesDriver.connect(connection, input, signal)
+          : configured?.protocol === "responses"
+            ? OpenAIResponsesDriver.connect(connection, input, signal)
+            : OpenAICompatibleDriver.connect(connection, input, signal)
       ).pipe(Effect.provideService(HttpClient.HttpClient, http));
-      if (signal === undefined) return Stream.unwrap(acquire);
+      if (signal === undefined) {
+        return Stream.unwrap(acquire).pipe(withCatalogCostUsd(effectiveModel));
+      }
 
       const aborted = new SilanModelError({ reason: "aborted" });
       const awaitAbort = Effect.callback<never, SilanModelError>((resume) => {
@@ -538,6 +591,7 @@ const make = Effect.gen(function* () {
         Stream.mapEffect((event) =>
           signal.aborted ? Effect.fail(aborted) : Effect.succeed(event),
         ),
+        withCatalogCostUsd(effectiveModel),
       );
     };
     return {

@@ -986,7 +986,11 @@ export const TextGeneratorConfig = Schema.Struct({
 });
 export type TextGeneratorConfig = typeof TextGeneratorConfig.Type;
 
-export const SilanModelProtocol = Schema.Literals(["chatCompletions", "responses"]);
+export const SilanModelProtocol = Schema.Literals([
+  "chatCompletions",
+  "responses",
+  "anthropicMessages",
+]);
 export type SilanModelProtocol = typeof SilanModelProtocol.Type;
 
 export const SilanReasoningEffort = Schema.Literals([

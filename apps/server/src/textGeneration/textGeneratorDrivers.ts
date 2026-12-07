@@ -8,6 +8,8 @@ import {
   type HttpClientResponse,
 } from "effect/http";
 
+import { ANTHROPIC_VERSION, normalizeAnthropicBaseUrl } from "../silan/model/AnthropicWire.ts";
+
 /** Where a text generator is reached, with its key already read from wherever settings keep it. */
 export interface TextGeneratorConnection {
   readonly baseUrl: string;
@@ -19,7 +21,11 @@ export interface TextGeneratorConnection {
 /** Why a model API call failed, worded for the person who configured it. */
 export class TextGeneratorRequestError extends Schema.TaggedError<TextGeneratorRequestError>()(
   "TextGeneratorRequestError",
-  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  {
+    detail: Schema.String,
+    status: Schema.optionalKey(Schema.Number),
+    cause: Schema.optional(Schema.Defect()),
+  },
 ) {}
 
 export interface TextGeneratorDriver {
@@ -89,6 +95,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
     );
     return yield* new TextGeneratorRequestError({
       detail: describeStatus(label, response.status, message),
+      status: response.status,
     });
   }
   return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
@@ -170,7 +177,6 @@ const openAICompatible: TextGeneratorDriver = {
   },
 };
 
-const ANTHROPIC_VERSION = "2023-06-01";
 const AnthropicMessage = Schema.Struct({
   stop_reason: Schema.NullOr(Schema.String),
   content: Schema.Array(
@@ -185,18 +191,23 @@ const AnthropicModelPage = Schema.Struct({
   last_id: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
-const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: string) =>
-  request.pipe(
-    HttpClientRequest.setHeader("x-api-key", apiKey),
-    HttpClientRequest.setHeader("anthropic-version", ANTHROPIC_VERSION),
-  );
+const anthropicEndpoint = (connection: TextGeneratorConnection, path: string) =>
+  `${normalizeAnthropicBaseUrl(connection.baseUrl)}${path}`;
+
+const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: string) => {
+  let prepared = HttpClientRequest.setHeader(request, "anthropic-version", ANTHROPIC_VERSION);
+  if (apiKey.trim() !== "") {
+    prepared = HttpClientRequest.setHeader(prepared, "x-api-key", apiKey);
+  }
+  return prepared;
+};
 
 const anthropic: TextGeneratorDriver = {
   kind: "anthropic",
   generate: (connection, model, prompt) => {
     const { label } = connection;
     const request = anthropicRequest(
-      HttpClientRequest.post(endpoint(connection, "/messages")).pipe(
+      HttpClientRequest.post(anthropicEndpoint(connection, "/messages")).pipe(
         HttpClientRequest.bodyJsonUnsafe({
           model,
           max_tokens: 8192,
@@ -229,7 +240,7 @@ const anthropic: TextGeneratorDriver = {
       const models = new Map<string, TextGeneratorModel>();
       let after: string | undefined;
       for (let page = 0; page < MAX_MODEL_PAGES; page++) {
-        let request = HttpClientRequest.get(endpoint(connection, "/models")).pipe(
+        let request = HttpClientRequest.get(anthropicEndpoint(connection, "/models")).pipe(
           HttpClientRequest.setUrlParam("limit", "1000"),
         );
         if (after) request = HttpClientRequest.setUrlParam(request, "after_id", after);

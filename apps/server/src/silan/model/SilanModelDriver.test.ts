@@ -1,9 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId, SILAN_MODEL_CATALOG } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import bundledManifest from "../../provider/model-manifest.json" with { type: "json" };
 import * as ServerSettings from "../../serverSettings.ts";
@@ -120,34 +122,63 @@ it("resolves model windows by priority: explicit config -> catalog -> prefix tab
       defaultModel: "my-default",
       contextWindowTokens: 32_000,
     }),
-    { contextWindowTokens: 200_000, source: "catalog" },
+    { contextWindowTokens: 200_000, maxOutputTokens: 64_000, source: "catalog" },
   );
 
   // Manifest catalog resolves Claude profiles, aliases, and [1m]/[200k] context options.
   assert.deepEqual(resolveSilanModelWindow("claude-opus-5-5", undefined, manifestCatalog), {
     contextWindowTokens: 1_000_000,
+    maxOutputTokens: 64_000,
     source: "catalog",
   });
   assert.deepEqual(resolveSilanModelWindow("claude-sonnet-4-6", undefined, manifestCatalog), {
     contextWindowTokens: 200_000,
+    maxOutputTokens: 64_000,
     source: "catalog",
   });
   assert.deepEqual(resolveSilanModelWindow("claude-sonnet-4-6[1m]", undefined, manifestCatalog), {
     contextWindowTokens: 1_000_000,
+    maxOutputTokens: 64_000,
     source: "catalog",
   });
   assert.deepEqual(resolveSilanModelWindow("claude-opus-4-6[200k]", undefined, manifestCatalog), {
     contextWindowTokens: 200_000,
+    maxOutputTokens: 64_000,
     source: "catalog",
   });
   assert.deepEqual(resolveSilanModelWindow("claude-haiku-4-5", undefined, manifestCatalog), {
     contextWindowTokens: 200_000,
+    maxOutputTokens: 64_000,
     source: "catalog",
   });
   assert.deepEqual(
     resolveSilanModelWindow("custom-flat-model", undefined, { "custom-flat-model": 77_000 }),
     { contextWindowTokens: 77_000, source: "catalog" },
   );
+
+  // Machine-readable official model catalog exposes version/date metadata and supplies context + max output.
+  assert.match(SILAN_MODEL_CATALOG.version, /^\d+\.\d+\.\d+$/);
+  assert.match(SILAN_MODEL_CATALOG.updatedAt, /^\d{4}-\d{2}-\d{2}$/);
+  assert.deepEqual(resolveSilanModelWindow("claude-sonnet-4-5"), {
+    contextWindowTokens: 200_000,
+    maxOutputTokens: 64_000,
+    source: "catalog",
+  });
+  assert.deepEqual(resolveSilanModelWindow("gpt-5.4"), {
+    contextWindowTokens: 400_000,
+    maxOutputTokens: 128_000,
+    source: "catalog",
+  });
+  assert.deepEqual(resolveSilanModelWindow("gemini-2.5-pro"), {
+    contextWindowTokens: 1_000_000,
+    maxOutputTokens: 65_536,
+    source: "catalog",
+  });
+  assert.deepEqual(resolveSilanModelWindow("deepseek-reasoner"), {
+    contextWindowTokens: 128_000,
+    maxOutputTokens: 64_000,
+    source: "catalog",
+  });
 
   // Mainstream prefix table and provider-namespaced slugs.
   const prefixCases: ReadonlyArray<readonly [string, number]> = [
@@ -191,3 +222,99 @@ it("resolves model windows by priority: explicit config -> catalog -> prefix tab
     source: "default",
   });
 });
+
+it.effect(
+  "computes fallback costUsd from catalog pricing when upstream omits cost, preserving explicit cost and leaving unknown models unpriced",
+  () =>
+    Effect.gen(function* () {
+      const sse = (frames: ReadonlyArray<string>) =>
+        new Response(frames.join(""), {
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+      const upstream: typeof fetch = async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { readonly model: string };
+        const usage =
+          body.model === "gpt-4o"
+            ? {
+                prompt_tokens: 1_000,
+                completion_tokens: 500,
+                total_tokens: 1_500,
+                prompt_tokens_details: { cached_tokens: 400 },
+              }
+            : body.model === "gpt-4.1"
+              ? {
+                  prompt_tokens: 1_000,
+                  completion_tokens: 500,
+                  total_tokens: 1_500,
+                  cost: 0.42,
+                }
+              : {
+                  prompt_tokens: 1_000,
+                  completion_tokens: 500,
+                  total_tokens: 1_500,
+                };
+        return sse([
+          `data: ${JSON.stringify({ id: "c1", model: body.model, choices: [{ index: 0, delta: { content: "ok" }, finish_reason: null }] })}\n\n`,
+          `data: ${JSON.stringify({ id: "c1", model: body.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage })}\n\n`,
+          "data: [DONE]\n\n",
+        ]);
+      };
+
+      const binding = yield* SilanModelDriver.pipe(
+        Effect.flatMap((driver) => driver.binding),
+        Effect.provide(
+          layer.pipe(
+            Layer.provide(
+              ServerSettings.layerTest({
+                silanModel: {
+                  protocol: "chatCompletions",
+                  baseUrl: "https://api.openai.com/v1",
+                  model: "gpt-4o",
+                  apiKey: ["sk", "proj", "fixture-cost-key"].join("-"),
+                },
+              }),
+            ),
+            Layer.provide([NodeServices.layer, NodeCrypto.layer]),
+          ),
+        ),
+      );
+
+      // 1. Direct OpenAI omits cost -> computed from catalog:
+      // uncached 600 @ $2.5/M ($0.0015) + cached 400 @ $1.25/M ($0.0005) + output 500 @ $10/M ($0.005) = $0.007
+      const openaiEvents = yield* binding
+        .stream({
+          selection: { instanceId: binding.selection.instanceId, model: "gpt-4o" },
+          messages: [{ role: "user", content: "hi" }],
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      const openaiCompleted = openaiEvents.at(-1);
+      assert.equal(openaiCompleted?.type, "completed");
+      if (openaiCompleted?.type === "completed") {
+        assert.equal(openaiCompleted.usage?.costUsd, 0.007);
+      }
+
+      // 2. Gateway reports explicit cost -> preserved verbatim.
+      const gatewayEvents = yield* binding
+        .stream({
+          selection: { instanceId: binding.selection.instanceId, model: "gpt-4.1" },
+          messages: [{ role: "user", content: "hi" }],
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      const gatewayCompleted = gatewayEvents.at(-1);
+      if (gatewayCompleted?.type === "completed") {
+        assert.equal(gatewayCompleted.usage?.costUsd, 0.42);
+      }
+
+      // 3. Unknown custom model -> costUsd remains undefined.
+      const unknownEvents = yield* binding
+        .stream({
+          selection: { instanceId: binding.selection.instanceId, model: "my-custom-finetune" },
+          messages: [{ role: "user", content: "hi" }],
+        })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+      const unknownCompleted = unknownEvents.at(-1);
+      if (unknownCompleted?.type === "completed") {
+        assert.equal(unknownCompleted.usage?.costUsd, undefined);
+      }
+    }),
+);

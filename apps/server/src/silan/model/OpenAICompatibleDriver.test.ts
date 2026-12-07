@@ -745,8 +745,6 @@ it.effect.each(["", "   "])(
 it.effect.each([
   { name: "missing instance", config: null },
   { name: "disabled instance", config: { ...config, enabled: false } },
-  { name: "wrong driver kind", config: { ...config, kind: "anthropic" as const } },
-
   {
     name: "unresolved secret",
     config: {
@@ -758,6 +756,31 @@ it.effect.each([
   Effect.gen(function* () {
     const error = yield* driver(test.config).pipe(Effect.flip);
     expect(error).toMatchObject({ reason: "unconfigured" });
+  }),
+);
+
+it.effect("routes legacy anthropic textGenerator fallback to native /v1/messages", () =>
+  Effect.gen(function* () {
+    const service = yield* driver({ ...config, kind: "anthropic" as const });
+    const events = yield* service.stream(request).pipe(
+      Stream.runCollect,
+      Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+        expect(String(url)).toBe("https://fixture.test/v1/messages");
+        const headers = new Headers(init?.headers);
+        expect(headers.get("x-api-key")).toBe(config.apiKey);
+        expect(headers.get("anthropic-version")).toBe("2023-06-01");
+        expect(headers.get("authorization")).toBeNull();
+        return new Response(
+          `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_legacy", model: request.selection.model } })}\n\n` +
+            `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "ok" } })}\n\n` +
+            `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n` +
+            `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" } })}\n\n` +
+            `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+          { headers: { "content-type": "text/event-stream; charset=utf-8" } },
+        );
+      }),
+    );
+    expect(events.at(-1)).toEqual({ type: "completed", finishReason: "stop" });
   }),
 );
 

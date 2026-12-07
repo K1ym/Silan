@@ -4,6 +4,8 @@ import { NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "../baseSchem
 import { ProviderInstanceId } from "../providerInstance.ts";
 import { SilanReasoningEffort } from "../settings.ts";
 
+export * from "./modelCatalog.ts";
+
 export const SilanModelSelection = Schema.Struct({
   instanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString,
@@ -32,17 +34,28 @@ export type SilanModelToolCallFragment = typeof SilanModelToolCallFragment.Type;
 
 export const SilanModelReasoningItem = Schema.Struct({
   index: NonNegativeInt,
-  item: Schema.Struct({
-    type: Schema.Literal("reasoning"),
-    id: TrimmedNonEmptyString,
-    encrypted_content: Schema.NonEmptyString,
-    summary: Schema.Array(
-      Schema.Struct({
-        type: Schema.Literal("summary_text"),
-        text: Schema.String,
-      }),
-    ),
-  }),
+  item: Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("reasoning"),
+      id: TrimmedNonEmptyString,
+      encrypted_content: Schema.NonEmptyString,
+      summary: Schema.Array(
+        Schema.Struct({
+          type: Schema.Literal("summary_text"),
+          text: Schema.String,
+        }),
+      ),
+    }),
+    Schema.Struct({
+      type: Schema.Literal("thinking"),
+      thinking: Schema.String,
+      signature: Schema.NonEmptyString,
+    }),
+    Schema.Struct({
+      type: Schema.Literal("redacted_thinking"),
+      data: Schema.NonEmptyString,
+    }),
+  ]),
 });
 export type SilanModelReasoningItem = typeof SilanModelReasoningItem.Type;
 

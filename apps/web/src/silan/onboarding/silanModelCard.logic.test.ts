@@ -31,23 +31,29 @@ describe("Silan model preset detection and selection", () => {
       "gemini",
     );
     expect(detectSilanModelPreset("HTTPS://API.ANTHROPIC.COM/v1")).toBe("anthropic");
+    expect(detectSilanModelPreset("https://api.anthropic.com")).toBe("anthropic");
     expect(detectSilanModelPreset("https://openrouter.ai/api/v1")).toBe("openrouter");
     expect(detectSilanModelPreset("http://localhost:11434/v1")).toBe("ollama");
     expect(detectSilanModelPreset("https://gateway.internal.example/v1")).toBe("custom");
   });
 
-  it("switches suggested models across presets without clobbering custom model IDs", () => {
+  it("switches suggested models and protocols across presets without clobbering custom model IDs", () => {
     const initial = createInitialSilanModelDraft(null);
     const anthropic = applySilanModelPreset({ ...initial, protocol: "responses" }, "anthropic");
     expect(anthropic).toMatchObject({
       preset: "anthropic",
       baseUrl: "https://api.anthropic.com/v1",
-      model: "claude-sonnet-5-5",
-      protocol: "chatCompletions",
+      model: "claude-sonnet-4-5",
+      protocol: "anthropicMessages",
     });
+
+    const backToOpenAI = applySilanModelPreset(anthropic, "openai");
+    expect(backToOpenAI.protocol).toBe("chatCompletions");
+    expect(backToOpenAI.model).toBe("gpt-6.2-sol");
 
     const gemini = applySilanModelPreset(anthropic, "gemini");
     expect(gemini.model).toBe("gemini-4-neon");
+    expect(gemini.protocol).toBe("chatCompletions");
 
     const openrouter = applySilanModelPreset(gemini, "openrouter");
     expect(openrouter.model).toBe("openai/gpt-6.2-sol");
@@ -242,6 +248,26 @@ describe("Silan model display helpers", () => {
     });
     expect(inferSilanModelCapabilities("deepseek/deepseek-r1")).toEqual({
       vision: false,
+      thinking: true,
+    });
+    expect(inferSilanModelCapabilities("deepseek-chat")).toEqual({
+      vision: false,
+      thinking: false,
+    });
+    expect(inferSilanModelCapabilities("claude-sonnet-4-5")).toEqual({
+      vision: true,
+      thinking: true,
+    });
+    expect(inferSilanModelCapabilities("claude-3-7-sonnet-20250219")).toEqual({
+      vision: true,
+      thinking: true,
+    });
+    expect(inferSilanModelCapabilities("grok-3")).toEqual({
+      vision: false,
+      thinking: false,
+    });
+    expect(inferSilanModelCapabilities("grok-4")).toEqual({
+      vision: true,
       thinking: true,
     });
 

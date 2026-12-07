@@ -1,3 +1,5 @@
+import { lookupSilanModelCatalog } from "@t3tools/contracts";
+
 export type ModelVendorId =
   | "openai"
   | "anthropic"
@@ -63,6 +65,9 @@ function matchModelFamily(segment: string): ModelVendorId | null {
 export function resolveModelVendor(modelId: string): ModelVendorId | null {
   const normalized = modelId.trim().toLowerCase();
   if (!normalized) return null;
+
+  const catalogMatch = lookupSilanModelCatalog(normalized);
+  if (catalogMatch !== undefined) return catalogMatch.entry.vendor;
 
   const segments = normalized.split("/").filter((part) => part.length > 0);
   if (segments.length === 0) return null;

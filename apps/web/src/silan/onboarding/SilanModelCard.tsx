@@ -40,12 +40,14 @@ import { serverEnvironment } from "../../state/server";
 import { ScrubField } from "./ScrubField";
 import { silanIconSmallUrl } from "./SilanBrandMarks";
 import {
+  SILAN_PROTOCOL_OPTIONS,
   applySilanModelPreset,
   buildSilanModelPickerList,
   canReuseSavedSilanApiKey,
   formatEndpointDisplay,
   formatModelTestSeconds,
   formatSilanModelSummary,
+  formatSilanProtocolLabel,
   inferSilanModelCapabilities,
   pickAutoDefaultSilanModel,
   requiresSilanApiKey,
@@ -543,7 +545,7 @@ export function SilanModelCard({
     ? layer2Open || (draft.preset === "custom" && isFirstTimeView)
     : layer2Open;
 
-  const protocolSummaryLabel = draft.protocol === "responses" ? "Responses" : "Chat Completions";
+  const protocolSummaryLabel = formatSilanProtocolLabel(draft.protocol);
   const contextWindowSummary = draft.contextWindow.trim()
     ? `${Math.round(Number(draft.contextWindow) / 1000) || draft.contextWindow}K`
     : "128K";
@@ -1306,16 +1308,9 @@ export function SilanModelCard({
                       <div
                         role="group"
                         aria-label={gt("Protocol")}
-                        className="inline-flex items-center gap-0.5 rounded-lg bg-silan-mist p-0.5 ring-1 ring-inset ring-border"
+                        className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-silan-mist p-0.5 ring-1 ring-inset ring-border"
                       >
-                        {(
-                          [
-                            // oxlint-disable-next-line t3code/no-untranslated-copy -- API protocol proper noun
-                            { value: "chatCompletions", label: "Chat Completions" },
-                            // oxlint-disable-next-line t3code/no-untranslated-copy -- API protocol proper noun
-                            { value: "responses", label: "Responses" },
-                          ] as const
-                        ).map((option) => {
+                        {SILAN_PROTOCOL_OPTIONS.map((option) => {
                           const active = draft.protocol === option.value;
                           return (
                             <button
