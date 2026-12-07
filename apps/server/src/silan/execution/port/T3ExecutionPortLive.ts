@@ -25,8 +25,16 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as RuntimeCredentialLease from "../../../secrets/RuntimeCredentialLease.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
-import { splitNullSeparatedGitStdoutPaths } from "../../../vcs/GitVcsDriverCore.ts";
 import * as Execution from "./SilanExecutionPort.ts";
+import {
+  collectWorkGitHandoff,
+  createNamedWorktree,
+  inspectRepoTargetState,
+  listChangedPathsStrict,
+  mergeFastForwardLocal,
+  readWorkDiffPage,
+  rebaseWorktreeOnCommit,
+} from "./workGitDriver.ts";
 
 const requireBackend = <Service>(
   service: Service | undefined,
@@ -316,48 +324,11 @@ const make = Effect.gen(function* () {
     }),
     listChangedPaths: Effect.fn("SilanExecutionPort.listChangedPaths")(function (cwd, baseCommit) {
       return withBackend(git, "listChangedPaths", (driver) =>
-        Effect.all([
-          driver
-            .execute({
-              operation: "silan.work.diff",
-              cwd,
-              args: ["diff", "--name-only", "-z", baseCommit],
-              allowNonZeroExit: true,
-            })
-            .pipe(Effect.orElseSucceed(() => ({ stdout: "", stdoutTruncated: false }))),
-          driver
-            .execute({
-              operation: "silan.work.untracked",
-              cwd,
-              args: ["ls-files", "--others", "--exclude-standard", "-z"],
-              allowNonZeroExit: true,
-            })
-            .pipe(Effect.orElseSucceed(() => ({ stdout: "", stdoutTruncated: false }))),
-        ]).pipe(Effect.map((results) => results.flatMap(splitNullSeparatedGitStdoutPaths))),
+        listChangedPathsStrict(driver, cwd, baseCommit),
       );
     }),
-    createWorktree: Effect.fn("SilanExecutionPort.createWorktree")(function ({
-      cwd,
-      directory,
-      branch,
-    }) {
-      return withBackend(git, "createWorktree", (driver) =>
-        Effect.gen(function* () {
-          const { exitCode } = yield* driver.execute({
-            operation: "silan.worktree.add",
-            cwd,
-            args: ["worktree", "add", "-b", branch, directory, "HEAD"],
-            allowNonZeroExit: true,
-          });
-          if (exitCode === 0) return { branch };
-          yield* driver.execute({
-            operation: "silan.worktree.addDetached",
-            cwd,
-            args: ["worktree", "add", "--detach", directory, "HEAD"],
-          });
-          return { branch: null };
-        }),
-      );
+    createWorktree: Effect.fn("SilanExecutionPort.createWorktree")(function (input) {
+      return withBackend(git, "createWorktree", (driver) => createNamedWorktree(driver, input));
     }),
     removeWorktree: Effect.fn("SilanExecutionPort.removeWorktree")(function (cwd, directory) {
       return withBackend(git, "removeWorktree", (driver) =>
@@ -387,6 +358,29 @@ const make = Effect.gen(function* () {
             args: ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
           })
           .pipe(Effect.map(({ stdout }) => stdout.trim())),
+      );
+    }),
+    collectWorkGitHandoff: Effect.fn("SilanExecutionPort.collectWorkGitHandoff")(function (input) {
+      return withBackend(git, "collectWorkGitHandoff", (driver) =>
+        collectWorkGitHandoff(driver, input),
+      );
+    }),
+    readWorkDiff: Effect.fn("SilanExecutionPort.readWorkDiff")(function (input) {
+      return withBackend(git, "readWorkDiff", (driver) => readWorkDiffPage(driver, input));
+    }),
+    inspectRepoTargetState: Effect.fn("SilanExecutionPort.inspectRepoTargetState")(
+      function (input) {
+        return withBackend(git, "inspectRepoTargetState", (driver) =>
+          inspectRepoTargetState(driver, input),
+        );
+      },
+    ),
+    rebaseWorktree: Effect.fn("SilanExecutionPort.rebaseWorktree")(function (input) {
+      return withBackend(git, "rebaseWorktree", (driver) => rebaseWorktreeOnCommit(driver, input));
+    }),
+    mergeWorkFastForward: Effect.fn("SilanExecutionPort.mergeWorkFastForward")(function (input) {
+      return withBackend(git, "mergeWorkFastForward", (driver) =>
+        mergeFastForwardLocal(driver, input),
       );
     }),
 

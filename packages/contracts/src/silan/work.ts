@@ -18,6 +18,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
+import { ProviderOptionDescriptor, ProviderOptionSelections } from "../model.ts";
 import { ProviderInstanceId } from "../providerInstance.ts";
 import { OrchestrationV2ProviderTurnTokenUsage } from "../orchestrationV2.ts";
 import { TurnTokenUsage } from "../providerRuntime.ts";
@@ -89,6 +90,8 @@ const goal = TrimmedNonEmptyString.check(
 const materialId = Schema.NonEmptyString.check(Schema.isMaxLength(128));
 export const SILAN_WORK_MAX_CRITERIA = 6;
 export const SILAN_WORK_FILE_PREVIEW_BYTES = 8192;
+export const SILAN_WORK_DIFF_DEFAULT_MAX_BYTES = 32_768;
+const SILAN_WORK_DIFF_MAX_BYTES = 262_144;
 export const SILAN_WORK_MAX_EVIDENCE_LENGTH = 256;
 const SILAN_WORK_MAX_PATH_LENGTH = 240;
 export const SILAN_WORK_MAX_CRITERION_LENGTH = 240;
@@ -99,6 +102,15 @@ const boundedText = (max: number) =>
   Schema.NonEmptyString.check(Schema.isMaxLength(max), Schema.makeFilter(isWellFormedUnicode));
 const SilanWorkRelativePath = boundedText(SILAN_WORK_MAX_PATH_LENGTH);
 const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+const gitSha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u));
+const correlationId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(128),
+  Schema.makeFilter(isWellFormedUnicode),
+);
+const baseRef = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(200),
+  Schema.makeFilter(isWellFormedUnicode),
+);
 const rowCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const columns = Schema.Array(boundedText(SILAN_WORK_MAX_COLUMN_LENGTH)).check(
   Schema.isMinLength(1),
@@ -150,6 +162,9 @@ const proposalFields = {
   goal,
   categories,
   budget,
+  correlationId: Schema.optionalKey(correlationId),
+  baseRef: Schema.optionalKey(baseRef),
+  options: Schema.optionalKey(ProviderOptionSelections),
   botId: Schema.optionalKey(SilanBotId),
   spaceId: Schema.optionalKey(SilanSpaceId),
   mountId: Schema.optionalKey(SilanSpaceMountId),
@@ -214,6 +229,9 @@ export const SilanWorkParameters = Schema.Struct({
   title: SilanConversationTitle,
   goal,
   inputs: Schema.Array(input).check(Schema.isMaxLength(SILAN_WORK_MAX_INPUTS)),
+  correlationId: proposalFields.correlationId,
+  baseRef: proposalFields.baseRef,
+  options: proposalFields.options,
   botId: proposalFields.botId,
   spaceId: proposalFields.spaceId,
   mountId: proposalFields.mountId,
@@ -299,6 +317,113 @@ export const SilanWorkCriterionOutcome = Schema.Union([
 ]);
 export type SilanWorkCriterionOutcome = typeof SilanWorkCriterionOutcome.Type;
 
+export const SilanWorkExecutorModelOption = Schema.Struct({
+  slug: TrimmedNonEmptyString,
+  name: Schema.optionalKey(TrimmedNonEmptyString),
+  isDefault: Schema.optionalKey(Schema.Boolean),
+  optionDescriptors: Schema.optionalKey(Schema.Array(ProviderOptionDescriptor)),
+});
+export type SilanWorkExecutorModelOption = typeof SilanWorkExecutorModelOption.Type;
+
+export const SilanWorkExecutorOption = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+  options: Schema.optionalKey(ProviderOptionSelections),
+  optionDescriptors: Schema.optionalKey(Schema.Array(ProviderOptionDescriptor)),
+  models: Schema.optionalKey(Schema.Array(SilanWorkExecutorModelOption)),
+});
+export type SilanWorkExecutorOption = typeof SilanWorkExecutorOption.Type;
+
+export const SilanWorkConfirmedSelection = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+  options: Schema.optionalKey(ProviderOptionSelections),
+});
+export type SilanWorkConfirmedSelection = typeof SilanWorkConfirmedSelection.Type;
+
+export const SilanWorkGitChangedEntry = Schema.Struct({
+  path: Schema.String,
+  status: Schema.Literals(["added", "modified", "deleted", "renamed"]),
+  oldPath: Schema.optionalKey(Schema.String),
+});
+export type SilanWorkGitChangedEntry = typeof SilanWorkGitChangedEntry.Type;
+
+export const SilanWorkGitDiffStat = Schema.Struct({
+  filesChanged: rowCount,
+  insertions: rowCount,
+  deletions: rowCount,
+});
+export type SilanWorkGitDiffStat = typeof SilanWorkGitDiffStat.Type;
+
+export const SilanWorkGitHandoff = Schema.Struct({
+  branch: Schema.NullOr(TrimmedNonEmptyString),
+  baseCommit: TrimmedNonEmptyString,
+  headCommit: TrimmedNonEmptyString,
+  collectionStatus: Schema.Literals(["complete", "truncated", "failed"]),
+  dirtyWorktree: Schema.Boolean,
+  uncommittedCount: rowCount,
+  aheadCount: rowCount,
+  diffStat: SilanWorkGitDiffStat,
+  changedEntries: Schema.Array(SilanWorkGitChangedEntry),
+  highRiskPaths: Schema.Array(Schema.String),
+});
+export type SilanWorkGitHandoff = typeof SilanWorkGitHandoff.Type;
+
+export const SilanWorkGateReceipt = Schema.Struct({
+  headCommit: gitSha,
+  kind: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  targetPaths: Schema.Array(Schema.String),
+  exitCode: Schema.Int,
+  allPassed: Schema.Boolean,
+  summary: Schema.String.check(Schema.isMaxLength(2_000)),
+  at: IsoDateTime,
+});
+export type SilanWorkGateReceipt = typeof SilanWorkGateReceipt.Type;
+
+export const SilanWorkMergeReceipt = Schema.Struct({
+  mergedCommit: gitSha,
+  targetBranch: TrimmedNonEmptyString,
+  mergedAt: IsoDateTime,
+  acknowledgedHighRiskPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type SilanWorkMergeReceipt = typeof SilanWorkMergeReceipt.Type;
+
+const normalizeWorkPathForRiskCheck = (rawPath: string): string =>
+  rawPath
+    .replaceAll("\\", "/")
+    .replace(/^(?:\.\/|\/)+/u, "")
+    .replace(/\/+$/u, "");
+
+export function isHighRiskWorkPath(rawPath: string): boolean {
+  const normalized = normalizeWorkPathForRiskCheck(rawPath);
+  if (normalized.length === 0) return false;
+  return (
+    normalized === "infra/relay" ||
+    normalized.startsWith("infra/relay/") ||
+    normalized === ".github/workflows" ||
+    normalized.startsWith(".github/workflows/") ||
+    normalized === "apps/server/src/persistence/Migrations" ||
+    normalized.startsWith("apps/server/src/persistence/Migrations/") ||
+    normalized === "apps/server/src/persistence/Migrations.ts"
+  );
+}
+
+export function collectHighRiskWorkPaths(
+  entries: ReadonlyArray<SilanWorkGitChangedEntry>,
+): ReadonlyArray<string> {
+  const matched = new Set<string>();
+  for (const entry of entries) {
+    const normalizedPath = normalizeWorkPathForRiskCheck(entry.path);
+    if (isHighRiskWorkPath(normalizedPath)) matched.add(normalizedPath);
+    if (entry.oldPath !== undefined) {
+      const normalizedOld = normalizeWorkPathForRiskCheck(entry.oldPath);
+      if (isHighRiskWorkPath(normalizedOld)) matched.add(normalizedOld);
+    }
+  }
+  return [...matched].toSorted((a, b) => a.localeCompare(b));
+}
+
 const resultState = Schema.Literals([
   "executed",
   "verified",
@@ -313,6 +438,7 @@ export const SilanWorkVerificationRecord = Schema.Struct({
     Schema.isMaxLength(SILAN_WORK_MAX_CRITERIA),
   ),
   at: IsoDateTime,
+  gateReceipts: Schema.optionalKey(Schema.Array(SilanWorkGateReceipt)),
 });
 export type SilanWorkVerificationRecord = typeof SilanWorkVerificationRecord.Type;
 
@@ -336,6 +462,9 @@ export const SilanWorkResult = Schema.Struct({
       parentId: Schema.NullOr(CheckpointId),
     }),
   ),
+  confirmedSelection: Schema.optionalKey(SilanWorkConfirmedSelection),
+  gitHandoff: Schema.optionalKey(SilanWorkGitHandoff),
+  mergeReceipt: Schema.optionalKey(SilanWorkMergeReceipt),
 });
 export type SilanWorkResult = typeof SilanWorkResult.Type;
 
@@ -347,6 +476,8 @@ export const SilanWorkDelegation = Schema.Struct({
   requestedByRunId: Schema.optionalKey(SilanRunId),
   instanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString,
+  options: Schema.optionalKey(ProviderOptionSelections),
+  confirmedSelection: Schema.optionalKey(SilanWorkConfirmedSelection),
   actualModel: Schema.optionalKey(TrimmedNonEmptyString),
   status: workStatus,
   requestedAt: IsoDateTime,
@@ -440,6 +571,7 @@ export const SilanWorkApproval = Schema.Struct({
   /** Executor chosen at start when an askBefore rule sent the Work back to proposed. */
   selectedInstanceId: Schema.optionalKey(ProviderInstanceId),
   selectedModel: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  selectedOptions: Schema.optionalKey(ProviderOptionSelections),
   /** Non-secret disclosure of which credentials are bound to this Work or Bot. */
   credentialDisclosures: Schema.optionalKey(
     Schema.Array(SilanCredentialApprovalDisclosure).check(
@@ -515,6 +647,7 @@ export const SilanStartWorkInput = Schema.Struct({
   ...SilanDecideWorkInput.fields,
   instanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  options: Schema.optionalKey(ProviderOptionSelections),
   repairNote: Schema.optionalKey(boundedText(SILAN_WORK_MAX_REPAIR_NOTE_LENGTH)),
 });
 export type SilanStartWorkInput = typeof SilanStartWorkInput.Type;
@@ -553,6 +686,84 @@ export type SilanRecordWorkJudgement = typeof SilanRecordWorkJudgement.Type;
 export const SilanDecideWorkResult = Schema.Struct({ work: SilanWork, receipt: SilanReceipt });
 export type SilanDecideWorkResult = typeof SilanDecideWorkResult.Type;
 
+export const SilanReadWorkDiffInput = Schema.Struct({
+  workId: SilanWorkId,
+  baseCommit: Schema.optionalKey(gitSha),
+  headCommit: Schema.optionalKey(gitSha),
+  pathPrefix: Schema.optionalKey(SilanWorkRelativePath),
+  cursor: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(32))),
+  maxBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: SILAN_WORK_DIFF_MAX_BYTES })),
+  ),
+});
+export type SilanReadWorkDiffInput = typeof SilanReadWorkDiffInput.Type;
+
+export const SilanReadWorkDiffResult = Schema.Struct({
+  baseCommit: gitSha,
+  headCommit: gitSha,
+  diff: Schema.String,
+  byteOffset: rowCount,
+  byteLength: rowCount,
+  totalBytes: rowCount,
+  nextCursor: Schema.NullOr(TrimmedNonEmptyString),
+  truncated: Schema.Boolean,
+});
+export type SilanReadWorkDiffResult = typeof SilanReadWorkDiffResult.Type;
+
+export const SilanRecordWorkGateReceiptInput = Schema.Struct({
+  workId: SilanWorkId,
+  headCommit: gitSha,
+  kind: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  targetPaths: Schema.Array(Schema.String),
+  exitCode: Schema.Int,
+  allPassed: Schema.Boolean,
+  summary: Schema.String.check(Schema.isMaxLength(2_000)),
+});
+export type SilanRecordWorkGateReceiptInput = typeof SilanRecordWorkGateReceiptInput.Type;
+
+export const SilanRebaseWorkInput = Schema.Struct({
+  workId: SilanWorkId,
+  targetBranch: Schema.optionalKey(baseRef),
+});
+export type SilanRebaseWorkInput = typeof SilanRebaseWorkInput.Type;
+
+export const SilanRebaseWorkResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("rebased"),
+    targetBranch: TrimmedNonEmptyString,
+    targetCommit: gitSha,
+    previousHeadCommit: gitSha,
+    headCommit: gitSha,
+    gitHandoff: SilanWorkGitHandoff,
+    work: SilanWork,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("conflict"),
+    targetBranch: TrimmedNonEmptyString,
+    targetCommit: gitSha,
+    conflictFiles: Schema.Array(Schema.String),
+    abortedCleanly: Schema.Boolean,
+    work: SilanWork,
+  }),
+]);
+export type SilanRebaseWorkResult = typeof SilanRebaseWorkResult.Type;
+
+export const SilanMergeWorkFastForwardInput = Schema.Struct({
+  workId: SilanWorkId,
+  expectedHeadCommit: gitSha,
+  targetBranch: Schema.optionalKey(baseRef),
+  acknowledgeHighRiskPaths: Schema.optionalKey(Schema.Boolean),
+});
+export type SilanMergeWorkFastForwardInput = typeof SilanMergeWorkFastForwardInput.Type;
+
+export const SilanMergeWorkFastForwardResult = Schema.Struct({
+  mergedCommit: gitSha,
+  targetBranch: TrimmedNonEmptyString,
+  mergedAt: IsoDateTime,
+  work: SilanWork,
+});
+export type SilanMergeWorkFastForwardResult = typeof SilanMergeWorkFastForwardResult.Type;
+
 export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanWorkError", {
   reason: Schema.Literals([
     "notFound",
@@ -573,6 +784,7 @@ export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanW
     "mountMissing",
     "crossSpaceForbidden",
     "executorMismatch",
+    "invalidModelOptions",
     "credentialDenied",
     "credentialRevoked",
     "credentialUnsupported",
@@ -580,11 +792,22 @@ export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanW
     "notRunning",
     "invalidResultState",
     "invalidEvidence",
+    "detachedHead",
+    "dirtyWorktree",
+    "gitHandoffUnavailable",
+    "headCommitMismatch",
+    "needsRebase",
+    "rebaseConflict",
+    "gateReceiptRequired",
+    "highRiskPathConfirmationRequired",
+    "mergeFailed",
     ...criterionReason.literals,
     "failed",
   ]),
+  detail: Schema.optionalKey(Schema.String),
 }) {
   override get message() {
+    if (this.detail) return this.detail;
     switch (this.reason) {
       case "outOfScope":
         return "The configured delegation scope no longer permits this Work.";
@@ -598,12 +821,32 @@ export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanW
         return "The requested Space, mount, repository, or Bot is outside the active Space.";
       case "executorMismatch":
         return "This Work's approval is bound to a different executor.";
+      case "invalidModelOptions":
+        return "One or more requested model options are unsupported or invalid for the selected executor and model.";
       case "credentialDenied":
         return "One or more bound credentials are not permitted for this Work.";
       case "credentialRevoked":
         return "A bound credential has been revoked and cannot be injected.";
       case "credentialUnsupported":
         return "The selected provider adapter does not support runtime credential injection.";
+      case "detachedHead":
+        return "Work requires a named Git branch and cannot fall back to detached HEAD.";
+      case "dirtyWorktree":
+        return "The worktree or target repository has uncommitted changes.";
+      case "gitHandoffUnavailable":
+        return "This Work does not have a complete, mergeable Git handoff record.";
+      case "headCommitMismatch":
+        return "The worktree HEAD commit does not match the expected commit SHA.";
+      case "needsRebase":
+        return "The target branch has advanced since baseCommit; rebase and re-verify before merging.";
+      case "rebaseConflict":
+        return "Rebasing onto the target branch hit merge conflicts and was aborted cleanly.";
+      case "gateReceiptRequired":
+        return "A passing gate receipt bound to the exact headCommit is required before merging.";
+      case "highRiskPathConfirmationRequired":
+        return "This Work touches protected high-risk paths and requires explicit confirmation before merging.";
+      case "mergeFailed":
+        return "Local fast-forward merge could not be completed.";
       default:
         return this.reason;
     }

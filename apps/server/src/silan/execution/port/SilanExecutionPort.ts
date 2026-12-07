@@ -28,6 +28,7 @@ import {
   type ThreadId,
   type VcsStatusLocalResult,
 } from "@t3tools/contracts";
+import type { SilanReadWorkDiffResult, SilanWorkGitHandoff } from "@t3tools/contracts/silan/work";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
@@ -192,13 +193,62 @@ export class SilanExecutionPort extends Context.Service<
       readonly cwd: string;
       readonly directory: string;
       readonly branch: string;
-    }) => Effect.Effect<{ readonly branch: string | null }, SilanExecutionError>;
+      readonly baseRef?: string | undefined;
+    }) => Effect.Effect<
+      { readonly branch: string | null; readonly baseCommit?: string },
+      SilanExecutionError
+    >;
     readonly removeWorktree: (
       cwd: string,
       directory: string,
     ) => Effect.Effect<void, SilanExecutionError>;
     readonly readHeadCommit: (cwd: string) => Effect.Effect<string, SilanExecutionError>;
     readonly getGitExcludePath: (cwd: string) => Effect.Effect<string, SilanExecutionError>;
+    readonly collectWorkGitHandoff: (input: {
+      readonly cwd: string;
+      readonly baseCommit: string;
+      readonly ignoredPrefixes?: ReadonlyArray<string>;
+    }) => Effect.Effect<SilanWorkGitHandoff, SilanExecutionError>;
+    readonly readWorkDiff: (input: {
+      readonly cwd: string;
+      readonly baseCommit: string;
+      readonly headCommit: string;
+      readonly pathPrefix?: string | undefined;
+      readonly byteOffset: number;
+      readonly maxBytes: number;
+      readonly ignoredPrefixes?: ReadonlyArray<string>;
+    }) => Effect.Effect<SilanReadWorkDiffResult, SilanExecutionError>;
+    readonly inspectRepoTargetState: (input: {
+      readonly repoRoot: string;
+      readonly targetBranch?: string | undefined;
+    }) => Effect.Effect<
+      {
+        readonly targetBranch: string;
+        readonly targetCommit: string;
+        readonly currentBranch: string | null;
+        readonly dirtyWorktree: boolean;
+        readonly uncommittedCount: number;
+      },
+      SilanExecutionError
+    >;
+    readonly rebaseWorktree: (input: {
+      readonly cwd: string;
+      readonly targetCommit: string;
+    }) => Effect.Effect<
+      | { readonly status: "rebased"; readonly headCommit: string }
+      | {
+          readonly status: "conflict";
+          readonly conflictFiles: ReadonlyArray<string>;
+          readonly abortedCleanly: boolean;
+        },
+      SilanExecutionError
+    >;
+    readonly mergeWorkFastForward: (input: {
+      readonly repoRoot: string;
+      readonly targetBranch: string;
+      readonly expectedBaseCommit: string;
+      readonly commitSha: string;
+    }) => Effect.Effect<{ readonly mergedCommit: string }, SilanExecutionError>;
 
     readonly launchThread: (input: SilanExecutionLaunchInput) => Effect.Effect<
       {

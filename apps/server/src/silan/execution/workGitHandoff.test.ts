@@ -1,0 +1,1180 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  AuthSessionId,
+  AuthStandardClientScopes,
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type ModelSelection,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2ThreadProjection,
+  type Project,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { SilanPrincipalId, SilanScopeId } from "@t3tools/contracts/silan/domain";
+import type { SilanWork } from "@t3tools/contracts/silan/work";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import { expect } from "vite-plus/test";
+
+import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as AuthSessions from "../../persistence/AuthSessions.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import * as SilanOutbox from "../foundation/SilanOutbox.ts";
+import * as SilanRunStore from "../foundation/SilanRunStore.ts";
+import * as SilanSpaces from "../foundation/SilanSpaces.ts";
+import * as SilanStore from "../foundation/SilanStore.ts";
+import * as SilanExperiences from "../memory/SilanExperiences.ts";
+import * as SilanNotes from "../workspace/SilanNotes.ts";
+import * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
+import * as T3ExecutionPortLive from "./port/T3ExecutionPortLive.ts";
+import * as SilanDelegationService from "./SilanDelegationService.ts";
+import * as SilanWorkerScheduler from "./SilanWorkerScheduler.ts";
+import * as SilanWorkPolicy from "./SilanWorkPolicy.ts";
+import { collectHighRiskWorkPaths, isHighRiskWorkPath } from "./workGitHandoff.ts";
+
+const envId = EnvironmentId.make("env-handoff-test");
+const ownerCaller: AuthenticatedSession = {
+  sessionId: AuthSessionId.make("handoff-owner-session"),
+  subject: "one-time-token",
+  method: "bearer-access-token",
+  scopes: AuthStandardClientScopes,
+};
+const otherOwner: SilanStore.SilanOwner = {
+  environmentId: envId,
+  ownerScope: SilanScopeId.make("personal:other"),
+  principalId: SilanPrincipalId.make("principal:other"),
+};
+
+const registerOwnerSession = Effect.gen(function* () {
+  const sessions = yield* AuthSessions.AuthSessionRepository;
+  const issuedAt = yield* DateTime.now;
+  yield* sessions.create({
+    ...ownerCaller,
+    scopes: [...ownerCaller.scopes],
+    issuedAt,
+    expiresAt: DateTime.add(issuedAt, { days: 7 }),
+    client: {
+      label: null,
+      ipAddress: null,
+      userAgent: null,
+      deviceType: "desktop",
+      os: null,
+      browser: null,
+    },
+  });
+});
+
+const codexInstanceId = ProviderInstanceId.make("codex");
+const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+
+const testProviders: ReadonlyArray<ServerProvider> = [
+  {
+    instanceId: codexInstanceId,
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+    availability: "available",
+    status: "ready",
+    installed: true,
+    enabled: true,
+    version: null,
+    checkedAt: "2026-12-07T00:00:00.000Z",
+    auth: { status: "authenticated" },
+    models: [
+      {
+        slug: "gpt-6.2-astra",
+        name: "GPT-6.2 Astra",
+        isCustom: false,
+        isDefault: true,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "reasoningEffort",
+              label: "Reasoning Effort",
+              type: "select",
+              role: "reasoning",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "medium", label: "Medium", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+            {
+              id: "fastMode",
+              label: "Fast Mode",
+              type: "boolean",
+            },
+          ],
+        },
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  },
+  {
+    instanceId: antigravityInstanceId,
+    driver: ProviderDriverKind.make("antigravity"),
+    displayName: "Antigravity",
+    availability: "available",
+    status: "ready",
+    installed: true,
+    enabled: true,
+    version: null,
+    checkedAt: "2026-12-07T00:00:00.000Z",
+    auth: { status: "authenticated" },
+    models: [
+      {
+        slug: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        isCustom: false,
+        isDefault: true,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "thought_level",
+              label: "Thought Level",
+              type: "select",
+              role: "reasoning",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "medium", label: "Medium", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  },
+];
+
+const runGit = Effect.fn("workGitHandoff.test.runGit")(function* (
+  git: GitVcsDriver.GitVcsDriver["Service"],
+  cwd: string,
+  args: ReadonlyArray<string>,
+) {
+  const res = yield* git.execute({
+    operation: `test.git.${args[0] ?? "cmd"}`,
+    cwd,
+    args: ["-c", "user.name=Silan Test", "-c", "user.email=test@silan.local", ...args],
+  });
+  return res.stdout.trim();
+});
+
+const initTempRepo = Effect.fn("workGitHandoff.test.initTempRepo")(function* (
+  git: GitVcsDriver.GitVcsDriver["Service"],
+  dir: string,
+  initialFiles: Record<string, string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs.makeDirectory(dir, { recursive: true });
+  yield* runGit(git, dir, ["init", "-b", "main"]);
+  yield* runGit(git, dir, ["config", "user.name", "Silan Test"]);
+  yield* runGit(git, dir, ["config", "user.email", "test@silan.local"]);
+  for (const [rel, content] of Object.entries(initialFiles)) {
+    const full = path.join(dir, rel);
+    yield* fs.makeDirectory(path.dirname(full), { recursive: true });
+    yield* fs.writeFileString(full, content);
+  }
+  yield* runGit(git, dir, ["add", "-A"]);
+  yield* runGit(git, dir, ["commit", "-m", "initial commit"]);
+  return yield* runGit(git, dir, ["rev-parse", "HEAD"]);
+});
+
+const makeHarness = (projects: ReadonlyArray<Project>) => {
+  const launchedSelections: Array<{
+    readonly threadId: ThreadId;
+    readonly modelSelection: ModelSelection;
+  }> = [];
+  const threadProjections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+  const threadQueues = new Map<ThreadId, Queue.Queue<OrchestrationV2StoredEvent>>();
+  const threadRuns = new Map<ThreadId, RunId>();
+  let sequenceCounter = 10;
+
+  const ensureQueue = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const existing = threadQueues.get(threadId);
+      if (existing) return existing;
+      const queue = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+      threadQueues.set(threadId, queue);
+      return queue;
+    });
+
+  const emitCompleted = Effect.fn("workGitHandoff.test.emitCompleted")(function* (
+    threadId: ThreadId,
+    finalText = "Completed work.",
+  ) {
+    const projection = threadProjections.get(threadId);
+    const runId = threadRuns.get(threadId);
+    assert.ok(projection);
+    assert.ok(runId);
+    const now = yield* DateTime.now;
+    const nodeId = NodeId.make(`node-${runId}`);
+    const updated: OrchestrationV2ThreadProjection = {
+      ...projection,
+      runs: [
+        {
+          id: runId,
+          threadId,
+          ordinal: 1,
+          modelSelection: projection.thread.modelSelection,
+          providerInstanceId: projection.thread.providerInstanceId,
+          providerThreadId: null,
+          userMessageId: MessageId.make(`msg-${runId}`),
+          rootNodeId: nodeId,
+          activeAttemptId: null,
+          checkpointId: null,
+          contextHandoffId: null,
+          status: "completed",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+        },
+      ],
+      turnItems: [
+        {
+          id: TurnItemId.make(`item-${runId}`),
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "assistant_message",
+          messageId: MessageId.make(`assistant-${runId}`),
+          text: finalText,
+          streaming: false,
+        },
+      ],
+    };
+    threadProjections.set(threadId, updated);
+    const queue = yield* ensureQueue(threadId);
+    sequenceCounter += 1;
+    yield* Queue.offer(queue, {
+      sequence: sequenceCounter,
+      commandId: null,
+      event: {
+        id: EventId.make(`evt-${sequenceCounter}`),
+        threadId,
+        runId,
+        type: "run.updated",
+        occurredAt: now,
+        payload: updated.runs[0]!,
+      },
+    });
+  });
+
+  const gitLayer = GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer));
+  const projectsById = new Map(projects.map((project) => [project.id, project]));
+
+  const portLayer = T3ExecutionPortLive.layer.pipe(
+    Layer.provideMerge(gitLayer),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(testProviders),
+        }),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([codexInstanceId, antigravityInstanceId]),
+          get: (id) =>
+            Effect.succeed({
+              instanceId: id,
+              driver:
+                id === codexInstanceId
+                  ? ProviderDriverKind.make("codex")
+                  : ProviderDriverKind.make("antigravity"),
+              getCapabilities: () => Effect.die("unused"),
+              planSelectionTransition: () => Effect.die("unused"),
+              openSession: () => Effect.die("unused"),
+            } satisfies ProviderAdapter.ProviderAdapterV2["Service"]),
+        }),
+        Layer.mock(ProjectService.ProjectService)({
+          snapshot: Effect.succeed({
+            projects: [...projectsById.values()],
+            updatedAt: "2026-12-07T00:00:00.000Z",
+          }),
+          getById: (id) => {
+            const found = projectsById.get(id);
+            return Effect.succeed(found ? Option.some(found) : Option.none());
+          },
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              const now = yield* DateTime.now;
+              const threadId = input.threadId ?? ThreadId.make("fallback-thread");
+              const runId = RunId.make(`run-${threadId}`);
+              launchedSelections.push({
+                threadId,
+                modelSelection: input.modelSelection,
+              });
+              const projection: OrchestrationV2ThreadProjection = {
+                thread: {
+                  id: threadId,
+                  projectId: input.projectId,
+                  title: input.title,
+                  createdBy: input.createdBy,
+                  creationSource: input.creationSource,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  modelSelection: input.modelSelection,
+                  runtimeMode: input.runtimeMode,
+                  interactionMode: input.interactionMode,
+                  branch: null,
+                  worktreePath:
+                    input.workspaceStrategy.type === "existing_worktree"
+                      ? input.workspaceStrategy.worktreePath
+                      : null,
+                  activeProviderThreadId: null,
+                  lineage: {
+                    rootThreadId: threadId,
+                    parentThreadId: null,
+                    relationshipToParent: null,
+                  },
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                  archivedAt: null,
+                  deletedAt: null,
+                  settledOverride: null,
+                  settledAt: null,
+                  snoozedUntil: null,
+                  snoozedAt: null,
+                  lastVisitedAt: null,
+                },
+                providerSessions: [],
+                providerThreads: [],
+                messages: [],
+                runs: [
+                  {
+                    id: runId,
+                    threadId,
+                    ordinal: 1,
+                    modelSelection: input.modelSelection,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    providerThreadId: null,
+                    userMessageId: MessageId.make(`msg-${runId}`),
+                    rootNodeId: NodeId.make(`node-${runId}`),
+                    activeAttemptId: null,
+                    checkpointId: null,
+                    contextHandoffId: null,
+                    status: "running",
+                    requestedAt: now,
+                    startedAt: now,
+                    completedAt: null,
+                  },
+                ],
+                attempts: [],
+                providerTurns: [],
+                nodes: [],
+                turnItems: [],
+                visibleTurnItems: [],
+                plans: [],
+                runtimeRequests: [],
+                subagents: [],
+                checkpoints: [],
+                checkpointScopes: [],
+                contextHandoffs: [],
+                contextTransfers: [],
+                updatedAt: now,
+              };
+              threadProjections.set(threadId, projection);
+              threadRuns.set(threadId, runId);
+              yield* ensureQueue(threadId);
+              return { threadId, projection, resumed: false, sequence: 1 };
+            }),
+        }),
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadRecords: (threadId) => {
+            const projection = threadProjections.get(threadId);
+            return projection
+              ? Effect.succeed(projection)
+              : Effect.die(new Error(`Missing thread projection ${threadId}`));
+          },
+          streamStoredEventsFrom: (filter) =>
+            filter?.threadId === undefined
+              ? Stream.empty
+              : Stream.unwrap(
+                  ensureQueue(filter.threadId).pipe(Effect.map((queue) => Stream.fromQueue(queue))),
+                ),
+          dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+        }),
+      ),
+    ),
+  );
+
+  const silanLayer = SilanDelegationService.layer.pipe(
+    Layer.provideMerge(SilanWorkPolicy.layer),
+    Layer.provideMerge(SilanWorkerScheduler.layer),
+    Layer.provideMerge(SilanSpaces.layer),
+    Layer.provideMerge(SilanExperiences.layer),
+    Layer.provide(
+      Layer.mock(SilanNotes.SilanNotes)({
+        exportMarkdown: () => Effect.die("unused"),
+      }),
+    ),
+    Layer.provideMerge(SilanStore.layer.pipe(Layer.provideMerge(AuthSessions.layer))),
+    Layer.provideMerge(Layer.merge(SilanRunStore.layer, SilanOutbox.layer)),
+    Layer.provideMerge(portLayer),
+    Layer.provide(
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(envId),
+      }),
+    ),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provideMerge(NodeCrypto.layer),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "silan-handoff-test-" })),
+    Layer.provideMerge(NodeServices.layer),
+  );
+
+  return { layer: silanLayer, launchedSelections, emitCompleted };
+};
+
+let conversationSeq = 0;
+
+const createConversationWithSourceRun = Effect.fn("workGitHandoff.test.createConversation")(
+  function* (spaceId?: SilanWork["spaceId"], mountId?: SilanWork["mountId"]) {
+    const store = yield* SilanStore.SilanStore;
+    const runs = yield* SilanRunStore.SilanRunStore;
+    conversationSeq += 1;
+    const created = yield* store.createConversation(
+      ownerCaller,
+      {
+        commandId: CommandId.make(`conv-create-${conversationSeq}`),
+        title: "Self-host topic",
+        ...(spaceId === undefined ? {} : { spaceId }),
+        ...(mountId === undefined ? {} : { mountId }),
+        initialMessage: { content: "Implement wave 1-C" },
+      },
+      () => Effect.succeed([]),
+      () => Effect.undefined,
+    );
+    const message = created.result.message;
+    assert.ok(message);
+    const sourceRunId = yield* runs.insert(message, ownerCaller.sessionId, 1, []);
+    return { conversationId: created.result.conversation.id, sourceRunId };
+  },
+);
+
+const terminalStatuses = new Set(["executed", "failed", "cancelled", "needsVerification"]);
+
+const notifyOnTerminal = (deferred: Deferred.Deferred<SilanWork>) => (updated: SilanWork) =>
+  updated.delegation && terminalStatuses.has(updated.delegation.status)
+    ? Deferred.succeed(deferred, updated).pipe(Effect.asVoid)
+    : Effect.void;
+
+describe("Silan v1.2 Wave 1-C: options passthrough, named worktree, git handoff, diff, rebase, and ff-only merge", () => {
+  it.live(
+    "validates/passes model options, correlates dual-mount works, detects dirty/high-risk paths, paginates diff, rebases, invalidates stale gates, and ff-merges locally",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseTemp = yield* fs.makeTempDirectoryScoped({ prefix: "silan-git-handoff-" });
+        const publicRepoDir = path.join(baseTemp, "silan-public");
+        const hqRepoDir = path.join(baseTemp, "silan-hq");
+
+        // Bootstrap git repositories using a real GitVcsDriver.
+        const bootstrapGitLayer = GitVcsDriver.layer.pipe(
+          Layer.provide(VcsProcess.layer),
+          Layer.provide(ServerConfig.layerTest(baseTemp, { prefix: "silan-git-bootstrap-" })),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(NodeServices.layer),
+        );
+        const { publicBaseSha, hqBaseSha } = yield* Effect.gen(function* () {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const pubSha = yield* initTempRepo(git, publicRepoDir, {
+            "README.md": "# Silan\n",
+            "src/feature.ts": "export const version = 1;\n",
+            "infra/relay/foo.ts": "export const relay = 'v1';\n",
+          });
+          const hqSha = yield* initTempRepo(git, hqRepoDir, {
+            "HANDOFF.md": "# HQ\n",
+          });
+          return { publicBaseSha: pubSha, hqBaseSha: hqSha };
+        }).pipe(Effect.provide(bootstrapGitLayer));
+
+        const nowIso = "2026-12-07T00:00:00.000Z";
+        const publicProjectId = ProjectId.make("proj-public");
+        const hqProjectId = ProjectId.make("proj-hq");
+        const projects: ReadonlyArray<Project> = [
+          {
+            id: publicProjectId,
+            title: "silan",
+            workspaceRoot: publicRepoDir,
+            repositoryIdentity: null,
+            faviconPath: null,
+            defaultModelSelection: null,
+            defaultThreadEnvMode: "local",
+            autoPull: false,
+            projectIcon: null,
+            scripts: [],
+            pinnedAt: null,
+            archivedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            deletedAt: null,
+          },
+          {
+            id: hqProjectId,
+            title: "silan-hq",
+            workspaceRoot: hqRepoDir,
+            repositoryIdentity: null,
+            faviconPath: null,
+            defaultModelSelection: null,
+            defaultThreadEnvMode: "local",
+            autoPull: false,
+            projectIcon: null,
+            scripts: [],
+            pinnedAt: null,
+            archivedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            deletedAt: null,
+          },
+        ];
+
+        const harness = makeHarness(projects);
+
+        yield* Effect.gen(function* () {
+          yield* registerOwnerSession;
+          const store = yield* SilanStore.SilanStore;
+          const owner = yield* store.resolveOwnerPrincipal(ownerCaller);
+          const policy = yield* SilanWorkPolicy.SilanWorkPolicy;
+          const delegation = yield* SilanDelegationService.SilanDelegationService;
+          const spaces = yield* SilanSpaces.SilanSpaces;
+          const port = yield* SilanExecutionPort.SilanExecutionPort;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+
+          // 1. availableExecutors exposes per-instance and per-model optionDescriptors.
+          const executors = yield* policy.listAvailableExecutors();
+          assert.strictEqual(executors.length, 2);
+          const codexExec = executors.find((e) => e.instanceId === codexInstanceId);
+          const agExec = executors.find((e) => e.instanceId === antigravityInstanceId);
+          assert.ok(codexExec);
+          assert.ok(agExec);
+          assert.strictEqual(codexExec.optionDescriptors?.[0]?.id, "reasoningEffort");
+          assert.strictEqual(agExec.optionDescriptors?.[0]?.id, "thought_level");
+          assert.strictEqual(codexExec.models?.[0]?.optionDescriptors?.[0]?.id, "reasoningEffort");
+
+          // 2. Named branch creation never falls back to detached HEAD even when branch collides.
+          const collidingDir1 = path.join(baseTemp, "wt-collide-1");
+          const collidingDir2 = path.join(baseTemp, "wt-collide-2");
+          const wt1 = yield* port.createWorktree({
+            cwd: publicRepoDir,
+            directory: collidingDir1,
+            branch: "silan/test/collide",
+          });
+          assert.strictEqual(wt1.branch, "silan/test/collide");
+          assert.strictEqual(wt1.baseCommit, publicBaseSha);
+          const wt2 = yield* port.createWorktree({
+            cwd: publicRepoDir,
+            directory: collidingDir2,
+            branch: "silan/test/collide",
+          });
+          assert.strictEqual(wt2.branch, "silan/test/collide-2");
+          assert.strictEqual(wt2.baseCommit, publicBaseSha);
+          const wt2Branch = yield* runGit(git, collidingDir2, [
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "HEAD",
+          ]);
+          assert.strictEqual(wt2Branch, "silan/test/collide-2");
+          yield* port.removeWorktree(publicRepoDir, collidingDir1);
+          yield* port.removeWorktree(publicRepoDir, collidingDir2);
+
+          // 3. Git forensics failure returns collectionStatus === "failed" (never falsely empty/complete).
+          const failedHandoff = yield* port.collectWorkGitHandoff({
+            cwd: publicRepoDir,
+            baseCommit: "0".repeat(40),
+          });
+          assert.strictEqual(failedHandoff.collectionStatus, "failed");
+
+          // 4. Create dual-mounted Space ("silan" + "silan-hq") and propose two correlated Works.
+          const createdSpace = yield* spaces.mutate(
+            Effect.succeed(owner),
+            {
+              commandId: CommandId.make("space-selfhost"),
+              change: { action: "create", title: "Silan Dev", goal: "Self-hosting" },
+            },
+            "client",
+          );
+          const spaceId = createdSpace.result.space.id;
+          const mountPublicRes = yield* spaces.mutateMount(Effect.succeed(owner), {
+            commandId: CommandId.make("mount-public"),
+            change: {
+              action: "attachProject",
+              spaceId,
+              projectId: publicProjectId,
+              label: "public",
+            },
+          });
+          const mountHqRes = yield* spaces.mutateMount(Effect.succeed(owner), {
+            commandId: CommandId.make("mount-hq"),
+            change: {
+              action: "attachProject",
+              spaceId,
+              projectId: hqProjectId,
+              label: "hq",
+            },
+          });
+          const mountPublic = mountPublicRes.result.mount;
+          const mountHq = mountHqRes.result.mount;
+          assert.ok(mountPublic);
+          assert.ok(mountHq);
+
+          const { conversationId, sourceRunId } = yield* createConversationWithSourceRun(
+            spaceId,
+            mountPublic.id,
+          );
+
+          const correlationId = "corr-v12-wave1c";
+          const proposedPublic = yield* policy.propose(
+            Effect.succeed(owner),
+            { conversationId, id: sourceRunId },
+            CommandId.make("propose-public"),
+            {
+              title: "Public feature + relay edit",
+              goal: "Update feature and relay",
+              categories: ["read", "write"],
+              budget: 3,
+              expiresInMinutes: 30,
+              askUser: true,
+              mountId: mountPublic.id,
+              correlationId,
+            },
+          );
+          const proposedHq = yield* policy.propose(
+            Effect.succeed(owner),
+            { conversationId, id: sourceRunId },
+            CommandId.make("propose-hq"),
+            {
+              title: "HQ spec sync",
+              goal: "Sync HQ handoff doc",
+              categories: ["read", "write"],
+              budget: 2,
+              expiresInMinutes: 30,
+              askUser: true,
+              mountId: mountHq.id,
+              correlationId,
+              options: [{ id: "thought_level", value: "high" }],
+            },
+          );
+          assert.strictEqual(proposedPublic.result.work.correlationId, correlationId);
+          assert.strictEqual(proposedHq.result.work.correlationId, correlationId);
+          assert.strictEqual(proposedPublic.result.work.mountId, mountPublic.id);
+          assert.strictEqual(proposedHq.result.work.mountId, mountHq.id);
+
+          // Approve both Works -> each gets a named branch worktree and exact 40-char baseCommit.
+          const approvedPublic = yield* policy.decide(
+            Effect.succeed(owner),
+            {
+              conversationId,
+              workId: proposedPublic.result.work.id,
+              expectedRevision: proposedPublic.result.work.revision,
+              commandId: CommandId.make("approve-public"),
+            },
+            true,
+          );
+          const approvedHq = yield* policy.decide(
+            Effect.succeed(owner),
+            {
+              conversationId,
+              workId: proposedHq.result.work.id,
+              expectedRevision: proposedHq.result.work.revision,
+              commandId: CommandId.make("approve-hq"),
+            },
+            true,
+          );
+          const publicWork = approvedPublic.result.work;
+          const hqWork = approvedHq.result.work;
+          if (publicWork.resource.kind !== "projectWorktree") {
+            assert.fail("Expected publicWork to use projectWorktree");
+          }
+          if (hqWork.resource.kind !== "projectWorktree") {
+            assert.fail("Expected hqWork to use projectWorktree");
+          }
+          const publicResource = publicWork.resource;
+          assert.ok(publicResource.branch);
+          assert.strictEqual(publicResource.baseCommit, publicBaseSha);
+          assert.ok(hqWork.resource.branch);
+          assert.strictEqual(hqWork.resource.baseCommit, hqBaseSha);
+
+          // 5. Reject unsupported / invalid model options (never silently drop).
+          const badOptionId = yield* Effect.flip(
+            delegation.start(
+              Effect.succeed(owner),
+              {
+                conversationId,
+                workId: publicWork.id,
+                expectedRevision: publicWork.revision,
+                commandId: CommandId.make("start-bad-id"),
+                instanceId: codexInstanceId,
+                model: "gpt-6.2-astra",
+                options: [{ id: "thought_level", value: "high" }],
+              },
+              () => Effect.void,
+            ),
+          );
+          assert.strictEqual(badOptionId._tag, "SilanWorkError");
+          if (badOptionId._tag === "SilanWorkError") {
+            assert.strictEqual(badOptionId.reason, "invalidModelOptions");
+          }
+
+          const badOptionValue = yield* Effect.flip(
+            delegation.start(
+              Effect.succeed(owner),
+              {
+                conversationId,
+                workId: publicWork.id,
+                expectedRevision: publicWork.revision,
+                commandId: CommandId.make("start-bad-val"),
+                instanceId: codexInstanceId,
+                model: "gpt-6.2-astra",
+                options: [{ id: "reasoningEffort", value: "ultra-max" }],
+              },
+              () => Effect.void,
+            ),
+          );
+          assert.strictEqual(badOptionValue._tag, "SilanWorkError");
+          if (badOptionValue._tag === "SilanWorkError") {
+            assert.strictEqual(badOptionValue.reason, "invalidModelOptions");
+          }
+
+          const badOptionType = yield* Effect.flip(
+            delegation.start(
+              Effect.succeed(owner),
+              {
+                conversationId,
+                workId: publicWork.id,
+                expectedRevision: publicWork.revision,
+                commandId: CommandId.make("start-bad-type"),
+                instanceId: codexInstanceId,
+                model: "gpt-6.2-astra",
+                options: [{ id: "reasoningEffort", value: true }],
+              },
+              () => Effect.void,
+            ),
+          );
+          assert.strictEqual(badOptionType._tag, "SilanWorkError");
+          if (badOptionType._tag === "SilanWorkError") {
+            assert.strictEqual(badOptionType.reason, "invalidModelOptions");
+          }
+
+          // 6. Start HQ Work on Antigravity (inheriting proposal options: thought_level=high).
+          const hqDone = yield* Deferred.make<SilanWork>();
+          const startedHq = yield* delegation.start(
+            Effect.succeed(owner),
+            {
+              conversationId,
+              workId: hqWork.id,
+              expectedRevision: hqWork.revision,
+              commandId: CommandId.make("start-hq-valid"),
+              instanceId: antigravityInstanceId,
+              model: "gemini-4-neon",
+            },
+            notifyOnTerminal(hqDone),
+          );
+          const hqThreadId = startedHq.result.work.delegation?.threadId;
+          assert.ok(hqThreadId);
+          const hqLaunched = harness.launchedSelections.find((l) => l.threadId === hqThreadId);
+          expect(hqLaunched?.modelSelection).toEqual({
+            instanceId: antigravityInstanceId,
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "high" }],
+          });
+          // Leave a dirty uncommitted file in HQ worktree to test dirtyWorktree detection!
+          yield* fs.writeFileString(path.join(hqWork.resource.directory, "uncommitted.md"), "wip");
+          yield* harness.emitCompleted(hqThreadId, "Left uncommitted file");
+          const hqCompleted = yield* Deferred.await(hqDone);
+          assert.strictEqual(hqCompleted.delegation?.status, "executed");
+          assert.strictEqual(hqCompleted.delegation?.result?.gitHandoff?.dirtyWorktree, true);
+          assert.strictEqual(hqCompleted.delegation?.result?.gitHandoff?.uncommittedCount, 1);
+          expect(hqCompleted.delegation?.result?.confirmedSelection).toEqual({
+            instanceId: antigravityInstanceId,
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "high" }],
+          });
+
+          // Dirty worktree blocks both rebaseWork and mergeWorkFastForward!
+          const dirtyRebaseErr = yield* Effect.flip(
+            delegation.rebaseWork(owner, { workId: hqWork.id }),
+          );
+          assert.strictEqual(dirtyRebaseErr._tag, "SilanWorkError");
+          if (dirtyRebaseErr._tag === "SilanWorkError") {
+            assert.strictEqual(dirtyRebaseErr.reason, "dirtyWorktree");
+          }
+
+          // 7. Start Public Work on Codex with reasoningEffort=high, commit normal + high-risk files.
+          const pubDone = yield* Deferred.make<SilanWork>();
+          const startedPublic = yield* delegation.start(
+            Effect.succeed(owner),
+            {
+              conversationId,
+              workId: publicWork.id,
+              expectedRevision: publicWork.revision,
+              commandId: CommandId.make("start-public-valid"),
+              instanceId: codexInstanceId,
+              model: "gpt-6.2-astra",
+              options: [{ id: "reasoningEffort", value: "high" }],
+            },
+            notifyOnTerminal(pubDone),
+          );
+          const pubThreadId = startedPublic.result.work.delegation?.threadId;
+          assert.ok(pubThreadId);
+          const pubLaunched = harness.launchedSelections.find((l) => l.threadId === pubThreadId);
+          expect(pubLaunched?.modelSelection).toEqual({
+            instanceId: codexInstanceId,
+            model: "gpt-6.2-astra",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          });
+
+          const wtDir = publicWork.resource.directory;
+          const featureLines = Array.from(
+            { length: 20 },
+            (_, idx) => `export const line${idx} = "feature-payload-${idx}";`,
+          ).join("\n");
+          yield* fs.writeFileString(path.join(wtDir, "src/feature.ts"), `${featureLines}\n`);
+          yield* fs.writeFileString(
+            path.join(wtDir, "infra/relay/foo.ts"),
+            "export const relay = 'v2-hardened';\n",
+          );
+          yield* runGit(git, wtDir, ["add", "-A"]);
+          yield* runGit(git, wtDir, ["commit", "-m", "feat: update feature and relay"]);
+          const oldHeadCommit = yield* runGit(git, wtDir, ["rev-parse", "HEAD"]);
+
+          yield* harness.emitCompleted(pubThreadId, "Committed feature and relay change.");
+          const pubCompleted = yield* Deferred.await(pubDone);
+          assert.strictEqual(pubCompleted.delegation?.status, "executed");
+          const handoff = pubCompleted.delegation?.result?.gitHandoff;
+          assert.ok(handoff);
+          assert.strictEqual(handoff.collectionStatus, "complete");
+          assert.strictEqual(handoff.branch, publicResource.branch);
+          assert.strictEqual(handoff.baseCommit, publicBaseSha);
+          assert.strictEqual(handoff.headCommit, oldHeadCommit);
+          assert.strictEqual(handoff.dirtyWorktree, false);
+          assert.strictEqual(handoff.uncommittedCount, 0);
+          assert.strictEqual(handoff.aheadCount, 1);
+          assert.strictEqual(handoff.diffStat.filesChanged, 2);
+          assert.isAbove(handoff.diffStat.insertions, 0);
+          expect(handoff.highRiskPaths).toEqual(["infra/relay/foo.ts"]);
+          assert.isTrue(isHighRiskWorkPath("infra/relay/foo.ts"));
+          expect(collectHighRiskWorkPaths(handoff.changedEntries)).toEqual(["infra/relay/foo.ts"]);
+
+          // 8. Paginated readWorkDiff + ownership enforcement + pathPrefix filter.
+          const unauthDiffErr = yield* Effect.flip(
+            delegation.readWorkDiff(otherOwner, { workId: publicWork.id }),
+          );
+          assert.strictEqual(unauthDiffErr._tag, "SilanWorkError");
+          if (unauthDiffErr._tag === "SilanWorkError") {
+            assert.strictEqual(unauthDiffErr.reason, "notFound");
+          }
+
+          let combinedDiff = "";
+          let cursor: string | undefined;
+          let pageCount = 0;
+          for (;;) {
+            const page = yield* delegation.readWorkDiff(owner, {
+              workId: publicWork.id,
+              maxBytes: 180,
+              ...(cursor === undefined ? {} : { cursor }),
+            });
+            pageCount += 1;
+            combinedDiff += page.diff;
+            if (page.nextCursor === null) {
+              assert.isFalse(page.truncated);
+              break;
+            }
+            assert.isTrue(page.truncated);
+            cursor = page.nextCursor;
+          }
+          assert.isAbove(pageCount, 2);
+          assert.include(combinedDiff, "infra/relay/foo.ts");
+          assert.include(combinedDiff, "src/feature.ts");
+          assert.include(combinedDiff, "v2-hardened");
+
+          const relayOnlyDiff = yield* delegation.readWorkDiff(owner, {
+            workId: publicWork.id,
+            pathPrefix: "infra/relay",
+          });
+          assert.include(relayOnlyDiff.diff, "infra/relay/foo.ts");
+          assert.notInclude(relayOnlyDiff.diff, "src/feature.ts");
+
+          // 9. Advance main with a non-conflicting commit -> mergeWorkFastForward rejects with needsRebase!
+          yield* fs.writeFileString(path.join(publicRepoDir, "README.md"), "# Silan v1.2\n");
+          yield* runGit(git, publicRepoDir, ["add", "README.md"]);
+          yield* runGit(git, publicRepoDir, ["commit", "-m", "docs: advance main"]);
+          const advancedMainSha = yield* runGit(git, publicRepoDir, ["rev-parse", "HEAD"]);
+          assert.notStrictEqual(advancedMainSha, publicBaseSha);
+
+          // Record passing gate receipt for oldHeadCommit.
+          yield* delegation.recordWorkGateReceipt(owner, {
+            workId: publicWork.id,
+            headCommit: oldHeadCommit,
+            kind: "gate-explicit",
+            targetPaths: ["apps/server/src/silan/execution"],
+            exitCode: 0,
+            allPassed: true,
+            summary: "[gate] ALL PASSED",
+          });
+
+          const needsRebaseErr = yield* Effect.flip(
+            delegation.mergeWorkFastForward(owner, {
+              workId: publicWork.id,
+              expectedHeadCommit: oldHeadCommit,
+              acknowledgeHighRiskPaths: true,
+            }),
+          );
+          assert.strictEqual(needsRebaseErr._tag, "SilanWorkError");
+          if (needsRebaseErr._tag === "SilanWorkError") {
+            assert.strictEqual(needsRebaseErr.reason, "needsRebase");
+          }
+          assert.strictEqual(
+            yield* runGit(git, publicRepoDir, ["rev-parse", "HEAD"]),
+            advancedMainSha,
+          );
+
+          // 10. Rebase onto advanced main -> produces new SHA and automatically invalidates old gate receipt!
+          const rebased = yield* delegation.rebaseWork(owner, { workId: publicWork.id });
+          assert.strictEqual(rebased.status, "rebased");
+          if (rebased.status !== "rebased") return;
+          const newHeadCommit = rebased.headCommit;
+          assert.notStrictEqual(newHeadCommit, oldHeadCommit);
+          assert.strictEqual(rebased.targetBranch, "main");
+          assert.strictEqual(rebased.targetCommit, advancedMainSha);
+          assert.strictEqual(rebased.gitHandoff.baseCommit, advancedMainSha);
+          assert.strictEqual(rebased.gitHandoff.headCommit, newHeadCommit);
+          expect(rebased.gitHandoff.highRiskPaths).toEqual(["infra/relay/foo.ts"]);
+
+          // Stale oldHeadCommit is rejected with headCommitMismatch.
+          const mismatchErr = yield* Effect.flip(
+            delegation.mergeWorkFastForward(owner, {
+              workId: publicWork.id,
+              expectedHeadCommit: oldHeadCommit,
+              acknowledgeHighRiskPaths: true,
+            }),
+          );
+          assert.strictEqual(mismatchErr._tag, "SilanWorkError");
+          if (mismatchErr._tag === "SilanWorkError") {
+            assert.strictEqual(mismatchErr.reason, "headCommitMismatch");
+          }
+
+          // New SHA without fresh passing gate receipt is rejected with gateReceiptRequired!
+          const staleGateErr = yield* Effect.flip(
+            delegation.mergeWorkFastForward(owner, {
+              workId: publicWork.id,
+              expectedHeadCommit: newHeadCommit,
+              acknowledgeHighRiskPaths: true,
+            }),
+          );
+          assert.strictEqual(staleGateErr._tag, "SilanWorkError");
+          if (staleGateErr._tag === "SilanWorkError") {
+            assert.strictEqual(staleGateErr.reason, "gateReceiptRequired");
+          }
+
+          // Failing gate receipt for new SHA still fails gateReceiptRequired.
+          yield* delegation.recordWorkGateReceipt(owner, {
+            workId: publicWork.id,
+            headCommit: newHeadCommit,
+            kind: "gate-explicit",
+            targetPaths: ["apps/server/src/silan/execution"],
+            exitCode: 1,
+            allPassed: false,
+            summary: "lint failed",
+          });
+          const failedGateErr = yield* Effect.flip(
+            delegation.mergeWorkFastForward(owner, {
+              workId: publicWork.id,
+              expectedHeadCommit: newHeadCommit,
+              acknowledgeHighRiskPaths: true,
+            }),
+          );
+          assert.strictEqual(failedGateErr._tag, "SilanWorkError");
+          if (failedGateErr._tag === "SilanWorkError") {
+            assert.strictEqual(failedGateErr.reason, "gateReceiptRequired");
+          }
+
+          // Record passing gate receipt for new SHA.
+          const gateRecorded = yield* delegation.recordWorkGateReceipt(owner, {
+            workId: publicWork.id,
+            headCommit: newHeadCommit,
+            kind: "gate-explicit",
+            targetPaths: ["apps/server/src/silan/execution"],
+            exitCode: 0,
+            allPassed: true,
+            summary: "[gate] ALL PASSED",
+          });
+          assert.strictEqual(gateRecorded.receipt.headCommit, newHeadCommit);
+
+          // Missing high-risk acknowledgement is rejected with highRiskPathConfirmationRequired!
+          const highRiskErr = yield* Effect.flip(
+            delegation.mergeWorkFastForward(owner, {
+              workId: publicWork.id,
+              expectedHeadCommit: newHeadCommit,
+            }),
+          );
+          assert.strictEqual(highRiskErr._tag, "SilanWorkError");
+          if (highRiskErr._tag === "SilanWorkError") {
+            assert.strictEqual(highRiskErr.reason, "highRiskPathConfirmationRequired");
+          }
+
+          // Dirty target mounted repo blocks merge with dirtyWorktree!
+          const dirtyMainFile = path.join(publicRepoDir, "untracked-main.tmp");
+          yield* fs.writeFileString(dirtyMainFile, "dirty");
+          const dirtyMainErr = yield* Effect.flip(
+            delegation.mergeWorkFastForward(owner, {
+              workId: publicWork.id,
+              expectedHeadCommit: newHeadCommit,
+              acknowledgeHighRiskPaths: true,
+            }),
+          );
+          assert.strictEqual(dirtyMainErr._tag, "SilanWorkError");
+          if (dirtyMainErr._tag === "SilanWorkError") {
+            assert.strictEqual(dirtyMainErr.reason, "dirtyWorktree");
+          }
+          yield* fs.remove(dirtyMainFile);
+
+          // 11. All 6 gates pass -> local ff-only merge advances main to exact newHeadCommit!
+          const merged = yield* delegation.mergeWorkFastForward(owner, {
+            workId: publicWork.id,
+            expectedHeadCommit: newHeadCommit,
+            acknowledgeHighRiskPaths: true,
+          });
+          assert.strictEqual(merged.mergedCommit, newHeadCommit);
+          assert.strictEqual(merged.targetBranch, "main");
+          assert.strictEqual(merged.work.status, "completed");
+          assert.strictEqual(merged.work.delegation?.result?.status, "userAccepted");
+          assert.strictEqual(
+            merged.work.delegation?.result?.mergeReceipt?.mergedCommit,
+            newHeadCommit,
+          );
+          expect(merged.work.delegation?.result?.mergeReceipt?.acknowledgedHighRiskPaths).toEqual([
+            "infra/relay/foo.ts",
+          ]);
+          assert.strictEqual(
+            yield* runGit(git, publicRepoDir, ["rev-parse", "refs/heads/main"]),
+            newHeadCommit,
+          );
+
+          // 12. Rebase conflict auto-aborts cleanly and returns structured conflictFiles!
+          const conflictProposed = yield* policy.propose(
+            Effect.succeed(owner),
+            { conversationId, id: sourceRunId },
+            CommandId.make("propose-conflict"),
+            {
+              title: "Conflicting edit",
+              goal: "Edit README",
+              categories: ["read", "write"],
+              budget: 1,
+              expiresInMinutes: 30,
+              askUser: true,
+              mountId: mountPublic.id,
+            },
+          );
+          const conflictApproved = yield* policy.decide(
+            Effect.succeed(owner),
+            {
+              conversationId,
+              workId: conflictProposed.result.work.id,
+              expectedRevision: conflictProposed.result.work.revision,
+              commandId: CommandId.make("approve-conflict"),
+            },
+            true,
+          );
+          const conflictWork = conflictApproved.result.work;
+          assert.strictEqual(conflictWork.resource.kind, "projectWorktree");
+          const conflictDone = yield* Deferred.make<SilanWork>();
+          const conflictStarted = yield* delegation.start(
+            Effect.succeed(owner),
+            {
+              conversationId,
+              workId: conflictWork.id,
+              expectedRevision: conflictWork.revision,
+              commandId: CommandId.make("start-conflict"),
+              instanceId: codexInstanceId,
+              model: "gpt-6.2-astra",
+            },
+            notifyOnTerminal(conflictDone),
+          );
+          const conflictThreadId = conflictStarted.result.work.delegation?.threadId;
+          assert.ok(conflictThreadId);
+
+          yield* fs.writeFileString(
+            path.join(conflictWork.resource.directory, "README.md"),
+            "# Silan worktree conflict edit\n",
+          );
+          yield* runGit(git, conflictWork.resource.directory, ["add", "README.md"]);
+          yield* runGit(git, conflictWork.resource.directory, ["commit", "-m", "worktree edit"]);
+          const conflictOrigHead = yield* runGit(git, conflictWork.resource.directory, [
+            "rev-parse",
+            "HEAD",
+          ]);
+          yield* harness.emitCompleted(conflictThreadId, "Edited README");
+          yield* Deferred.await(conflictDone);
+
+          // Advance main with a conflicting edit to README.md.
+          yield* fs.writeFileString(
+            path.join(publicRepoDir, "README.md"),
+            "# Silan main conflicting edit\n",
+          );
+          yield* runGit(git, publicRepoDir, ["add", "README.md"]);
+          yield* runGit(git, publicRepoDir, ["commit", "-m", "main conflict edit"]);
+
+          const conflictResult = yield* delegation.rebaseWork(owner, {
+            workId: conflictWork.id,
+          });
+          assert.strictEqual(conflictResult.status, "conflict");
+          if (conflictResult.status === "conflict") {
+            assert.isTrue(conflictResult.abortedCleanly);
+            expect(conflictResult.conflictFiles).toEqual(["README.md"]);
+          }
+          // Verify worktree was restored cleanly to its pre-rebase commit with no lingering rebase state!
+          assert.strictEqual(
+            yield* runGit(git, conflictWork.resource.directory, ["status", "--porcelain"]),
+            "",
+          );
+          assert.strictEqual(
+            yield* runGit(git, conflictWork.resource.directory, ["rev-parse", "HEAD"]),
+            conflictOrigHead,
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});

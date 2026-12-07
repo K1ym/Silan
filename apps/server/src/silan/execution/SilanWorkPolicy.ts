@@ -5,14 +5,7 @@ import type {
 import type { SilanMcpOperation } from "@t3tools/contracts/silan/mcp";
 import type { SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
 import { stableStringify } from "@t3tools/shared/relaySigning";
-import {
-  type CommandId,
-  DEFAULT_MODEL_BY_PROVIDER,
-  isBotExecutionProviderReady,
-  type ProjectId,
-  type ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { type CommandId, type ProjectId } from "@t3tools/contracts";
 import {
   SilanRevision,
   type SilanConversationId,
@@ -58,7 +51,8 @@ import { isAllowedRuntimeCredentialEnvVar } from "../../secrets/RuntimeCredentia
 import { ServerSettingsService } from "../../serverSettings.ts";
 import * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
 import { SilanBotService } from "./SilanBotService.ts";
-import { evaluateSelfApproval, executorAllowed } from "./SilanDelegationScope.ts";
+import { evaluateSelfApproval } from "./SilanDelegationScope.ts";
+import { hasDuplicateWorkModelOptions, listAvailableWorkExecutors } from "./workModelOptions.ts";
 import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import { SilanRunStore, type SilanMaterial } from "../foundation/SilanRunStore.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
@@ -121,6 +115,9 @@ export function workParameters({
   title,
   goal,
   inputs,
+  correlationId,
+  baseRef,
+  options,
   botId,
   spaceId,
   mountId,
@@ -133,6 +130,9 @@ export function workParameters({
     title,
     goal,
     inputs,
+    ...(correlationId === undefined ? {} : { correlationId }),
+    ...(baseRef === undefined ? {} : { baseRef }),
+    ...(options === undefined || options.length === 0 ? {} : { options }),
     ...(botId === undefined ? {} : { botId }),
     ...(spaceId === undefined ? {} : { spaceId }),
     ...(mountId === undefined ? {} : { mountId }),
@@ -297,74 +297,11 @@ const make = Effect.gen(function* () {
           )
       : Effect.undefined;
 
-  const resolveDefaultModel = (provider: ServerProvider): string | undefined => {
-    const model =
-      provider.models.find((candidate) => candidate.isDefault && !candidate.isCustom)?.slug ??
-      provider.models.find((candidate) => candidate.isDefault)?.slug ??
-      provider.models.find((candidate) => !candidate.isCustom)?.slug ??
-      provider.models[0]?.slug ??
-      DEFAULT_MODEL_BY_PROVIDER[provider.driver];
-    const trimmed = model?.trim();
-    return trimmed && trimmed.length > 0 ? trimmed : undefined;
-  };
-
   const listAvailableExecutors = Effect.fn("SilanWorkPolicy.listAvailableExecutors")(function* () {
-    if (!execution) return [];
     const settings = yield* delegationSettings().pipe(
       Effect.orElseSucceed(() => DEFAULT_SILAN_DELEGATION_SETTINGS),
     );
-    const registeredIds = (yield* execution.listProviderAdapterIds()) as
-      | ReadonlyArray<ProviderInstanceId>
-      | undefined;
-    const registeredSet = registeredIds ? new Set<string>(registeredIds) : undefined;
-    const rankDriver = (driver: string) => (driver === "codex" ? 0 : 1);
-
-    if (execution.available.providerRegistry) {
-      const providers = (yield* execution.listProviders()) ?? [];
-      const allIds = registeredIds ?? providers.map((provider) => provider.instanceId);
-      const ready = providers.filter(
-        (provider) =>
-          isBotExecutionProviderReady(provider) &&
-          (!registeredSet || registeredSet.has(provider.instanceId)) &&
-          executorAllowed(settings, provider.instanceId, allIds),
-      );
-      const ordered =
-        settings.executors && settings.executors.length > 0
-          ? settings.executors.flatMap((id) =>
-              ready.filter((provider) => provider.instanceId === id),
-            )
-          : ready.toSorted((a, b) => rankDriver(a.driver) - rankDriver(b.driver));
-      return ordered.flatMap((provider) => {
-        const model = resolveDefaultModel(provider);
-        return model === undefined
-          ? []
-          : [{ instanceId: provider.instanceId, driver: provider.driver, model }];
-      });
-    }
-
-    if (execution.available.providerAdapters && registeredIds) {
-      const candidateIds =
-        settings.executors && settings.executors.length > 0
-          ? settings.executors.filter((id) => registeredSet?.has(id))
-          : registeredIds;
-      const items: Array<{
-        readonly instanceId: ProviderInstanceId;
-        readonly driver: string;
-        readonly model: string;
-      }> = [];
-      for (const instanceId of candidateIds) {
-        if (!executorAllowed(settings, instanceId, registeredIds)) continue;
-        const driver = yield* execution.getProviderDriver(instanceId).pipe(Effect.option);
-        if (Option.isNone(driver)) continue;
-        const model = DEFAULT_MODEL_BY_PROVIDER[driver.value]?.trim();
-        if (model) items.push({ instanceId, driver: driver.value, model });
-      }
-      return settings.executors && settings.executors.length > 0
-        ? items
-        : items.toSorted((a, b) => rankDriver(a.driver) - rankDriver(b.driver));
-    }
-
-    return [];
+    return yield* listAvailableWorkExecutors(execution, settings);
   });
 
   const activeDelegations = Effect.fn("SilanWorkPolicy.activeDelegations")(function* (
@@ -470,13 +407,15 @@ const make = Effect.gen(function* () {
       const suffix = (yield* random.uuidV4()).replaceAll("-", "").slice(0, 12);
       const rawWorktreeDir = root.path.join(root.directory, `wt-${work.id}-${suffix}`);
       const candidateBranch = `silan/work/${work.id.slice(0, 12)}-${suffix.slice(0, 6)}`;
-      const { branch } = yield* execution
+      const createdWorktree = yield* execution
         .createWorktree({
           cwd: targetWorkspaceRoot,
           directory: rawWorktreeDir,
           branch: candidateBranch,
+          ...(work.baseRef === undefined ? {} : { baseRef: work.baseRef }),
         })
         .pipe(Effect.mapError(sandboxError));
+      const { branch } = createdWorktree;
 
       const cleanupWorktree = execution
         .removeWorktree(targetWorkspaceRoot, rawWorktreeDir)
@@ -490,6 +429,7 @@ const make = Effect.gen(function* () {
         );
 
       return yield* Effect.gen(function* () {
+        if (branch === null) return yield* fail("detachedHead");
         const directory = yield* root.fs
           .realPath(rawWorktreeDir)
           .pipe(Effect.mapError(sandboxError));
@@ -497,9 +437,9 @@ const make = Effect.gen(function* () {
           identity(yield* root.fs.lstat(directory).pipe(Effect.mapError(sandboxError))),
         );
         if (!rootIdentity) return yield* sandboxError();
-        const baseCommit = yield* execution
-          .readHeadCommit(directory)
-          .pipe(Effect.mapError(sandboxError));
+        const baseCommit =
+          createdWorktree.baseCommit ??
+          (yield* execution.readHeadCommit(directory).pipe(Effect.mapError(sandboxError)));
         if (!baseCommit) return yield* sandboxError();
 
         if (work.inputs.length > 0) {
@@ -713,9 +653,14 @@ const make = Effect.gen(function* () {
         decoded.includePinnedNote ||
         decoded.matterId ||
         decoded.grantedMemoryIds?.length ||
-        decoded.credentialBindings?.length)
+        decoded.credentialBindings?.length ||
+        decoded.baseRef !== undefined ||
+        decoded.options?.length)
     )
       return yield* scopeError();
+    if (hasDuplicateWorkModelOptions(decoded.options)) {
+      return yield* fail("invalidModelOptions");
+    }
     if (decoded.grantedMemoryIds && decoded.grantedMemoryIds.length > 0 && !decoded.botId) {
       return yield* scopeError();
     }
@@ -982,6 +927,13 @@ const make = Effect.gen(function* () {
           id,
           conversationId: conversation.id,
           ...(proposal.matterId === undefined ? {} : { matterId: proposal.matterId }),
+          ...(proposal.correlationId === undefined
+            ? {}
+            : { correlationId: proposal.correlationId }),
+          ...(proposal.baseRef === undefined ? {} : { baseRef: proposal.baseRef }),
+          ...(proposal.options === undefined || proposal.options.length === 0
+            ? {}
+            : { options: proposal.options }),
           ...(proposal.botId === undefined ? {} : { botId: proposal.botId }),
           ...(resolvedSpaceId === undefined ? {} : { spaceId: resolvedSpaceId }),
           ...(resolvedMountId === undefined ? {} : { mountId: resolvedMountId }),
@@ -1166,6 +1118,9 @@ const make = Effect.gen(function* () {
                       ...(work.approval.selectedModel === undefined
                         ? {}
                         : { selectedModel: work.approval.selectedModel }),
+                      ...(work.approval.selectedOptions === undefined
+                        ? {}
+                        : { selectedOptions: work.approval.selectedOptions }),
                     }),
               },
             };

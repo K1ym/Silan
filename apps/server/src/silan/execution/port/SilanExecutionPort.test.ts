@@ -217,6 +217,31 @@ it.effect("degrades cleanly when no T3 execution backend services are provided",
       check("readHeadCommit", port.readHeadCommit("/repo")),
       check("getGitExcludePath", port.getGitExcludePath("/repo")),
       check(
+        "collectWorkGitHandoff",
+        port.collectWorkGitHandoff({ cwd: "/wt", baseCommit: "1".repeat(40) }),
+      ),
+      check(
+        "readWorkDiff",
+        port.readWorkDiff({
+          cwd: "/wt",
+          baseCommit: "1".repeat(40),
+          headCommit: "2".repeat(40),
+          byteOffset: 0,
+          maxBytes: 1024,
+        }),
+      ),
+      check("inspectRepoTargetState", port.inspectRepoTargetState({ repoRoot: "/repo" })),
+      check("rebaseWorktree", port.rebaseWorktree({ cwd: "/wt", targetCommit: "1".repeat(40) })),
+      check(
+        "mergeWorkFastForward",
+        port.mergeWorkFastForward({
+          repoRoot: "/repo",
+          targetBranch: "main",
+          expectedBaseCommit: "1".repeat(40),
+          commitSha: "2".repeat(40),
+        }),
+      ),
+      check(
         "launchThread",
         port.launchThread({
           commandId: CommandId.make("cmd-launch"),
@@ -457,6 +482,8 @@ it.effect("translates git worktree creation fallback, changed paths, and workflo
     workingTree: { files: [], insertions: 0, deletions: 0 },
   };
 
+  const fullBaseSha = "1".repeat(40);
+  const existingBranches = new Set<string>();
   const layer = T3ExecutionPortLive.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -464,11 +491,31 @@ it.effect("translates git worktree creation fallback, changed paths, and workflo
           initRepo: () => Effect.void,
           execute: (input) => {
             executedOps.push({ operation: input.operation, args: input.args });
+            if (input.operation === "silan.worktree.resolveBase") {
+              return Effect.succeed({
+                exitCode: ChildProcessSpawner.ExitCode(0),
+                stdout: `${fullBaseSha}\n`,
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              });
+            }
+            if (input.operation === "silan.worktree.branchExists") {
+              const ref = input.args.at(-1) ?? "";
+              const name = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+              return Effect.succeed({
+                exitCode: ChildProcessSpawner.ExitCode(existingBranches.has(name) ? 0 : 1),
+                stdout: "",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              });
+            }
             if (input.operation === "silan.worktree.add") {
               return Effect.succeed({
                 exitCode: ChildProcessSpawner.ExitCode(failBranchedAdd ? 128 : 0),
                 stdout: "",
-                stderr: "",
+                stderr: failBranchedAdd ? "fatal: cannot add worktree" : "",
                 stdoutTruncated: false,
                 stderrTruncated: false,
               });
@@ -553,13 +600,22 @@ it.effect("translates git worktree creation fallback, changed paths, and workflo
 
     expect(
       yield* port.createWorktree({ cwd: "/repo", directory: "/wt-1", branch: "feat/a" }),
-    ).toEqual({ branch: "feat/a" });
+    ).toEqual({ branch: "feat/a", baseCommit: fullBaseSha });
+
+    existingBranches.add("feat/a");
+    expect(
+      yield* port.createWorktree({ cwd: "/repo", directory: "/wt-suffix", branch: "feat/a" }),
+    ).toEqual({ branch: "feat/a-2", baseCommit: fullBaseSha });
 
     failBranchedAdd = true;
-    expect(
-      yield* port.createWorktree({ cwd: "/repo", directory: "/wt-2", branch: "feat/a" }),
-    ).toEqual({ branch: null });
-    expect(executedOps.map(({ operation }) => operation)).toContain("silan.worktree.addDetached");
+    const addError = yield* Effect.flip(
+      port.createWorktree({ cwd: "/repo", directory: "/wt-2", branch: "feat/b" }),
+    );
+    assert.equal(addError._tag, "SilanExecutionError");
+    assert.equal(addError.operation, "createWorktree");
+    expect(executedOps.map(({ operation }) => operation)).not.toContain(
+      "silan.worktree.addDetached",
+    );
 
     expect(yield* port.listChangedPaths("/wt-1", "HEAD")).toEqual([
       "src/a.ts",
@@ -568,7 +624,9 @@ it.effect("translates git worktree creation fallback, changed paths, and workflo
     ]);
 
     failTrackedDiff = true;
-    expect(yield* port.listChangedPaths("/wt-1", "MISSING")).toEqual(["notes/new.md"]);
+    const diffError = yield* Effect.flip(port.listChangedPaths("/wt-1", "MISSING"));
+    assert.equal(diffError._tag, "SilanExecutionError");
+    assert.equal(diffError.operation, "listChangedPaths");
 
     assert.equal(yield* port.readHeadCommit("/wt-1"), "abc123def");
     assert.equal(yield* port.getGitExcludePath("/wt-1"), "/repo/.git/info/exclude");

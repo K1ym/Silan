@@ -1,0 +1,573 @@
+import type { ThreadId } from "@t3tools/contracts";
+import type { SilanAccessDeniedError } from "@t3tools/contracts/silan/protocol";
+import {
+  collectHighRiskWorkPaths,
+  isHighRiskWorkPath,
+  SILAN_WORK_DIFF_DEFAULT_MAX_BYTES,
+  SilanMergeWorkFastForwardInput,
+  SilanReadWorkDiffInput,
+  SilanRebaseWorkInput,
+  SilanRecordWorkGateReceiptInput,
+  SilanWork,
+  SilanWorkError,
+  type SilanMergeWorkFastForwardResult,
+  type SilanRebaseWorkResult,
+  type SilanWorkDelegation,
+  type SilanWorkGateReceipt,
+  type SilanWorkGitHandoff,
+  type SilanWorkId,
+  type SilanWorkMergeReceipt,
+  type SilanWorkResult,
+} from "@t3tools/contracts/silan/work";
+import type * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
+
+import { redactCredentialValues, type RedactableSecret } from "../foundation/SilanCredentials.ts";
+import type { SilanSpaces } from "../foundation/SilanSpaces.ts";
+import type { SilanOwner } from "../foundation/SilanStore.ts";
+import type * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
+import { canonicalWorkPath, collectChangedWorkFiles, collectWorkFiles } from "./SilanWorkFiles.ts";
+
+export { collectHighRiskWorkPaths, isHighRiskWorkPath };
+
+const FULL_SHA_RE = /^[a-f0-9]{40}$/u;
+const MAX_GATE_RECEIPTS = 32;
+
+const decodeWork = Schema.decodeSync(Schema.fromJsonString(SilanWork));
+const decodeReadDiffInput = Schema.decodeEffect(SilanReadWorkDiffInput, {
+  onExcessProperty: "error",
+});
+const decodeGateReceiptInput = Schema.decodeEffect(SilanRecordWorkGateReceiptInput, {
+  onExcessProperty: "error",
+});
+const decodeRebaseInput = Schema.decodeEffect(SilanRebaseWorkInput, {
+  onExcessProperty: "error",
+});
+const decodeMergeInput = Schema.decodeEffect(SilanMergeWorkFastForwardInput, {
+  onExcessProperty: "error",
+});
+
+type Authorize = Effect.Effect<SilanOwner, SilanAccessDeniedError>;
+type WorkOwnerOrAuthorize = SilanOwner | Authorize;
+
+const resolveOwner = (
+  ownerOrAuthorize: WorkOwnerOrAuthorize,
+): Effect.Effect<SilanOwner, SilanAccessDeniedError> =>
+  Effect.isEffect(ownerOrAuthorize) ? ownerOrAuthorize : Effect.succeed(ownerOrAuthorize);
+
+const fail = (reason: SilanWorkError["reason"], detail?: string) =>
+  new SilanWorkError(detail === undefined ? { reason } : { reason, detail });
+
+const failed = () => Effect.fail(fail("failed"));
+
+function hasPassingGateReceipt(
+  result: Pick<SilanWorkResult, "verification"> | undefined,
+  headCommit: string,
+): boolean {
+  return (
+    result?.verification?.gateReceipts?.some(
+      (receipt) =>
+        receipt.headCommit === headCommit && receipt.allPassed === true && receipt.exitCode === 0,
+    ) ?? false
+  );
+}
+
+export const collectCompletionArtifacts = Effect.fn(
+  "SilanWorkGitHandoff.collectCompletionArtifacts",
+)(function* (
+  execution: SilanExecutionPort.SilanExecutionPort["Service"],
+  work: SilanWork,
+  directory: string,
+): Effect.fn.Return<
+  {
+    readonly files: SilanWorkResult["files"];
+    readonly filesTruncated: boolean;
+    readonly gitHandoff?: SilanWorkGitHandoff;
+  },
+  SilanWorkError | SilanExecutionPort.SilanExecutionError
+> {
+  if (work.resource.kind !== "projectWorktree") {
+    return yield* collectWorkFiles(directory, new Set(work.inputs.map(({ file }) => file)));
+  }
+  const baseCommit = work.resource.baseCommit;
+  if (typeof execution.collectWorkGitHandoff === "function") {
+    const gitHandoff = yield* execution.collectWorkGitHandoff({
+      cwd: directory,
+      baseCommit,
+      ignoredPrefixes: [".t3-silan-inputs"],
+    });
+    if (gitHandoff.collectionStatus === "failed") {
+      return { files: [], filesTruncated: true, gitHandoff };
+    }
+    const candidatePaths = gitHandoff.changedEntries
+      .filter((entry) => entry.status !== "deleted")
+      .map((entry) => entry.path);
+    const listing = yield* collectChangedWorkFiles(directory, candidatePaths, [".t3-silan-inputs"]);
+    return {
+      files: listing.files,
+      filesTruncated: listing.filesTruncated || gitHandoff.collectionStatus === "truncated",
+      gitHandoff,
+    };
+  }
+  const candidatePaths = yield* execution.listChangedPaths(directory, baseCommit);
+  return yield* collectChangedWorkFiles(directory, candidatePaths, [".t3-silan-inputs"]);
+});
+
+interface WorkGitHandoffDeps {
+  readonly sql: SqlClient.SqlClient;
+  readonly execution: SilanExecutionPort.SilanExecutionPort["Service"];
+  readonly spaces: SilanSpaces["Service"] | undefined;
+  readonly lock: KeyedLock.KeyedLock<SilanWorkId>;
+  readonly latest: (workId: SilanWorkId) => Effect.Effect<
+    | {
+        readonly directory: string;
+        readonly providerSequence: number;
+        readonly delegation: SilanWorkDelegation;
+      }
+    | undefined,
+    SqlError
+  >;
+  readonly save: (
+    workId: SilanWorkId,
+    delegation: SilanWorkDelegation,
+    sequence: number,
+  ) => Effect.Effect<void, SqlError>;
+  readonly advanceResult: (
+    work: SilanWork,
+    status: "approved" | "completed",
+    adjustWork?: (work: SilanWork) => SilanWork,
+  ) => Effect.Effect<SilanWork, SqlError>;
+  readonly loadRedactionSecrets: (
+    owner: SilanOwner,
+    work: SilanWork,
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<RedactableSecret>>;
+}
+
+export function makeWorkGitHandoffOperations(deps: WorkGitHandoffDeps) {
+  const readOwnedWork = Effect.fn("SilanWorkGitHandoff.readOwnedWork")(function* (
+    owner: SilanOwner,
+    workId: SilanWorkId,
+  ) {
+    const [row] = yield* deps.sql<{ readonly json: string }>`
+      SELECT work_json AS json FROM silan_work
+      WHERE id = ${workId} AND environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope} AND principal_id = ${owner.principalId}
+    `;
+    if (!row) return yield* fail("notFound");
+    return decodeWork(row.json);
+  });
+
+  const resolveMountRepoRoot = Effect.fn("SilanWorkGitHandoff.resolveMountRepoRoot")(function* (
+    owner: SilanOwner,
+    work: SilanWork,
+  ) {
+    if (work.resource.kind !== "projectWorktree") {
+      return yield* fail("gitHandoffUnavailable");
+    }
+    const targetProjectId = work.resource.projectId;
+    if (work.spaceId !== undefined && deps.spaces) {
+      const resolved = yield* deps.spaces.resolveSpaceMount(owner, {
+        spaceId: work.spaceId,
+        mountId: work.mountId,
+        projectId: targetProjectId,
+      });
+      if (!resolved.ok || resolved.mount.workspaceRoot === null) {
+        return yield* fail("mountMissing");
+      }
+      return resolved.mount.workspaceRoot;
+    }
+    if (deps.spaces) {
+      const mount = yield* deps.spaces.findMountByProjectId(owner, targetProjectId);
+      if (mount) {
+        if (mount.missing || mount.workspaceRoot === null) return yield* fail("mountMissing");
+        return mount.workspaceRoot;
+      }
+    }
+    if (!deps.execution.available.projects) return yield* fail("mountMissing");
+    const projects = yield* deps.execution
+      .listProjects()
+      .pipe(Effect.mapError(() => fail("mountMissing")));
+    const project = projects.find(
+      (entry) => entry.id === targetProjectId && entry.deletedAt === null,
+    );
+    if (!project) return yield* fail("mountMissing");
+    return project.workspaceRoot;
+  });
+
+  const readWorkDiff = Effect.fn("SilanDelegationService.readWorkDiff")(
+    function* (ownerOrAuthorize: WorkOwnerOrAuthorize, rawInput: SilanReadWorkDiffInput) {
+      const owner = yield* resolveOwner(ownerOrAuthorize);
+      const input = yield* decodeReadDiffInput(rawInput).pipe(
+        Effect.mapError(() => fail("invalidInputs")),
+      );
+      let byteOffset = 0;
+      if (input.cursor !== undefined) {
+        if (!/^\d+$/u.test(input.cursor)) return yield* fail("invalidInputs");
+        const parsed = Number.parseInt(input.cursor, 10);
+        if (!Number.isSafeInteger(parsed) || parsed < 0) return yield* fail("invalidInputs");
+        byteOffset = parsed;
+      }
+      const pathPrefix =
+        input.pathPrefix === undefined ? undefined : canonicalWorkPath(input.pathPrefix);
+      if (input.pathPrefix !== undefined && pathPrefix === undefined) {
+        return yield* fail("invalidScope");
+      }
+
+      const work = yield* readOwnedWork(owner, input.workId);
+      if (work.resource.kind !== "projectWorktree" || !work.categories.includes("read")) {
+        return yield* fail("gitHandoffUnavailable");
+      }
+      const row = yield* deps.latest(work.id);
+      const recordedHandoff = row?.delegation.result?.gitHandoff;
+      const baseCommit =
+        input.baseCommit ?? recordedHandoff?.baseCommit ?? work.resource.baseCommit;
+      const headCommit = input.headCommit ?? recordedHandoff?.headCommit;
+      if (
+        !baseCommit ||
+        !FULL_SHA_RE.test(baseCommit) ||
+        !headCommit ||
+        !FULL_SHA_RE.test(headCommit)
+      ) {
+        return yield* fail("gitHandoffUnavailable");
+      }
+      const cwd = row?.directory ?? work.resource.directory;
+      const page = yield* deps.execution
+        .readWorkDiff({
+          cwd,
+          baseCommit,
+          headCommit,
+          ...(pathPrefix === undefined ? {} : { pathPrefix }),
+          byteOffset,
+          maxBytes: input.maxBytes ?? SILAN_WORK_DIFF_DEFAULT_MAX_BYTES,
+          ignoredPrefixes: [".t3-silan-inputs"],
+        })
+        .pipe(Effect.mapError(() => fail("gitHandoffUnavailable")));
+
+      if (row && work.credentialBindings && work.credentialBindings.length > 0) {
+        const secrets = yield* deps.loadRedactionSecrets(owner, work, row.delegation.threadId);
+        if (secrets.length > 0) {
+          return { ...page, diff: redactCredentialValues(page.diff, secrets) };
+        }
+      }
+      return page;
+    },
+    (effect, _owner, input) =>
+      deps.lock.withLock(input.workId, effect.pipe(Effect.catchTags({ SqlError: failed }))),
+  );
+
+  const recordWorkGateReceipt = Effect.fn("SilanDelegationService.recordWorkGateReceipt")(
+    function* (ownerOrAuthorize: WorkOwnerOrAuthorize, rawInput: SilanRecordWorkGateReceiptInput) {
+      const owner = yield* resolveOwner(ownerOrAuthorize);
+      const input = yield* decodeGateReceiptInput(rawInput).pipe(
+        Effect.mapError(() => fail("invalidInputs")),
+      );
+      return yield* deps.sql.withTransaction(
+        Effect.gen(function* () {
+          const work = yield* readOwnedWork(owner, input.workId);
+          if (work.resource.kind !== "projectWorktree") {
+            return yield* fail("gitHandoffUnavailable");
+          }
+          const row = yield* deps.latest(work.id);
+          const result = row?.delegation.result;
+          if (!row || !result) return yield* fail("invalidResultState");
+          const at = DateTime.formatIso(yield* DateTime.now);
+          const receipt: SilanWorkGateReceipt = {
+            headCommit: input.headCommit,
+            kind: input.kind,
+            targetPaths: [...input.targetPaths],
+            exitCode: input.exitCode,
+            allPassed: input.allPassed,
+            summary: input.summary,
+            at,
+          };
+          const existingVerification = result.verification;
+          const previousReceipts = existingVerification?.gateReceipts ?? [];
+          const gateReceipts = [...previousReceipts.slice(-(MAX_GATE_RECEIPTS - 1)), receipt];
+          const nextVerification = existingVerification
+            ? { ...existingVerification, gateReceipts }
+            : {
+                status:
+                  result.status === "awaitingVerification" ? ("executed" as const) : result.status,
+                criteria: [],
+                at,
+                experience: result.experience,
+                gateReceipts,
+              };
+          const nextDelegation: SilanWorkDelegation = {
+            ...row.delegation,
+            result: { ...result, verification: nextVerification },
+          };
+          yield* deps.save(work.id, nextDelegation, row.providerSequence);
+          return { work: { ...work, delegation: nextDelegation }, receipt };
+        }),
+      );
+    },
+    (effect, _owner, input) =>
+      deps.lock.withLock(input.workId, effect.pipe(Effect.catchTags({ SqlError: failed }))),
+  );
+
+  const rebaseWork = Effect.fn("SilanDelegationService.rebaseWork")(
+    function* (ownerOrAuthorize: WorkOwnerOrAuthorize, rawInput: SilanRebaseWorkInput) {
+      const owner = yield* resolveOwner(ownerOrAuthorize);
+      const input = yield* decodeRebaseInput(rawInput).pipe(
+        Effect.mapError(() => fail("invalidInputs")),
+      );
+      const work = yield* readOwnedWork(owner, input.workId);
+      if (work.status === "revoked") return yield* fail("notApproved");
+      if (work.resource.kind !== "projectWorktree") return yield* fail("gitHandoffUnavailable");
+      const row = yield* deps.latest(work.id);
+      const result = row?.delegation.result;
+      if (!row || !result || result.mergeReceipt !== undefined) {
+        return yield* fail("invalidResultState");
+      }
+
+      const targetRepoRoot = yield* resolveMountRepoRoot(owner, work);
+      const liveBefore = yield* deps.execution
+        .collectWorkGitHandoff({
+          cwd: row.directory,
+          baseCommit: result.gitHandoff?.baseCommit ?? work.resource.baseCommit,
+          ignoredPrefixes: [".t3-silan-inputs"],
+        })
+        .pipe(Effect.mapError(() => fail("gitHandoffUnavailable")));
+      if (liveBefore.collectionStatus === "failed") return yield* fail("gitHandoffUnavailable");
+      if (liveBefore.branch === null) return yield* fail("detachedHead");
+      if (liveBefore.dirtyWorktree) return yield* fail("dirtyWorktree");
+
+      const repoState = yield* deps.execution
+        .inspectRepoTargetState({
+          repoRoot: targetRepoRoot,
+          ...(input.targetBranch === undefined ? {} : { targetBranch: input.targetBranch }),
+        })
+        .pipe(Effect.mapError(() => fail("gitHandoffUnavailable")));
+
+      const rebased = yield* deps.execution
+        .rebaseWorktree({ cwd: row.directory, targetCommit: repoState.targetCommit })
+        .pipe(Effect.mapError((err) => fail("failed", err.message)));
+
+      if (rebased.status === "conflict") {
+        return {
+          status: "conflict" as const,
+          targetBranch: repoState.targetBranch,
+          targetCommit: repoState.targetCommit,
+          conflictFiles: [...rebased.conflictFiles],
+          abortedCleanly: rebased.abortedCleanly,
+          work: { ...work, delegation: row.delegation },
+        } satisfies SilanRebaseWorkResult;
+      }
+
+      const freshHandoff = yield* deps.execution
+        .collectWorkGitHandoff({
+          cwd: row.directory,
+          baseCommit: repoState.targetCommit,
+          ignoredPrefixes: [".t3-silan-inputs"],
+        })
+        .pipe(Effect.mapError(() => fail("gitHandoffUnavailable")));
+      const candidatePaths = freshHandoff.changedEntries
+        .filter((entry) => entry.status !== "deleted")
+        .map((entry) => entry.path);
+      const listing = yield* collectChangedWorkFiles(row.directory, candidatePaths, [
+        ".t3-silan-inputs",
+      ]);
+
+      const persisted = yield* deps.sql.withTransaction(
+        Effect.gen(function* () {
+          const nextDelegation: SilanWorkDelegation = {
+            ...row.delegation,
+            result: {
+              ...result,
+              files: listing.files,
+              filesTruncated:
+                listing.filesTruncated || freshHandoff.collectionStatus === "truncated",
+              gitHandoff: freshHandoff,
+            },
+          };
+          yield* deps.save(work.id, nextDelegation, row.providerSequence);
+          const nextWork = yield* deps.advanceResult(
+            work,
+            work.status === "completed" ? "completed" : "approved",
+            (current): SilanWork =>
+              current.resource.kind !== "projectWorktree"
+                ? current
+                : {
+                    ...current,
+                    resource: {
+                      ...current.resource,
+                      branch: freshHandoff.branch,
+                      baseCommit: repoState.targetCommit,
+                    },
+                  },
+          );
+          return { ...nextWork, delegation: nextDelegation };
+        }),
+      );
+
+      return {
+        status: "rebased" as const,
+        targetBranch: repoState.targetBranch,
+        targetCommit: repoState.targetCommit,
+        previousHeadCommit: liveBefore.headCommit,
+        headCommit: freshHandoff.headCommit,
+        gitHandoff: freshHandoff,
+        work: persisted,
+      } satisfies SilanRebaseWorkResult;
+    },
+    (effect, _owner, input) =>
+      deps.lock.withLock(
+        input.workId,
+        Effect.uninterruptible(effect.pipe(Effect.catchTags({ SqlError: failed }))),
+      ),
+  );
+
+  const mergeWorkFastForward = Effect.fn("SilanDelegationService.mergeWorkFastForward")(
+    function* (ownerOrAuthorize: WorkOwnerOrAuthorize, rawInput: SilanMergeWorkFastForwardInput) {
+      const owner = yield* resolveOwner(ownerOrAuthorize);
+      const input = yield* decodeMergeInput(rawInput).pipe(
+        Effect.mapError(() => fail("invalidInputs")),
+      );
+      const work = yield* readOwnedWork(owner, input.workId);
+      if (work.status === "revoked") return yield* fail("notApproved");
+      if (work.resource.kind !== "projectWorktree") return yield* fail("gitHandoffUnavailable");
+
+      const row = yield* deps.latest(work.id);
+      const result = row?.delegation.result;
+      if (
+        !row ||
+        !result ||
+        result.status === "userRejected" ||
+        result.mergeReceipt !== undefined
+      ) {
+        return yield* fail("invalidResultState");
+      }
+
+      // Gate 1: valid persisted gitHandoff (named branch, complete forensics, ahead > 0).
+      const recordedHandoff = result.gitHandoff;
+      if (!recordedHandoff) return yield* fail("gitHandoffUnavailable");
+      if (recordedHandoff.branch === null) return yield* fail("detachedHead");
+      if (recordedHandoff.collectionStatus !== "complete" || recordedHandoff.aheadCount <= 0) {
+        return yield* fail("gitHandoffUnavailable");
+      }
+
+      // Gate 2: both isolated worktree and target mounted repository must be clean.
+      const liveHandoff = yield* deps.execution
+        .collectWorkGitHandoff({
+          cwd: row.directory,
+          baseCommit: recordedHandoff.baseCommit,
+          ignoredPrefixes: [".t3-silan-inputs"],
+        })
+        .pipe(Effect.mapError(() => fail("gitHandoffUnavailable")));
+      if (liveHandoff.branch === null) return yield* fail("detachedHead");
+      if (liveHandoff.dirtyWorktree) return yield* fail("dirtyWorktree");
+      if (liveHandoff.collectionStatus !== "complete" || liveHandoff.aheadCount <= 0) {
+        return yield* fail("gitHandoffUnavailable");
+      }
+
+      const targetRepoRoot = yield* resolveMountRepoRoot(owner, work);
+      const repoState = yield* deps.execution
+        .inspectRepoTargetState({
+          repoRoot: targetRepoRoot,
+          ...(input.targetBranch === undefined ? {} : { targetBranch: input.targetBranch }),
+        })
+        .pipe(Effect.mapError(() => fail("gitHandoffUnavailable")));
+      if (repoState.dirtyWorktree) return yield* fail("dirtyWorktree");
+
+      // Gate 3: immutable headCommit matches expectedHeadCommit (guards against post-review drift).
+      if (
+        recordedHandoff.headCommit !== input.expectedHeadCommit ||
+        liveHandoff.headCommit !== input.expectedHeadCommit
+      ) {
+        return yield* fail("headCommitMismatch");
+      }
+
+      // Gate 4: target branch HEAD equals baseCommit (otherwise rebase + re-verify first).
+      if (
+        repoState.targetCommit !== recordedHandoff.baseCommit ||
+        repoState.targetCommit !== liveHandoff.baseCommit
+      ) {
+        return yield* fail("needsRebase");
+      }
+
+      // Gate 5: passing gate receipt bound to exact expectedHeadCommit.
+      if (!hasPassingGateReceipt(result, input.expectedHeadCommit)) {
+        return yield* fail("gateReceiptRequired");
+      }
+
+      // Gate 6: explicit acknowledgement required when protected high-risk paths are touched.
+      const highRiskPaths = Array.from(
+        new Set([...recordedHandoff.highRiskPaths, ...liveHandoff.highRiskPaths]),
+      ).toSorted((a, b) => a.localeCompare(b));
+      if (highRiskPaths.length > 0 && input.acknowledgeHighRiskPaths !== true) {
+        return yield* fail(
+          "highRiskPathConfirmationRequired",
+          `Protected high-risk paths require explicit confirmation before merging: ${highRiskPaths.join(", ")}`,
+        );
+      }
+
+      const merged = yield* deps.execution
+        .mergeWorkFastForward({
+          repoRoot: targetRepoRoot,
+          targetBranch: repoState.targetBranch,
+          expectedBaseCommit: recordedHandoff.baseCommit,
+          commitSha: input.expectedHeadCommit,
+        })
+        .pipe(Effect.mapError((err) => fail("mergeFailed", err.message)));
+
+      const mergedAt = DateTime.formatIso(yield* DateTime.now);
+      const mergeReceipt: SilanWorkMergeReceipt = {
+        mergedCommit: merged.mergedCommit,
+        targetBranch: repoState.targetBranch,
+        mergedAt,
+        ...(highRiskPaths.length > 0 ? { acknowledgedHighRiskPaths: highRiskPaths } : {}),
+      };
+
+      const persisted = yield* deps.sql.withTransaction(
+        Effect.gen(function* () {
+          const nextVerification = result.verification
+            ? { ...result.verification, status: "userAccepted" as const, at: mergedAt }
+            : {
+                status: "userAccepted" as const,
+                criteria: [],
+                at: mergedAt,
+                experience: result.experience,
+              };
+          const nextDelegation: SilanWorkDelegation = {
+            ...row.delegation,
+            result: {
+              ...result,
+              status: "userAccepted",
+              gitHandoff: liveHandoff,
+              verification: nextVerification,
+              mergeReceipt,
+            },
+          };
+          yield* deps.save(work.id, nextDelegation, row.providerSequence);
+          const nextWork = yield* deps.advanceResult(work, "completed");
+          return { ...nextWork, delegation: nextDelegation };
+        }),
+      );
+
+      return {
+        mergedCommit: merged.mergedCommit,
+        targetBranch: repoState.targetBranch,
+        mergedAt,
+        work: persisted,
+      } satisfies SilanMergeWorkFastForwardResult;
+    },
+    (effect, _owner, input) =>
+      deps.lock.withLock(
+        input.workId,
+        Effect.uninterruptible(effect.pipe(Effect.catchTags({ SqlError: failed }))),
+      ),
+  );
+
+  return {
+    readWorkDiff,
+    recordWorkGateReceipt,
+    rebaseWork,
+    mergeWorkFastForward,
+  };
+}
