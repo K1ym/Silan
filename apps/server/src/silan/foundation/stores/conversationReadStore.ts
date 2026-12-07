@@ -1,5 +1,6 @@
 import { type ChatAttachment } from "@t3tools/contracts";
 import {
+  type SilanBotId,
   type SilanConversationId,
   type SilanConversationMessage,
   type SilanMessageId,
@@ -67,6 +68,7 @@ export interface SilanConversationReadStore {
         readonly input: string;
         readonly attachments?: ReadonlyArray<ChatAttachment>;
         readonly noteReference?: SilanPinnedNoteReference;
+        readonly botMentions?: ReadonlyArray<SilanBotId>;
         readonly timeZone?: string;
         readonly uiLocale?: string;
         readonly previousUserMessageAt?: string;
@@ -177,6 +179,9 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
       input: row.input,
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(metadata?.noteReference ? { noteReference: metadata.noteReference } : {}),
+      ...(metadata?.botMentions && metadata.botMentions.length > 0
+        ? { botMentions: metadata.botMentions }
+        : {}),
       ...(metadata?.timeZone ? { timeZone: metadata.timeZone } : {}),
       ...(metadata?.uiLocale ? { uiLocale: metadata.uiLocale } : {}),
       ...(row.previousUserMessageAt ? { previousUserMessageAt: row.previousUserMessageAt } : {}),
@@ -293,6 +298,7 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
               SELECT ${shared.conversationColumns}, ${snapshotUpdatedAt} AS snapshotUpdatedAt
               FROM ${shared.conversationFromClause}
               WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
+                AND c.kind = 'main'
                 AND c.lifecycle = ${lifecycle}
                 ${spaceFilter}
                 AND c.created_sequence <= ${snapshotSequence}
@@ -489,6 +495,7 @@ export function makeConversationReadStore(deps: SilanStoreDeps, shared: SilanSha
           c.message_count AS messageCount, ${activityAt} AS activityAt
         FROM silan_conversations c
         WHERE c.environment_id = ${owner.environmentId} AND c.owner_scope = ${owner.ownerScope}
+          AND c.kind = 'main'
           AND c.lifecycle = 'active'
           ${input.exclude === undefined ? sql`` : sql`AND c.conversation_id <> ${input.exclude}`}
           ${termsMatch}

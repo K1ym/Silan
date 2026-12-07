@@ -35,7 +35,6 @@ export function useSilanBotDraftFlow({
   spaces,
   initialSpaceId,
   activeConversation,
-  hasReadyRunner,
   submitting,
   onOpenChange,
   onSetError,
@@ -45,7 +44,6 @@ export function useSilanBotDraftFlow({
   readonly spaces: ReadonlyArray<SilanSpaceEntry>;
   readonly initialSpaceId: SilanSpaceId | null | undefined;
   readonly activeConversation: SilanConversation | null | undefined;
-  readonly hasReadyRunner: boolean;
   readonly submitting: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSetError: (message: string | null) => void;
@@ -149,10 +147,6 @@ export function useSilanBotDraftFlow({
 
   const handleAskSilanDraft = async () => {
     if (drafting || submitting) return;
-    if (!hasReadyRunner) {
-      onSetError(gt("Install and sign in to a coding provider first."));
-      return;
-    }
     const trimmed = silanDraftNeed.trim();
     if (trimmed.length === 0) {
       onSetError(gt("Describe what you want this Bot to handle."));

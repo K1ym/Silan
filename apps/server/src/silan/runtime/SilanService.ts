@@ -22,6 +22,7 @@ import type {
   SilanLaunchBotThreadInput,
   SilanLaunchBotThreadResult,
   SilanListBotTemplatesResult,
+  SilanBotId,
   SilanMutateBotCategoryInput,
   SilanMutateBotCategoryResult,
   SilanMutateBotGroupInput,
@@ -218,6 +219,7 @@ import type * as SilanActionGate from "../execution/SilanActionGate.ts";
 import type {
   SilanCreateFromTemplateRunResult,
   SilanProposeFromRunResult,
+  SilanRunActorBotProfile,
 } from "../execution/SilanBotService.ts";
 import type { SilanMcp } from "../execution/SilanMcp.ts";
 import type { SilanJob } from "../foundation/SilanOutbox.ts";
@@ -404,6 +406,12 @@ export class SilanService extends Context.Service<
         readonly noteSectionId?: string | undefined;
       },
     ) => Effect.Effect<SilanBotMemoryOpenResult, SilanAccessDeniedError>;
+    readonly loadRunActorBot: (
+      job: SilanJob,
+      run: NoteRun,
+      botId: SilanBotId,
+      spaceId: SilanSpaceId | null,
+    ) => Effect.Effect<SilanRunActorBotProfile | undefined, SilanAccessDeniedError>;
     readonly listRunBots: (
       job: SilanJob,
       run: NoteRun,

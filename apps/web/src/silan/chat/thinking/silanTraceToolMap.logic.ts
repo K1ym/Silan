@@ -1,4 +1,8 @@
-import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import {
+  silanBotRunnerInstanceId,
+  type SilanBotId,
+  type SilanBotRunner,
+} from "@t3tools/contracts/silan/bots";
 import type {
   SilanMemoryId,
   SilanRevision,
@@ -432,7 +436,7 @@ export function buildTraceToolPill(input: {
     readonly name: string;
     readonly summary: string;
     readonly avatar: { readonly seed: string };
-    readonly defaultRunner: { readonly instanceId: string };
+    readonly defaultRunner: SilanBotRunner;
   }>;
   readonly anchoredWorks: ReadonlyArray<SilanWork>;
 }): SilanTracePillTarget | undefined {
@@ -510,12 +514,15 @@ export function buildTraceToolPill(input: {
       kind: "bot",
       label: bot?.name ?? target ?? "",
       ...(bot
-        ? {
-            botId: bot.id,
-            avatarSeed: bot.avatar.seed,
-            summary: bot.summary,
-            runnerInstanceId: bot.defaultRunner.instanceId,
-          }
+        ? (() => {
+            const runnerInstanceId = silanBotRunnerInstanceId(bot.defaultRunner);
+            return {
+              botId: bot.id,
+              avatarSeed: bot.avatar.seed,
+              summary: bot.summary,
+              ...(runnerInstanceId ? { runnerInstanceId } : {}),
+            };
+          })()
         : {}),
     };
   }

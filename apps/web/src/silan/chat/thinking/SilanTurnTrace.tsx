@@ -1,6 +1,6 @@
 import { SILAN_FLOWER_PATH } from "@t3tools/client-runtime/state/silan";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import type { SilanBotId, SilanBotRunner } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation,
   SilanConversationId,
@@ -82,7 +82,7 @@ export function SilanTurnTrace({
     readonly name: string;
     readonly summary: string;
     readonly avatar: { readonly seed: string };
-    readonly defaultRunner: { readonly instanceId: string };
+    readonly defaultRunner: SilanBotRunner;
   }>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork> | undefined;
   readonly conversationTitles: ReadonlyMap<SilanConversationId, string>;

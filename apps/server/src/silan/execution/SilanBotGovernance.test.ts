@@ -62,7 +62,7 @@ function makeBot(overrides: Partial<SilanBot> & { readonly id: SilanBotId }): Si
     lifecycle: "active",
     holds: [],
     reportsTo: { kind: "silan" },
-    defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+    defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5" },
     budgetPolicy: { maxConsecutiveFailures: 3 },
     skillNoteId: null,
     categoryId: null,

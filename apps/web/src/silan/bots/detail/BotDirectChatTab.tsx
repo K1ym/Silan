@@ -162,6 +162,7 @@ export function BotDirectThreadMessagesView({
 
 export function BotDirectChatTab({
   botName,
+  isLightBot,
   directAssignments,
   effectiveThreadKey,
   activeDirectAssignment,
@@ -174,6 +175,7 @@ export function BotDirectChatTab({
   messagesNode,
 }: {
   readonly botName: string;
+  readonly isLightBot?: boolean;
   readonly directAssignments: ReadonlyArray<SilanBotThreadAssignment>;
   readonly effectiveThreadKey: string;
   readonly activeDirectAssignment: SilanBotThreadAssignment | null;
@@ -197,86 +199,94 @@ export function BotDirectChatTab({
         )}
       </div>
 
-      {directAssignments.length > 1 ||
-      (directAssignments.length > 0 && effectiveThreadKey === NEW_THREAD_SENTINEL) ||
-      (!activeDirectAssignment && mountedJoinedSpaces.length > 1) ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {directAssignments.length > 1 ||
-          (directAssignments.length > 0 && effectiveThreadKey === NEW_THREAD_SENTINEL) ? (
-            <div className="min-w-56">
-              <Select
-                value={effectiveThreadKey}
-                onValueChange={(nextKey) => {
-                  if (nextKey) onSelectThreadKey(nextKey);
-                }}
-              >
-                <SelectTrigger size="sm" aria-label={gt("Select Bot thread")}>
-                  <SelectValue>
-                    {effectiveThreadKey === NEW_THREAD_SENTINEL
-                      ? gt("+ Start a new task")
-                      : (shellsByThreadId.get(effectiveThreadKey as ThreadId)?.title ??
-                        activeDirectAssignment?.headline ??
-                        effectiveThreadKey)}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  <SelectItem value={NEW_THREAD_SENTINEL}>{gt("+ Start a new task")}</SelectItem>
-                  {directAssignments.map((assignment) => {
-                    const shell = shellsByThreadId.get(assignment.threadId);
-                    return (
-                      <SelectItem key={assignment.threadId} value={assignment.threadId}>
-                        {shell?.title ?? assignment.headline ?? assignment.threadId}
-                      </SelectItem>
-                    );
-                  })}
-                </SelectPopup>
-              </Select>
-            </div>
-          ) : null}
-
-          {!activeDirectAssignment &&
-          mountedJoinedSpaces.length > 1 &&
-          launchTarget.kind === "spaceMount" ? (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span>{gt("Target space")}</span>
-              <Select
-                value={launchTarget.spaceId}
-                onValueChange={(nextSpaceId) => {
-                  if (nextSpaceId) {
-                    onSelectPreferredSpaceId(nextSpaceId as SilanSpaceId);
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" aria-label={gt("Target space")}>
-                  <SelectValue>{launchTarget.spaceTitle}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {mountedJoinedSpaces.map((sp) => (
-                    <SelectItem key={sp.spaceId} value={sp.spaceId}>
-                      {sp.title}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {activeDirectAssignment ? (
+      {isLightBot ? (
         messagesNode
-      ) : dispatchReadiness.kind === "ready" ? (
-        <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-          {launchTarget.kind === "spaceMount"
-            ? gt('Send a message below to assign a direct task to {name} in "{space}".', {
-                name: botName,
-                space: launchTarget.spaceTitle,
-              })
-            : gt("Send a message below to assign a direct task to {name}.", {
-                name: botName,
-              })}
-        </div>
-      ) : null}
+      ) : (
+        <>
+          {directAssignments.length > 1 ||
+          (directAssignments.length > 0 && effectiveThreadKey === NEW_THREAD_SENTINEL) ||
+          (!activeDirectAssignment && mountedJoinedSpaces.length > 1) ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {directAssignments.length > 1 ||
+              (directAssignments.length > 0 && effectiveThreadKey === NEW_THREAD_SENTINEL) ? (
+                <div className="min-w-56">
+                  <Select
+                    value={effectiveThreadKey}
+                    onValueChange={(nextKey) => {
+                      if (nextKey) onSelectThreadKey(nextKey);
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt("Select Bot thread")}>
+                      <SelectValue>
+                        {effectiveThreadKey === NEW_THREAD_SENTINEL
+                          ? gt("+ Start a new task")
+                          : (shellsByThreadId.get(effectiveThreadKey as ThreadId)?.title ??
+                            activeDirectAssignment?.headline ??
+                            effectiveThreadKey)}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value={NEW_THREAD_SENTINEL}>
+                        {gt("+ Start a new task")}
+                      </SelectItem>
+                      {directAssignments.map((assignment) => {
+                        const shell = shellsByThreadId.get(assignment.threadId);
+                        return (
+                          <SelectItem key={assignment.threadId} value={assignment.threadId}>
+                            {shell?.title ?? assignment.headline ?? assignment.threadId}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              ) : null}
+
+              {!activeDirectAssignment &&
+              mountedJoinedSpaces.length > 1 &&
+              launchTarget.kind === "spaceMount" ? (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span>{gt("Target space")}</span>
+                  <Select
+                    value={launchTarget.spaceId}
+                    onValueChange={(nextSpaceId) => {
+                      if (nextSpaceId) {
+                        onSelectPreferredSpaceId(nextSpaceId as SilanSpaceId);
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt("Target space")}>
+                      <SelectValue>{launchTarget.spaceTitle}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {mountedJoinedSpaces.map((sp) => (
+                        <SelectItem key={sp.spaceId} value={sp.spaceId}>
+                          {sp.title}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {activeDirectAssignment ? (
+            messagesNode
+          ) : dispatchReadiness.kind === "ready" ? (
+            <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+              {launchTarget.kind === "spaceMount"
+                ? gt('Send a message below to assign a direct task to {name} in "{space}".', {
+                    name: botName,
+                    space: launchTarget.spaceTitle,
+                  })
+                : gt("Send a message below to assign a direct task to {name}.", {
+                    name: botName,
+                  })}
+            </div>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }

@@ -17,7 +17,9 @@ import { SilanReasoningEffort } from "../settings.ts";
 import { SilanCredentialRequestId, SilanCredentialServiceKind } from "./credentialSchemas.ts";
 import { SilanWorkId, SilanWorkProgressStep, SilanWorkTestCount } from "./delegation.ts";
 import {
+  SilanActorBot,
   SilanBotId,
+  SilanBotMentions,
   SilanBotProposalDraft,
   SilanCodingProviderSetupCard,
   SilanConversationId,
@@ -307,6 +309,8 @@ export const SilanRunSummary = Schema.Struct({
   model: Schema.optionalKey(TrimmedNonEmptyString),
   /** Effective reasoning effort used for this run (`null` when explicitly omitted for the turn). */
   reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
+  /** Responding partner snapshot when a light Bot answers instead of Silan. */
+  actorBot: Schema.optionalKey(SilanActorBot),
   /** Server-recorded memory & note accesses for this run; omitted on legacy runs. */
   memoryUses: Schema.optionalKey(Schema.Array(SilanRunMemoryUse)),
 });
@@ -485,6 +489,7 @@ export const userMessageFields = {
   attachments: Schema.optionalKey(SilanMessageAttachments),
   clientMetadata: Schema.optionalKey(SilanMessageInputMetadata),
   noteReference: Schema.optionalKey(SilanObjectRef),
+  botMentions: Schema.optionalKey(SilanBotMentions),
   runRequest: Schema.optionalKey(SilanRunRequest),
 };
 

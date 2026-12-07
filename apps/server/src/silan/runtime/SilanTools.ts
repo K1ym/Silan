@@ -78,18 +78,55 @@ const toolAccess = new Map<string, SilanToolAccess>(
   toolInventory.map(({ name, access }): readonly [string, SilanToolAccess] => [name, access]),
 );
 
+export interface SilanToolActorRole {
+  readonly kind: "bot";
+  readonly canWriteNotes: boolean;
+}
+
+const BOT_FORBIDDEN_TOOLS = new Set<string>([
+  "proposeBot",
+  "createBotFromTemplate",
+  "listBotTemplates",
+  "requestCredential",
+  "listCredentials",
+  "proposeWorkingRule",
+  "proposeMcpWrite",
+  "proposeWork",
+  "startWork",
+  "cancelWork",
+  "verifyWork",
+  "readWorkFile",
+  "recordJudgement",
+  "checkWork",
+  "listAvailableExecutors",
+  "listMountableProjects",
+  "setConversationTitle",
+  "findConversations",
+]);
+
+export function isToolAllowedForActor(toolName: string, actorRole?: SilanToolActorRole): boolean {
+  if (!actorRole) return true;
+  if (BOT_FORBIDDEN_TOOLS.has(toolName)) return false;
+  if (!actorRole.canWriteNotes && (toolName === "createNote" || noteWriteTools.has(toolName))) {
+    return false;
+  }
+  return true;
+}
+
 export interface SilanToolVisibilityState {
   readonly hasMaterials: boolean;
   readonly hasCompactedResults: boolean;
   readonly hasConversationWork: boolean;
   readonly hasEditableNote: boolean;
   readonly hasVisibleCredentials?: boolean | undefined;
+  readonly actorRole?: SilanToolActorRole | undefined;
 }
 
 export function selectSilanTools(
   state: SilanToolVisibilityState,
 ): ReadonlyArray<SilanModelToolDefinition> {
   return SILAN_TOOLS.filter((tool) => {
+    if (!isToolAllowedForActor(tool.name, state.actorRole)) return false;
     if (tool.name === "recallToolResult" && !state.hasCompactedResults) return false;
     if (tool.name === "inspectMaterial" && !state.hasMaterials) return false;
     if (tool.name === "listCredentials" && state.hasVisibleCredentials !== true) return false;

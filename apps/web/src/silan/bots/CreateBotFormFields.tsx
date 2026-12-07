@@ -27,7 +27,11 @@ import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { BUILTIN_BOT_AVATAR_PRESETS, shuffleBotPortraitSeed } from "./botAssets";
 import { resolveAvailableSpacesForRow } from "./botTemplates.logic";
 import { formatBotRoleLabel, UNCATEGORIZED_SENTINEL } from "./BotProposalAndKeepDialogs";
-import { BotRunnerSelect, SilanBotAvatar } from "./SilanBotAvatar";
+import {
+  BotRunnerSelect,
+  SilanBotAvatar,
+  type SilanModelRunnerOptionConfig,
+} from "./SilanBotAvatar";
 
 export const NEW_CATEGORY_SENTINEL = "__new_category__";
 export const NO_SPACE_SENTINEL = "__no_space__";
@@ -314,6 +318,7 @@ export function CreateBotTier3Fields({
   hasReadyRunner,
   effectiveRunner,
   providerEntries,
+  silanModel,
   tenancy,
   categorySelection,
   categories,
@@ -329,6 +334,7 @@ export function CreateBotTier3Fields({
   readonly hasReadyRunner: boolean;
   readonly effectiveRunner: SilanBotRunner | null;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly silanModel?: SilanModelRunnerOptionConfig;
   readonly tenancy: SilanBotTenancy;
   readonly categorySelection: string;
   readonly categories: ReadonlyArray<SilanBotCategory>;
@@ -352,6 +358,7 @@ export function CreateBotTier3Fields({
               <BotRunnerSelect
                 value={effectiveRunner}
                 entries={providerEntries}
+                {...(silanModel ? { silanModel } : {})}
                 ariaLabel={gt("Executor")}
                 onChange={onChangeRunner}
                 wrapperClassName="w-full"

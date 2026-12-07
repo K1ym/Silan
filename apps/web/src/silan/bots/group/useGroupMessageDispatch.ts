@@ -9,8 +9,9 @@ import {
   type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
-import type {
-  SilanBotGroup,
+import {
+  silanBotRunnerInstanceId,
+  type SilanBotGroup,
   SilanBotId,
   SilanBotRosterEntry,
   SilanBotRunner,
@@ -325,14 +326,18 @@ export function useGroupMessageDispatch({
             role: roleInTask,
             reason: isProviderErr ? "unavailable" : "failed",
             ...(isProviderErr
-              ? {
-                  providerLabel:
-                    runnerAvailability?.providerLabel ??
-                    providerLabelsByInstanceId.get(
-                      String((effectiveRunner ?? targetBot.defaultRunner).instanceId),
-                    ) ??
-                    String((effectiveRunner ?? targetBot.defaultRunner).instanceId),
-                }
+              ? (() => {
+                  const runnerId = silanBotRunnerInstanceId(
+                    effectiveRunner ?? targetBot.defaultRunner,
+                  );
+                  return {
+                    providerLabel:
+                      runnerAvailability?.providerLabel ??
+                      (runnerId
+                        ? (providerLabelsByInstanceId.get(String(runnerId)) ?? String(runnerId))
+                        : "Silan"),
+                  };
+                })()
               : { detail: err }),
           });
           return true;

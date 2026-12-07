@@ -57,6 +57,30 @@ describe("botTemplates.logic", () => {
       { instanceId: "claude", model: "claude-sonnet-4", entry: { driverKind: "claudeAgent" } },
     ]);
     expect(picked?.instanceId).toBe("claude");
+
+    const writer = findBotTemplateById("writing-assistant")!;
+    const writerPicked = pickPreferredRunnerForTemplate(writer, [
+      { kind: "silanModel" as const, instanceId: "__silanModel__", model: "default", entry: null },
+      {
+        kind: "codingCli" as const,
+        instanceId: "claude",
+        model: "claude-sonnet-4",
+        entry: { driverKind: "claudeAgent" },
+      },
+    ]);
+    expect(writerPicked?.kind).toBe("silanModel");
+
+    const reviewer = findBotTemplateById("code-reviewer")!;
+    const reviewerPicked = pickPreferredRunnerForTemplate(reviewer, [
+      { kind: "silanModel" as const, instanceId: "__silanModel__", model: "default", entry: null },
+      {
+        kind: "codingCli" as const,
+        instanceId: "codex",
+        model: "gpt-5.4",
+        entry: { driverKind: "codex" },
+      },
+    ]);
+    expect(reviewerPicked?.instanceId).toBe("codex");
   });
 
   it("groups runner options by provider instance while preserving order", () => {

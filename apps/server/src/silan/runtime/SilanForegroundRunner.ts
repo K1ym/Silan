@@ -45,7 +45,9 @@ import type { SilanHooks } from "./SilanHooks.ts";
 import type * as SilanRunControl from "./SilanRunControl.ts";
 import type * as SilanService from "./SilanService.ts";
 import {
+  buildActorBotSystemAppendix,
   buildMemoryDisclosure,
+  buildMentionedCliBotsAppendix,
   buildUpcomingContext,
   createForegroundContextLoader,
   createRoundReasoningRecorder,
@@ -332,6 +334,8 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
       const {
         contextBasis,
         conversation,
+        actorBotProfile,
+        botMemoryActor,
         disclosure,
         upcomingItems,
         workingDefaults,
@@ -339,6 +343,9 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         hasConversationNote,
         hasPersistedFoundMaterials,
       } = yield* loadRoundSnapshot(job, initial, epoch, basis, hasFoundMaterials);
+      const actorRole = actorBotProfile
+        ? { kind: "bot" as const, canWriteNotes: actorBotProfile.canWriteNotes }
+        : undefined;
       if (hasPersistedFoundMaterials) hasFoundMaterials = true;
       const rebuilt = basis !== contextBasis;
       if (rebuilt && basis) {
@@ -406,6 +413,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
                   contextBasis.noteReference !== undefined ||
                   steeringNotes.length > 0,
                 hasVisibleCredentials: availableCredentials.length > 0,
+                ...(actorRole ? { actorRole } : {}),
               }),
               ...(canProposeWrite ? [proposeMcpWriteTool] : []),
               ...externalToolDefs,
@@ -434,7 +442,12 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
           ...(currentGroup ? { currentGroup } : {}),
           system: {
             ...prompts.system,
-            content: prompts.system.content + (finalizing ? FINAL_REPLY_INSTRUCTION : ""),
+            content:
+              prompts.system.content +
+              (actorBotProfile
+                ? buildActorBotSystemAppendix(actorBotProfile)
+                : buildMentionedCliBotsAppendix(contextBasis.botMentions, availableBots)) +
+              (finalizing ? FINAL_REPLY_INSTRUCTION : ""),
           },
           memoryDisclosure,
           ...(upcoming.length > 0 ? { upcoming } : {}),
@@ -732,6 +745,9 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         text,
         iteration,
         conversation,
+        ...(actorRole ? { actorRole } : {}),
+        ...(actorBotProfile ? { actorBotProfile } : {}),
+        ...(botMemoryActor ? { botMemoryActor } : {}),
         currentSpace,
         disclosure,
         contextBasisInput: contextBasis.input,

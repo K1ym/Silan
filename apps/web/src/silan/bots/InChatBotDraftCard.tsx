@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   SilanBotCategoryId,
+  silanBotRunnerEqual,
   type SilanBotProjectRole,
   type SilanBotProposalDraft,
   type SilanBotRosterEntry,
@@ -36,7 +37,7 @@ import {
 import { Textarea } from "../../components/ui/textarea";
 import { cn, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
-import { providersIgnoringCheckedAtAtom } from "../../state/server";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
@@ -92,8 +93,15 @@ export function InChatBotDraftCard({
   const botWorkspace = useSilanBotWorkspace(environmentId);
   const categories = botWorkspace.roster?.categories ?? [];
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const savedSilanModelName = serverConfig?.settings.silanModel?.model?.trim() || undefined;
+  const silanModelConfig = {
+    ready: Boolean(savedSilanModelName),
+    modelLabel: savedSilanModelName,
+    providerLabel: gt("Silan model (no CLI needed)"),
+  };
   const providerEntries = deriveProviderInstanceEntries(serverProviders ?? []);
-  const readyRunnerOptions = buildRunnerOptions(providerEntries);
+  const readyRunnerOptions = buildRunnerOptions(providerEntries, silanModelConfig);
 
   const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
 
@@ -111,15 +119,9 @@ export function InChatBotDraftCard({
 
   const initialRunner: SilanBotRunner | null =
     initialDefaultRunner &&
-    readyRunnerOptions.some(
-      (opt) =>
-        opt.instanceId === initialDefaultRunner.instanceId &&
-        opt.model === initialDefaultRunner.model,
-    )
+    readyRunnerOptions.some((opt) => silanBotRunnerEqual(opt.runner, initialDefaultRunner))
       ? initialDefaultRunner
-      : readyRunnerOptions[0]
-        ? { instanceId: readyRunnerOptions[0].instanceId, model: readyRunnerOptions[0].model }
-        : null;
+      : (readyRunnerOptions[0]?.runner ?? null);
 
   const [avatarSeed, setAvatarSeed] = useState<string>(initialAvatarSeed);
   const [name, setName] = useState<string>(initialName);
@@ -138,9 +140,7 @@ export function InChatBotDraftCard({
   const [enabledLocally, setEnabledLocally] = useState<boolean>(false);
 
   const effectiveRunner: SilanBotRunner | null =
-    runner === null && readyRunnerOptions[0]
-      ? { instanceId: readyRunnerOptions[0].instanceId, model: readyRunnerOptions[0].model }
-      : runner;
+    runner === null && readyRunnerOptions[0] ? readyRunnerOptions[0].runner : runner;
 
   const suggestedRows: ReadonlyArray<DraftSpaceRow> = (() => {
     const suggested =
@@ -229,8 +229,7 @@ export function InChatBotDraftCard({
     const validation = validateCreateBotDraft({
       name,
       summary,
-      instanceId: effectiveRunner.instanceId,
-      model: effectiveRunner.model,
+      runner: effectiveRunner,
     });
     if (validation === "missingName") {
       setErrorMessage(gt("Enter a name for this Bot."));
@@ -355,7 +354,11 @@ export function InChatBotDraftCard({
           </div>
         </div>
         {effectiveRunner ? (
-          <BotRunnerBadge runner={effectiveRunner} entries={providerEntries} />
+          <BotRunnerBadge
+            runner={effectiveRunner}
+            entries={providerEntries}
+            {...(savedSilanModelName ? { silanModelLabel: savedSilanModelName } : {})}
+          />
         ) : null}
       </div>
 
@@ -585,6 +588,7 @@ export function InChatBotDraftCard({
               <BotRunnerSelect
                 value={effectiveRunner}
                 entries={providerEntries}
+                silanModel={silanModelConfig}
                 ariaLabel={gt("Executor")}
                 onChange={setRunner}
                 wrapperClassName="w-full"

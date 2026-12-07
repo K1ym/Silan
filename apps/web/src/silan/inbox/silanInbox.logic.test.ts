@@ -104,7 +104,11 @@ function makeBot(
     lifecycle: "active",
     holds: [],
     reportsTo: { kind: "silan" },
-    defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+    defaultRunner: {
+      kind: "codingCli",
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.5",
+    },
     budgetPolicy: { maxConsecutiveFailures: 3 },
     skillNoteId: null,
     categoryId: null,

@@ -416,7 +416,14 @@ export function SilanGroupPage({
             text,
             attachments: [],
           },
-          ...(effectiveRunner ? { modelSelection: effectiveRunner } : {}),
+          ...(effectiveRunner?.kind === "codingCli"
+            ? {
+                modelSelection: {
+                  instanceId: effectiveRunner.instanceId,
+                  model: effectiveRunner.model,
+                },
+              }
+            : {}),
           runtimeMode: readOnly ? "approval-required" : "auto-accept-edits",
           interactionMode: "default",
         },

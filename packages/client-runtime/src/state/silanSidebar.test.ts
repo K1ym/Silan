@@ -46,7 +46,11 @@ function makeBot(id: string, overrides: Partial<SilanBotRosterEntry> = {}): Sila
     lifecycle: "active",
     holds: [],
     reportsTo: { kind: "silan" },
-    defaultRunner: { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" },
+    defaultRunner: {
+      kind: "codingCli",
+      instanceId: ProviderInstanceId.make("claude"),
+      model: "claude-sonnet-4-6",
+    },
     budgetPolicy: { maxConsecutiveFailures: 3 },
     skillNoteId: null,
     categoryId: null,

@@ -1,4 +1,8 @@
-import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import {
+  silanBotRunnerInstanceId,
+  type SilanBotId,
+  type SilanBotRunner,
+} from "@t3tools/contracts/silan/bots";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
@@ -90,7 +94,7 @@ export function projectSilanTurnTrace(input: {
     readonly name: string;
     readonly summary: string;
     readonly avatar: { readonly seed: string };
-    readonly defaultRunner: { readonly instanceId: string };
+    readonly defaultRunner: SilanBotRunner;
   }>;
   readonly anchoredWorks?: ReadonlyArray<SilanWork>;
   readonly conversationTitles?: ReadonlyMap<SilanConversationId, string>;
@@ -576,8 +580,11 @@ export function projectSilanTurnTrace(input: {
             botId: entry.botId,
             ...(bot?.avatar.seed ? { avatarSeed: bot.avatar.seed } : {}),
             ...(bot?.summary ? { summary: bot.summary } : {}),
-            ...(bot?.defaultRunner.instanceId
-              ? { runnerInstanceId: bot.defaultRunner.instanceId }
+            ...(bot
+              ? (() => {
+                  const runnerInstanceId = silanBotRunnerInstanceId(bot.defaultRunner);
+                  return runnerInstanceId ? { runnerInstanceId } : {};
+                })()
               : {}),
           },
           ...(botDuration !== null ? { durationSeconds: botDuration } : {}),

@@ -44,6 +44,7 @@ import { deriveBotLiveActivity, type TrackedBotThreadState } from "../SilanBotGo
 import { SILAN_BOT_TEMPLATES, findSilanBotTemplate } from "../SilanBotTemplates.ts";
 import type { SilanBotPrompts } from "./botPrompts.ts";
 import type { SilanBotRegistry } from "./botRegistry.ts";
+import type { SilanBotShared } from "./botRunners.ts";
 import {
   decodeAssignment,
   decodeBot,
@@ -57,7 +58,6 @@ import {
   type Authorize,
   type PublishBotEvent,
   type SilanBotDeps,
-  type SilanBotShared,
   type SilanCreateFromTemplateRunResult,
   type SilanProposeFromRunResult,
   type ThreadStatus,
@@ -169,6 +169,7 @@ export function makeBotTemplates(
             works,
             projectTitles,
             seqRows,
+            liveRunRows,
           ] = yield* Effect.all([
             sql<{ readonly json: string }>`
             SELECT bot_json AS json FROM silan_bots
@@ -242,6 +243,18 @@ export function makeBotTemplates(
             SELECT event_sequence AS sequence FROM silan_scope_states
             WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
           `,
+            sql<{
+              readonly botId: SilanBotId;
+              readonly createdAt: string;
+            }>`
+            SELECT actor_bot_id AS botId, created_at AS createdAt
+            FROM silan_runs
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND actor_bot_id IS NOT NULL
+              AND status IN ('queued', 'running')
+            ORDER BY created_at DESC
+          `,
           ]);
 
           const bots = botRows
@@ -285,18 +298,33 @@ export function makeBotTemplates(
           }));
           const pendingDecisions = decisionRows.map(({ json }) => decodeDecision(json));
 
-          const rosterEntries: SilanBotRosterEntry[] = bots.map((bot) => ({
-            ...bot,
-            activity: deriveBotLiveActivity({
+          const liveRunByBot = new Map<SilanBotId, string>();
+          for (const row of liveRunRows) {
+            if (!liveRunByBot.has(row.botId)) {
+              liveRunByBot.set(row.botId, row.createdAt);
+            }
+          }
+
+          const rosterEntries: SilanBotRosterEntry[] = bots.map((bot) => {
+            const derived = deriveBotLiveActivity({
               bot,
               threads: trackedThreads,
               pendingDecisions,
               works,
               projectTitles,
-            }),
-            memberships: membershipsByBot.get(bot.id) ?? [],
-            spaceMemberships: spaceMembershipsByBot.get(bot.id) ?? [],
-          }));
+            });
+            const liveRunStartedAt = liveRunByBot.get(bot.id);
+            const activity =
+              derived.state === "idle" && liveRunStartedAt !== undefined
+                ? { state: "working" as const, startedAt: liveRunStartedAt }
+                : derived;
+            return {
+              ...bot,
+              activity,
+              memberships: membershipsByBot.get(bot.id) ?? [],
+              spaceMemberships: spaceMembershipsByBot.get(bot.id) ?? [],
+            };
+          });
 
           const govProjectIds = new Set<ProjectId>([
             ...govRows.map(({ projectId }) => projectId),
@@ -532,7 +560,9 @@ export function makeBotTemplates(
           .pipe(Effect.catchTags({ SqlError: sqlFailed }));
       }
     }
-    const defaultRunner = yield* shared.selectDefaultBotRunner(template?.runnerPreference.drivers);
+    const defaultRunner = yield* shared.selectDefaultBotRunner(template?.runnerPreference.drivers, {
+      allowSilanModelFallback: !(input.suggestedProjects && input.suggestedProjects.length > 0),
+    });
     if (!defaultRunner) {
       const card = yield* buildCodingProviderSetupCard(owner, {
         requestedBotName: input.name,
@@ -684,7 +714,7 @@ export function makeBotTemplates(
               skillNoteId = createdSkillNoteId;
             }
 
-            const bot: SilanBot = {
+            const baseBot: SilanBot = {
               id,
               environmentId: owner.environmentId,
               ownerScope: owner.ownerScope,
@@ -714,6 +744,12 @@ export function makeBotTemplates(
               createdAt: now,
               updatedAt: now,
             };
+            const directConversationId =
+              resolvedRunner.kind === "silanModel"
+                ? yield* shared.ensureDirectConversationInTx(owner, baseBot, now)
+                : undefined;
+            const bot: SilanBot =
+              directConversationId === undefined ? baseBot : { ...baseBot, directConversationId };
             yield* shared.writeBotRow(bot, 0);
 
             const memberships: SilanBotProjectMembership[] = [];

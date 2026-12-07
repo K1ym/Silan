@@ -145,7 +145,7 @@ export const FALLBACK_SILAN_BOT_TEMPLATES: ReadonlyArray<SilanBotTemplate> = [
     defaultAccess: "readOnly",
     defaultRole: "reviewer",
     defaultTenancy: "permanent",
-    runnerPreference: { drivers: ["claudeAgent", "codex", "antigravity"] },
+    runnerPreference: { drivers: ["silanModel", "claudeAgent", "codex", "antigravity"] },
     category: "contentAndDesign",
   },
   {
@@ -163,7 +163,7 @@ export const FALLBACK_SILAN_BOT_TEMPLATES: ReadonlyArray<SilanBotTemplate> = [
     defaultAccess: "readOnly",
     defaultRole: "reviewer",
     defaultTenancy: "permanent",
-    runnerPreference: { drivers: ["claudeAgent", "codex", "antigravity"] },
+    runnerPreference: { drivers: ["silanModel", "claudeAgent", "codex", "antigravity"] },
     category: "contentAndDesign",
   },
   {
@@ -181,7 +181,7 @@ export const FALLBACK_SILAN_BOT_TEMPLATES: ReadonlyArray<SilanBotTemplate> = [
     defaultAccess: "readOnly",
     defaultRole: "reviewer",
     defaultTenancy: "permanent",
-    runnerPreference: { drivers: ["claudeAgent", "codex", "antigravity"] },
+    runnerPreference: { drivers: ["silanModel", "claudeAgent", "codex", "antigravity"] },
     category: "contentAndDesign",
   },
   {
@@ -199,7 +199,7 @@ export const FALLBACK_SILAN_BOT_TEMPLATES: ReadonlyArray<SilanBotTemplate> = [
     defaultAccess: "readOnly",
     defaultRole: "reviewer",
     defaultTenancy: "permanent",
-    runnerPreference: { drivers: ["claudeAgent", "codex", "antigravity"] },
+    runnerPreference: { drivers: ["silanModel", "claudeAgent", "codex", "antigravity"] },
     category: "dailyCollaboration",
   },
   {
@@ -341,11 +341,15 @@ export function pickPreferredRunnerForTemplate<
   T extends {
     readonly instanceId: string;
     readonly model: string;
+    readonly kind?: "silanModel" | "codingCli";
     readonly entry: { readonly driverKind: string } | null;
   },
 >(template: Pick<SilanBotTemplate, "runnerPreference">, options: ReadonlyArray<T>): T | null {
   for (const preferredDriver of template.runnerPreference.drivers) {
-    const matched = options.find((opt) => opt.entry?.driverKind === preferredDriver);
+    const matched =
+      preferredDriver === "silanModel"
+        ? options.find((opt) => opt.kind === "silanModel" || opt.instanceId === "__silanModel__")
+        : options.find((opt) => opt.entry?.driverKind === preferredDriver);
     if (matched) return matched;
   }
   return options[0] ?? null;

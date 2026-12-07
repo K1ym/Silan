@@ -355,6 +355,7 @@ export function SilanComposer({
     mentionGroups,
     clampedOptionIndex,
     visibleMentions,
+    mentionedBotIds,
     applyMenuOption,
     syncMentionsWithText,
     removeMention,
@@ -515,7 +516,7 @@ export function SilanComposer({
       setError(null);
       return;
     }
-    const pending =
+    const rawPending =
       current.pending ??
       (continueFromRunId && conversation
         ? {
@@ -550,6 +551,31 @@ export function SilanComposer({
                 }
               : {}),
           }));
+    const pending =
+      rawPending === null
+        ? null
+        : current.pending === null && mentionedBotIds.length > 0
+          ? rawPending._tag === "Create" && rawPending.input.initialMessage
+            ? {
+                ...rawPending,
+                input: {
+                  ...rawPending.input,
+                  initialMessage: {
+                    ...rawPending.input.initialMessage,
+                    botMentions: mentionedBotIds,
+                  },
+                },
+              }
+            : rawPending._tag === "Append" && "content" in rawPending.input
+              ? {
+                  ...rawPending,
+                  input: {
+                    ...rawPending.input,
+                    botMentions: mentionedBotIds,
+                  },
+                }
+              : rawPending
+          : rawPending;
     if (pending === null) return;
     const sendingFreshMessage = current.pending === null;
     const location = router.state.location;

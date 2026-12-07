@@ -25,6 +25,7 @@ import { resolveNamedNote } from "../execution/SilanActionGate.ts";
 import type { YieldForWork } from "../execution/SilanWorkerScheduler.ts";
 import type * as SilanRunControl from "./SilanRunControl.ts";
 import type * as SilanService from "./SilanService.ts";
+import type { BotMemoryActor, RunActorBotProfile } from "./SilanForegroundContext.ts";
 import { runtimeEncoder, type RunExchange } from "./SilanStreamRound.ts";
 import {
   summarizeSilanToolTarget,
@@ -129,6 +130,8 @@ export interface ForegroundToolActionsDeps {
   readonly commandId: CommandId;
   readonly repeated: boolean;
   readonly conversation: ConversationRecord;
+  readonly actorBotProfile?: RunActorBotProfile | undefined;
+  readonly botMemoryActor?: BotMemoryActor | undefined;
   readonly currentSpace: CurrentSpace | undefined;
   readonly disclosure: DisclosureContext;
   readonly contextBasisInput: string;
@@ -173,6 +176,8 @@ export function buildForegroundToolActions(
     commandId,
     repeated,
     conversation,
+    actorBotProfile,
+    botMemoryActor,
     currentSpace,
     disclosure,
     contextBasisInput,
@@ -193,6 +198,8 @@ export function buildForegroundToolActions(
     markHasFoundMaterials,
     advanceNextEpoch,
   } = deps;
+  const actorKind = actorBotProfile ? ("bot" as const) : ("silan" as const);
+  const actorBotProp = actorBotProfile ? { botId: actorBotProfile.bot.id } : {};
 
   return {
     repeated,
@@ -289,7 +296,8 @@ export function buildForegroundToolActions(
                     )
                   : undefined;
               trackMemoryAccess({
-                actorKind: "silan",
+                actorKind,
+                ...actorBotProp,
                 conversationId: run.conversationId,
                 runId: run.id,
                 noteObjectId: input.objectId,
@@ -346,19 +354,19 @@ export function buildForegroundToolActions(
         .transaction(
           Effect.gen(function* () {
             const owner = yield* control.fenceRunning(job, run);
-            const explicitCrossSpace = input.scope === "allSpaces";
+            const explicitCrossSpace = !botMemoryActor && input.scope === "allSpaces";
             return yield* memoryTemporal.listAgenda(owner, {
               ...(input.from !== undefined ? { from: input.from } : {}),
               ...(input.to !== undefined ? { to: input.to } : {}),
               includeUndated: input.includeUndated ?? true,
               statuses: input.statuses ?? ["todo", "in_progress"],
-              ...(input.scope === "global"
+              ...(!botMemoryActor && input.scope === "global"
                 ? { scopeKind: "global" as const }
-                : input.scope === "space" && conversation.spaceId != null
+                : (botMemoryActor || input.scope === "space") && conversation.spaceId != null
                   ? { spaceId: conversation.spaceId }
                   : {}),
               limit: input.limit ?? 20,
-              actor: {
+              actor: botMemoryActor ?? {
                 kind: "silan",
                 spaceId: conversation.spaceId ?? null,
                 conversationId: run.conversationId,
@@ -374,33 +382,39 @@ export function buildForegroundToolActions(
           Effect.gen(function* () {
             const owner = yield* control.fenceRunning(job, run);
             const explicitCrossSpace =
-              input.crossSpace === true ||
-              input.scopeFilter === "otherSpaces" ||
-              input.scopeFilter === "allSpaces" ||
-              (input.spaceId !== undefined && input.spaceId !== conversation.spaceId) ||
-              (input.spaceIds !== undefined &&
-                input.spaceIds.some((id) => id !== conversation.spaceId));
+              !botMemoryActor &&
+              (input.crossSpace === true ||
+                input.scopeFilter === "otherSpaces" ||
+                input.scopeFilter === "allSpaces" ||
+                (input.spaceId !== undefined && input.spaceId !== conversation.spaceId) ||
+                (input.spaceIds !== undefined &&
+                  input.spaceIds.some((id) => id !== conversation.spaceId)));
+            const botScopeFilter =
+              input.scopeFilter === "otherSpaces" || input.scopeFilter === "allSpaces"
+                ? undefined
+                : input.scopeFilter;
             const hits = yield* unifiedMemory.searchDetailed(owner, {
               query: input.query,
-              actor: {
+              actor: botMemoryActor ?? {
                 kind: "silan",
                 spaceId: conversation.spaceId ?? null,
                 conversationId: run.conversationId,
                 ...(explicitCrossSpace ? { explicitCrossSpace: true } : {}),
               },
-              scopeFilter: input.scopeFilter,
-              crossSpace: input.crossSpace,
-              spaceId: input.spaceId,
-              spaceIds: input.spaceIds,
-              includeInactiveSpaces: input.includeInactiveSpaces,
-              botId: input.botId,
+              scopeFilter: botMemoryActor ? botScopeFilter : input.scopeFilter,
+              crossSpace: botMemoryActor ? false : input.crossSpace,
+              spaceId: botMemoryActor ? (conversation.spaceId ?? undefined) : input.spaceId,
+              spaceIds: botMemoryActor ? undefined : input.spaceIds,
+              includeInactiveSpaces: botMemoryActor ? false : input.includeInactiveSpaces,
+              botId: actorBotProfile ? actorBotProfile.bot.id : input.botId,
               kinds: input.kinds,
               limit: input.limit,
             });
             for (const hit of hits) {
-              if (hit.crossSpace) crossSpaceApprovedIds.add(hit.entry.id);
+              if (!botMemoryActor && hit.crossSpace) crossSpaceApprovedIds.add(hit.entry.id);
               trackMemoryAccess({
-                actorKind: "silan",
+                actorKind,
+                ...actorBotProp,
                 conversationId: run.conversationId,
                 runId: run.id,
                 memoryId: hit.entry.id,
@@ -423,17 +437,18 @@ export function buildForegroundToolActions(
             const owner = yield* control.fenceRunning(job, run);
             const opened = yield* unifiedMemory.getMany(owner, {
               memoryIds: input.memoryIds,
-              actor: {
+              actor: botMemoryActor ?? {
                 kind: "silan",
                 spaceId: conversation.spaceId ?? null,
                 conversationId: run.conversationId,
               },
-              approvedCrossSpaceIds: crossSpaceApprovedIds,
-              explicitCrossSpace: Boolean(input.crossSpaceReason),
+              approvedCrossSpaceIds: botMemoryActor ? undefined : crossSpaceApprovedIds,
+              explicitCrossSpace: !botMemoryActor && Boolean(input.crossSpaceReason),
             });
             for (const item of opened.entries) {
               trackMemoryAccess({
-                actorKind: "silan",
+                actorKind,
+                ...actorBotProp,
                 conversationId: run.conversationId,
                 runId: run.id,
                 memoryId: item.entry.id,
@@ -468,17 +483,18 @@ export function buildForegroundToolActions(
             const owner = yield* control.fenceRunning(job, run);
             const outcome = yield* unifiedMemory.readEvidence(owner, {
               memoryId: input.memoryId,
-              actor: {
+              actor: botMemoryActor ?? {
                 kind: "silan",
                 spaceId: conversation.spaceId ?? null,
                 conversationId: run.conversationId,
               },
-              approvedCrossSpaceIds: crossSpaceApprovedIds,
-              explicitCrossSpace: Boolean(input.crossSpaceReason),
+              approvedCrossSpaceIds: botMemoryActor ? undefined : crossSpaceApprovedIds,
+              explicitCrossSpace: !botMemoryActor && Boolean(input.crossSpaceReason),
             });
             if (outcome.status === "ok") {
               trackMemoryAccess({
-                actorKind: "silan",
+                actorKind,
+                ...actorBotProp,
                 conversationId: run.conversationId,
                 runId: run.id,
                 memoryId: outcome.result.memoryId,
@@ -518,18 +534,44 @@ export function buildForegroundToolActions(
             const resolveSaveScope = (
               scope: "global" | "space" | "conversation",
               spaceId: SilanSpaceId | undefined,
-            ): SilanMemoryScope => {
+            ): Effect.Effect<SilanMemoryScope, UnifiedMemoryStore.SilanMemoryStoreError> => {
+              if (actorBotProfile) {
+                if (scope === "global") {
+                  return Effect.fail(
+                    new UnifiedMemoryStore.SilanMemoryStoreError({ reason: "invalidChange" }),
+                  );
+                }
+                const targetSpace = conversation.spaceId ?? null;
+                const canScopeToSpace =
+                  targetSpace !== null &&
+                  (actorBotProfile.spaceRole !== null ||
+                    actorBotProfile.bot.spaceId === targetSpace);
+                if (scope === "space" && !canScopeToSpace) {
+                  return Effect.fail(
+                    new UnifiedMemoryStore.SilanMemoryStoreError({ reason: "invalidChange" }),
+                  );
+                }
+                return Effect.succeed(
+                  canScopeToSpace && targetSpace !== null
+                    ? {
+                        kind: "botInSpace",
+                        botId: actorBotProfile.bot.id,
+                        spaceId: targetSpace,
+                      }
+                    : { kind: "bot", botId: actorBotProfile.bot.id },
+                );
+              }
               if (scope === "space") {
-                return { kind: "space", spaceId: spaceId ?? conversation.spaceId! };
+                return Effect.succeed({ kind: "space", spaceId: spaceId ?? conversation.spaceId! });
               }
               if (scope === "conversation") {
-                return {
+                return Effect.succeed({
                   kind: "conversation",
                   conversationId: run.conversationId,
                   ...(conversation.spaceId ? { spaceId: conversation.spaceId } : {}),
-                };
+                });
               }
-              return { kind: "global" };
+              return Effect.succeed({ kind: "global" });
             };
             const captureSource = experiences.captureMessage(runScope, evidenceMessageId, now).pipe(
               Effect.map(
@@ -572,13 +614,16 @@ export function buildForegroundToolActions(
             let result: SilanSaveMemoryActionResult;
             if (input.action === "record") {
               const source = yield* captureSource;
+              const resolvedScope = yield* resolveSaveScope(input.scope, input.spaceId);
               const entry = yield* unifiedMemory.record(owner, {
                 id: deterministicId,
-                scope: resolveSaveScope(input.scope, input.spaceId),
+                scope: resolvedScope,
                 conversationId: run.conversationId,
                 kind: input.kind,
-                origin: input.origin,
-                author: { kind: "silan" },
+                origin: actorBotProfile ? "botObserved" : input.origin,
+                author: actorBotProfile
+                  ? { kind: "bot", botId: actorBotProfile.bot.id }
+                  : { kind: "silan" },
                 ...(input.summary !== undefined ? { summary: input.summary } : {}),
                 body: input.text,
                 ...(input.tags !== undefined ? { tags: input.tags } : {}),
@@ -587,7 +632,7 @@ export function buildForegroundToolActions(
                   : {}),
                 source,
                 evidenceQuote: input.quote,
-                ...(input.replacesMemoryId !== undefined
+                ...(input.replacesMemoryId !== undefined && !actorBotProfile
                   ? {
                       replacesMemoryId: input.replacesMemoryId,
                       transitionUserSaid: currentTurnUserText,
@@ -598,7 +643,8 @@ export function buildForegroundToolActions(
               if (entry.status === "active") {
                 yield* bumpEpoch;
                 trackMemoryAccess({
-                  actorKind: "silan",
+                  actorKind,
+                  ...actorBotProp,
                   conversationId: run.conversationId,
                   runId: run.id,
                   memoryId: entry.id,
@@ -634,16 +680,34 @@ export function buildForegroundToolActions(
                 ...(savedTemporal !== undefined ? { temporal: savedTemporal } : {}),
               };
             } else if (input.action === "revise") {
+              if (actorBotProfile) {
+                const existing = yield* unifiedMemory.get(owner, input.memoryId);
+                if (
+                  !existing ||
+                  (existing.scope.kind !== "bot" && existing.scope.kind !== "botInSpace") ||
+                  existing.scope.botId !== actorBotProfile.bot.id
+                ) {
+                  return yield* new UnifiedMemoryStore.SilanMemoryStoreError({
+                    reason: "invalidChange",
+                  });
+                }
+              }
               const source = yield* captureSource;
+              const revisedScope =
+                input.scope !== undefined
+                  ? yield* resolveSaveScope(input.scope, input.spaceId)
+                  : undefined;
               const entry = yield* unifiedMemory.revise(owner, {
                 memoryId: input.memoryId,
                 expectedRevision: input.expectedRevision,
                 nextId: deterministicId,
-                ...(input.scope !== undefined
-                  ? { scope: resolveSaveScope(input.scope, input.spaceId) }
-                  : {}),
+                ...(revisedScope !== undefined ? { scope: revisedScope } : {}),
                 ...(input.kind !== undefined ? { kind: input.kind } : {}),
-                ...(input.origin !== undefined ? { origin: input.origin } : {}),
+                ...(actorBotProfile
+                  ? { origin: "botObserved" as const }
+                  : input.origin !== undefined
+                    ? { origin: input.origin }
+                    : {}),
                 ...(input.summary !== undefined ? { summary: input.summary } : {}),
                 body: input.text,
                 ...(input.tags !== undefined ? { tags: input.tags } : {}),
@@ -658,7 +722,8 @@ export function buildForegroundToolActions(
               yield* bumpEpoch;
               if (entry.status === "active") {
                 trackMemoryAccess({
-                  actorKind: "silan",
+                  actorKind,
+                  ...actorBotProp,
                   conversationId: run.conversationId,
                   runId: run.id,
                   memoryId: entry.id,
@@ -696,6 +761,10 @@ export function buildForegroundToolActions(
                 entry,
                 ...(savedTemporal !== undefined ? { temporal: savedTemporal } : {}),
               };
+            } else if (actorBotProfile) {
+              return yield* new UnifiedMemoryStore.SilanMemoryStoreError({
+                reason: "invalidChange",
+              });
             } else if (input.action === "retract") {
               const entry = yield* unifiedMemory.retract(owner, {
                 memoryId: input.memoryId,

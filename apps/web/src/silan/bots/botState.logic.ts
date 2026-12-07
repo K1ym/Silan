@@ -80,6 +80,28 @@ export {
 
 const isEnvironmentId = Schema.is(EnvironmentId);
 
+export function formatBotRunnerKey(runner: SilanBotRunner): string {
+  return runner.kind === "codingCli"
+    ? `${runner.instanceId}:${runner.model}`
+    : `silanModel:${runner.model ?? ""}:${runner.reasoningEffort ?? ""}`;
+}
+
+export function formatBotRunnerShortName(
+  runner: SilanBotRunner,
+  providerLabelsByInstanceId: ReadonlyMap<string, string> | undefined,
+  silanFallbackLabel: string,
+): string {
+  if (runner.kind === "silanModel") return runner.model ?? silanFallbackLabel;
+  const instanceId = String(runner.instanceId);
+  const mapped = providerLabelsByInstanceId?.get(instanceId);
+  if (mapped) return mapped;
+  const lower = instanceId.toLowerCase();
+  if (lower.includes("claude")) return "Claude";
+  if (lower.includes("codex")) return "Codex";
+  if (lower.includes("cursor")) return "Cursor";
+  return instanceId;
+}
+
 export type BotsIndexFlow = "create" | "draft" | "group";
 export type BotsCreateTab = "template" | "blank" | "silan";
 export interface BotsIndexSearch {
@@ -353,8 +375,9 @@ export function applyBotStreamOverlayToRoster(
 export interface CreateBotDraftInput {
   readonly name: string;
   readonly summary: string;
-  readonly instanceId: string;
-  readonly model: string;
+  readonly runner?: SilanBotRunner | null;
+  readonly instanceId?: string;
+  readonly model?: string;
 }
 
 export type CreateBotValidationIssue = "missingName" | "missingSummary" | "missingRunner";
@@ -364,9 +387,23 @@ export function validateCreateBotDraft(
 ): CreateBotValidationIssue | null {
   if (input.name.trim().length === 0) return "missingName";
   if (input.summary.trim().length === 0) return "missingSummary";
+  if (input.runner !== undefined) {
+    if (input.runner === null) return "missingRunner";
+    if (input.runner.kind === "silanModel") return null;
+    if (
+      String(input.runner.instanceId).trim().length === 0 ||
+      String(input.runner.instanceId) === "t3code_no_provider" ||
+      input.runner.model.trim().length === 0
+    ) {
+      return "missingRunner";
+    }
+    return null;
+  }
   if (
+    !input.instanceId ||
     input.instanceId.trim().length === 0 ||
     input.instanceId === "t3code_no_provider" ||
+    !input.model ||
     input.model.trim().length === 0
   ) {
     return "missingRunner";
@@ -659,8 +696,16 @@ export function diagnoseBotRunnerAvailability(
   providers: ReadonlyArray<ServerProvider>,
   providerLabelsByInstanceId?: ReadonlyMap<string, string>,
   effectiveRunner?: SilanBotRunner,
+  silanModelReady?: boolean,
 ): BotRunnerAvailability {
   const runner = effectiveRunner ?? bot.defaultRunner;
+  if (runner.kind === "silanModel") {
+    const providerLabel = "Silan";
+    if (silanModelReady === false) {
+      return { kind: "unavailable", providerLabel };
+    }
+    return { kind: "ready", providerLabel };
+  }
   const instanceKey = String(runner.instanceId);
   const snapshot = providers.find((candidate) => candidate.instanceId === runner.instanceId);
   const providerLabel =
@@ -785,7 +830,11 @@ export type BotDirectDispatchReadiness =
 export function resolveBotDirectDispatchReadiness(input: {
   readonly hasActiveDirectAssignment: boolean;
   readonly launchTarget: ResolvedBotLaunchTarget;
+  readonly botRunnerKind?: SilanBotRunner["kind"];
 }): BotDirectDispatchReadiness {
+  if (input.botRunnerKind === "silanModel") {
+    return { kind: "ready" };
+  }
   if (input.hasActiveDirectAssignment) {
     return { kind: "ready" };
   }

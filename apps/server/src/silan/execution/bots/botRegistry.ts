@@ -4,19 +4,18 @@ import {
   SilanBotCategoryId,
   SilanBotId,
   SilanMutateBotCategoryResult,
-  SilanSetBotRunnerOverrideResult,
+  silanBotRunnerEqual,
   type SilanBot,
   type SilanBotError,
   type SilanBotGroupId,
   type SilanBotHold,
   type SilanBotProjectMembership,
   type SilanBotRunner,
-  type SilanBotRunnerOverride,
   type SilanBotSpaceMembership,
   type SilanBotThreadAssignment,
+  type SilanCodingCliBotRunner,
   type SilanMutateBotCategoryInput,
   type SilanMutateBotInput,
-  type SilanSetBotRunnerOverrideInput,
 } from "@t3tools/contracts/silan/bots";
 import {
   SilanRevision,
@@ -31,10 +30,10 @@ import * as Schema from "effect/Schema";
 
 import { evaluateOrgChain, pickDefaultBotAvatarSeed } from "../SilanBotGovernance.ts";
 import type { SilanBotPrompts } from "./botPrompts.ts";
+import { makeSetBotRunnerOverride, type SilanBotShared } from "./botRunners.ts";
 import {
   decodeAssignment,
   decodeBot,
-  decodeGroup,
   encodeAssignment,
   fail,
   mutateBotReceiptCodec,
@@ -43,18 +42,17 @@ import {
   type Authorize,
   type PublishBotEvent,
   type SilanBotDeps,
-  type SilanBotShared,
 } from "./botShared.ts";
 
 const mutateCategoryReceiptCodec = Schema.fromJsonString(SilanMutateBotCategoryResult);
-const setRunnerOverrideReceiptCodec = Schema.fromJsonString(SilanSetBotRunnerOverrideResult);
 
 export function makeBotRegistry(
   deps: SilanBotDeps,
   shared: SilanBotShared,
   prompts: SilanBotPrompts,
 ) {
-  const { store, notes, sql, random, lock, execution } = deps;
+  const { store, notes, sql, random, execution } = deps;
+  const setBotRunnerOverride = makeSetBotRunnerOverride(deps, shared);
 
   const mutateBot = Effect.fn("SilanBotService.mutateBot")(
     function* (authorize: Authorize, input: SilanMutateBotInput, notify: PublishBotEvent) {
@@ -69,7 +67,9 @@ export function makeBotRegistry(
             yield* shared.validateReadyRunner(change.defaultRunner);
             return { runner: change.defaultRunner };
           }
-          const picked = yield* shared.selectDefaultBotRunner();
+          const picked = yield* shared.selectDefaultBotRunner(undefined, {
+            allowSilanModelFallback: true,
+          });
           if (!picked) return yield* fail("providerUnavailable");
           return { runner: picked };
         } else if (change.action === "acceptProposal") {
@@ -85,8 +85,7 @@ export function makeBotRegistry(
             .pipe(Effect.catchTags({ SqlError: sqlFailed }));
           if (
             currentRow &&
-            (change.defaultRunner.instanceId !== currentRow.bot.defaultRunner.instanceId ||
-              change.defaultRunner.model !== currentRow.bot.defaultRunner.model)
+            !silanBotRunnerEqual(change.defaultRunner, currentRow.bot.defaultRunner)
           ) {
             yield* shared.validateReadyRunner(change.defaultRunner);
           }
@@ -96,7 +95,7 @@ export function makeBotRegistry(
 
       const switchedIdleThreads: Array<{
         readonly threadId: ThreadId;
-        readonly runner: SilanBotRunner;
+        readonly runner: SilanCodingCliBotRunner;
       }> = [];
 
       const committed = yield* store.commitBotCommand({
@@ -172,7 +171,7 @@ export function makeBotRegistry(
                 summary: change.summary,
                 existingBots: botsMap.values(),
               });
-              const bot: SilanBot = {
+              const baseBot: SilanBot = {
                 id,
                 environmentId: owner.environmentId,
                 ownerScope: owner.ownerScope,
@@ -202,6 +201,12 @@ export function makeBotRegistry(
                 createdAt: now,
                 updatedAt: now,
               };
+              const directConversationId =
+                baseBot.lifecycle === "active" && resolvedRunner.kind === "silanModel"
+                  ? yield* shared.ensureDirectConversationInTx(owner, baseBot, now)
+                  : undefined;
+              const bot: SilanBot =
+                directConversationId === undefined ? baseBot : { ...baseBot, directConversationId };
               yield* shared.writeBotRow(bot, 0);
 
               const memberships: SilanBotProjectMembership[] = [];
@@ -301,14 +306,15 @@ export function makeBotRegistry(
                   );
                   skillNoteId = createdSkillNoteId;
                 }
-                const bot: SilanBot = {
+                const nextRunner = change.defaultRunner ?? current.defaultRunner;
+                const acceptedBase: SilanBot = {
                   ...current,
                   revision: nextRevision(current.revision),
                   name,
                   avatar: change.avatar ?? current.avatar,
                   summary,
                   instructions,
-                  defaultRunner: change.defaultRunner ?? current.defaultRunner,
+                  defaultRunner: nextRunner,
                   tenancy,
                   spaceId: boundSpaceId,
                   categoryId:
@@ -326,6 +332,14 @@ export function makeBotRegistry(
                       : { ...current.proposal, decidedAt: now, decision: "accepted" },
                   updatedAt: now,
                 };
+                const directConversationId =
+                  nextRunner.kind === "silanModel"
+                    ? yield* shared.ensureDirectConversationInTx(owner, acceptedBase, now)
+                    : acceptedBase.directConversationId;
+                const bot: SilanBot =
+                  directConversationId === undefined
+                    ? acceptedBase
+                    : { ...acceptedBase, directConversationId };
                 yield* shared.writeBotRow(bot, 0);
                 const patches =
                   change.memberships ??
@@ -444,14 +458,15 @@ export function makeBotRegistry(
                   );
                   skillNoteId = createdSkillNoteId;
                 }
-                const bot: SilanBot = {
+                const nextRunner = change.defaultRunner ?? current.defaultRunner;
+                const updatedBase: SilanBot = {
                   ...current,
                   revision: nextRevision(current.revision),
                   name: change.name ?? current.name,
                   avatar: change.avatar ?? current.avatar,
                   summary: change.summary ?? current.summary,
                   instructions: change.instructions ?? current.instructions,
-                  defaultRunner: change.defaultRunner ?? current.defaultRunner,
+                  defaultRunner: nextRunner,
                   budgetPolicy: change.budgetPolicy ?? current.budgetPolicy,
                   reportsTo,
                   skillNoteId,
@@ -463,11 +478,20 @@ export function makeBotRegistry(
                         : null,
                   updatedAt: now,
                 };
+                const directConversationId =
+                  updatedBase.lifecycle === "active" &&
+                  nextRunner.kind === "silanModel" &&
+                  !updatedBase.directConversationId
+                    ? yield* shared.ensureDirectConversationInTx(owner, updatedBase, now)
+                    : updatedBase.directConversationId;
+                const bot: SilanBot =
+                  directConversationId === undefined
+                    ? updatedBase
+                    : { ...updatedBase, directConversationId };
                 yield* shared.writeBotRow(bot, consecutiveFailures);
                 const defaultRunnerChanged =
                   change.defaultRunner !== undefined &&
-                  (change.defaultRunner.instanceId !== current.defaultRunner.instanceId ||
-                    change.defaultRunner.model !== current.defaultRunner.model);
+                  !silanBotRunnerEqual(change.defaultRunner, current.defaultRunner);
                 if (defaultRunnerChanged) {
                   const idleRows = yield* sql<{
                     readonly threadId: ThreadId;
@@ -491,8 +515,8 @@ export function makeBotRegistry(
                     });
                     const existingAssignment = decodeAssignment(row.json);
                     if (
-                      existingAssignment.runner?.instanceId === effectiveRunner.instanceId &&
-                      existingAssignment.runner?.model === effectiveRunner.model
+                      existingAssignment.runner !== undefined &&
+                      silanBotRunnerEqual(existingAssignment.runner, effectiveRunner)
                     ) {
                       continue;
                     }
@@ -508,7 +532,9 @@ export function makeBotRegistry(
                       AND owner_scope = ${owner.ownerScope}
                       AND thread_id = ${row.threadId}
                   `;
-                    switchedIdleThreads.push({ threadId: row.threadId, runner: effectiveRunner });
+                    if (effectiveRunner.kind === "codingCli") {
+                      switchedIdleThreads.push({ threadId: row.threadId, runner: effectiveRunner });
+                    }
                   }
                 }
                 return {
@@ -650,6 +676,36 @@ export function makeBotRegistry(
                   updatedAt: now,
                 };
                 yield* shared.writeBotRow(bot, consecutiveFailures);
+                return {
+                  bot,
+                  memberships: yield* shared.readMembershipsForBot(owner, bot.id),
+                  spaceMemberships: yield* shared.readSpaceMembershipsForBot(owner, bot.id),
+                };
+              }
+              case "ensureDirectConversation": {
+                if (
+                  current.lifecycle === "archived" ||
+                  current.defaultRunner.kind !== "silanModel"
+                ) {
+                  return yield* fail("invalidTransition");
+                }
+                const directConversationId = yield* shared.ensureDirectConversationInTx(
+                  owner,
+                  current,
+                  now,
+                );
+                const bot: SilanBot =
+                  current.directConversationId === directConversationId
+                    ? current
+                    : {
+                        ...current,
+                        revision: nextRevision(current.revision),
+                        directConversationId,
+                        updatedAt: now,
+                      };
+                if (bot !== current) {
+                  yield* shared.writeBotRow(bot, consecutiveFailures);
+                }
                 return {
                   bot,
                   memberships: yield* shared.readMembershipsForBot(owner, bot.id),
@@ -805,198 +861,6 @@ export function makeBotRegistry(
       return committed.result;
     },
     Effect.catchTags({ SqlError: sqlFailed }),
-  );
-
-  const setBotRunnerOverride = Effect.fn("SilanBotService.setBotRunnerOverride")(
-    function* (
-      authorize: Authorize,
-      input: SilanSetBotRunnerOverrideInput,
-      notify: PublishBotEvent,
-    ) {
-      type PreparedOverride = {
-        readonly groupConversationId: SilanConversationId | null;
-      };
-      const prepare = Effect.gen(function* (): Effect.fn.Return<
-        PreparedOverride,
-        SilanBotError | SilanAccessDeniedError
-      > {
-        const owner = yield* authorize;
-        const botRow = yield* shared
-          .readBotRow(owner, input.botId)
-          .pipe(Effect.catchTags({ SqlError: sqlFailed }));
-        if (!botRow) return yield* fail("notFound");
-
-        let groupConversationId: SilanConversationId | null = null;
-        if (input.scope.kind === "group") {
-          const [groupRow] = yield* sql<{ readonly json: string }>`
-            SELECT group_json AS json FROM silan_bot_groups
-            WHERE environment_id = ${owner.environmentId}
-              AND owner_scope = ${owner.ownerScope}
-              AND group_id = ${input.scope.groupId}
-              AND lifecycle = 'active'
-            LIMIT 1
-          `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
-          if (!groupRow) return yield* fail("groupNotFound");
-          groupConversationId = decodeGroup(groupRow.json).conversationId;
-        } else {
-          const [convRow] = yield* sql<{ readonly conversationId: string }>`
-            SELECT conversation_id AS conversationId FROM silan_conversations
-            WHERE environment_id = ${owner.environmentId}
-              AND owner_scope = ${owner.ownerScope}
-              AND conversation_id = ${input.scope.conversationId}
-              AND lifecycle = 'active'
-            LIMIT 1
-          `.pipe(Effect.catchTags({ SqlError: sqlFailed }));
-          if (!convRow) return yield* fail("notFound");
-        }
-
-        if (input.runner !== null) {
-          yield* shared.validateReadyRunner(input.runner);
-        }
-        return { groupConversationId };
-      });
-
-      const committed = yield* store.commitBotCommand({
-        authorize,
-        operation: "setBotRunnerOverride",
-        commandId: input.commandId,
-        fingerprint: [input.scope, input.botId, input.runner ?? null],
-        codec: setRunnerOverrideReceiptCodec,
-        revisionOf: () => SilanRevision.make(1),
-        prepare,
-        mutate: Effect.fn("SilanBotService.setBotRunnerOverride.apply")(
-          function* (owner, now, preparedEffect) {
-            const prepared = yield* preparedEffect;
-            if (!prepared) return yield* fail("failed");
-            yield* shared.ensureScopeState(owner, now);
-
-            const botRow = yield* shared.readBotRow(owner, input.botId);
-            if (!botRow) return yield* fail("notFound");
-            const { bot } = botRow;
-
-            const scopeKind = input.scope.kind;
-            const scopeId =
-              input.scope.kind === "group" ? input.scope.groupId : input.scope.conversationId;
-
-            let override: SilanBotRunnerOverride | null = null;
-            if (input.runner !== null) {
-              yield* sql`
-                INSERT INTO silan_bot_runner_overrides (
-                  environment_id, owner_scope, scope_kind, scope_id, bot_id, instance_id, model, updated_at
-                ) VALUES (
-                  ${owner.environmentId}, ${owner.ownerScope}, ${scopeKind}, ${scopeId},
-                  ${input.botId}, ${input.runner.instanceId}, ${input.runner.model}, ${now}
-                )
-                ON CONFLICT (environment_id, owner_scope, scope_kind, scope_id, bot_id) DO UPDATE SET
-                  instance_id = excluded.instance_id,
-                  model = excluded.model,
-                  updated_at = excluded.updated_at
-              `;
-              override = {
-                scope: input.scope,
-                botId: input.botId,
-                runner: input.runner,
-                updatedAt: now,
-              };
-            } else {
-              yield* sql`
-                DELETE FROM silan_bot_runner_overrides
-                WHERE environment_id = ${owner.environmentId}
-                  AND owner_scope = ${owner.ownerScope}
-                  AND scope_kind = ${scopeKind}
-                  AND scope_id = ${scopeId}
-                  AND bot_id = ${input.botId}
-              `;
-            }
-
-            const effectiveRunner = yield* shared.resolveScopedBotRunner(owner, bot, {
-              groupId: input.scope.kind === "group" ? input.scope.groupId : null,
-              conversationId:
-                input.scope.kind === "conversation"
-                  ? input.scope.conversationId
-                  : prepared.groupConversationId,
-            });
-
-            // Switch idle existing Bot threads in this scope on their existing worktree; never interrupt live runs.
-            const idleRows =
-              input.scope.kind === "group"
-                ? yield* sql<{ readonly threadId: ThreadId; readonly json: string }>`
-                    SELECT thread_id AS threadId, assignment_json AS json FROM silan_bot_threads
-                    WHERE environment_id = ${owner.environmentId}
-                      AND owner_scope = ${owner.ownerScope}
-                      AND bot_id = ${input.botId}
-                      AND group_id = ${input.scope.groupId}
-                      AND work_id IS NULL
-                      AND status NOT IN ('starting', 'running', 'needsYou')
-                  `
-                : yield* sql<{ readonly threadId: ThreadId; readonly json: string }>`
-                    SELECT thread_id AS threadId, assignment_json AS json FROM silan_bot_threads
-                    WHERE environment_id = ${owner.environmentId}
-                      AND owner_scope = ${owner.ownerScope}
-                      AND bot_id = ${input.botId}
-                      AND conversation_id = ${input.scope.conversationId}
-                      AND group_id IS NULL
-                      AND work_id IS NULL
-                      AND status NOT IN ('starting', 'running', 'needsYou')
-                  `;
-
-            const affectedThreadIds: ThreadId[] = [];
-            for (const row of idleRows) {
-              const updatedAssignment: SilanBotThreadAssignment = {
-                ...decodeAssignment(row.json),
-                runner: effectiveRunner,
-                updatedAt: now,
-              };
-              yield* sql`
-                UPDATE silan_bot_threads
-                SET assignment_json = ${encodeAssignment(updatedAssignment)}, updated_at = ${now}
-                WHERE environment_id = ${owner.environmentId}
-                  AND owner_scope = ${owner.ownerScope}
-                  AND thread_id = ${row.threadId}
-              `;
-              affectedThreadIds.push(row.threadId);
-            }
-
-            return {
-              override,
-              effectiveRunner,
-              affectedThreadIds,
-            };
-          },
-        ),
-      });
-
-      if (!committed.replayed) {
-        if (execution?.available.orchestration && committed.result.affectedThreadIds.length > 0) {
-          for (const threadId of committed.result.affectedThreadIds) {
-            yield* execution
-              .dispatch({
-                type: "thread.model-selection.set",
-                commandId: CommandId.make(`silan-bot:runner:${input.commandId}:${threadId}`),
-                threadId,
-                modelSelection: {
-                  instanceId: committed.result.effectiveRunner.instanceId,
-                  model: committed.result.effectiveRunner.model,
-                },
-              })
-              .pipe(Effect.ignore);
-          }
-        }
-        yield* notify({
-          type: "botsChanged",
-          environmentId: committed.result.receipt.environmentId,
-          ownerScope: committed.result.receipt.targetScope,
-          sequence: committed.sequence,
-          botIds: [input.botId],
-        });
-      }
-      return committed.result;
-    },
-    (effect, _authorize, input) =>
-      lock.withLock(
-        `runner:${input.botId}`,
-        Effect.uninterruptible(effect.pipe(Effect.catchTags({ SqlError: sqlFailed }))),
-      ),
   );
 
   return {

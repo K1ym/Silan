@@ -154,6 +154,8 @@ export type MessageRow = {
   readonly attachmentsJson: string | null;
   readonly clientMetadataJson: string | null;
   readonly provenanceJson: string | null;
+  readonly actorBotId: string | null;
+  readonly actorBotName: string | null;
   readonly wasSteering: number;
 };
 
@@ -229,6 +231,8 @@ const decodeProvenance = Schema.decodeSync(
 );
 
 export type ConversationRow = {
+  readonly kind?: "main" | "botDirect" | "group" | null;
+  readonly botId?: string | null;
   readonly provenanceJson: string | null;
   readonly forkedFromConversationId: string | null;
   readonly forkedFromMessageId: string | null;
@@ -240,6 +244,8 @@ export type ConversationRow = {
 
 export function decodeConversationRow(row: ConversationRow) {
   const {
+    kind,
+    botId,
     provenanceJson,
     forkedFromConversationId,
     forkedFromMessageId,
@@ -251,6 +257,8 @@ export function decodeConversationRow(row: ConversationRow) {
   } = row;
   return conversationFromRow({
     ...rest,
+    ...(kind && kind !== "main" ? { kind } : {}),
+    ...(botId ? { botId } : {}),
     ...(provenanceJson === null ? {} : { provenance: decodeProvenance(provenanceJson) }),
     forkedFrom:
       forkedFromConversationId === null
@@ -273,8 +281,9 @@ export function decodeConversationRow(row: ConversationRow) {
 }
 
 export function decodeMessageRow(row: MessageRow) {
+  const { actorBotId, actorBotName, ...rest } = row;
   return messageFromRow({
-    ...row,
+    ...rest,
     ...(row.attachmentsJson === null
       ? {}
       : { attachments: decodeAttachments(row.attachmentsJson) }),
@@ -282,6 +291,7 @@ export function decodeMessageRow(row: MessageRow) {
       ? {}
       : { clientMetadata: decodeClientMetadata(row.clientMetadataJson) }),
     ...(row.provenanceJson === null ? {} : { provenance: decodeProvenance(row.provenanceJson) }),
+    ...(actorBotId && actorBotName ? { actorBot: { botId: actorBotId, name: actorBotName } } : {}),
     ...(row.wasSteering ? { steering: true } : {}),
   });
 }
@@ -294,6 +304,7 @@ export function messageFingerprint(message: UserMessage) {
     ...(message.noteReference
       ? [["note", message.noteReference.objectId, message.noteReference.blockIds]]
       : []),
+    ...(message.botMentions?.length ? [["botMentions", message.botMentions]] : []),
     ...(message.attachments?.length
       ? [
           [
@@ -354,6 +365,7 @@ export function makeSharedStore(deps: SilanStoreDeps) {
 
   const conversationColumns = sql`
     c.environment_id AS environmentId, c.owner_scope AS ownerScope, c.conversation_id AS id,
+    c.kind AS kind, c.bot_id AS botId,
     c.space_id AS spaceId, c.mount_id AS mountId,
     c.forked_from_conversation_id AS forkedFromConversationId,
     c.forked_from_message_id AS forkedFromMessageId,
@@ -393,6 +405,7 @@ export function makeSharedStore(deps: SilanStoreDeps) {
     revision, created_at AS createdAt, updated_at AS updatedAt,
     attachments_json AS attachmentsJson,
     client_metadata_json AS clientMetadataJson, provenance_json AS provenanceJson,
+    actor_bot_id AS actorBotId, actor_bot_name AS actorBotName,
     EXISTS (
       SELECT 1 FROM silan_runs r
       WHERE r.environment_id = silan_conversation_messages.environment_id

@@ -424,6 +424,7 @@ describe("SilanSidebarList", () => {
             holds: [],
             reportsTo: { kind: "silan" },
             defaultRunner: {
+              kind: "codingCli",
               instanceId: ProviderInstanceId.make("claude"),
               model: "claude-sonnet-4-6",
             },
@@ -455,6 +456,7 @@ describe("SilanSidebarList", () => {
             holds: [],
             reportsTo: { kind: "silan" },
             defaultRunner: {
+              kind: "codingCli",
               instanceId: ProviderInstanceId.make("codex"),
               model: "gpt-5.4",
             },
@@ -700,6 +702,7 @@ describe("SilanSidebarList", () => {
             holds: [],
             reportsTo: { kind: "silan" },
             defaultRunner: {
+              kind: "codingCli",
               instanceId: ProviderInstanceId.make("codex"),
               model: "gpt-5.4",
             },

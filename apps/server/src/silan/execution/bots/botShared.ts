@@ -1,20 +1,13 @@
 import {
   CommandId,
-  DEFAULT_MODEL_BY_PROVIDER,
   type EnvironmentId,
-  isBotExecutionProviderReady,
   type Project,
   type ProjectId,
-  ProviderInstanceId,
+  type ProviderInstanceId,
   type RunId,
   type RuntimeRequestId,
-  type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
-import {
-  DEFAULT_SILAN_DELEGATION_SETTINGS,
-  type SilanDelegationSettings,
-} from "@t3tools/contracts/settings";
 import {
   SilanBot,
   type SilanBotCategory,
@@ -22,13 +15,10 @@ import {
   SilanBotDecision,
   SilanBotError,
   SilanBotGroup,
-  SilanBotGroupId,
   type SilanBotId,
   type SilanBotMembershipPatch,
   SilanBotProjectMembership,
   type SilanBotProposalDraft,
-  type SilanBotRunner,
-  type SilanBotRunnerOverride,
   SilanBotSpaceMembership,
   type SilanBotSpaceMembershipPatch,
   SilanBotThreadAssignment,
@@ -37,7 +27,7 @@ import {
   SilanMutateBotResult,
 } from "@t3tools/contracts/silan/bots";
 import {
-  SilanConversationId,
+  type SilanConversationId,
   SilanRevision,
   type SilanScopeId,
   type SilanSpaceId,
@@ -50,7 +40,6 @@ import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -62,6 +51,7 @@ import type { SilanCredentials } from "../../foundation/SilanCredentials.ts";
 import type { SilanSpaces } from "../../foundation/SilanSpaces.ts";
 import type { SilanOwner, SilanStore } from "../../foundation/SilanStore.ts";
 import type { SilanMemoryStore } from "../../memory/SilanMemoryStore.ts";
+import type { SilanModelDriver } from "../../model/SilanModelDriver.ts";
 import type { SilanNotes } from "../../workspace/SilanNotes.ts";
 import {
   deriveBotLiveActivity,
@@ -69,7 +59,6 @@ import {
   normalizeMembershipPatch,
   type TrackedBotThreadState,
 } from "../SilanBotGovernance.ts";
-import { executorAllowed } from "../SilanDelegationScope.ts";
 import type { SilanWorkerScheduler } from "../SilanWorkerScheduler.ts";
 import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
 
@@ -142,6 +131,7 @@ export interface SilanBotDeps {
   readonly spaces: SilanSpaces["Service"] | undefined;
   readonly credentials: SilanCredentials["Service"] | undefined;
   readonly unifiedMemory: SilanMemoryStore["Service"] | undefined;
+  readonly modelDriver: SilanModelDriver["Service"] | undefined;
   readonly settingsService: ServerSettingsService["Service"] | undefined;
   readonly config: ServerConfig["Service"] | undefined;
   readonly fs: FileSystem.FileSystem | undefined;
@@ -189,230 +179,8 @@ export const nextRevision = (current: number) => SilanRevision.make(current + 1)
 export const isLiveThreadStatus = (status: ThreadStatus): boolean =>
   status === "starting" || status === "running" || status === "needsYou";
 
-function resolveDefaultProviderModel(provider: ServerProvider): string | undefined {
-  const model =
-    provider.models.find((candidate) => candidate.isDefault && !candidate.isCustom)?.slug ??
-    provider.models.find((candidate) => candidate.isDefault)?.slug ??
-    provider.models.find((candidate) => !candidate.isCustom)?.slug ??
-    provider.models[0]?.slug ??
-    DEFAULT_MODEL_BY_PROVIDER[provider.driver];
-  const trimmed = model?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : undefined;
-}
-
-function isModelAdvertised(provider: ServerProvider, model: string): boolean {
-  return (
-    provider.models.length === 0 ||
-    provider.models.some(
-      (candidate) =>
-        candidate.slug === model ||
-        candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-    )
-  );
-}
-
-const decodeRunnerOverrideRow = (row: StoredRunnerOverrideRow): SilanBotRunnerOverride => ({
-  scope:
-    row.scopeKind === "group"
-      ? { kind: "group", groupId: SilanBotGroupId.make(row.scopeId) }
-      : { kind: "conversation", conversationId: SilanConversationId.make(row.scopeId) },
-  botId: row.botId,
-  runner: {
-    instanceId: ProviderInstanceId.make(String(row.instanceId)),
-    model: row.model,
-  },
-  updatedAt: row.updatedAt,
-});
-
-export function makeBotShared(deps: SilanBotDeps) {
-  const { sql, store, execution, settingsService } = deps;
-
-  const delegationSettings = (): Effect.Effect<SilanDelegationSettings, SilanBotError> =>
-    settingsService
-      ? settingsService.getSettings.pipe(
-          Effect.map(({ silanDelegation }) => silanDelegation),
-          Effect.mapError(() => fail("failed")),
-        )
-      : Effect.succeed(DEFAULT_SILAN_DELEGATION_SETTINGS);
-
-  const validateReadyRunner = Effect.fn("SilanBotService.validateReadyRunner")(function* (
-    runner: SilanBotRunner,
-    options?: { readonly requireRegistry?: boolean },
-  ) {
-    const hasAdapters = execution?.available.providerAdapters === true;
-    const hasProviderRegistry = execution?.available.providerRegistry === true;
-    if (options?.requireRegistry && !hasAdapters && !hasProviderRegistry) {
-      return yield* fail("providerUnavailable");
-    }
-    let driver = String(runner.instanceId);
-    if (execution && hasAdapters) {
-      driver = yield* execution
-        .getProviderDriver(runner.instanceId)
-        .pipe(Effect.mapError(() => fail("providerUnavailable")));
-    }
-    if (execution && hasProviderRegistry) {
-      const providers = (yield* execution.listProviders()) ?? [];
-      const providerSnapshot = providers.find(
-        (candidate) => candidate.instanceId === runner.instanceId,
-      );
-      if (
-        !providerSnapshot ||
-        !isBotExecutionProviderReady(providerSnapshot) ||
-        !isModelAdvertised(providerSnapshot, runner.model)
-      ) {
-        return yield* fail("providerUnavailable");
-      }
-      if (!hasAdapters) {
-        driver = providerSnapshot.driver;
-      }
-    }
-    return driver;
-  });
-
-  const selectDefaultBotRunner = Effect.fn("SilanBotService.selectDefaultBotRunner")(function* (
-    preferredDrivers?: ReadonlyArray<string>,
-  ): Effect.fn.Return<SilanBotRunner | undefined, SilanBotError> {
-    const hasAdapters = execution?.available.providerAdapters === true;
-    const hasProviderRegistry = execution?.available.providerRegistry === true;
-    if (!execution || (!hasAdapters && !hasProviderRegistry)) return undefined;
-    const delSettings = yield* delegationSettings();
-    const registeredIds = hasAdapters
-      ? yield* execution
-          .listProviderAdapterIds()
-          .pipe(Effect.map((ids) => (ids ? [...ids] : undefined)))
-      : undefined;
-    const registeredSet = registeredIds ? new Set<string>(registeredIds) : undefined;
-    const driverRank = (driver: string): number => {
-      if (!preferredDrivers || preferredDrivers.length === 0) return 0;
-      const idx = preferredDrivers.indexOf(driver);
-      return idx === -1 ? preferredDrivers.length : idx;
-    };
-
-    if (hasProviderRegistry) {
-      const providers = (yield* execution.listProviders()) ?? [];
-      const readyProviders = providers.filter(
-        (provider) =>
-          isBotExecutionProviderReady(provider) &&
-          (!registeredSet || registeredSet.has(provider.instanceId)) &&
-          executorAllowed(
-            delSettings,
-            provider.instanceId,
-            registeredIds ?? providers.map((item) => item.instanceId),
-          ),
-      );
-      const baseOrdered =
-        delSettings.executors && delSettings.executors.length > 0
-          ? delSettings.executors.flatMap((executorId) =>
-              readyProviders.filter((provider) => provider.instanceId === executorId),
-            )
-          : readyProviders;
-      const orderedProviders =
-        preferredDrivers && preferredDrivers.length > 0
-          ? baseOrdered.toSorted((a, b) => driverRank(a.driver) - driverRank(b.driver))
-          : baseOrdered;
-      for (const provider of orderedProviders) {
-        const model = resolveDefaultProviderModel(provider);
-        if (model !== undefined) {
-          return { instanceId: provider.instanceId, model };
-        }
-      }
-      return undefined;
-    }
-
-    if (hasAdapters && registeredIds) {
-      const candidateIds =
-        delSettings.executors && delSettings.executors.length > 0
-          ? delSettings.executors.filter((id) => registeredSet?.has(id))
-          : registeredIds;
-      const candidates: Array<{
-        readonly instanceId: ProviderInstanceId;
-        readonly driver: string;
-        readonly model: string;
-      }> = [];
-      for (const id of candidateIds) {
-        const driver = yield* execution.getProviderDriver(id).pipe(Effect.option);
-        if (Option.isNone(driver)) continue;
-        const model = DEFAULT_MODEL_BY_PROVIDER[driver.value]?.trim();
-        if (model) {
-          candidates.push({ instanceId: id, driver: driver.value, model });
-        }
-      }
-      const ordered =
-        preferredDrivers && preferredDrivers.length > 0
-          ? candidates.toSorted((a, b) => driverRank(a.driver) - driverRank(b.driver))
-          : candidates;
-      const picked = ordered[0];
-      return picked ? { instanceId: picked.instanceId, model: picked.model } : undefined;
-    }
-
-    return undefined;
-  });
-
-  const readAllRunnerOverrides = Effect.fn("SilanBotService.readAllRunnerOverrides")(function* (
-    owner: SilanOwner,
-  ) {
-    const rows = yield* sql<StoredRunnerOverrideRow>`
-      SELECT scope_kind AS scopeKind, scope_id AS scopeId, bot_id AS botId,
-        instance_id AS instanceId, model, updated_at AS updatedAt
-      FROM silan_bot_runner_overrides
-      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-      ORDER BY updated_at DESC, scope_kind ASC, scope_id ASC, bot_id ASC
-    `;
-    return rows.map(decodeRunnerOverrideRow);
-  });
-
-  const resolveScopedBotRunner = Effect.fn("SilanBotService.resolveScopedBotRunner")(function* (
-    owner: SilanOwner,
-    bot: Pick<SilanBot, "id" | "defaultRunner">,
-    options: {
-      readonly explicitRunner?: SilanBotRunner | undefined;
-      readonly groupId?: SilanBotGroupId | null | undefined;
-      readonly conversationId?: SilanConversationId | null | undefined;
-    },
-  ) {
-    if (options.explicitRunner !== undefined) return options.explicitRunner;
-    if (options.groupId) {
-      const [groupRow] = yield* sql<{
-        readonly instanceId: ProviderInstanceId;
-        readonly model: string;
-      }>`
-        SELECT instance_id AS instanceId, model FROM silan_bot_runner_overrides
-        WHERE environment_id = ${owner.environmentId}
-          AND owner_scope = ${owner.ownerScope}
-          AND scope_kind = 'group'
-          AND scope_id = ${options.groupId}
-          AND bot_id = ${bot.id}
-        LIMIT 1
-      `;
-      if (groupRow) {
-        return {
-          instanceId: ProviderInstanceId.make(String(groupRow.instanceId)),
-          model: groupRow.model,
-        };
-      }
-    }
-    if (options.conversationId) {
-      const [convRow] = yield* sql<{
-        readonly instanceId: ProviderInstanceId;
-        readonly model: string;
-      }>`
-        SELECT instance_id AS instanceId, model FROM silan_bot_runner_overrides
-        WHERE environment_id = ${owner.environmentId}
-          AND owner_scope = ${owner.ownerScope}
-          AND scope_kind = 'conversation'
-          AND scope_id = ${options.conversationId}
-          AND bot_id = ${bot.id}
-        LIMIT 1
-      `;
-      if (convRow) {
-        return {
-          instanceId: ProviderInstanceId.make(String(convRow.instanceId)),
-          model: convRow.model,
-        };
-      }
-    }
-    return bot.defaultRunner;
-  });
+export function makeBotSharedCore(deps: SilanBotDeps) {
+  const { sql, store, execution } = deps;
 
   const ensureScopeState = Effect.fn("SilanBotService.ensureScopeState")(function* (
     owner: SilanOwner,
@@ -455,10 +223,11 @@ export function makeBotShared(deps: SilanBotDeps) {
     yield* sql`
       INSERT INTO silan_bots (
         environment_id, owner_scope, bot_id, revision, lifecycle, tenancy, space_id, category_id,
-        leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at
+        direct_conversation_id, leave_at_ms, sort_order, consecutive_failures, bot_json, created_at, updated_at
       ) VALUES (
         ${bot.environmentId}, ${bot.ownerScope}, ${bot.id}, ${bot.revision}, ${bot.lifecycle},
-        ${bot.tenancy}, ${bot.spaceId ?? null}, ${bot.categoryId}, ${leaveAtMs}, ${bot.sortOrder}, ${consecutiveFailures},
+        ${bot.tenancy}, ${bot.spaceId ?? null}, ${bot.categoryId}, ${bot.directConversationId ?? null},
+        ${leaveAtMs}, ${bot.sortOrder}, ${consecutiveFailures},
         ${encodeBot(bot)}, ${bot.createdAt}, ${bot.updatedAt}
       )
       ON CONFLICT (environment_id, owner_scope, bot_id) DO UPDATE SET
@@ -467,6 +236,7 @@ export function makeBotShared(deps: SilanBotDeps) {
         tenancy = excluded.tenancy,
         space_id = excluded.space_id,
         category_id = excluded.category_id,
+        direct_conversation_id = excluded.direct_conversation_id,
         leave_at_ms = excluded.leave_at_ms,
         sort_order = excluded.sort_order,
         consecutive_failures = excluded.consecutive_failures,
@@ -975,11 +745,6 @@ export function makeBotShared(deps: SilanBotDeps) {
   });
 
   return {
-    delegationSettings,
-    validateReadyRunner,
-    selectDefaultBotRunner,
-    readAllRunnerOverrides,
-    resolveScopedBotRunner,
     ensureScopeState,
     readBotRow,
     writeBotRow,
@@ -1004,4 +769,4 @@ export function makeBotShared(deps: SilanBotDeps) {
   };
 }
 
-export type SilanBotShared = ReturnType<typeof makeBotShared>;
+export type SilanBotSharedCore = ReturnType<typeof makeBotSharedCore>;

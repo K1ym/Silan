@@ -34,6 +34,7 @@ import {
   BotProviderUnavailableAlert,
   BotRunnerSelect,
   type BotRunnerUnavailableNotice,
+  type SilanModelRunnerOptionConfig,
 } from "../SilanBotAvatar";
 
 function formatSpaceBoundarySubtitle(
@@ -67,6 +68,7 @@ export function BotSpacesAndPermissionsTab({
   spaces,
   joinedSpaces,
   providerEntries,
+  silanModel,
   updatingRunner,
   runnerNotice,
   runnerUnavailableError,
@@ -80,6 +82,7 @@ export function BotSpacesAndPermissionsTab({
   readonly spaces: ReadonlyArray<SilanSpaceEntry>;
   readonly joinedSpaces: ReadonlyArray<ResolvedBotJoinedSpace>;
   readonly providerEntries: ReturnType<typeof deriveProviderInstanceEntries>;
+  readonly silanModel?: SilanModelRunnerOptionConfig;
   readonly updatingRunner: boolean;
   readonly runnerNotice: string | null;
   readonly runnerUnavailableError: BotRunnerUnavailableNotice | null;
@@ -399,6 +402,7 @@ export function BotSpacesAndPermissionsTab({
             <BotRunnerSelect
               value={bot.defaultRunner}
               entries={providerEntries}
+              {...(silanModel ? { silanModel } : {})}
               disabled={updatingRunner}
               ariaLabel={gt("Default provider & model")}
               onChange={(nextRunner) => {

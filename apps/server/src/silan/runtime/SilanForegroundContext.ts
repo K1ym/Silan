@@ -46,6 +46,55 @@ export type CurrentSpace = Effect.Success<
 export type UpcomingItem = Effect.Success<
   ReturnType<SilanMemoryTemporal["Service"]["listUpcoming"]>
 >[number];
+export type RunActorBotProfile = NonNullable<
+  Effect.Success<ReturnType<SilanService.SilanService["Service"]["loadRunActorBot"]>>
+>;
+export type BotMemoryActor = Effect.Success<
+  ReturnType<UnifiedMemoryStore.SilanMemoryStore["Service"]["loadBotDisclosureBundle"]>
+>["access"]["actor"];
+
+function disclosureFromBotBundle(
+  bundle: Effect.Success<
+    ReturnType<UnifiedMemoryStore.SilanMemoryStore["Service"]["loadBotDisclosureBundle"]>
+  >,
+): DisclosureContext {
+  const pinnedIds = new Set(bundle.pinnedRules.map((entry) => entry.id));
+  const seen = new Set(pinnedIds);
+  const catalog = [];
+  for (const entry of [
+    ...bundle.botMemories,
+    ...bundle.spaceMemories,
+    ...bundle.grantedMemories.map((item) => item.entry),
+  ]) {
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    catalog.push(entry);
+  }
+  const noteSections = [...bundle.skillNoteSections, ...bundle.spaceRulesSections].map(
+    (section) => ({
+      role: section.noteRole,
+      objectId: section.objectId,
+      botId: section.botId,
+      spaceId: section.spaceId,
+      noteRevision: section.noteRevision,
+      sectionId: section.sectionId,
+      heading: section.heading,
+      preview: section.preview,
+      blockIds: section.blockIds,
+      byteLength: section.byteLength,
+    }),
+  );
+  return {
+    pinned: bundle.pinnedRules,
+    workingDefaults: [],
+    workingRuleEntries: [],
+    catalog,
+    catalogChangedAt: new Map(),
+    totalCatalogCount: catalog.length,
+    noteSections,
+    botMemoryCounts: [],
+  };
+}
 
 export function seedCredentialContinuationExchange(
   initial: RuntimeRun,
@@ -121,6 +170,35 @@ function sortAvailableCredentials(rows: ReadonlyArray<SilanCredentialSummary>) {
     }));
 }
 
+export function buildActorBotSystemAppendix(profile: RunActorBotProfile): string {
+  const lines = [
+    "\n\n## Active Partner Role",
+    `You are replying directly as the Silan partner "${profile.bot.name}".`,
+    `Role summary: ${utf8Prefix(profile.bot.summary, 240)}`,
+  ];
+  const instructions = utf8Prefix(profile.bot.instructions.trim(), 2000);
+  if (instructions.length > 0) {
+    lines.push(`Role instructions:\n${instructions}`);
+  }
+  lines.push(
+    "Reply directly in first person as this partner. Stay strictly within your visible space/memory scope and available tools; do not claim to recruit partners, request credentials, or change global working rules.",
+  );
+  return lines.join("\n");
+}
+
+export function buildMentionedCliBotsAppendix(
+  botMentions: ReadonlyArray<string> | undefined,
+  availableBots: ReadonlyArray<{ readonly botId: string; readonly name: string }>,
+): string {
+  if (!botMentions || botMentions.length === 0) return "";
+  const byId = new Map(availableBots.map((bot) => [String(bot.botId), bot.name]));
+  const names = botMentions
+    .map((id) => byId.get(String(id)))
+    .filter((name): name is string => name !== undefined);
+  if (names.length === 0) return "";
+  return `\n\nNote: The user mentioned coding-CLI partner(s) (${names.join(", ")}). Those partners execute in coding workspaces rather than replying directly in chat; coordinate or delegate work to them if appropriate.`;
+}
+
 export function buildMemoryDisclosure(
   disclosure: DisclosureContext,
   currentSpace: CurrentSpace | undefined,
@@ -180,11 +258,14 @@ export function recordInjectedMemoryAccesses(
   targetSpaceId: SilanSpaceId | null,
   trackMemoryAccess: (entry: UnifiedMemoryStore.SilanMemoryAccessLogInput) => void,
 ) {
+  const actorKind = run.actorBot ? ("bot" as const) : ("silan" as const);
+  const actorBotProp = run.actorBot ? { botId: run.actorBot.botId } : {};
   const includedPinned = new Set(context.includedMemory.l0PinnedIds);
   for (const entry of disclosure.pinned) {
     if (!includedPinned.has(entry.id)) continue;
     trackMemoryAccess({
-      actorKind: "silan",
+      actorKind,
+      ...actorBotProp,
       conversationId: run.conversationId,
       runId: run.id,
       memoryId: entry.id,
@@ -201,7 +282,8 @@ export function recordInjectedMemoryAccesses(
     const parts = workingRuleParts(entry.ruleKey);
     if (!includedRuleKeys.has(`${parts.artifact}:${parts.dimension}`)) continue;
     trackMemoryAccess({
-      actorKind: "silan",
+      actorKind,
+      ...actorBotProp,
       conversationId: run.conversationId,
       runId: run.id,
       memoryId: entry.id,
@@ -216,7 +298,8 @@ export function recordInjectedMemoryAccesses(
   for (const entry of disclosure.catalog) {
     if (!includedCatalog.has(entry.id)) continue;
     trackMemoryAccess({
-      actorKind: "silan",
+      actorKind,
+      ...actorBotProp,
       conversationId: run.conversationId,
       runId: run.id,
       memoryId: entry.id,
@@ -236,7 +319,8 @@ export function recordInjectedMemoryAccesses(
   for (const included of context.includedMemory.l1NoteSections) {
     const section = noteSectionByKey.get(`${included.objectId}\0${included.sectionId}`);
     trackMemoryAccess({
-      actorKind: "silan",
+      actorKind,
+      ...actorBotProp,
       conversationId: run.conversationId,
       runId: run.id,
       noteObjectId: included.objectId,
@@ -331,6 +415,7 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
       materials,
       input: runInput.input,
       ...(runInput.attachments ? { attachments: runInput.attachments } : {}),
+      ...(runInput.botMentions ? { botMentions: runInput.botMentions } : {}),
       ...(noteReference ? { noteReference } : {}),
       ...(runInput.timeZone ? { timeZone: runInput.timeZone } : {}),
       ...(runInput.uiLocale ? { uiLocale: runInput.uiLocale } : {}),
@@ -403,19 +488,47 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
         const contextBasis =
           basis?.epoch === currentEpoch ? basis : yield* loadBasis(initial, owner, currentEpoch);
         const conversation = yield* store.readConversation(owner, initial.conversationId);
-        const disclosure = yield* unifiedMemory.loadDisclosureContext(owner, {
-          spaceId: conversation.spaceId ?? null,
-          conversationId: initial.conversationId,
-          query: contextBasis.input,
-        });
-        const upcomingItems = yield* memoryTemporal.listUpcoming(owner, {
-          actor: {
-            kind: "silan",
+        let actorBotProfile: RunActorBotProfile | undefined;
+        let botMemoryActor: BotMemoryActor | undefined;
+        let disclosure: DisclosureContext;
+        let upcomingItems: ReadonlyArray<UpcomingItem>;
+        if (initial.actorBot) {
+          actorBotProfile = yield* service
+            .loadRunActorBot(job, initial, initial.actorBot.botId, conversation.spaceId ?? null)
+            .pipe(
+              Effect.catchTags({
+                SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
+              }),
+            );
+          if (!actorBotProfile) {
+            return yield* Effect.fail("accessChanged" as const);
+          }
+          const botBundle = yield* unifiedMemory.loadBotDisclosureBundle(owner, {
+            botId: actorBotProfile.bot.id,
+            spaceId: conversation.spaceId ?? null,
+            query: contextBasis.input,
+          });
+          botMemoryActor = botBundle.access.actor;
+          disclosure = disclosureFromBotBundle(botBundle);
+          upcomingItems = yield* memoryTemporal.listUpcoming(owner, {
+            actor: botMemoryActor,
+            limit: SILAN_TEMPORAL_UPCOMING_MAX_LIMIT,
+          });
+        } else {
+          disclosure = yield* unifiedMemory.loadDisclosureContext(owner, {
             spaceId: conversation.spaceId ?? null,
             conversationId: initial.conversationId,
-          },
-          limit: SILAN_TEMPORAL_UPCOMING_MAX_LIMIT,
-        });
+            query: contextBasis.input,
+          });
+          upcomingItems = yield* memoryTemporal.listUpcoming(owner, {
+            actor: {
+              kind: "silan",
+              spaceId: conversation.spaceId ?? null,
+              conversationId: initial.conversationId,
+            },
+            limit: SILAN_TEMPORAL_UPCOMING_MAX_LIMIT,
+          });
+        }
         const [toolFlags] = yield* sql<{
           readonly hasWork: number;
           readonly hasNote: number;
@@ -458,6 +571,8 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
         return {
           contextBasis,
           conversation,
+          actorBotProfile,
+          botMemoryActor,
           disclosure,
           upcomingItems,
           workingDefaults: disclosure.workingDefaults,
@@ -476,6 +591,27 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
     finalizing: boolean,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
+    if (run.actorBot) {
+      const currentSpace =
+        !finalizing && conversation.spaceId
+          ? yield* service.getRunSpace(job, run, conversation.spaceId).pipe(
+              Effect.catchTags({
+                SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
+              }),
+            )
+          : undefined;
+      return {
+        nowMs,
+        externalTools: [],
+        proposableWrites: [],
+        canProposeWrite: false,
+        availableBots: [],
+        currentGroup: undefined,
+        nowSurface: undefined,
+        currentSpace,
+        availableCredentials: [],
+      };
+    }
     const listContextCredentials: Effect.Effect<
       ReadonlyArray<SilanCredentialSummary>,
       SilanAccessDeniedError

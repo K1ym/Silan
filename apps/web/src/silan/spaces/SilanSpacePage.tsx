@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { emptySilanState, resolveSilanSidebarProjects } from "@t3tools/client-runtime/state/silan";
 import { CommandId, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
-import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import { silanBotRunnerInstanceId, type SilanBotId } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversationId,
   SilanSpaceMountId,
@@ -905,7 +905,7 @@ export function SilanSpacePage({
                       seed: bot.avatar.seed,
                       title: bot.name,
                       summary: bot.summary,
-                      runnerInstanceId: bot.defaultRunner.instanceId,
+                      runnerInstanceId: silanBotRunnerInstanceId(bot.defaultRunner),
                     }}
                     diameterPx={28}
                     state={

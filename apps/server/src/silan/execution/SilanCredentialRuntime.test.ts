@@ -1539,6 +1539,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
                 summary: "Handles releases",
                 instructions: "Deploy safely",
                 defaultRunner: {
+                  kind: "codingCli",
                   instanceId: ProviderInstanceId.make("claudeAgent"),
                   model: "claude-sonnet-4-5",
                 },
@@ -1614,6 +1615,7 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
                 botId,
                 projectId,
                 runner: {
+                  kind: "codingCli",
                   instanceId: ProviderInstanceId.make("cursor"),
                   model: "cursor-small",
                 },

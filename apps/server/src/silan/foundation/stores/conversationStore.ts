@@ -1,5 +1,8 @@
 import { type ChatAttachment } from "@t3tools/contracts";
+import { SilanBot } from "@t3tools/contracts/silan/bots";
 import {
+  type SilanActorBot,
+  type SilanBotId,
   type SilanConversation,
   type SilanConversationForkOrigin,
   SilanConversationId,
@@ -76,6 +79,7 @@ const createReceiptJson = Schema.fromJsonString(SilanCreateConversationResult);
 const stopReceiptJson = Schema.fromJsonString(SilanStopRunResult);
 const titleReceiptJson = Schema.fromJsonString(SilanSetConversationTitleResult);
 const appendReceiptJson = Schema.fromJsonString(SilanAppendUserMessageResult);
+const decodeStoredBot = Schema.decodeUnknownOption(Schema.fromJsonString(SilanBot));
 
 export interface SilanConversationStore
   extends SilanConversationReadStore, SilanConversationQueueStore {
@@ -211,12 +215,73 @@ export function makeConversationStore(
     };
   });
 
+  const resolveRunActorBot = Effect.fn("SilanStore.resolveRunActorBot")(function* (
+    owner: SilanOwner,
+    conversation: SilanConversation,
+    botMentions?: ReadonlyArray<SilanBotId>,
+  ): Effect.fn.Return<SilanActorBot | undefined, SilanRunRequestError | SqlError.SqlError> {
+    if (conversation.kind === "botDirect" && conversation.botId) {
+      const [row] = yield* sql<{ readonly botJson: string }>`
+        SELECT bot_json AS botJson FROM silan_bots
+        WHERE environment_id = ${owner.environmentId}
+          AND owner_scope = ${owner.ownerScope}
+          AND bot_id = ${conversation.botId}
+        LIMIT 1
+      `;
+      const decoded = row ? decodeStoredBot(row.botJson) : Option.none();
+      if (
+        Option.isNone(decoded) ||
+        decoded.value.lifecycle !== "active" ||
+        decoded.value.holds.length > 0 ||
+        decoded.value.defaultRunner.kind !== "silanModel"
+      ) {
+        return yield* new SilanRunRequestError({ reason: "unconfigured" });
+      }
+      return { botId: decoded.value.id, name: decoded.value.name };
+    }
+    if ((conversation.kind ?? "main") !== "main" || !botMentions || botMentions.length === 0) {
+      return undefined;
+    }
+    const uniqueIds = [...new Set(botMentions)].slice(0, 3);
+    const rows = yield* sql<{ readonly botId: string; readonly botJson: string }>`
+      SELECT bot_id AS botId, bot_json AS botJson FROM silan_bots
+      WHERE environment_id = ${owner.environmentId}
+        AND owner_scope = ${owner.ownerScope}
+        AND bot_id IN ${sql.in(uniqueIds)}
+    `;
+    const byId = new Map(rows.map((row) => [row.botId, row.botJson]));
+    for (const botId of uniqueIds) {
+      const raw = byId.get(botId);
+      if (!raw) continue;
+      const decoded = decodeStoredBot(raw);
+      if (Option.isNone(decoded)) continue;
+      const bot = decoded.value;
+      if (
+        bot.lifecycle !== "active" ||
+        bot.holds.length > 0 ||
+        bot.defaultRunner.kind !== "silanModel"
+      ) {
+        continue;
+      }
+      if (
+        bot.tenancy === "temporary" &&
+        bot.spaceId != null &&
+        bot.spaceId !== (conversation.spaceId ?? null)
+      ) {
+        continue;
+      }
+      return { botId: bot.id, name: bot.name };
+    }
+    return undefined;
+  });
+
   const queueRun = Effect.fn("SilanStore.queueRun")(function* (
     owner: SilanOwner,
     caller: SilanCaller,
     message: SilanConversationMessage,
     prepared: NonNullable<Effect.Success<ReturnType<typeof prepare>>>["run"] | undefined,
     steeringRunId?: SilanRunId,
+    actorBot?: SilanActorBot,
   ) {
     if (!prepared) return {};
     if (!caller) return yield* new SilanAccessDeniedError({});
@@ -241,6 +306,7 @@ export function makeConversationStore(
       prepared.materials,
       steeringRunId,
       overrides,
+      actorBot,
     );
     yield* outbox.enqueue("foreground", id, id);
     return { runId: id };
@@ -307,7 +373,7 @@ export function makeConversationStore(
 
   const pinMessageClientMetadata = Effect.fn("SilanStore.pinMessageClientMetadata")(function* (
     owner: SilanOwner,
-    input: Pick<UserMessage, "clientMetadata" | "noteReference">,
+    input: Pick<UserMessage, "clientMetadata" | "noteReference" | "botMentions">,
     pinNote: PinNote,
   ) {
     const reference = input.noteReference;
@@ -318,7 +384,11 @@ export function makeConversationStore(
     if (reference && !revision) {
       return yield* new SilanValidationError({ reason: "invalidNoteReference" });
     }
-    return input.clientMetadata || revision
+    const botMentions =
+      input.botMentions && input.botMentions.length > 0
+        ? [...new Set(input.botMentions)].slice(0, 3)
+        : undefined;
+    return input.clientMetadata || revision || botMentions
       ? {
           ...(input.clientMetadata?.clientMessageId
             ? { clientMessageId: input.clientMetadata.clientMessageId }
@@ -327,6 +397,7 @@ export function makeConversationStore(
           ...(input.clientMetadata?.timeZone ? { timeZone: input.clientMetadata.timeZone } : {}),
           ...(input.clientMetadata?.uiLocale ? { uiLocale: input.clientMetadata.uiLocale } : {}),
           ...(reference && revision ? { noteReference: { ...reference, revision } } : {}),
+          ...(botMentions ? { botMentions } : {}),
         }
       : undefined;
   });
@@ -358,6 +429,7 @@ export function makeConversationStore(
     prepare,
     insertMessage,
     queueRun,
+    resolveRunActorBot,
   });
 
   const queueStore = makeConversationQueueStore(deps, shared, {
@@ -605,10 +677,20 @@ export function makeConversationStore(
               now,
               sequence,
             );
+            const actorBot = preparedMessage?.run
+              ? yield* resolveRunActorBot(owner, conversation, input.initialMessage.botMentions)
+              : undefined;
             return {
               conversation,
               message,
-              ...(yield* queueRun(owner, caller, message, preparedMessage?.run)),
+              ...(yield* queueRun(
+                owner,
+                caller,
+                message,
+                preparedMessage?.run,
+                undefined,
+                actorBot,
+              )),
             };
           }),
         undefined,
@@ -733,10 +815,13 @@ export function makeConversationStore(
             );
             const steeringRunId = queue?.steeringRunId;
             const message = steeringRunId ? { ...inserted, steering: true as const } : inserted;
+            const actorBot = runnable
+              ? yield* resolveRunActorBot(owner, conversation, userMessage.botMentions)
+              : undefined;
             return {
               conversation,
               message,
-              ...(yield* queueRun(owner, caller, message, runnable, steeringRunId)),
+              ...(yield* queueRun(owner, caller, message, runnable, steeringRunId, actorBot)),
             };
           }),
         synchronizeCommit,
@@ -853,6 +938,7 @@ export function makeConversationStore(
           WHERE environment_id = ${scope.environmentId}
             AND owner_scope = ${scope.ownerScope}
             AND conversation_id = ${scope.conversationId}
+            AND kind = 'main'
             AND lifecycle = 'active'
             AND title IS NULL
             AND custom_title = 0

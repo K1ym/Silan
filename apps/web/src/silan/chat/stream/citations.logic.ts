@@ -1,3 +1,4 @@
+import { silanBotRunnerInstanceId } from "@t3tools/contracts/silan/bots";
 import type { SilanObjectRef } from "@t3tools/contracts/silan/domain";
 import {
   SilanRevision,
@@ -141,7 +142,7 @@ export function resolveTurnCitations(input: {
           seed: bot?.avatar.seed,
           title: bot?.name ?? entry.name,
           summary: bot?.summary ?? entry.name,
-          runnerInstanceId: bot?.defaultRunner.instanceId,
+          runnerInstanceId: bot ? silanBotRunnerInstanceId(bot.defaultRunner) : undefined,
         },
       });
     }
@@ -165,7 +166,7 @@ export function resolveTurnCitations(input: {
         seed: bot.avatar.seed,
         title: bot.name,
         summary: bot.summary,
-        runnerInstanceId: bot.defaultRunner.instanceId,
+        runnerInstanceId: silanBotRunnerInstanceId(bot.defaultRunner),
       },
     });
   }
@@ -200,7 +201,7 @@ export function resolveTurnCitations(input: {
         seed: bot.avatar.seed,
         title: bot.name,
         summary: bot.summary,
-        runnerInstanceId: bot.defaultRunner.instanceId,
+        runnerInstanceId: silanBotRunnerInstanceId(bot.defaultRunner),
       },
     });
   }

@@ -51,6 +51,7 @@ import {
   type BotPromptDisclosureSlice,
   type SilanBotPrompts,
 } from "./botPrompts.ts";
+import type { SilanBotShared } from "./botRunners.ts";
 import {
   GROUP_DISCUSSION_PROJECT_TITLE,
   decodeDecision,
@@ -63,7 +64,6 @@ import {
   type Authorize,
   type PublishBotEvent,
   type SilanBotDeps,
-  type SilanBotShared,
   type ThreadStatus,
 } from "./botShared.ts";
 

@@ -26,7 +26,12 @@ import type { SilanOwner } from "../../foundation/SilanStore.ts";
 import type { ApprovedBotLaunchPlan } from "../SilanBotGovernance.ts";
 import { evaluateBotCredentialApproval } from "../SilanDelegationScope.ts";
 import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
-import { fail, type PublishBotEvent, type SilanBotDeps, type SilanBotShared } from "./botShared.ts";
+import {
+  fail,
+  type PublishBotEvent,
+  type SilanBotDeps,
+  type SilanBotSharedCore,
+} from "./botShared.ts";
 
 export function releaseBotThreadLease(
   execution: SilanBotDeps["execution"],
@@ -75,6 +80,9 @@ export const validateBotLaunchCredentials = Effect.fn(
   }
   if (!deps.execution) {
     return yield* fail("providerUnavailable");
+  }
+  if (input.runner.kind !== "codingCli") {
+    return yield* fail("credentialUnsupported");
   }
   const capabilities = yield* deps.execution
     .getProviderCapabilities(input.runner.instanceId)
@@ -201,12 +209,12 @@ export const resolveUnspacedBotProjectTarget = Effect.fn(
 export const executeBotThreadLaunch = Effect.fn("SilanBotService.executeBotThreadLaunch")(
   function* (
     deps: Pick<SilanBotDeps, "sql" | "execution" | "credentials">,
-    shared: Pick<SilanBotShared, "recordBotOutcome">,
+    shared: Pick<SilanBotSharedCore, "recordBotOutcome">,
     input: {
       readonly owner: SilanOwner;
       readonly threadId: ThreadId;
       readonly bot: SilanBot;
-      readonly effectiveRunner: SilanBotRunner;
+      readonly effectiveRunner: Extract<SilanBotRunner, { readonly kind: "codingCli" }>;
       readonly resolvedProjectId: ProjectId;
       readonly resolvedSpaceId: SilanSpaceId | null;
       readonly resolvedMountId: SilanSpaceMountId | null;

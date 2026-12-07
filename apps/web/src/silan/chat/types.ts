@@ -54,4 +54,5 @@ export interface ComposerSelectedMention {
   readonly label: string;
   readonly token: string;
   readonly noteId?: SilanWorkObjectId;
+  readonly botId?: SilanBotId;
 }

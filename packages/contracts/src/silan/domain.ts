@@ -1,6 +1,7 @@
 import { SilanInferenceCategory, SilanWorkingRuleKey, SilanWorkingRuleValue } from "./inference.ts";
 import { SilanWorkId } from "./delegation.ts";
 import { SilanReasoningEffort } from "../settings.ts";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
@@ -107,9 +108,26 @@ const SilanConversationForkOriginSummary = Schema.Struct({
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
 });
 
+export const SilanConversationKind = Schema.Literals(["main", "botDirect", "group"]);
+export type SilanConversationKind = typeof SilanConversationKind.Type;
+
+export const SilanBotId = SilanId.pipe(Schema.brand("SilanBotId"));
+export type SilanBotId = typeof SilanBotId.Type;
+
+const boundedBotText = (max: number) =>
+  TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(max));
+
+export const SilanActorBot = Schema.Struct({
+  botId: SilanBotId,
+  name: boundedBotText(80),
+});
+export type SilanActorBot = typeof SilanActorBot.Type;
+
 export const SilanConversation = Schema.Struct({
   ...silanRecordFields,
   id: SilanConversationId,
+  kind: Schema.optionalKey(SilanConversationKind),
+  botId: Schema.optionalKey(Schema.NullOr(SilanBotId)),
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   mountId: Schema.optionalKey(Schema.NullOr(SilanSpaceMountId)),
   forkedFrom: Schema.optionalKey(Schema.NullOr(SilanConversationForkOrigin)),
@@ -170,9 +188,17 @@ export const SilanMessageInputMetadata = Schema.Struct({
   ),
 });
 
+export const SILAN_MAX_BOT_MENTIONS = 3;
+export const SilanBotMentions = Schema.Array(SilanBotId).check(
+  Schema.isMaxLength(SILAN_MAX_BOT_MENTIONS),
+  Schema.makeFilter((ids) => new Set(ids).size === ids.length || "Duplicate bot mentions"),
+);
+export type SilanBotMentions = typeof SilanBotMentions.Type;
+
 export const SilanMessageClientMetadata = Schema.Struct({
   ...SilanMessageInputMetadata.fields,
   noteReference: Schema.optionalKey(SilanPinnedNoteReference),
+  botMentions: Schema.optionalKey(SilanBotMentions),
 });
 
 export const SilanConversationMessage = Schema.Struct({
@@ -185,6 +211,7 @@ export const SilanConversationMessage = Schema.Struct({
   content: SilanMessageContentOrEmpty,
   attachments: Schema.optionalKey(SilanMessageAttachments),
   clientMetadata: Schema.optionalKey(SilanMessageClientMetadata),
+  actorBot: Schema.optionalKey(SilanActorBot),
   steering: Schema.optionalKey(Schema.Literal(true)),
 }).check(
   Schema.makeFilter(
@@ -361,8 +388,6 @@ export const SilanMatter = Schema.Struct({
 });
 export type SilanMatter = typeof SilanMatter.Type;
 
-export const SilanBotId = SilanId.pipe(Schema.brand("SilanBotId"));
-export type SilanBotId = typeof SilanBotId.Type;
 export const SilanBotCategoryId = SilanId.pipe(Schema.brand("SilanBotCategoryId"));
 export type SilanBotCategoryId = typeof SilanBotCategoryId.Type;
 export const SilanBotGroupId = SilanId.pipe(Schema.brand("SilanBotGroupId"));
@@ -433,9 +458,6 @@ export const SilanBotLiveActivity = Schema.Struct({
 });
 export type SilanBotLiveActivity = typeof SilanBotLiveActivity.Type;
 
-const boundedBotText = (max: number) =>
-  TrimmedNonEmptyString.check(wellFormedUnicode, Schema.isMaxLength(max));
-
 export const SilanBotTemplateId = boundedBotText(64).pipe(Schema.brand("SilanBotTemplateId"));
 export type SilanBotTemplateId = typeof SilanBotTemplateId.Type;
 
@@ -448,11 +470,48 @@ export const SilanBotAvatar = Schema.Struct({
 });
 export type SilanBotAvatar = typeof SilanBotAvatar.Type;
 
-export const SilanBotRunner = Schema.Struct({
+export const SilanModelBotRunner = Schema.Struct({
+  kind: Schema.Literal("silanModel"),
+  model: Schema.optionalKey(boundedBotText(256)),
+  reasoningEffort: Schema.optionalKey(Schema.NullOr(SilanReasoningEffort)),
+});
+export type SilanModelBotRunner = typeof SilanModelBotRunner.Type;
+
+export const SilanCodingCliBotRunner = Schema.Struct({
+  kind: Schema.Literal("codingCli").pipe(
+    Schema.withDecodingDefault(Effect.succeed("codingCli" as const)),
+  ),
   instanceId: ProviderInstanceId,
   model: boundedBotText(256),
 });
+export type SilanCodingCliBotRunner = typeof SilanCodingCliBotRunner.Type;
+
+export const SilanBotRunner = Schema.Union([SilanModelBotRunner, SilanCodingCliBotRunner]);
 export type SilanBotRunner = typeof SilanBotRunner.Type;
+
+export function silanBotRunnerInstanceId(
+  runner: SilanBotRunner | null | undefined,
+): ProviderInstanceId | undefined {
+  return runner?.kind === "codingCli" ? runner.instanceId : undefined;
+}
+
+export function silanBotRunnerEqual(
+  left: SilanBotRunner | null | undefined,
+  right: SilanBotRunner | null | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.kind !== right.kind) return false;
+  if (left.kind === "silanModel" && right.kind === "silanModel") {
+    return (
+      (left.model ?? undefined) === (right.model ?? undefined) &&
+      (left.reasoningEffort ?? undefined) === (right.reasoningEffort ?? undefined)
+    );
+  }
+  if (left.kind === "codingCli" && right.kind === "codingCli") {
+    return left.instanceId === right.instanceId && left.model === right.model;
+  }
+  return false;
+}
 
 export const SilanBotProjectRole = Schema.Literals(["lead", "member", "reviewer"]);
 export type SilanBotProjectRole = typeof SilanBotProjectRole.Type;

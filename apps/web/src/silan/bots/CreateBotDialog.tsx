@@ -1,6 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
 import { type EnvironmentId } from "@t3tools/contracts";
 import {
   SilanBotCategoryId,
+  silanBotRunnerEqual,
   type SilanBotCategory,
   type SilanBotGroupId,
   type SilanBotId,
@@ -29,6 +31,7 @@ import {
 import { randomUUID } from "../../lib/utils";
 import { type ProviderInstanceEntry } from "../../providerInstances";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { BUILTIN_BOT_AVATAR_PRESETS, normalizeBotAvatarSeed } from "./botAssets";
@@ -119,7 +122,14 @@ export function CreateBotDialog({
   const mutateCategory = useAtomCommand(silanBots.mutateBotCategory, { reportFailure: false });
   const mutateBotGroup = useAtomCommand(silanBots.mutateBotGroup, { reportFailure: false });
 
-  const readyRunnerOptions = buildRunnerOptions(providerEntries);
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const savedSilanModelName = serverConfig?.settings.silanModel?.model?.trim() || undefined;
+  const silanModelConfig = {
+    ready: Boolean(savedSilanModelName),
+    modelLabel: savedSilanModelName,
+    providerLabel: gt("Silan model (no CLI needed)"),
+  };
+  const readyRunnerOptions = buildRunnerOptions(providerEntries, silanModelConfig);
   const resolvedDefaultTemplate: SilanBotTemplate =
     findBotTemplateById(initialTemplateId, templates) ?? templates[0]!;
   const initialMode: BotsCreateTab = proposalBot
@@ -140,22 +150,16 @@ export function CreateBotDialog({
 
   const preferredTemplateRunner = (() => {
     const picked = pickPreferredRunnerForTemplate(resolvedDefaultTemplate, readyRunnerOptions);
-    return picked
-      ? { instanceId: picked.instanceId, model: picked.model }
-      : pickDefaultBotRunner(providerEntries);
+    return picked ? picked.runner : pickDefaultBotRunner(providerEntries, silanModelConfig);
   })();
 
   const initialRunner = proposalBot
-    ? readyRunnerOptions.some(
-        (opt) =>
-          opt.instanceId === proposalBot.defaultRunner.instanceId &&
-          opt.model === proposalBot.defaultRunner.model,
-      )
+    ? readyRunnerOptions.some((opt) => silanBotRunnerEqual(opt.runner, proposalBot.defaultRunner))
       ? proposalBot.defaultRunner
-      : pickDefaultBotRunner(providerEntries)
+      : pickDefaultBotRunner(providerEntries, silanModelConfig)
     : initialMode === "template"
       ? preferredTemplateRunner
-      : pickDefaultBotRunner(providerEntries);
+      : pickDefaultBotRunner(providerEntries, silanModelConfig);
 
   const [avatarSeed, setAvatarSeed] = useState<string>(
     proposalBot?.avatar.seed ??
@@ -187,9 +191,7 @@ export function CreateBotDialog({
   );
   const [runner, setRunner] = useState<SilanBotRunner | null>(initialRunner);
   const effectiveRunner: SilanBotRunner | null =
-    runner === null && readyRunnerOptions[0]
-      ? { instanceId: readyRunnerOptions[0].instanceId, model: readyRunnerOptions[0].model }
-      : runner;
+    runner === null && readyRunnerOptions[0] ? readyRunnerOptions[0].runner : runner;
   const [tenancy, setTenancy] = useState<SilanBotTenancy>(
     proposalBot?.tenancy ??
       (initialMode === "template" ? resolvedDefaultTemplate.defaultTenancy : "permanent"),
@@ -214,7 +216,6 @@ export function CreateBotDialog({
     spaces,
     initialSpaceId,
     activeConversation,
-    hasReadyRunner,
     submitting,
     onOpenChange,
     onSetError: setErrorMessage,
@@ -248,7 +249,7 @@ export function CreateBotDialog({
     setInstructions(localized.instructions);
     setTenancy(template.defaultTenancy);
     if (preferred) {
-      setRunner({ instanceId: preferred.instanceId, model: preferred.model });
+      setRunner(preferred.runner);
     }
     setErrorMessage(null);
     if (spaceRowsState === null && initialSpaceId) {
@@ -335,8 +336,7 @@ export function CreateBotDialog({
     const validation = validateCreateBotDraft({
       name,
       summary,
-      instanceId: effectiveRunner.instanceId,
-      model: effectiveRunner.model,
+      runner: effectiveRunner,
     });
     if (validation === "missingName") {
       if (mode === "template") setTier2Open(true);
@@ -639,6 +639,7 @@ export function CreateBotDialog({
                 effectiveRunner={effectiveRunner}
                 hasReadyRunner={hasReadyRunner}
                 providerEntries={providerEntries}
+                silanModel={silanModelConfig}
                 spaces={spaces}
                 visibleSpaceRows={visibleSpaceRows}
                 tier2Open={tier2Open}
@@ -665,6 +666,7 @@ export function CreateBotDialog({
                     hasReadyRunner={hasReadyRunner}
                     effectiveRunner={effectiveRunner}
                     providerEntries={providerEntries}
+                    silanModel={silanModelConfig}
                     tenancy={tenancy}
                     categorySelection={categorySelection}
                     categories={categories}
@@ -683,12 +685,10 @@ export function CreateBotDialog({
                 environmentId={environmentId}
                 generatedProposalBot={draftFlow.generatedProposalBot}
                 silanDraftNeed={draftFlow.silanDraftNeed}
-                hasReadyRunner={hasReadyRunner}
                 pendingDraftConversationId={draftFlow.pendingDraftConversationId}
                 waitingForDraft={draftFlow.waitingForDraft}
                 draftCompletedWithoutProposal={draftFlow.draftCompletedWithoutProposal}
                 onChangeSilanDraftNeed={draftFlow.setSilanDraftNeed}
-                onClearError={() => setErrorMessage(null)}
                 {...(onNavigateAway ? { onNavigateAway } : {})}
                 onCloseDialog={() => onOpenChange(false)}
               />
@@ -700,6 +700,7 @@ export function CreateBotDialog({
                 effectiveRunner={effectiveRunner}
                 hasReadyRunner={hasReadyRunner}
                 providerEntries={providerEntries}
+                silanModel={silanModelConfig}
                 tier2Open={tier2Open}
                 tier3Open={tier3Open}
                 onChangeName={setName}
@@ -716,6 +717,7 @@ export function CreateBotDialog({
                     hasReadyRunner={hasReadyRunner}
                     effectiveRunner={effectiveRunner}
                     providerEntries={providerEntries}
+                    silanModel={silanModelConfig}
                     tenancy={tenancy}
                     categorySelection={categorySelection}
                     categories={categories}

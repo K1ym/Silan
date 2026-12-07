@@ -17,17 +17,20 @@ import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import { SilanSpaces } from "../foundation/SilanSpaces.ts";
 import { SilanStore } from "../foundation/SilanStore.ts";
 import { SilanMemoryStore } from "../memory/SilanMemoryStore.ts";
+import { SilanModelDriver } from "../model/SilanModelDriver.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
 import { SilanWorkerScheduler } from "./SilanWorkerScheduler.ts";
 import { makeBotGovernance } from "./bots/botGovernance.ts";
 import { makeBotGroups } from "./bots/botGroups.ts";
 import { makeBotPrompts } from "./bots/botPrompts.ts";
 import { makeBotRegistry } from "./bots/botRegistry.ts";
-import { isLiveThreadStatus, makeBotShared, type SilanBotDeps } from "./bots/botShared.ts";
+import { makeBotShared } from "./bots/botRunners.ts";
+import { isLiveThreadStatus, type SilanBotDeps } from "./bots/botShared.ts";
 import { makeBotTemplates } from "./bots/botTemplates.ts";
 import { makeBotThreadSupervisor } from "./bots/botThreadSupervisor.ts";
 import * as SilanExecutionPort from "./port/SilanExecutionPort.ts";
 
+export type { SilanRunActorBotProfile } from "./bots/botRunners.ts";
 export type {
   PublishBotEvent,
   SilanBotPublishEvent,
@@ -51,6 +54,7 @@ const make = Effect.gen(function* () {
   const spaces = Option.getOrUndefined(yield* Effect.serviceOption(SilanSpaces));
   const credentials = Option.getOrUndefined(yield* Effect.serviceOption(SilanCredentials));
   const unifiedMemory = Option.getOrUndefined(yield* Effect.serviceOption(SilanMemoryStore));
+  const modelDriver = Option.getOrUndefined(yield* Effect.serviceOption(SilanModelDriver));
   const settingsService = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
   const fs = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
@@ -69,6 +73,7 @@ const make = Effect.gen(function* () {
     spaces,
     credentials,
     unifiedMemory,
+    modelDriver,
     settingsService,
     config,
     fs,
@@ -113,6 +118,7 @@ const make = Effect.gen(function* () {
     recordBotOutcome: shared.recordBotOutcome,
     publishActivityForBot: shared.publishActivityForBot,
     readBotThreadIdentity: shared.readBotThreadIdentity,
+    loadRunActorBot: shared.loadRunActorBot,
     isLiveThreadStatus,
     isSilanBotError,
   };

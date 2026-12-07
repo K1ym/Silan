@@ -23,13 +23,13 @@ import * as Stream from "effect/Stream";
 import type { SilanOwner } from "../../foundation/SilanStore.ts";
 import { isLiveWorkRun } from "../SilanRecovery.ts";
 import type { SilanBotGovernance } from "./botGovernance.ts";
+import type { SilanBotShared } from "./botRunners.ts";
 import {
   decodeAssignment,
   decodeDecision,
   encodeAssignment,
   type PublishBotEvent,
   type SilanBotDeps,
-  type SilanBotShared,
   type StoredThreadRow,
   type ThreadStatus,
 } from "./botShared.ts";

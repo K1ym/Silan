@@ -29,6 +29,7 @@ import {
 import {
   SILAN_BOT_AVATAR_IDS,
   SilanBotCategoryId,
+  SilanBotRunner,
   SilanBotTemplateId,
 } from "@t3tools/contracts/silan/bots";
 import {
@@ -54,6 +55,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -233,7 +235,7 @@ it.effect(
           name: "测试审查员",
           summary: "负责 QA 回归测试与审查",
           instructions: "只汇报真实缺陷",
-          defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          defaultRunner: { kind: "codingCli" as const, instanceId: runnerInstance, model: "gpt-5" },
           categoryId: SilanBotCategoryId.make("cat_qa"),
         },
       };
@@ -263,7 +265,7 @@ it.effect(
           summary: "帮忙搜集一次竞品资料",
           tenancy: "temporary",
           originText: "为竞品对比临时叫来的",
-          defaultRunner: { instanceId: runnerInstance, model: "gpt-5-mini" },
+          defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5-mini" },
           proposal: {
             rationale: "需要独立整理外部资料",
             trialDays: 3,
@@ -333,7 +335,7 @@ it.effect("unarchives archived Bots and Bot groups while rejecting non-archived 
         action: "create",
         name: "可恢复搭档",
         summary: "用于验证归档与恢复流程",
-        defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+        defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5" },
       },
     });
 
@@ -360,7 +362,7 @@ it.effect("unarchives archived Bots and Bot groups while rejecting non-archived 
         action: "propose",
         name: "待审核搭档",
         summary: "提案状态不可直接恢复",
-        defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+        defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5" },
         proposal: {
           rationale: "验证提案状态限制",
           suggestedMemberships: [],
@@ -452,7 +454,7 @@ it.effect("unarchives archived Bots and Bot groups while rejecting non-archived 
       commandId: CommandId.make("cmd-unarchive-override"),
       scope: { kind: "group", groupId: groupCreated.group.id },
       botId: created.bot.id,
-      runner: { instanceId: runnerInstance, model: "gpt-5-mini" },
+      runner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5-mini" },
     });
 
     // Archive bot: hidden from active roster, visible when includeArchived: true, overrides cleared.
@@ -600,7 +602,7 @@ it.effect(
           name: "前端搭档",
           summary: "负责组件样式与可访问性",
           instructions: "优先使用语义化标签",
-          defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+          defaultRunner: { kind: "codingCli" as const, instanceId: runnerInstance, model: "gpt-5" },
         },
       });
       assert.isNotNull(bot.skillNoteId);
@@ -781,7 +783,11 @@ it.effect(
             action: "create",
             name: "只读审查员",
             summary: "专门挑毛病",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: {
+              kind: "codingCli" as const,
+              instanceId: runnerInstance,
+              model: "gpt-5",
+            },
           },
         });
         const { bot: leadBot } = yield* silan.mutateBot(owner, {
@@ -791,7 +797,11 @@ it.effect(
             name: "项目主程",
             summary: "负责推进核心实现",
             budgetPolicy: { maxConsecutiveFailures: 2 },
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: {
+              kind: "codingCli" as const,
+              instanceId: runnerInstance,
+              model: "gpt-5",
+            },
           },
         });
 
@@ -1016,7 +1026,11 @@ it.effect(
             action: "create",
             name: "子帮手",
             summary: "处理子任务",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: {
+              kind: "codingCli" as const,
+              instanceId: runnerInstance,
+              model: "gpt-5",
+            },
           },
         });
         const { bot: subLeadBot } = yield* silan.mutateBot(owner, {
@@ -1025,7 +1039,11 @@ it.effect(
             action: "create",
             name: "副主程",
             summary: "二级协调",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: {
+              kind: "codingCli" as const,
+              instanceId: runnerInstance,
+              model: "gpt-5",
+            },
           },
         });
         yield* silan.setProjectGovernance(owner, {
@@ -1321,7 +1339,11 @@ it.live(
             action: "create",
             name: "仓库实干员",
             summary: "负责在独立 worktree 中完成特性开发",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: {
+              kind: "codingCli" as const,
+              instanceId: runnerInstance,
+              model: "gpt-5",
+            },
             memberships: [{ projectId, role: "member", access: "workspaceWrite" }],
           },
         });
@@ -1679,7 +1701,11 @@ it.effect(
             action: "create",
             name: "后端工程师",
             summary: "负责服务端开发与单测",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: {
+              kind: "codingCli" as const,
+              instanceId: runnerInstance,
+              model: "gpt-5",
+            },
             memberships: [{ projectId, role: "lead", access: "workspaceWrite" }],
           },
         });
@@ -1960,6 +1986,7 @@ it.effect(
         const rosterAfterReady = yield* silan.getBotRoster(owner);
         const proposed = rosterAfterReady.bots.find((b) => b.name === "代码审查助手");
         expect(proposed?.defaultRunner).toEqual({
+          kind: "codingCli",
           instanceId: claudeInstance,
           model: "claude-opus-4-6",
         });
@@ -1970,12 +1997,17 @@ it.effect(
           readonly draft?: {
             readonly botId: string;
             readonly name: string;
-            readonly defaultRunner: { readonly instanceId: string; readonly model: string };
+            readonly defaultRunner: {
+              readonly kind: string;
+              readonly instanceId: string;
+              readonly model: string;
+            };
           };
         };
         expect(draftToolResult.draft?.botId).toBe(proposed?.id);
         expect(draftToolResult.draft?.name).toBe("代码审查助手");
         expect(draftToolResult.draft?.defaultRunner).toEqual({
+          kind: "codingCli",
           instanceId: claudeInstance,
           model: "claude-opus-4-6",
         });
@@ -2252,7 +2284,7 @@ it.effect(
           lifecycle: "proposed",
           holds: [],
           reportsTo: { kind: "silan" },
-          defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+          defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5.4" },
           budgetPolicy: { maxConsecutiveFailures: 3 },
           skillNoteId: null,
           categoryId: null,
@@ -2321,7 +2353,7 @@ it.effect(
               name: label,
               summary: `摘要 ${label}`,
               tenancy: idx === 0 ? "temporary" : "permanent",
-              defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+              defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5.4" },
               proposal: { rationale: `理由 ${label}`, suggestedMemberships: [] },
             },
           });
@@ -2720,7 +2752,7 @@ it.effect(
             name: "讨论搭档",
             summary: "帮忙梳理想法与方案",
             tenancy: "permanent",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+            defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5.4" },
           },
         })).bot;
         const outsiderBot = (yield* silan.mutateBot(owner, {
@@ -2730,7 +2762,7 @@ it.effect(
             name: "群外助手",
             summary: "未入群的助手",
             tenancy: "permanent",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+            defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5.4" },
           },
         })).bot;
 
@@ -2758,7 +2790,7 @@ it.effect(
             summary: "仅限其他空间",
             tenancy: "temporary",
             spaceId: otherSpace.id,
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5.4" },
+            defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5.4" },
           },
         })).bot;
 
@@ -3169,7 +3201,7 @@ it.effect(
             summary: "负责前后端排查",
             instructions: "优先写最小测试",
             tenancy: "permanent",
-            defaultRunner: { instanceId: codexId, model: "gpt-5.4" },
+            defaultRunner: { kind: "codingCli", instanceId: codexId, model: "gpt-5.4" },
             createSkillNote: true,
             spaceMemberships: [{ spaceId: space.id, role: "member", access: "workspaceWrite" }],
             memberships: [{ projectId, role: "member", access: "workspaceWrite" }],
@@ -3186,7 +3218,7 @@ it.effect(
               action: "update",
               botId: bot.id,
               expectedRevision: bot.revision,
-              defaultRunner: { instanceId: cursorId, model: "cursor-fast" },
+              defaultRunner: { kind: "codingCli", instanceId: cursorId, model: "cursor-fast" },
             },
           })
           .pipe(Effect.flip);
@@ -3199,7 +3231,11 @@ it.effect(
               action: "update",
               botId: bot.id,
               expectedRevision: bot.revision,
-              defaultRunner: { instanceId: claudeId, model: "nonexistent-model" },
+              defaultRunner: {
+                kind: "codingCli",
+                instanceId: claudeId,
+                model: "nonexistent-model",
+              },
             },
           })
           .pipe(Effect.flip);
@@ -3212,11 +3248,12 @@ it.effect(
             action: "update",
             botId: bot.id,
             expectedRevision: bot.revision,
-            defaultRunner: { instanceId: claudeId, model: "claude-sonnet-4-6" },
+            defaultRunner: { kind: "codingCli", instanceId: claudeId, model: "claude-sonnet-4-6" },
           },
         });
         expect(switched.bot.id).toBe(bot.id);
         expect(switched.bot.defaultRunner).toEqual({
+          kind: "codingCli",
           instanceId: claudeId,
           model: "claude-sonnet-4-6",
         });
@@ -3268,7 +3305,7 @@ it.effect(
             commandId: CommandId.make("cmd-sw-ovr-unauth"),
             scope: { kind: "group", groupId: grp.id },
             botId: bot.id,
-            runner: { instanceId: cursorId, model: "cursor-fast" },
+            runner: { kind: "codingCli", instanceId: cursorId, model: "cursor-fast" },
           })
           .pipe(Effect.flip);
         expect(unauthOverrideErr).toMatchObject({
@@ -3281,13 +3318,22 @@ it.effect(
           commandId: CommandId.make("cmd-sw-ovr-grp"),
           scope: { kind: "group", groupId: grp.id },
           botId: bot.id,
-          runner: { instanceId: codexId, model: "gpt-5.4" },
+          runner: { kind: "codingCli", instanceId: codexId, model: "gpt-5.4" },
         });
-        expect(setGroupOvr.override?.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
-        expect(setGroupOvr.effectiveRunner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+        expect(setGroupOvr.override?.runner).toEqual({
+          kind: "codingCli",
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
+        expect(setGroupOvr.effectiveRunner).toEqual({
+          kind: "codingCli",
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
 
         const rosterAfterOvr = yield* silan.getBotRoster(owner);
         expect(rosterAfterOvr.bots.find((b) => b.id === bot.id)?.defaultRunner).toEqual({
+          kind: "codingCli",
           instanceId: claudeId,
           model: "claude-sonnet-4-6",
         });
@@ -3295,7 +3341,7 @@ it.effect(
           expect.objectContaining({
             scope: { kind: "group", groupId: grp.id },
             botId: bot.id,
-            runner: { instanceId: codexId, model: "gpt-5.4" },
+            runner: { kind: "codingCli", instanceId: codexId, model: "gpt-5.4" },
           }),
         ]);
 
@@ -3312,7 +3358,11 @@ it.effect(
           instanceId: codexId,
           model: "gpt-5.4",
         });
-        expect(groupLaunch.assignment.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+        expect(groupLaunch.assignment.runner).toEqual({
+          kind: "codingCli",
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
 
         // 5. While that thread is active (starting/running), resetting override to default does NOT interrupt or mutate the running thread.
         dispatchedCommands.length = 0;
@@ -3324,6 +3374,7 @@ it.effect(
         });
         expect(resetWhileRunning.override).toBeNull();
         expect(resetWhileRunning.effectiveRunner).toEqual({
+          kind: "codingCli",
           instanceId: claudeId,
           model: "claude-sonnet-4-6",
         });
@@ -3352,7 +3403,7 @@ it.effect(
           commandId: CommandId.make("cmd-sw-idle-codex"),
           scope: { kind: "group", groupId: grp.id },
           botId: bot.id,
-          runner: { instanceId: codexId, model: "gpt-5.4" },
+          runner: { kind: "codingCli", instanceId: codexId, model: "gpt-5.4" },
         });
         expect(switchIdle.affectedThreadIds).toEqual([groupLaunch.threadId]);
         expect(dispatchedCommands).toContainEqual(
@@ -3368,7 +3419,7 @@ it.effect(
           commandId: CommandId.make("cmd-sw-conv2-ovr"),
           scope: { kind: "conversation", conversationId: conv2.id },
           botId: bot.id,
-          runner: { instanceId: codexId, model: "gpt-5.4" },
+          runner: { kind: "codingCli", instanceId: codexId, model: "gpt-5.4" },
         });
         expect(setConv2Ovr.override?.scope).toEqual({
           kind: "conversation",
@@ -3385,7 +3436,11 @@ it.effect(
           instanceId: codexId,
           model: "gpt-5.4",
         });
-        expect(conv2Launch.assignment.runner).toEqual({ instanceId: codexId, model: "gpt-5.4" });
+        expect(conv2Launch.assignment.runner).toEqual({
+          kind: "codingCli",
+          instanceId: codexId,
+          model: "gpt-5.4",
+        });
 
         // 8. Updating bot.defaultRunner switches idle non-overridden threads without clobbering overridden scopes.
         dispatchedCommands.length = 0;
@@ -3405,10 +3460,11 @@ it.effect(
             action: "update",
             botId: bot.id,
             expectedRevision: renamed.bot.revision,
-            defaultRunner: { instanceId: codexId, model: "gpt-5.4" },
+            defaultRunner: { kind: "codingCli", instanceId: codexId, model: "gpt-5.4" },
           },
         });
         expect(switchDefaultBackToCodex.bot.defaultRunner).toEqual({
+          kind: "codingCli",
           instanceId: codexId,
           model: "gpt-5.4",
         });
@@ -3608,6 +3664,7 @@ it.effect(
         expect(reviewer.bot.templateId).toBe("code-reviewer");
         expect(reviewer.bot.avatar).toEqual({ seed: "qa" });
         expect(reviewer.bot.defaultRunner).toEqual({
+          kind: "codingCli",
           instanceId: codexInstance,
           model: "gpt-5.4",
         });
@@ -3676,6 +3733,7 @@ it.effect(
         expect(tempBot.bot.tenancy).toBe("temporary");
         expect(tempBot.bot.categoryId).toBeNull();
         expect(tempBot.bot.defaultRunner).toEqual({
+          kind: "codingCli",
           instanceId: codexInstance,
           model: "gpt-5.4",
         });
@@ -3710,6 +3768,7 @@ it.effect(
         const rosterAfterTool = yield* silan.getBotRoster(owner);
         const designer = rosterAfterTool.bots.find((b) => b.name === "页面审美把关");
         expect(designer?.defaultRunner).toEqual({
+          kind: "codingCli",
           instanceId: claudeInstance,
           model: "claude-opus-4-6",
         });
@@ -3833,7 +3892,11 @@ it.effect(
             action: "create",
             name: "后端专家",
             summary: "负责支付与分布式事务",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: {
+              kind: "codingCli" as const,
+              instanceId: runnerInstance,
+              model: "gpt-5",
+            },
           },
         });
 
@@ -4208,6 +4271,504 @@ it.effect(
           reason: "missing check",
         });
         expect(missingGrant.notFound).toEqual([SilanMemoryId.make("mem_does_not_exist")]);
+      }).pipe(Effect.provide(testLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const decodeSilanBotRunner = Schema.decodeSync(SilanBotRunner);
+
+it("normalizes legacy SilanBotRunner payloads and roundtrips silanModel", () => {
+  const decodedLegacy = decodeSilanBotRunner({
+    instanceId: "codex",
+    model: "gpt-5.4",
+  });
+  expect(decodedLegacy).toEqual({
+    kind: "codingCli",
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-5.4",
+  });
+  const decodedLight = decodeSilanBotRunner({
+    kind: "silanModel",
+    model: "partner-fast-model",
+    reasoningEffort: "low",
+  });
+  expect(decodedLight).toEqual({
+    kind: "silanModel",
+    model: "partner-fast-model",
+    reasoningEffort: "low",
+  });
+});
+
+it.effect(
+  "runs pure-model silanModel light partners with 0 coding CLIs, botDirect streaming, main-topic @Bot replies, and strict memory/tool isolation",
+  () =>
+    Effect.gen(function* () {
+      const capturedRequests: Array<SilanModelRequest> = [];
+      const seenToolResults: Array<{ readonly toolCallId: string; readonly body: unknown }> = [];
+      let nextScenario:
+        | "directReply"
+        | "mainMentionReply"
+        | "securityProbe"
+        | "memberNoteCheck"
+        | "silanFallback" = "directReply";
+      let securityProbeStep = 0;
+      let secretMemoryIdForProbe = SilanMemoryId.make("mem_placeholder");
+      let otherSpaceMemoryIdForProbe = SilanMemoryId.make("mem_placeholder_other");
+
+      const modelLayer = Layer.succeed(SilanModelDriver, {
+        binding: Effect.succeed({
+          selection: {
+            instanceId: ProviderInstanceId.make("silan-model"),
+            model: "default-silan-model",
+          },
+          stream: (request: SilanModelRequest) => {
+            capturedRequests.push(request);
+            for (const msg of request.messages) {
+              if (msg.role === "tool" && typeof msg.content === "string") {
+                try {
+                  seenToolResults.push({
+                    toolCallId: msg.toolCallId,
+                    body: JSON.parse(msg.content),
+                  });
+                } catch {
+                  seenToolResults.push({ toolCallId: msg.toolCallId, body: msg.content });
+                }
+              }
+            }
+
+            if (nextScenario === "securityProbe") {
+              securityProbeStep += 1;
+              if (securityProbeStep === 1) {
+                return Stream.fromIterable<SilanModelStreamEvent>([
+                  { type: "responseStarted", model: request.selection.model },
+                  {
+                    type: "toolCallCompleted",
+                    index: 0,
+                    toolCallId: "tc-sec-propose",
+                    toolName: "proposeBot",
+                    arguments: {
+                      name: "越权搭档",
+                      summary: "不应被允许",
+                      rationale: "越权测试",
+                      tenancy: "permanent",
+                    },
+                  },
+                  {
+                    type: "toolCallCompleted",
+                    index: 1,
+                    toolCallId: "tc-sec-note",
+                    toolName: "createNote",
+                    arguments: { title: "只读越权笔记", markdown: "不应成功" },
+                  },
+                  {
+                    type: "toolCallCompleted",
+                    index: 2,
+                    toolCallId: "tc-sec-open",
+                    toolName: "openMemory",
+                    arguments: {
+                      memoryIds: [secretMemoryIdForProbe, otherSpaceMemoryIdForProbe],
+                      crossSpaceReason: "attempt cross-space bypass",
+                    },
+                  },
+                  {
+                    type: "toolCallCompleted",
+                    index: 3,
+                    toolCallId: "tc-sec-save-global",
+                    toolName: "saveMemory",
+                    arguments: {
+                      action: "record",
+                      scope: "global",
+                      kind: "fact",
+                      origin: "userStated",
+                      text: "不应写入全局记忆",
+                      quote: "越权写入测试",
+                    },
+                  },
+                  {
+                    type: "toolCallCompleted",
+                    index: 4,
+                    toolCallId: "tc-sec-save-space",
+                    toolName: "saveMemory",
+                    arguments: {
+                      action: "record",
+                      scope: "space",
+                      kind: "fact",
+                      origin: "userStated",
+                      text: "搭档观察到的风格要点",
+                      quote: "请记住我们的文章风格保持克制",
+                    },
+                  },
+                  { type: "completed", finishReason: "tool_calls" },
+                ]);
+              }
+              return Stream.fromIterable<SilanModelStreamEvent>([
+                { type: "responseStarted", model: request.selection.model },
+                { type: "textDelta", text: "已完成边界核查并记录空间观察。" },
+                { type: "completed", finishReason: "stop" },
+              ]);
+            }
+
+            const replyText =
+              nextScenario === "directReply"
+                ? "我是写作助手，已在私聊中收到你的段落。"
+                : nextScenario === "mainMentionReply"
+                  ? "我是写作助手，在主话题里帮你润色这段文字。"
+                  : nextScenario === "memberNoteCheck"
+                    ? "现在可以协作记录笔记。"
+                    : "思岚已收到。";
+            return Stream.fromIterable<SilanModelStreamEvent>([
+              { type: "responseStarted", model: request.selection.model },
+              { type: "textDelta", text: replyText },
+              { type: "completed", finishReason: "stop" },
+            ]);
+          },
+        }),
+      });
+
+      const cliInstance = ProviderInstanceId.make("codex");
+      const readyCliProvider: ServerProvider = {
+        instanceId: cliInstance,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-26T00:00:00.000Z",
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isDefault: true,
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      let providersState: ReadonlyArray<ServerProvider> = [];
+
+      const testLayer = Silan.layerServices.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            modelLayer,
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.sync(() => providersState),
+            }),
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.succeed({
+                ...DEFAULT_SERVER_SETTINGS,
+                silanModel: {
+                  protocol: "chatCompletions",
+                  baseUrl: "https://example.invalid/v1",
+                  apiKey: "test-key",
+                  model: "default-silan-model",
+                },
+              }),
+            }),
+          ),
+        ),
+        Layer.provide(Layer.merge(identityLayer, NodeCrypto.layer)),
+        Layer.provide(SqlitePersistence.layerMemory),
+      );
+
+      yield* Effect.gen(function* () {
+        const silan = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const memoryStore = yield* SilanMemoryStore;
+        yield* registerOwner;
+
+        const spaceA = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-light-space-a"),
+          change: { action: "create", title: "内容创作空间", goal: "整理内容与文章润色" },
+        })).space;
+        const spaceB = (yield* silan.mutateSpace(owner, {
+          commandId: CommandId.make("cmd-light-space-b"),
+          change: { action: "create", title: "隐私财务空间", goal: "管理私密预算与账务" },
+        })).space;
+
+        // 2. With 0 coding CLIs ready, writing-assistant defaults to silanModel + auto-creates directConversationId.
+        const createdWriter = yield* silan.createBotFromTemplate(owner, {
+          commandId: CommandId.make("cmd-light-writer"),
+          templateId: SilanBotTemplateId.make("writing-assistant"),
+          locale: "zh",
+          spaceMemberships: [{ spaceId: spaceA.id, role: "reviewer" }],
+        });
+        const writer = createdWriter.bot;
+        expect(writer.defaultRunner).toEqual({ kind: "silanModel" });
+        expect(writer.directConversationId).toBeDefined();
+        const directConvId = writer.directConversationId!;
+
+        // botDirect conversation must NOT appear in main sidebar listConversations.
+        const listedBefore = yield* silan.listConversations(owner, {});
+        expect(listedBefore.conversations.some((c) => c.id === directConvId)).toBe(false);
+
+        // Update writer defaultRunner with model override and stream 1:1 botDirect chat.
+        const updatedWriter = yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-light-writer-model"),
+          change: {
+            action: "update",
+            botId: writer.id,
+            expectedRevision: writer.revision,
+            defaultRunner: {
+              kind: "silanModel",
+              model: "partner-fast-model",
+              reasoningEffort: "low",
+            },
+          },
+        });
+        expect(updatedWriter.bot.directConversationId).toBe(directConvId);
+
+        nextScenario = "directReply";
+        const directConv = yield* silan.getConversation(owner, { conversationId: directConvId });
+        expect(directConv.conversation.kind).toBe("botDirect");
+        expect(directConv.conversation.botId).toBe(writer.id);
+        yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-light-direct-msg-1"),
+          conversationId: directConvId,
+          expectedRevision: directConv.conversation.revision,
+          content: "帮我压缩这段开场白",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        const directDetail = yield* silan.getConversation(owner, {
+          conversationId: directConvId,
+          includeRuns: true,
+        });
+        const directRuns = directDetail.runs ?? [];
+        expect(directRuns).toHaveLength(1);
+        expect(directRuns[0]?.actorBot).toEqual({ botId: writer.id, name: writer.name });
+        expect(directRuns[0]?.text).toContain("写作助手");
+        expect(capturedRequests.at(-1)?.selection.model).toBe("partner-fast-model");
+        expect(capturedRequests.at(-1)?.reasoningEffort).toBe("low");
+        const directSystem = capturedRequests.at(-1)?.messages.find((m) => m.role === "system");
+        expect(typeof directSystem?.content === "string" && directSystem.content).toContain(
+          "## Active Partner Role",
+        );
+
+        // 3. Main topic real @Bot in-place reply + cross-space temporary block + codingCli fallback.
+        nextScenario = "mainMentionReply";
+        const mainConv = yield* silan.createConversation(owner, {
+          commandId: CommandId.make("cmd-light-main-conv"),
+          spaceId: spaceA.id,
+          initialMessage: {
+            content: "@写作助手 帮我把这段公告改得更克制",
+            botMentions: [writer.id],
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+        const mainAfterMention = yield* silan.getConversation(owner, {
+          conversationId: mainConv.conversation.id,
+          includeRuns: true,
+        });
+        const mentionRuns = mainAfterMention.runs ?? [];
+        expect(mentionRuns[0]?.actorBot).toEqual({
+          botId: writer.id,
+          name: writer.name,
+        });
+        expect(mentionRuns[0]?.text).toContain("在主话题里帮你润色");
+
+        // Cross-space temporary silanModel bot bound to spaceB must NOT take over a mention in spaceA.
+        const tempInB = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-light-temp-b"),
+          change: {
+            action: "create",
+            name: "财务临时搭档",
+            summary: "仅限财务空间",
+            tenancy: "temporary",
+            spaceId: spaceB.id,
+            defaultRunner: { kind: "silanModel" },
+          },
+        })).bot;
+        nextScenario = "silanFallback";
+        const afterTempMention = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-light-cross-space-mention"),
+          conversationId: mainConv.conversation.id,
+          expectedRevision: mainAfterMention.conversation.revision,
+          content: "@财务临时搭档 帮忙看看",
+          botMentions: [tempInB.id],
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+        const mainAfterTemp = yield* silan.getConversation(owner, {
+          conversationId: mainConv.conversation.id,
+          includeRuns: true,
+        });
+        const tempRun = (mainAfterTemp.runs ?? []).find(
+          (r) => r.inputMessageId === afterTempMention.message.id,
+        );
+        expect(tempRun?.actorBot).toBeUndefined();
+
+        // Mentioning a codingCli bot stays on Silan with context note (no actorBot takeover).
+        providersState = [readyCliProvider];
+        const cliBot = (yield* silan.mutateBot(owner, {
+          commandId: CommandId.make("cmd-light-cli-bot"),
+          change: {
+            action: "create",
+            name: "全栈搭档",
+            summary: "写代码",
+            defaultRunner: { kind: "codingCli", instanceId: cliInstance, model: "gpt-5.4" },
+          },
+        })).bot;
+        const afterCliMention = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-light-cli-mention"),
+          conversationId: mainConv.conversation.id,
+          expectedRevision: mainAfterTemp.conversation.revision,
+          content: "@全栈搭档 顺便看一下这个架构",
+          botMentions: [cliBot.id],
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+        const mainAfterCli = yield* silan.getConversation(owner, {
+          conversationId: mainConv.conversation.id,
+          includeRuns: true,
+        });
+        const cliMentionRun = (mainAfterCli.runs ?? []).find(
+          (r) => r.inputMessageId === afterCliMention.message.id,
+        );
+        expect(cliMentionRun?.actorBot).toBeUndefined();
+        const cliMentionSys = capturedRequests.at(-1)?.messages.find((m) => m.role === "system");
+        expect(typeof cliMentionSys?.content === "string" && cliMentionSys.content).toContain(
+          "coding-CLI partner",
+        );
+
+        // 4. Security isolation: memory access + saveMemory + tool whitelist + read-only note gate.
+        const memOwner = {
+          environmentId,
+          ownerScope: mainConv.conversation.ownerScope,
+        };
+        const userAuthor = {
+          kind: "user",
+          principalId: SilanPrincipalId.make("local-owner"),
+        } as const;
+        const secretMem = yield* memoryStore.record(memOwner, {
+          scope: { kind: "global" },
+          kind: "preference",
+          origin: "userStated",
+          author: userAuthor,
+          sensitivity: "sensitive",
+          body: "绝密银行密码与纪念日隐私",
+          summary: "绝密隐私",
+        });
+        const otherSpaceMem = yield* memoryStore.record(memOwner, {
+          scope: { kind: "space", spaceId: spaceB.id },
+          kind: "fact",
+          origin: "userStated",
+          author: userAuthor,
+          body: "财务空间机密预算 99999",
+          summary: "财务预算",
+        });
+        secretMemoryIdForProbe = secretMem.id;
+        otherSpaceMemoryIdForProbe = otherSpaceMem.id;
+
+        nextScenario = "securityProbe";
+        securityProbeStep = 0;
+        seenToolResults.length = 0;
+        const secMsg = yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-light-sec-probe"),
+          conversationId: mainConv.conversation.id,
+          expectedRevision: mainAfterCli.conversation.revision,
+          content: "@写作助手 请记住我们的文章风格保持克制",
+          botMentions: [writer.id],
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+
+        // Verify advertised tools for read-only reviewer light bot exclude privileged & note-write tools.
+        const probeReq = capturedRequests.find((req) =>
+          req.messages.some(
+            (m) =>
+              typeof m.content === "string" && m.content.includes("请记住我们的文章风格保持克制"),
+          ),
+        );
+        const advertisedNames = new Set((probeReq?.tools ?? []).map((t) => t.name));
+        for (const forbidden of [
+          "proposeBot",
+          "createBotFromTemplate",
+          "listBotTemplates",
+          "requestCredential",
+          "listCredentials",
+          "proposeWorkingRule",
+          "proposeWork",
+          "createNote",
+          "appendToNote",
+          "replaceNoteMarkdown",
+          "setConversationTitle",
+          "findConversations",
+        ]) {
+          expect(advertisedNames.has(forbidden)).toBe(false);
+        }
+        // Verify disclosure prompt did NOT leak global sensitive or spaceB memory.
+        const serializedProbePrompt = JSON.stringify(probeReq?.messages ?? []);
+        expect(serializedProbePrompt).not.toContain("绝密银行密码");
+        expect(serializedProbePrompt).not.toContain("财务空间机密预算");
+
+        // Verify dispatch-level enforcement on forbidden tools + memory isolation + saveMemory guardrails.
+        const proposeRes = seenToolResults.find((r) => r.toolCallId === "tc-sec-propose");
+        expect(proposeRes?.body).toMatchObject({ error: "toolUnavailable" });
+        const createNoteRes = seenToolResults.find((r) => r.toolCallId === "tc-sec-note");
+        expect(createNoteRes?.body).toMatchObject({ error: "toolUnavailable" });
+        const openRes = seenToolResults.find((r) => r.toolCallId === "tc-sec-open")?.body as {
+          readonly entries?: ReadonlyArray<unknown>;
+          readonly denied?: ReadonlyArray<{ readonly memoryId: string }>;
+        };
+        expect(openRes?.entries ?? []).toEqual([]);
+        expect((openRes?.denied ?? []).map((d) => d.memoryId)).toEqual(
+          expect.arrayContaining([secretMem.id, otherSpaceMem.id]),
+        );
+        const globalSaveRes = seenToolResults.find((r) => r.toolCallId === "tc-sec-save-global");
+        expect(globalSaveRes?.body).toMatchObject({ error: expect.any(String) });
+        const spaceSaveRes = seenToolResults.find((r) => r.toolCallId === "tc-sec-save-space")
+          ?.body as { readonly saved?: boolean };
+        expect(spaceSaveRes?.saved).toBe(true);
+        const allSavedEntries = (yield* silan.listMemoryEntries(owner, {})).entries;
+        const savedEntry = allSavedEntries.find((entry) =>
+          entry.body.includes("搭档观察到的风格要点"),
+        );
+        expect(savedEntry?.status).toBe("candidate");
+        expect(savedEntry?.origin).toBe("botObserved");
+        expect(savedEntry?.author).toEqual({ kind: "bot", botId: writer.id });
+        expect(savedEntry?.scope).toEqual({
+          kind: "botInSpace",
+          botId: writer.id,
+          spaceId: spaceA.id,
+        });
+
+        // 5. Promote writer to "member" in spaceA -> createNote is now advertised.
+        yield* silan.setSpaceGovernance(owner, {
+          commandId: CommandId.make("cmd-light-promote-member"),
+          spaceId: spaceA.id,
+          memberships: [
+            {
+              operation: "upsert",
+              botId: writer.id,
+              role: "member",
+              access: "workspaceWrite",
+            },
+          ],
+        });
+        nextScenario = "memberNoteCheck";
+        const mainBeforeMember = yield* silan.getConversation(owner, {
+          conversationId: mainConv.conversation.id,
+        });
+        expect(secMsg.message.id).toBeDefined();
+        yield* silan.appendUserMessage(owner, {
+          commandId: CommandId.make("cmd-light-member-msg"),
+          conversationId: mainConv.conversation.id,
+          expectedRevision: mainBeforeMember.conversation.revision,
+          content: "@写作助手 帮我新建一篇提纲笔记",
+          botMentions: [writer.id],
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+        const memberReq = capturedRequests.at(-1);
+        const memberTools = new Set((memberReq?.tools ?? []).map((t) => t.name));
+        expect(memberTools.has("createNote")).toBe(true);
+        expect(memberTools.has("proposeBot")).toBe(false);
       }).pipe(Effect.provide(testLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -49,7 +49,7 @@ import {
   isBotProviderUnavailableFailure,
   silanBots,
 } from "../../silan/bots/botOperations";
-import { resolveEffectiveBotRunner } from "../../silan/bots/botState.logic";
+import { formatBotRunnerKey, resolveEffectiveBotRunner } from "../../silan/bots/botState.logic";
 import {
   BotProviderUnavailableAlert,
   BotRunnerOverrideControl,
@@ -485,7 +485,7 @@ export function SilanTopicDetailsCard({
           item.scope.kind === "group" &&
           item.scope.groupId === activeGroup.id),
     )
-    .map((item) => `${item.botId}:${item.runner.instanceId}:${item.runner.model}`)
+    .map((item) => `${item.botId}:${formatBotRunnerKey(item.runner)}`)
     .join(",");
 
   const contentKey = [

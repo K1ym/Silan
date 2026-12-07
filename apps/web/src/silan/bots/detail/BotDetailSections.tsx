@@ -17,6 +17,9 @@ import { useState } from "react";
 
 import { SilanComposerBox } from "../../../components/silan/SilanComposerBox";
 import { Button } from "../../../components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "../../../components/ui/empty";
+import { SidebarInset } from "../../../components/ui/sidebar";
+import { WorkspacePageHeader } from "../../../components/WorkspacePageHeader";
 import {
   Dialog,
   DialogDescription,
@@ -45,6 +48,7 @@ import {
   BotRunnerSelect,
   SilanBotAvatar,
   type BotRunnerUnavailableNotice,
+  type SilanModelRunnerOptionConfig,
 } from "../SilanBotAvatar";
 
 function formatHoldHeadline(
@@ -234,6 +238,7 @@ export function BotMasthead({
   combinedSourcePill,
   reportsToLabel,
   providerEntries,
+  silanModel,
   updatingRunner,
   runnerNotice,
   runnerUnavailableError,
@@ -262,6 +267,7 @@ export function BotMasthead({
   readonly combinedSourcePill: string;
   readonly reportsToLabel: string;
   readonly providerEntries: ReturnType<typeof deriveProviderInstanceEntries>;
+  readonly silanModel?: SilanModelRunnerOptionConfig;
   readonly updatingRunner: boolean;
   readonly runnerNotice: string | null;
   readonly runnerUnavailableError: BotRunnerUnavailableNotice | null;
@@ -319,6 +325,7 @@ export function BotMasthead({
                 <BotRunnerSelect
                   value={bot.defaultRunner}
                   entries={providerEntries}
+                  {...(silanModel ? { silanModel } : {})}
                   disabled={updatingRunner}
                   ariaLabel={gt("Switch Bot runner")}
                   onChange={(nextRunner) => {
@@ -648,6 +655,34 @@ export function BotTasksTab({
         )}
       </section>
     </div>
+  );
+}
+
+export function BotPageStatusShell({
+  electron,
+  heading,
+  message,
+  action,
+}: {
+  readonly electron: boolean;
+  readonly heading: string;
+  readonly message: string;
+  readonly action?: React.ReactNode;
+}) {
+  return (
+    <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+      <WorkspacePageHeader electron={electron}>
+        <h1 data-silan-display="" className="text-sm font-medium">
+          {heading}
+        </h1>
+      </WorkspacePageHeader>
+      <Empty className="flex-1">
+        <EmptyHeader>
+          <EmptyTitle>{message}</EmptyTitle>
+        </EmptyHeader>
+        {action}
+      </Empty>
+    </SidebarInset>
   );
 }
 

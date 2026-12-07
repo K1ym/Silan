@@ -1,6 +1,7 @@
 import type { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type {
   SilanAppendBotSkillNoteInput,
+  SilanBotId,
   SilanBotProjectRole,
   SilanBotTemplateId,
   SilanBotTenancy,
@@ -649,8 +650,22 @@ export function makeWorkAndBotsMethods(ctx: SilanServiceContext) {
     (effect) => gate.withPermit(Effect.uninterruptible(effect)),
   );
 
+  const loadRunActorBot = Effect.fn("SilanService.loadRunActorBot")(function* (
+    job: SilanJob,
+    run: NoteRun,
+    botId: SilanBotId,
+    spaceId: SilanSpaceId | null,
+  ) {
+    if (!bots) return undefined;
+    const owner = yield* control
+      .fenceRunning(job, run)
+      .pipe(Effect.catchTags({ SqlError: Effect.die }));
+    return yield* bots.loadRunActorBot(owner, botId, spaceId);
+  });
+
   return {
     publishWorkChange,
+    loadRunActorBot,
     listWork,
     approveWork,
     revokeWork,

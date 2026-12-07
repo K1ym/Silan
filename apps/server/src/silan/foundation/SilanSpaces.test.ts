@@ -1266,7 +1266,11 @@ it.effect(
           name: "常驻研发",
           summary: "负责多个空间的前后端研发",
           tenancy: "permanent",
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          defaultRunner: {
+            kind: "codingCli",
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5",
+          },
           spaceMemberships: [{ spaceId: spaceA.id, role: "member" }],
         },
       });
@@ -1293,7 +1297,11 @@ it.effect(
           summary: "只在空间 B 协助排查",
           tenancy: "temporary",
           spaceId: spaceB.id,
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          defaultRunner: {
+            kind: "codingCli",
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5",
+          },
         },
       });
       expect(tempBotB.bot.spaceId).toBe(spaceB.id);
@@ -2181,7 +2189,11 @@ it.effect(
           name: "常驻协作者",
           summary: "可跨空间协作",
           tenancy: "permanent",
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          defaultRunner: {
+            kind: "codingCli",
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5",
+          },
           spaceMemberships: [
             { spaceId: spaceA.id, role: "member" },
             { spaceId: spaceB.id, role: "member" },
@@ -2196,7 +2208,11 @@ it.effect(
           summary: "锁定在空间 A",
           tenancy: "temporary",
           spaceId: spaceA.id,
-          defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          defaultRunner: {
+            kind: "codingCli",
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5",
+          },
         },
       })).bot;
 
@@ -2523,7 +2539,11 @@ it.effect(
             name: "质量核查员",
             summary: "负责只读质量核查",
             tenancy: "permanent",
-            defaultRunner: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            defaultRunner: {
+              kind: "codingCli",
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5",
+            },
           },
         })).bot;
 

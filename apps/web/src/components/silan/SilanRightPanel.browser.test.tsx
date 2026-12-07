@@ -76,6 +76,7 @@ function makeBot(): SilanBotRosterEntry {
     holds: [],
     reportsTo: { kind: "silan" },
     defaultRunner: {
+      kind: "codingCli",
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-5.4" as never,
     },

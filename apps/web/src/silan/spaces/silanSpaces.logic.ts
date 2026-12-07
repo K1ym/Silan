@@ -5,7 +5,12 @@ import {
   type SilanSidebarRingState,
 } from "@t3tools/client-runtime/state/silan";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import type { SilanBotGroup, SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
+import {
+  silanBotRunnerInstanceId,
+  type SilanBotGroup,
+  type SilanBotId,
+  type SilanBotRosterEntry,
+} from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation,
   SilanConversationId,
@@ -563,7 +568,7 @@ export function partitionSilanSidebarSpacesAndTopics(input: {
             seed: firstBot.avatar.seed,
             title: firstBot.name,
             summary: firstBot.summary,
-            runnerInstanceId: firstBot.defaultRunner.instanceId,
+            runnerInstanceId: silanBotRunnerInstanceId(firstBot.defaultRunner),
           },
         };
       }

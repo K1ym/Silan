@@ -34,6 +34,8 @@ import {
 } from "../../silan/bots/botOperations";
 import {
   deriveBotAvatarRingState,
+  formatBotRunnerKey,
+  formatBotRunnerShortName,
   planGroupSpaceSwitch,
   resolveEffectiveBotRunner,
   type BotAvatarRingState,
@@ -476,16 +478,10 @@ export function SilanGroupDetailsCard({
     }
   };
 
-  const resolveRunnerShortName = (bot: SilanBotRosterEntry | undefined): string => {
-    if (!bot) return gt("Bot");
-    const instanceId = String(bot.defaultRunner.instanceId);
-    const mapped = providerLabelsByInstanceId?.get(instanceId);
-    if (mapped) return mapped;
-    if (instanceId.toLowerCase().includes("claude")) return "Claude";
-    if (instanceId.toLowerCase().includes("codex")) return "Codex";
-    if (instanceId.toLowerCase().includes("cursor")) return "Cursor";
-    return instanceId;
-  };
+  const resolveRunnerShortName = (bot: SilanBotRosterEntry | undefined): string =>
+    bot
+      ? formatBotRunnerShortName(bot.defaultRunner, providerLabelsByInstanceId, gt("Silan model"))
+      : gt("Bot");
 
   const groupOverrideSignature = (runnerOverrides ?? [])
     .filter(
@@ -495,7 +491,7 @@ export function SilanGroupDetailsCard({
           item.scope.kind === "conversation" &&
           item.scope.conversationId === group.conversationId),
     )
-    .map((item) => `${item.botId}:${item.runner.instanceId}:${item.runner.model}`)
+    .map((item) => `${item.botId}:${formatBotRunnerKey(item.runner)}`)
     .join(",");
 
   const contentKey = [

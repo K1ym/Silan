@@ -1,5 +1,9 @@
-import type { ProviderInstanceId } from "@t3tools/contracts";
-import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import {
+  silanBotRunnerInstanceId,
+  type SilanBotId,
+  type SilanBotRunner,
+} from "@t3tools/contracts/silan/bots";
+import { SILAN_MAX_BOT_MENTIONS } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 
@@ -7,7 +11,7 @@ import {
   formatShortSilanMonthDay,
   shortenSilanMemoryLabel,
 } from "../../../components/silan/SilanConversation.logic";
-import type { ComposerMenuOption } from "../types";
+import type { ComposerMenuOption, ComposerSelectedMention } from "../types";
 
 type ComposerMentionGroupKind = "note" | "bot" | "memory";
 
@@ -34,7 +38,7 @@ export function buildComposerMentionMenuData(input: {
     readonly name: string;
     readonly summary: string;
     readonly avatar: { readonly seed: string };
-    readonly defaultRunner: { readonly instanceId: ProviderInstanceId };
+    readonly defaultRunner: SilanBotRunner;
   }>;
   readonly memories: ReadonlyArray<Pick<SilanMemoryEntry, "id" | "status" | "body" | "createdAt">>;
   readonly labels: {
@@ -80,7 +84,9 @@ export function buildComposerMentionMenuData(input: {
         seed: bot.avatar.seed,
         title: bot.name,
         summary: bot.summary,
-        runnerInstanceId: bot.defaultRunner.instanceId,
+        ...(silanBotRunnerInstanceId(bot.defaultRunner)
+          ? { runnerInstanceId: silanBotRunnerInstanceId(bot.defaultRunner) }
+          : {}),
       },
     });
     if (botOptions.length >= limit) break;
@@ -118,4 +124,21 @@ export function buildComposerMentionMenuData(input: {
     groups,
     options: groups.flatMap((group) => group.options),
   };
+}
+
+export function extractMentionedBotIds(
+  text: string,
+  selectedMentions: ReadonlyArray<ComposerSelectedMention>,
+): ReadonlyArray<SilanBotId> {
+  const seen = new Set<SilanBotId>();
+  const result: SilanBotId[] = [];
+  for (const mention of selectedMentions) {
+    if (!mention.botId) continue;
+    if (!text.includes(mention.token)) continue;
+    if (seen.has(mention.botId)) continue;
+    seen.add(mention.botId);
+    result.push(mention.botId);
+    if (result.length >= SILAN_MAX_BOT_MENTIONS) break;
+  }
+  return result;
 }

@@ -24,8 +24,10 @@ import type { SilanHooks } from "./SilanHooks.ts";
 import type * as SilanRunControl from "./SilanRunControl.ts";
 import type * as SilanService from "./SilanService.ts";
 import type {
+  BotMemoryActor,
   CurrentSpace,
   DisclosureContext,
+  RunActorBotProfile,
   RuntimeRun,
   RuntimeRunText,
 } from "./SilanForegroundContext.ts";
@@ -48,6 +50,7 @@ import {
 } from "./SilanStreamRound.ts";
 import {
   executeSilanTool,
+  isToolAllowedForActor,
   isWriteSilanTool,
   silanRecoveredTool,
   silanToolTimeout,
@@ -55,6 +58,7 @@ import {
   toolResult,
   writeCallFingerprint,
   writeCallTarget,
+  type SilanToolActorRole,
 } from "./SilanTools.ts";
 
 const decodeMcpProposal = Schema.decodeUnknownOption(
@@ -102,6 +106,9 @@ export interface RoundToolExecutorDeps {
   readonly text: RuntimeRunText;
   readonly iteration: number;
   readonly conversation: Effect.Success<ReturnType<SilanStore["Service"]["readConversation"]>>;
+  readonly actorRole?: SilanToolActorRole | undefined;
+  readonly actorBotProfile?: RunActorBotProfile | undefined;
+  readonly botMemoryActor?: BotMemoryActor | undefined;
   readonly currentSpace: CurrentSpace | undefined;
   readonly disclosure: DisclosureContext;
   readonly contextBasisInput: string;
@@ -154,6 +161,9 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
     text,
     iteration,
     conversation,
+    actorRole,
+    actorBotProfile,
+    botMemoryActor,
     currentSpace,
     disclosure,
     contextBasisInput,
@@ -200,6 +210,36 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
       `silan:${run.id}:${initial.sequence}:${iteration}:${call.index}`,
     );
     yield* fenceRunning(job, run);
+    if (
+      actorRole &&
+      (!isToolAllowedForActor(call.toolName, actorRole) || externalByName.has(call.toolName))
+    ) {
+      const outcome = toolResult(
+        call,
+        {
+          error: "toolUnavailable",
+          message: "This tool is not available for the active partner.",
+        },
+        undefined,
+        isPrivateToolCall(call),
+      );
+      const echoedCall = outcome.redactCall ? { ...call, arguments: {} } : call;
+      const argumentsDigest = yield* digest.digestHex(
+        Digest.sha256,
+        runtimeEncoder.encode(stableStringify(echoedCall.arguments)),
+      );
+      const compactedSummary = outcome.redactCall
+        ? undefined
+        : summarizeCompactedToolCall(echoedCall);
+      const reference: CompactedResult = {
+        id: `r${iteration}.${call.index}`,
+        tool: call.toolName,
+        argumentsDigest: argumentsDigest.slice(0, 16),
+        resultTokens: outcome.resultTokens,
+        ...(compactedSummary === undefined ? {} : { summary: compactedSummary }),
+      };
+      return { echoedCall, reference, nextEpoch, ...outcome };
+    }
     if (repeatedIdentical) {
       const outcome = toolResult(
         call,
@@ -363,6 +403,8 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
         commandId,
         repeated,
         conversation,
+        ...(actorBotProfile ? { actorBotProfile } : {}),
+        ...(botMemoryActor ? { botMemoryActor } : {}),
         currentSpace,
         disclosure,
         contextBasisInput,

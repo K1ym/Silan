@@ -1,12 +1,13 @@
 import "./silanBots.css";
 
-import { isBotExecutionProviderReady, type ProviderInstanceId } from "@t3tools/contracts";
-import type {
-  SilanBotGroupMember,
-  SilanBotId,
-  SilanBotRosterEntry,
-  SilanBotRunner,
-  SilanProjectLead,
+import { isBotExecutionProviderReady } from "@t3tools/contracts";
+import {
+  silanBotRunnerEqual,
+  type SilanBotGroupMember,
+  type SilanBotId,
+  type SilanBotRosterEntry,
+  type SilanBotRunner,
+  type SilanProjectLead,
 } from "@t3tools/contracts/silan/bots";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -169,13 +170,30 @@ export const SilanGroupAvatar = memo(function SilanGroupAvatar(props: {
   );
 });
 
+const SILAN_MODEL_RUNNER_KEY = "silanModel::default";
+const SILAN_MODEL_RUNNER_GROUP_ID = "__silanModel__";
+
+export interface SilanModelRunnerOptionConfig {
+  readonly ready: boolean;
+  readonly modelLabel?: string | undefined;
+  readonly providerLabel?: string | undefined;
+}
+
 export interface RunnerOptionItem {
   readonly key: string;
-  readonly instanceId: ProviderInstanceId;
+  readonly kind: "silanModel" | "codingCli";
+  readonly runner: SilanBotRunner;
+  readonly instanceId: string;
   readonly model: string;
   readonly providerLabel: string;
   readonly modelLabel: string;
   readonly entry: ProviderInstanceEntry | null;
+}
+
+function runnerKey(runner: SilanBotRunner): string {
+  return runner.kind === "silanModel"
+    ? SILAN_MODEL_RUNNER_KEY
+    : `${runner.instanceId}::${runner.model}`;
 }
 
 function isSilanRunnerProviderReady(entry: ProviderInstanceEntry): boolean {
@@ -189,9 +207,25 @@ function isSilanRunnerProviderReady(entry: ProviderInstanceEntry): boolean {
 
 export function buildRunnerOptions(
   entries: ReadonlyArray<ProviderInstanceEntry>,
+  silanModel?: SilanModelRunnerOptionConfig,
 ): ReadonlyArray<RunnerOptionItem> {
   const options: Array<RunnerOptionItem> = [];
   const seenKeys = new Set<string>();
+
+  if (silanModel?.ready) {
+    const modelLabel = silanModel.modelLabel?.trim() || "Default";
+    options.push({
+      key: SILAN_MODEL_RUNNER_KEY,
+      kind: "silanModel",
+      runner: { kind: "silanModel" },
+      instanceId: SILAN_MODEL_RUNNER_GROUP_ID,
+      model: modelLabel,
+      providerLabel: silanModel.providerLabel ?? "Silan",
+      modelLabel,
+      entry: null,
+    });
+    seenKeys.add(SILAN_MODEL_RUNNER_KEY);
+  }
 
   for (const entry of entries) {
     if (!isSilanRunnerProviderReady(entry)) continue;
@@ -202,7 +236,9 @@ export function buildRunnerOptions(
       seenKeys.add(key);
       options.push({
         key,
-        instanceId: entry.instanceId,
+        kind: "codingCli",
+        runner: { kind: "codingCli", instanceId: entry.instanceId, model: modelInfo.slug },
+        instanceId: String(entry.instanceId),
         model: modelInfo.slug,
         providerLabel: entry.displayName,
         modelLabel: getDisplayModelName(modelInfo),
@@ -224,7 +260,18 @@ export interface FormattedBotRunnerLabel {
 export function formatBotRunnerLabel(
   runner: SilanBotRunner,
   entries: ReadonlyArray<ProviderInstanceEntry>,
+  silanModelLabel?: string,
 ): FormattedBotRunnerLabel {
+  if (runner.kind === "silanModel") {
+    const providerLabel = "Silan";
+    const modelLabel = runner.model?.trim() || silanModelLabel?.trim() || "Silan";
+    return {
+      providerLabel,
+      modelLabel,
+      fullLabel: modelLabel === providerLabel ? providerLabel : `${providerLabel} · ${modelLabel}`,
+      matchedEntry: null,
+    };
+  }
   const matchedEntry = entries.find((item) => item.instanceId === runner.instanceId) ?? null;
   const providerLabel = matchedEntry?.displayName ?? String(runner.instanceId);
   const modelLabel =
@@ -243,6 +290,7 @@ export interface BotRunnerUnavailableNotice {
   readonly providerLabel: string;
   readonly message: string;
   readonly actionLabel: string;
+  readonly settingsTo?: "/settings/providers" | "/settings/silan-model";
 }
 
 export function describeBotRunnerUnavailable(
@@ -250,6 +298,15 @@ export function describeBotRunnerUnavailable(
   entries: ReadonlyArray<ProviderInstanceEntry>,
   gt: ReturnType<typeof useGT>,
 ): BotRunnerUnavailableNotice {
+  if (runner.kind === "silanModel") {
+    return {
+      kind: "unavailable",
+      providerLabel: "Silan",
+      message: gt("Silan model is not configured yet"),
+      actionLabel: gt("Configure model in Settings"),
+      settingsTo: "/settings/silan-model",
+    };
+  }
   const matchedEntry = entries.find((item) => item.instanceId === runner.instanceId) ?? null;
   const providerLabel = matchedEntry?.displayName ?? String(runner.instanceId);
 
@@ -301,7 +358,7 @@ export function BotProviderUnavailableAlert({
   notice,
   className,
 }: {
-  readonly notice: Pick<BotRunnerUnavailableNotice, "message" | "actionLabel">;
+  readonly notice: Pick<BotRunnerUnavailableNotice, "message" | "actionLabel" | "settingsTo">;
   readonly className?: string;
 }) {
   return (
@@ -316,7 +373,7 @@ export function BotProviderUnavailableAlert({
       <span>{notice.message}</span>
       <span aria-hidden="true">·</span>
       <Link
-        to="/settings/providers"
+        to={notice.settingsTo ?? "/settings/providers"}
         className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
       >
         <span>{notice.actionLabel}</span>
@@ -329,13 +386,19 @@ export function BotProviderUnavailableAlert({
 export function BotRunnerBadge({
   runner,
   entries,
+  silanModelLabel,
   className,
 }: {
   readonly runner: SilanBotRunner;
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly silanModelLabel?: string;
   readonly className?: string;
 }) {
-  const { providerLabel, modelLabel, matchedEntry } = formatBotRunnerLabel(runner, entries);
+  const { providerLabel, modelLabel, matchedEntry } = formatBotRunnerLabel(
+    runner,
+    entries,
+    silanModelLabel,
+  );
 
   return (
     <span
@@ -344,7 +407,9 @@ export function BotRunnerBadge({
         className,
       )}
     >
-      {matchedEntry ? (
+      {runner.kind === "silanModel" ? (
+        <SilanMonogramAvatar size={14} />
+      ) : matchedEntry ? (
         <ProviderInstanceIcon
           driverKind={matchedEntry.driverKind}
           displayName={matchedEntry.displayName}
@@ -357,7 +422,13 @@ export function BotRunnerBadge({
         />
       ) : null}
       <span className="truncate font-normal">
-        {providerLabel} · <span data-silan-mono="">{modelLabel}</span>
+        {providerLabel}
+        {modelLabel !== providerLabel ? (
+          <>
+            {" "}
+            · <span data-silan-mono="">{modelLabel}</span>
+          </>
+        ) : null}
       </span>
     </span>
   );
@@ -366,6 +437,7 @@ export function BotRunnerBadge({
 export function BotRunnerSelect({
   value,
   entries,
+  silanModel,
   disabled,
   ariaLabel,
   onChange,
@@ -373,24 +445,33 @@ export function BotRunnerSelect({
 }: {
   readonly value: SilanBotRunner | null;
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly silanModel?: SilanModelRunnerOptionConfig;
   readonly disabled?: boolean;
   readonly ariaLabel?: string;
   readonly onChange: (next: SilanBotRunner) => void;
   readonly wrapperClassName?: string;
 }) {
   const gt = useGT();
-  const options = buildRunnerOptions(entries);
-  const selectedKey = value ? `${value.instanceId}::${value.model}` : "";
+  const options = buildRunnerOptions(entries, silanModel);
+  const selectedKey = value ? runnerKey(value) : "";
   const activeOption = selectedKey ? options.find((opt) => opt.key === selectedKey) : undefined;
 
+  const hasNonEmptyValue = Boolean(
+    value && (value.kind === "silanModel" || value.model.trim().length > 0),
+  );
   const formattedFallback =
-    value && value.model.trim().length > 0 ? formatBotRunnerLabel(value, entries) : null;
+    hasNonEmptyValue && value ? formatBotRunnerLabel(value, entries, silanModel?.modelLabel) : null;
   const fallbackLabel = formattedFallback?.fullLabel ?? gt("Select provider & model");
   const hasReadyOptionForValue = Boolean(
-    value && options.some((opt) => opt.instanceId === value.instanceId),
+    value &&
+    options.some((opt) =>
+      value.kind === "silanModel"
+        ? opt.kind === "silanModel"
+        : opt.kind === "codingCli" && opt.instanceId === String(value.instanceId),
+    ),
   );
   const unavailableNotice =
-    value && value.model.trim().length > 0 && !activeOption && !hasReadyOptionForValue
+    hasNonEmptyValue && value && !activeOption && !hasReadyOptionForValue
       ? describeBotRunnerUnavailable(value, entries, gt)
       : null;
 
@@ -408,7 +489,7 @@ export function BotRunnerSelect({
         </span>
         <span aria-hidden="true">·</span>
         <Link
-          to="/settings/providers"
+          to={unavailableNotice?.settingsTo ?? "/settings/providers"}
           className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
         >
           {unavailableNotice ? unavailableNotice.actionLabel : gt("Sign in in Settings")}
@@ -427,7 +508,7 @@ export function BotRunnerSelect({
           if (!nextKey) return;
           const chosen = options.find((opt) => opt.key === nextKey);
           if (chosen) {
-            onChange({ instanceId: chosen.instanceId, model: chosen.model });
+            onChange(chosen.runner);
           }
         }}
       >
@@ -435,7 +516,9 @@ export function BotRunnerSelect({
           <SelectValue>
             {activeOption ? (
               <span className="inline-flex items-center gap-1.5 truncate">
-                {activeOption.entry ? (
+                {activeOption.kind === "silanModel" ? (
+                  <SilanMonogramAvatar size={14} />
+                ) : activeOption.entry ? (
                   <ProviderInstanceIcon
                     driverKind={activeOption.entry.driverKind}
                     displayName={activeOption.entry.displayName}
@@ -454,7 +537,9 @@ export function BotRunnerSelect({
               </span>
             ) : formattedFallback && !unavailableNotice ? (
               <span className="inline-flex items-center gap-1.5 truncate">
-                {formattedFallback.matchedEntry ? (
+                {value?.kind === "silanModel" ? (
+                  <SilanMonogramAvatar size={14} />
+                ) : formattedFallback.matchedEntry ? (
                   <ProviderInstanceIcon
                     driverKind={formattedFallback.matchedEntry.driverKind}
                     displayName={formattedFallback.matchedEntry.displayName}
@@ -482,11 +567,14 @@ export function BotRunnerSelect({
         <SelectPopup>
           {groupRunnerOptionsByProvider(options).map((group) => {
             const firstEntry = group.options[0]?.entry ?? null;
+            const isSilanGroup = group.instanceId === SILAN_MODEL_RUNNER_GROUP_ID;
             return (
               <SelectGroup key={group.instanceId}>
                 <SelectGroupLabel>
                   <span className="inline-flex items-center gap-1.5">
-                    {firstEntry ? (
+                    {isSilanGroup ? (
+                      <SilanMonogramAvatar size={14} />
+                    ) : firstEntry ? (
                       <ProviderInstanceIcon
                         driverKind={firstEntry.driverKind}
                         displayName={firstEntry.displayName}
@@ -522,6 +610,7 @@ export function BotRunnerOverrideControl({
   effectiveRunner,
   isOverride,
   entries,
+  silanModel,
   disabled,
   scopeLabel,
   subtitleSuffix,
@@ -532,6 +621,7 @@ export function BotRunnerOverrideControl({
   readonly effectiveRunner: SilanBotRunner;
   readonly isOverride: boolean;
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly silanModel?: SilanModelRunnerOptionConfig;
   readonly disabled?: boolean;
   readonly scopeLabel: string;
   readonly subtitleSuffix?: string;
@@ -540,9 +630,9 @@ export function BotRunnerOverrideControl({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const options = buildRunnerOptions(entries);
-  const effectiveLabel = formatBotRunnerLabel(effectiveRunner, entries);
-  const defaultLabel = formatBotRunnerLabel(bot.defaultRunner, entries);
+  const options = buildRunnerOptions(entries, silanModel);
+  const effectiveLabel = formatBotRunnerLabel(effectiveRunner, entries, silanModel?.modelLabel);
+  const defaultLabel = formatBotRunnerLabel(bot.defaultRunner, entries, silanModel?.modelLabel);
 
   const menuContent = (
     <MenuPopup align="end" data-testid={`bot-runner-override-menu-${bot.id}`}>
@@ -560,14 +650,12 @@ export function BotRunnerOverrideControl({
           </MenuItem>
         ) : (
           options.map((opt) => {
-            const isCurrent =
-              opt.instanceId === effectiveRunner.instanceId && opt.model === effectiveRunner.model;
+            const isCurrent = silanBotRunnerEqual(opt.runner, effectiveRunner);
             return (
-              <MenuItem
-                key={opt.key}
-                onClick={() => onSelectRunner({ instanceId: opt.instanceId, model: opt.model })}
-              >
-                {opt.entry ? (
+              <MenuItem key={opt.key} onClick={() => onSelectRunner(opt.runner)}>
+                {opt.kind === "silanModel" ? (
+                  <SilanMonogramAvatar size={14} className="shrink-0" />
+                ) : opt.entry ? (
                   <ProviderInstanceIcon
                     driverKind={opt.entry.driverKind}
                     displayName={opt.entry.displayName}

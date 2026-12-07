@@ -43,6 +43,7 @@ import {
   type BotPromptDisclosureSlice,
   type SilanBotPrompts,
 } from "./botPrompts.ts";
+import type { SilanBotShared } from "./botRunners.ts";
 import {
   GROUP_DISCUSSION_PROJECT_TITLE,
   decodeAssignment,
@@ -52,7 +53,6 @@ import {
   type Authorize,
   type PublishBotEvent,
   type SilanBotDeps,
-  type SilanBotShared,
   type ThreadStatus,
 } from "./botShared.ts";
 import type { SilanBotThreadSupervisor } from "./botThreadSupervisor.ts";
@@ -77,7 +77,7 @@ export function makeBotGroups(
       }
       type PreparedLaunch = {
         readonly bot: SilanBot;
-        readonly effectiveRunner: SilanBotRunner;
+        readonly effectiveRunner: Extract<SilanBotRunner, { readonly kind: "codingCli" }>;
         readonly resolvedProjectId: ProjectId;
         readonly resolvedSpaceId: SilanSpaceId | null;
         readonly resolvedMountId: SilanSpaceMountId | null;
@@ -235,6 +235,9 @@ export function makeBotGroups(
             conversationId: input.conversationId,
           })
           .pipe(Effect.catchTags({ SqlError: sqlFailed }));
+        if (effectiveRunner.kind !== "codingCli") {
+          return yield* fail("invalidTransition");
+        }
         const driver = yield* shared.validateReadyRunner(effectiveRunner, {
           requireRegistry: true,
         });

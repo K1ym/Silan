@@ -187,7 +187,7 @@ it.effect(
             action: "create",
             name: "Bot Alpha",
             summary: "Alpha engineer",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5" },
           },
         })).bot;
         const botB = (yield* silan.mutateBot(owner, {
@@ -196,7 +196,7 @@ it.effect(
             action: "create",
             name: "Bot Beta",
             summary: "Beta engineer",
-            defaultRunner: { instanceId: runnerInstance, model: "gpt-5" },
+            defaultRunner: { kind: "codingCli", instanceId: runnerInstance, model: "gpt-5" },
           },
         })).bot;
 

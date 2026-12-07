@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import type { SilanOwner } from "../../foundation/SilanStore.ts";
 import { isLiveWorkRun } from "../SilanRecovery.ts";
 import { releaseBotThreadLease } from "./botCredentials.ts";
+import type { SilanBotShared } from "./botRunners.ts";
 import {
   decodeGroup,
   encodeGroup,
@@ -32,7 +33,6 @@ import {
   type PublishBotEvent,
   type SilanBotDeps,
   type SilanBotPublishEvent,
-  type SilanBotShared,
 } from "./botShared.ts";
 
 const mutateGroupReceiptCodec = Schema.fromJsonString(SilanMutateBotGroupResult);

@@ -112,7 +112,7 @@ export const SILAN_BOT_TEMPLATES: ReadonlyArray<SilanBotTemplate> = [
     defaultRole: "reviewer",
     defaultTenancy: "permanent",
     runnerPreference: {
-      drivers: ["claudeAgent", "codex", "antigravity"],
+      drivers: ["silanModel", "claudeAgent", "codex", "antigravity"],
     },
     category: "contentAndDesign",
   },
@@ -135,7 +135,7 @@ export const SILAN_BOT_TEMPLATES: ReadonlyArray<SilanBotTemplate> = [
     defaultRole: "reviewer",
     defaultTenancy: "permanent",
     runnerPreference: {
-      drivers: ["claudeAgent", "codex", "antigravity"],
+      drivers: ["silanModel", "claudeAgent", "codex", "antigravity"],
     },
     category: "contentAndDesign",
   },
@@ -158,7 +158,7 @@ export const SILAN_BOT_TEMPLATES: ReadonlyArray<SilanBotTemplate> = [
     defaultRole: "reviewer",
     defaultTenancy: "permanent",
     runnerPreference: {
-      drivers: ["claudeAgent", "codex", "antigravity"],
+      drivers: ["silanModel", "claudeAgent", "codex", "antigravity"],
     },
     category: "contentAndDesign",
   },
@@ -181,7 +181,7 @@ export const SILAN_BOT_TEMPLATES: ReadonlyArray<SilanBotTemplate> = [
     defaultRole: "reviewer",
     defaultTenancy: "permanent",
     runnerPreference: {
-      drivers: ["claudeAgent", "codex", "antigravity"],
+      drivers: ["silanModel", "claudeAgent", "codex", "antigravity"],
     },
     category: "dailyCollaboration",
   },

@@ -41,7 +41,12 @@ import {
   type DraftSpaceMembershipRow,
 } from "./CreateBotFormFields";
 import { InChatBotDraftCard } from "./InChatBotDraftCard";
-import { BotRunnerBadge, BotRunnerSelect, SilanBotAvatar } from "./SilanBotAvatar";
+import {
+  BotRunnerBadge,
+  BotRunnerSelect,
+  SilanBotAvatar,
+  type SilanModelRunnerOptionConfig,
+} from "./SilanBotAvatar";
 
 const TEMPLATE_CATEGORIES: ReadonlyArray<SilanBotTemplateFilterCategory> = [
   "all",
@@ -64,6 +69,7 @@ export function CreateBotTemplateTab({
   effectiveRunner,
   hasReadyRunner,
   providerEntries,
+  silanModel,
   spaces,
   visibleSpaceRows,
   tier2Open,
@@ -96,6 +102,7 @@ export function CreateBotTemplateTab({
   readonly effectiveRunner: SilanBotRunner | null;
   readonly hasReadyRunner: boolean;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly silanModel?: SilanModelRunnerOptionConfig;
   readonly spaces: ReadonlyArray<SilanSpaceEntry>;
   readonly visibleSpaceRows: ReadonlyArray<DraftSpaceMembershipRow>;
   readonly tier2Open: boolean;
@@ -200,6 +207,7 @@ export function CreateBotTemplateTab({
             <BotRunnerBadge
               runner={effectiveRunner}
               entries={providerEntries}
+              {...(silanModel?.modelLabel ? { silanModelLabel: silanModel.modelLabel } : {})}
               className="shrink-0"
             />
           ) : null}
@@ -356,24 +364,20 @@ export function CreateBotSilanDraftTab({
   environmentId,
   generatedProposalBot,
   silanDraftNeed,
-  hasReadyRunner,
   pendingDraftConversationId,
   waitingForDraft,
   draftCompletedWithoutProposal,
   onChangeSilanDraftNeed,
-  onClearError,
   onNavigateAway,
   onCloseDialog,
 }: {
   readonly environmentId: EnvironmentId;
   readonly generatedProposalBot: SilanBotRosterEntry | null;
   readonly silanDraftNeed: string;
-  readonly hasReadyRunner: boolean;
   readonly pendingDraftConversationId: SilanConversationId | null;
   readonly waitingForDraft: boolean;
   readonly draftCompletedWithoutProposal: boolean;
   readonly onChangeSilanDraftNeed: (value: string) => void;
-  readonly onClearError: () => void;
   readonly onNavigateAway?: () => void;
   readonly onCloseDialog: () => void;
 }) {
@@ -392,14 +396,6 @@ export function CreateBotSilanDraftTab({
               onChange={(event) => onChangeSilanDraftNeed(event.target.value)}
             />
           </label>
-
-          {!hasReadyRunner ? (
-            <CodingProviderSetupCard
-              environmentId={environmentId}
-              variant="modal"
-              onReady={onClearError}
-            />
-          ) : null}
 
           {pendingDraftConversationId ? (
             <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -440,6 +436,7 @@ export function CreateBotBlankTab({
   effectiveRunner,
   hasReadyRunner,
   providerEntries,
+  silanModel,
   tier2Open,
   tier3Open,
   onChangeName,
@@ -458,6 +455,7 @@ export function CreateBotBlankTab({
   readonly effectiveRunner: SilanBotRunner | null;
   readonly hasReadyRunner: boolean;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly silanModel?: SilanModelRunnerOptionConfig;
   readonly tier2Open: boolean;
   readonly tier3Open: boolean;
   readonly onChangeName: (value: string) => void;
@@ -492,6 +490,7 @@ export function CreateBotBlankTab({
             <BotRunnerSelect
               value={effectiveRunner}
               entries={providerEntries}
+              {...(silanModel ? { silanModel } : {})}
               ariaLabel={gt("Executor")}
               onChange={onChangeRunner}
               wrapperClassName="w-full"

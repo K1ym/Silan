@@ -1,8 +1,9 @@
-import type {
-  SilanBotGroup,
-  SilanBotGroupId,
-  SilanBotId,
-  SilanBotRosterEntry,
+import {
+  silanBotRunnerInstanceId,
+  type SilanBotGroup,
+  type SilanBotGroupId,
+  type SilanBotId,
+  type SilanBotRosterEntry,
 } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversation,
@@ -493,6 +494,7 @@ export function buildSilanPaletteSearchGroups(input: {
               : bot.activity.state === "failed"
                 ? "err"
                 : "idle";
+        const runnerInstanceId = silanBotRunnerInstanceId(bot.defaultRunner);
         botSettingRows.push({
           kind: "bot",
           key: `bot:${bot.id}`,
@@ -500,7 +502,7 @@ export function buildSilanPaletteSearchGroups(input: {
           name: bot.name,
           summary: bot.summary,
           avatarSeed: bot.avatar.seed,
-          runnerInstanceId: bot.defaultRunner.instanceId,
+          runnerInstanceId: runnerInstanceId ?? "silanModel",
           status,
         });
         addedBots += 1;

@@ -25,7 +25,11 @@ import {
 } from "../../../components/silan/SilanConversation.logic";
 import type { SilanComposerPopoverKind } from "../../../components/silan/SilanComposerPillControls";
 import type { ComposerMenuOption, ComposerSelectedMention } from "../types";
-import { buildComposerMentionMenuData, type ComposerMentionGroup } from "./composerMentions.logic";
+import {
+  buildComposerMentionMenuData,
+  extractMentionedBotIds,
+  type ComposerMentionGroup,
+} from "./composerMentions.logic";
 
 export function useComposerMentions({
   environmentId,
@@ -244,7 +248,7 @@ export function useComposerMentions({
       setSelectedMentions((prev) =>
         prev.some((m) => m.key === option.id)
           ? prev
-          : [...prev, { key: option.id, label: token, token }],
+          : [...prev, { key: option.id, label: token, token, botId: option.botId }],
       );
       return;
     }
@@ -257,6 +261,7 @@ export function useComposerMentions({
   }
 
   const visibleMentions = selectedMentions.filter((mention) => draft.text.includes(mention.token));
+  const mentionedBotIds = extractMentionedBotIds(draft.text, selectedMentions);
   const clearMentions = () => setSelectedMentions([]);
   const syncMentionsWithText = (nextText: string) => {
     if (selectedMentions.length === 0) return;
@@ -313,6 +318,7 @@ export function useComposerMentions({
     mentionGroups,
     clampedOptionIndex,
     visibleMentions,
+    mentionedBotIds,
     applyMenuOption,
     syncMentionsWithText,
     removeMention,

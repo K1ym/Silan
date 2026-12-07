@@ -24,6 +24,7 @@ import {
   SilanMessageId,
   SilanSpaceId,
   SilanWorkObjectId,
+  type SilanActorBot,
   type SilanConversationMessage,
   type SilanScopeId,
 } from "@t3tools/contracts/silan/domain";
@@ -208,7 +209,9 @@ function memoryUsePriority(use: {
 }
 
 interface RunRow
-  extends SilanRunScope, Omit<SilanRunProjection, "materialNames" | "truncated" | "budgetLimited"> {
+  extends
+    SilanRunScope,
+    Omit<SilanRunProjection, "materialNames" | "truncated" | "budgetLimited" | "actorBot"> {
   readonly sessionId: AuthSessionId;
   readonly epoch: number;
   readonly materialNamesJson: string;
@@ -217,6 +220,8 @@ interface RunRow
   readonly truncated: number;
   readonly budgetLimited: number;
   readonly steeringRunId: SilanRunId | null;
+  readonly actorBotId?: string | null;
+  readonly actorBotName?: string | null;
 }
 
 export interface SilanContextTurn {
@@ -250,6 +255,13 @@ type RunChange =
   | Omit<Extract<SilanRunEvent, { type: "workProgress" }>, keyof SilanRunScope | "sequence">
   | { readonly type: "textDelta"; readonly runId: SilanRunId; readonly text: string };
 
+const actorBotFromRow = (
+  row: Pick<RunRow, "actorBotId" | "actorBotName">,
+): SilanActorBot | undefined =>
+  row.actorBotId && row.actorBotName
+    ? { botId: SilanBotId.make(row.actorBotId), name: row.actorBotName }
+    : undefined;
+
 const summaryFromRow = (row: RunRow): SilanRunSummary => {
   const entries = decodeStoredActivity(row.activityJson);
   const usage = entries.find((entry) => entry.kind === "usage");
@@ -261,6 +273,7 @@ const summaryFromRow = (row: RunRow): SilanRunSummary => {
     modelEntry?.reasoningEffort !== undefined
       ? modelEntry.reasoningEffort
       : modelEntry?.requestedReasoningEffort;
+  const actorBot = actorBotFromRow(row);
   return {
     id: row.id,
     inputMessageId: row.inputMessageId,
@@ -277,6 +290,7 @@ const summaryFromRow = (row: RunRow): SilanRunSummary => {
     ...(effectiveReasoningEffort === undefined
       ? {}
       : { reasoningEffort: effectiveReasoningEffort }),
+    ...(actorBot === undefined ? {} : { actorBot }),
     ...(recovery ? { recovered: recovery.recovered } : {}),
   };
 };
@@ -318,7 +332,8 @@ const make = Effect.gen(function* () {
     r.session_id AS sessionId, r.scope_context_epoch AS epoch,
     r.material_names_json AS materialNamesJson, r.activity_json AS activityJson,
     r.status, r.text, r.failure, r.sequence, r.lease, r.truncated, r.budget_limited AS budgetLimited,
-    r.steering_run_id AS steeringRunId
+    r.steering_run_id AS steeringRunId,
+    r.actor_bot_id AS actorBotId, r.actor_bot_name AS actorBotName
   `;
   const scoped = (scope: SilanRunScope) => sql`
     environment_id = ${scope.environmentId} AND owner_scope = ${scope.ownerScope}
@@ -412,6 +427,7 @@ const make = Effect.gen(function* () {
       readonly model?: string;
       readonly reasoningEffort?: SilanReasoningEffort | null;
     },
+    actorBot?: SilanActorBot,
   ) {
     const id = SilanRunId.make(yield* random.uuidV4());
     const materialNames = materials.map(({ name }) => name);
@@ -430,11 +446,13 @@ const make = Effect.gen(function* () {
     yield* sql`
       INSERT INTO silan_runs (
         run_id, environment_id, owner_scope, conversation_id, input_message_id, session_id,
-        scope_context_epoch, materials_json, material_names_json, activity_json, status, created_at, steering_run_id
+        scope_context_epoch, materials_json, material_names_json, activity_json, status, created_at,
+        steering_run_id, actor_bot_id, actor_bot_name
       ) VALUES (
         ${id}, ${message.environmentId}, ${message.ownerScope}, ${message.conversationId}, ${message.id},
         ${sessionId}, ${epoch}, ${encodeMaterials(materials)},
-        ${encodeNames(materialNames)}, ${initialActivity}, 'queued', ${message.createdAt}, ${steeringRunId ?? null}
+        ${encodeNames(materialNames)}, ${initialActivity}, 'queued', ${message.createdAt},
+        ${steeringRunId ?? null}, ${actorBot?.botId ?? null}, ${actorBot?.name ?? null}
       )
     `;
     yield* record(message, id, {
@@ -450,6 +468,7 @@ const make = Effect.gen(function* () {
         ...(overrides?.reasoningEffort === undefined
           ? {}
           : { reasoningEffort: overrides.reasoningEffort }),
+        ...(actorBot === undefined ? {} : { actorBot }),
       },
     });
     return id;
@@ -474,7 +493,9 @@ const make = Effect.gen(function* () {
       UPDATE silan_runs SET status = 'completed'
       WHERE run_id = ${id} AND steering_run_id = ${run.id} AND status = 'queued'
       RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson, activity_json AS activityJson, steering_run_id AS steeringRunId
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        steering_run_id AS steeringRunId,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
     `;
     if (!row) return yield* Effect.die("Missing queued Silan steering message");
     yield* record(run, id, { type: "runUpdated", run: summaryFromRow(row) });
@@ -485,7 +506,14 @@ const make = Effect.gen(function* () {
       SELECT ${columns} FROM silan_runs r WHERE r.run_id = ${id}
     `;
     if (!row) return undefined;
-    const { materialNamesJson: _materialNamesJson, activityJson: _activityJson, ...fields } = row;
+    const {
+      materialNamesJson: _materialNamesJson,
+      activityJson: _activityJson,
+      actorBotId: _actorBotId,
+      actorBotName: _actorBotName,
+      ...fields
+    } = row;
+    const actorBot = actorBotFromRow(row);
     const entries = decodeStoredActivity(row.activityJson);
     const recovery = entries.find((entry) => entry.kind === "recovery");
     const modelEntry = entries.find((entry) => entry.kind === "model");
@@ -495,6 +523,7 @@ const make = Effect.gen(function* () {
       ...fields,
       truncated: row.truncated === 1,
       budgetLimited: row.budgetLimited === 1,
+      ...(actorBot === undefined ? {} : { actorBot }),
       ...(recovery ? { recovered: recovery.recovered } : {}),
       ...(continuationEntry && continuationEntry.items.length > 0
         ? { credentialContinuations: continuationEntry.items }
@@ -532,7 +561,8 @@ const make = Effect.gen(function* () {
           )
         )
       RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson, activity_json AS activityJson
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
     `;
     if (!row) return undefined;
     yield* sql`UPDATE silan_work SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
@@ -587,7 +617,8 @@ const make = Effect.gen(function* () {
           AND status IN ('completed', 'interrupted')
           AND steering_run_id IS NULL
         RETURNING run_id AS id, input_message_id AS inputMessageId, status, failure,
-          material_names_json AS materialNamesJson, activity_json AS activityJson
+          material_names_json AS materialNamesJson, activity_json AS activityJson,
+          actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
       `;
       if (!row) return undefined;
       yield* sql`UPDATE silan_work SET source_run_id = ${newRunId} WHERE source_run_id = ${id}`;
@@ -606,7 +637,8 @@ const make = Effect.gen(function* () {
       WHERE run_id = ${id} AND status = 'queued'
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson, activity_json AS activityJson
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
     `;
     if (row) yield* record(row, id, { type: "runUpdated", run: summaryFromRow(row) });
     return row !== undefined;
@@ -649,7 +681,8 @@ const make = Effect.gen(function* () {
       WHERE run_id = ${id} AND status = 'running' AND lease = ${lease}
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson, activity_json AS activityJson
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
     `;
     if (row) {
       // The appended entry is always the last client-visible one; internal
@@ -671,7 +704,8 @@ const make = Effect.gen(function* () {
       WHERE run_id = ${id} AND status = 'completed'
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
-        material_names_json AS materialNamesJson, activity_json AS activityJson
+        material_names_json AS materialNamesJson, activity_json AS activityJson,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
     `;
     if (row) {
       const index =
@@ -731,6 +765,7 @@ const make = Effect.gen(function* () {
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
         material_names_json AS materialNamesJson, activity_json AS activityJson,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName,
         truncated, budget_limited AS budgetLimited
     `;
     if (row) {
@@ -795,6 +830,7 @@ const make = Effect.gen(function* () {
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
         material_names_json AS materialNamesJson, activity_json AS activityJson,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName,
         steering_run_id AS steeringRunId, truncated, budget_limited AS budgetLimited
     `;
     if (!row) return false;
@@ -895,7 +931,8 @@ const make = Effect.gen(function* () {
         AND steering_run_id IS NULL
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId,
-        status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson
+        status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
     `;
     yield* recordInterruptions(changed);
     const [row] = yield* sql<RunRow>`
@@ -975,7 +1012,8 @@ const make = Effect.gen(function* () {
         WHERE run_id = ${id}
         RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
           conversation_id AS conversationId, input_message_id AS inputMessageId, status, failure,
-          material_names_json AS materialNamesJson, activity_json AS activityJson
+          material_names_json AS materialNamesJson, activity_json AS activityJson,
+          actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
       `;
       if (row?.status === "interrupted") {
         yield* record(row, row.id, { type: "runUpdated", run: summaryFromRow(row) });
@@ -986,7 +1024,8 @@ const make = Effect.gen(function* () {
       WHERE status = 'running'
       RETURNING run_id AS id, environment_id AS environmentId, owner_scope AS ownerScope,
         conversation_id AS conversationId, input_message_id AS inputMessageId,
-        status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson
+        status, failure, material_names_json AS materialNamesJson, activity_json AS activityJson,
+        actor_bot_id AS actorBotId, actor_bot_name AS actorBotName
     `;
     yield* recordInterruptions(rows);
   });
@@ -1298,11 +1337,11 @@ const make = Effect.gen(function* () {
       )
       INSERT INTO silan_runs (run_id, environment_id, owner_scope, conversation_id, input_message_id,
         session_id, scope_context_epoch, materials_json, material_names_json, status,
-        text, sequence, created_at, truncated, context_text_offset)
+        text, sequence, created_at, truncated, context_text_offset, actor_bot_id, actor_bot_name)
       SELECT lower(hex(randomblob(16))), r.environment_id, r.owner_scope, ${conversationId},
         m.message_id, r.session_id, r.scope_context_epoch, '[]', '[]',
         CASE WHEN r.status = 'completed' THEN 'completed' ELSE 'interrupted' END,
-        r.text, 0, r.created_at, r.truncated, r.context_text_offset
+        r.text, 0, r.created_at, r.truncated, r.context_text_offset, r.actor_bot_id, r.actor_bot_name
       FROM replies AS r JOIN source ON source.message_id = r.after_message_id
       JOIN silan_conversation_messages AS m ON m.environment_id = r.environment_id
         AND m.conversation_id = ${conversationId} AND m.ordinal = source.fork_ordinal

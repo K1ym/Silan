@@ -1,12 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, type ThreadId } from "@t3tools/contracts";
-import type {
-  SilanBotMembershipPatch,
-  SilanBotRosterEntry,
-  SilanBotRunner,
-  SilanBotSpaceMembershipPatch,
-  SilanBotThreadAssignment,
+import {
+  silanBotRunnerEqual,
+  type SilanBotMembershipPatch,
+  type SilanBotRosterEntry,
+  type SilanBotRunner,
+  type SilanBotSpaceMembershipPatch,
+  type SilanBotThreadAssignment,
 } from "@t3tools/contracts/silan/bots";
 import type { SilanSpaceId } from "@t3tools/contracts/silan/domain";
 import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
@@ -24,7 +25,6 @@ import {
 import { useRef, useState } from "react";
 
 import { Button } from "../../components/ui/button";
-import { Empty, EmptyHeader, EmptyTitle } from "../../components/ui/empty";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { SidebarInset, useSidebarInsetBackground } from "../../components/ui/sidebar";
@@ -33,7 +33,7 @@ import { isElectron } from "../../env";
 import { newMessageId, randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { useProjects, useThreadShells, useThreadVisibleTurnItems } from "../../state/entities";
-import { providersIgnoringCheckedAtAtom } from "../../state/server";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -60,6 +60,7 @@ import {
 import {
   BotDirectComposerFooter,
   BotMasthead,
+  BotPageStatusShell,
   BotRemoveDialog,
   BotRenameDialog,
   BotTasksTab,
@@ -72,6 +73,7 @@ import {
 } from "./detail/BotDirectChatTab";
 import { BotSkillsAndNotesTab } from "./detail/BotSkillsAndNotesTab";
 import { BotSpacesAndPermissionsTab } from "./detail/BotSpacesAndPermissionsTab";
+import { BotLightDirectMessagesView, useBotLightDirectChat } from "./detail/useBotLightDirectChat";
 import {
   describeBotRunnerUnavailable,
   formatBotRunnerLabel,
@@ -80,6 +82,7 @@ import {
 import { CreateGroupDialog } from "./SilanGroupPage";
 
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
+const emptyServerConfigAtom = Atom.make<null>(null);
 
 function isThreadRunning(status: string): boolean {
   return (
@@ -137,7 +140,20 @@ export function SilanBotPage({
   const rawProviders = useAtomValue(
     environmentId === null ? emptyProvidersAtom : providersIgnoringCheckedAtAtom(environmentId),
   );
+  const serverConfig = useAtomValue(
+    environmentId === null
+      ? emptyServerConfigAtom
+      : serverEnvironment.configValueAtom(environmentId),
+  );
+  const savedSilanModelName = serverConfig?.settings.silanModel?.model?.trim() || undefined;
+  const silanModelConfig = {
+    ready: Boolean(savedSilanModelName),
+    modelLabel: savedSilanModelName,
+    providerLabel: gt("Silan model (no CLI needed)"),
+  };
   const providerEntries = deriveProviderInstanceEntries(rawProviders);
+  const resolvedBot = workspace.roster?.bots.find((candidate) => candidate.id === botId) ?? null;
+  const lightChat = useBotLightDirectChat({ environmentId, bot: resolvedBot });
   const allProjects = useProjects();
   const threadShells = useThreadShells(environmentId !== null);
 
@@ -190,24 +206,17 @@ export function SilanBotPage({
 
   if (selection.status === "select-environment" || environmentId === null) {
     return (
-      <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
-        <WorkspacePageHeader electron={isElectron}>
-          <h1 data-silan-display="" className="text-sm font-medium">
-            {gt("Bot")}
-          </h1>
-        </WorkspacePageHeader>
-        <Empty className="flex-1">
-          <EmptyHeader>
-            <EmptyTitle>
-              {selection.status === "select-environment"
-                ? gt("Choose a connected computer for Silan.")
-                : selection.status === "loading"
-                  ? gt("Connecting to Silan…")
-                  : gt("No computer connected", { $context: "silan unconnected capsule" })}
-            </EmptyTitle>
-          </EmptyHeader>
-        </Empty>
-      </SidebarInset>
+      <BotPageStatusShell
+        electron={isElectron}
+        heading={gt("Bot")}
+        message={
+          selection.status === "select-environment"
+            ? gt("Choose a connected computer for Silan.")
+            : selection.status === "loading"
+              ? gt("Connecting to Silan…")
+              : gt("No computer connected", { $context: "silan unconnected capsule" })
+        }
+      />
     );
   }
 
@@ -216,33 +225,21 @@ export function SilanBotPage({
 
   if (workspace.isPending && bot === null) {
     return (
-      <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
-        <WorkspacePageHeader electron={isElectron}>
-          <h1 data-silan-display="" className="text-sm font-medium">
-            {gt("Loading Bot…")}
-          </h1>
-        </WorkspacePageHeader>
-        <Empty className="flex-1">
-          <EmptyHeader>
-            <EmptyTitle>{gt("Loading Bot…")}</EmptyTitle>
-          </EmptyHeader>
-        </Empty>
-      </SidebarInset>
+      <BotPageStatusShell
+        electron={isElectron}
+        heading={gt("Loading Bot…")}
+        message={gt("Loading Bot…")}
+      />
     );
   }
 
   if (!bot) {
     return (
-      <SidebarInset role="main" className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
-        <WorkspacePageHeader electron={isElectron}>
-          <h1 data-silan-display="" className="text-sm font-medium">
-            {gt("Bot not found")}
-          </h1>
-        </WorkspacePageHeader>
-        <Empty className="flex-1">
-          <EmptyHeader>
-            <EmptyTitle>{gt("This Bot could not be found or has been archived.")}</EmptyTitle>
-          </EmptyHeader>
+      <BotPageStatusShell
+        electron={isElectron}
+        heading={gt("Bot not found")}
+        message={gt("This Bot could not be found or has been archived.")}
+        action={
           <Button
             size="sm"
             variant="outline"
@@ -250,8 +247,8 @@ export function SilanBotPage({
           >
             {gt("Back to Bots")}
           </Button>
-        </Empty>
-      </SidebarInset>
+        }
+      />
     );
   }
 
@@ -320,6 +317,7 @@ export function SilanBotPage({
   const dispatchReadiness = resolveBotDirectDispatchReadiness({
     hasActiveDirectAssignment: activeDirectAssignment !== null,
     launchTarget,
+    botRunnerKind: bot.defaultRunner.kind,
   });
 
   const setTab = (nextTab: BotDetailTab) => {
@@ -354,10 +352,7 @@ export function SilanBotPage({
 
   const handleUpdateRunner = async (nextRunner: SilanBotRunner) => {
     if (updatingRunner) return;
-    if (
-      nextRunner.instanceId === bot.defaultRunner.instanceId &&
-      nextRunner.model === bot.defaultRunner.model
-    ) {
+    if (silanBotRunnerEqual(nextRunner, bot.defaultRunner)) {
       return;
     }
     setUpdatingRunner(true);
@@ -394,42 +389,37 @@ export function SilanBotPage({
     );
   };
 
-  const handlePauseBot = async () => {
-    setPageError(null);
+  const runBotLifecycleAction = async (
+    action: "pause" | "resume" | "rejectProposal" | "archive",
+  ): Promise<string | null> => {
     const res = await mutateBot({
       environmentId,
       input: {
         commandId: SilanCommandId.make(randomUUID()),
-        change: {
-          action: "pause",
-          botId: bot.id,
-          expectedRevision: bot.revision,
-        },
+        change: { action, botId: bot.id, expectedRevision: bot.revision },
       },
     });
-    const err = extractBotCommandErrorMessage(res, gt);
+    return extractBotCommandErrorMessage(res, gt);
+  };
+
+  const handlePauseBot = async () => {
+    setPageError(null);
+    const err = await runBotLifecycleAction("pause");
     if (err !== null) setPageError(err);
   };
 
   const handleResumeBot = async () => {
     setPageError(null);
-    const res = await mutateBot({
-      environmentId,
-      input: {
-        commandId: SilanCommandId.make(randomUUID()),
-        change: {
-          action: "resume",
-          botId: bot.id,
-          expectedRevision: bot.revision,
-        },
-      },
-    });
-    const err = extractBotCommandErrorMessage(res, gt);
+    const err = await runBotLifecycleAction("resume");
     if (err !== null) setPageError(err);
   };
 
   const handleStopRunningWork = async () => {
     setPageError(null);
+    if (lightChat.isLightBot && lightChat.activeRun) {
+      await lightChat.stopActiveRun();
+      return;
+    }
     const res = await stopBot({
       environmentId,
       input: {
@@ -481,18 +471,7 @@ export function SilanBotPage({
 
   const handleRejectProposal = async () => {
     setPageError(null);
-    const res = await mutateBot({
-      environmentId,
-      input: {
-        commandId: SilanCommandId.make(randomUUID()),
-        change: {
-          action: "rejectProposal",
-          botId: bot.id,
-          expectedRevision: bot.revision,
-        },
-      },
-    });
-    const err = extractBotCommandErrorMessage(res, gt);
+    const err = await runBotLifecycleAction("rejectProposal");
     if (err !== null) {
       setPageError(err);
       return;
@@ -530,19 +509,8 @@ export function SilanBotPage({
     if (removingBot) return;
     setRemovingBot(true);
     setRemoveError(null);
-    const res = await mutateBot({
-      environmentId,
-      input: {
-        commandId: SilanCommandId.make(randomUUID()),
-        change: {
-          action: "archive",
-          botId: bot.id,
-          expectedRevision: bot.revision,
-        },
-      },
-    });
+    const err = await runBotLifecycleAction("archive");
     setRemovingBot(false);
-    const err = extractBotCommandErrorMessage(res, gt);
     if (err !== null) {
       setRemoveError(err);
       return;
@@ -557,6 +525,17 @@ export function SilanBotPage({
 
     setSending(true);
     setComposerError(null);
+
+    if (lightChat.isLightBot) {
+      const err = await lightChat.sendMessage(trimmed);
+      setSending(false);
+      if (err !== null) {
+        setComposerError(err);
+        return;
+      }
+      setComposerText("");
+      return;
+    }
 
     if (activeDirectAssignment) {
       const turnRes = await startThreadTurn({
@@ -727,10 +706,11 @@ export function SilanBotPage({
               combinedSourcePill={combinedSourcePill}
               reportsToLabel={reportsToLabel}
               providerEntries={providerEntries}
+              silanModel={silanModelConfig}
               updatingRunner={updatingRunner}
               runnerNotice={runnerNotice}
               runnerUnavailableError={runnerUnavailableError}
-              isActivelyRunning={isActivelyRunning}
+              isActivelyRunning={isActivelyRunning || lightChat.activeRun !== null}
               isPausedOrHeld={isPausedOrHeld}
               joinedSpaces={joinedSpaces}
               unjoinedSpaces={unjoinedSpaces}
@@ -801,6 +781,7 @@ export function SilanBotPage({
               {activeTab === "chat" ? (
                 <BotDirectChatTab
                   botName={bot.name}
+                  isLightBot={lightChat.isLightBot}
                   directAssignments={directAssignments}
                   effectiveThreadKey={effectiveThreadKey}
                   activeDirectAssignment={activeDirectAssignment}
@@ -811,7 +792,15 @@ export function SilanBotPage({
                   onSelectThreadKey={setSelectedThreadKey}
                   onSelectPreferredSpaceId={setPreferredSpaceId}
                   messagesNode={
-                    activeDirectAssignment ? (
+                    lightChat.isLightBot ? (
+                      <BotLightDirectMessagesView
+                        environmentId={environmentId}
+                        conversationId={lightChat.directConversationId}
+                        bot={bot}
+                        messages={lightChat.messages}
+                        runs={lightChat.runs}
+                      />
+                    ) : activeDirectAssignment ? (
                       <BotDirectThreadMessages
                         environmentId={environmentId}
                         threadId={activeDirectAssignment.threadId}
@@ -852,6 +841,7 @@ export function SilanBotPage({
                   spaces={spaces}
                   joinedSpaces={joinedSpaces}
                   providerEntries={providerEntries}
+                  silanModel={silanModelConfig}
                   updatingRunner={updatingRunner}
                   runnerNotice={runnerNotice}
                   runnerUnavailableError={runnerUnavailableError}

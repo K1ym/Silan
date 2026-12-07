@@ -237,6 +237,7 @@ function mergeConversationsByRevision(
   const merged = new Map(current.map((entry) => [entry.id, entry]));
   let changed = false;
   for (const entry of incoming) {
+    if (entry.kind !== undefined && entry.kind !== "main") continue;
     const previous = merged.get(entry.id);
     const next = mergeConversationEntry(previous, entry);
     if (next === previous) continue;

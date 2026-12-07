@@ -1,17 +1,18 @@
 // @effect-diagnostics globalDate:off -- Sidebar freshness and temporary bot retirement follow the user's device clock.
 import type { ProjectId, ThreadId } from "@t3tools/contracts";
-import type {
-  SilanBot,
-  SilanBotCategory,
-  SilanBotCategoryId,
-  SilanBotDecision,
-  SilanBotGroup,
-  SilanBotGroupId,
-  SilanBotHoldReason,
-  SilanBotId,
-  SilanBotRosterEntry,
-  SilanBotThreadAssignment,
-  SilanProjectGovernanceSummary,
+import {
+  silanBotRunnerInstanceId,
+  type SilanBot,
+  type SilanBotCategory,
+  type SilanBotCategoryId,
+  type SilanBotDecision,
+  type SilanBotGroup,
+  type SilanBotGroupId,
+  type SilanBotHoldReason,
+  type SilanBotId,
+  type SilanBotRosterEntry,
+  type SilanBotThreadAssignment,
+  type SilanProjectGovernanceSummary,
 } from "@t3tools/contracts/silan/bots";
 import type { SilanConversationId, SilanRevision } from "@t3tools/contracts/silan/domain";
 import type { SilanWork, SilanWorkId } from "@t3tools/contracts/silan/work";
@@ -197,11 +198,12 @@ function classifyWorkState(
 function makeBotAvatarInput(
   bot: Pick<SilanBot, "avatar" | "name" | "summary" | "defaultRunner">,
 ): SilanCompanionAvatarInput {
+  const runnerInstanceId = silanBotRunnerInstanceId(bot.defaultRunner);
   return {
     seed: bot.avatar.seed,
     title: bot.name,
     summary: bot.summary,
-    runnerInstanceId: bot.defaultRunner.instanceId,
+    ...(runnerInstanceId === undefined ? {} : { runnerInstanceId }),
   };
 }
 
@@ -643,7 +645,10 @@ function buildBotRow(
     pinned: bot.pinnedAt !== null,
     sortOrder: bot.sortOrder,
     categoryId: bot.categoryId,
-    runnerLabel: formatSilanRunnerName(bot.defaultRunner.instanceId),
+    runnerLabel:
+      bot.defaultRunner.kind === "silanModel"
+        ? (bot.defaultRunner.model ?? "Silan")
+        : formatSilanRunnerName(bot.defaultRunner.instanceId),
     avatar: makeBotAvatarInput(bot),
     ringState,
     isBusy: !offline && rawBusy,

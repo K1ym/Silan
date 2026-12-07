@@ -11,20 +11,15 @@ import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { type ProviderInstanceEntry } from "../../providerInstances";
 import { resolveProposalSuggestedSpaces } from "./BotProposalAndKeepDialogs";
 import { type DraftSpaceMembershipRow } from "./CreateBotFormFields";
-import { buildRunnerOptions } from "./SilanBotAvatar";
+import { buildRunnerOptions, type SilanModelRunnerOptionConfig } from "./SilanBotAvatar";
 
 export function pickDefaultBotRunner(
   entries: ReadonlyArray<ProviderInstanceEntry>,
+  silanModel?: SilanModelRunnerOptionConfig,
 ): SilanBotRunner | null {
-  const options = buildRunnerOptions(entries);
+  const options = buildRunnerOptions(entries, silanModel);
   const first = options[0];
-  if (first) {
-    return {
-      instanceId: first.instanceId,
-      model: first.model,
-    };
-  }
-  return null;
+  return first ? first.runner : null;
 }
 
 export function buildInitialBotSpaceRows(input: {

@@ -1,4 +1,4 @@
-import { CommandId, ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, type ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
 import {
   SilanAppendBotSkillNoteResult,
   type SilanAppendBotSkillNoteInput,
@@ -39,6 +39,7 @@ import {
   formatBotGuidancePrompt,
   type BotPromptDisclosureSlice,
 } from "./botPromptFormatting.ts";
+import { decodeRunnerOverrideColumns, type SilanBotShared } from "./botRunners.ts";
 import {
   decodeBot,
   decodeDecision,
@@ -50,7 +51,6 @@ import {
   sqlFailed,
   type Authorize,
   type SilanBotDeps,
-  type SilanBotShared,
   type StoredRunnerOverrideRow,
 } from "./botShared.ts";
 
@@ -437,10 +437,7 @@ export function makeBotPrompts(deps: SilanBotDeps, shared: SilanBotShared) {
             const groupRunnerOverrides = new Map<SilanBotId, SilanBotRunner>();
             const convRunnerOverrides = new Map<SilanBotId, SilanBotRunner>();
             for (const row of overrideRows) {
-              const runner: SilanBotRunner = {
-                instanceId: ProviderInstanceId.make(String(row.instanceId)),
-                model: row.model,
-              };
+              const runner = decodeRunnerOverrideColumns(String(row.instanceId), row.model);
               if (row.scopeKind === "group") groupRunnerOverrides.set(row.botId, runner);
               else convRunnerOverrides.set(row.botId, runner);
             }
@@ -486,10 +483,16 @@ export function makeBotPrompts(deps: SilanBotDeps, shared: SilanBotShared) {
                 name: bot.name,
                 summary: utf8Prefix(bot.summary, 160),
                 tenancy: bot.tenancy,
-                runner: {
-                  instanceId: String(effectiveRunner.instanceId),
-                  model: effectiveRunner.model,
-                },
+                runner:
+                  effectiveRunner.kind === "codingCli"
+                    ? {
+                        instanceId: String(effectiveRunner.instanceId),
+                        model: effectiveRunner.model,
+                      }
+                    : {
+                        instanceId: "silanModel",
+                        model: effectiveRunner.model ?? "default",
+                      },
                 ...(bot.spaceId ? { spaceId: bot.spaceId } : {}),
                 ...(spacesForBot.length > 0 ? { spaces: spacesForBot } : {}),
                 projects: (membershipsByBot.get(bot.id) ?? []).map(

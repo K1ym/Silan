@@ -793,6 +793,7 @@ export function SilanTimeline({
                 }
                 const isFocusMessage =
                   focusMessageId !== undefined && message.id === focusMessageId;
+                const messageRun = runs.get(message.id);
                 const messageRunId = runIdByMessageId.get(message.id);
                 const isArrived =
                   isFocusMessage && focusKey !== null && arrivedFocusKey === focusKey;
@@ -805,6 +806,7 @@ export function SilanTimeline({
                     hostRef={hostRef}
                     conversations={conversations}
                     message={message}
+                    runActorBot={messageRun?.actorBot}
                     previousMessageCreatedAt={visibleMessages[index - 1]?.createdAt}
                     nextMessageCreatedAt={visibleMessages[index + 1]?.createdAt}
                     isLatest={isLatest}

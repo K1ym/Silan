@@ -1,6 +1,8 @@
 import { type ChatAttachment, type SilanReasoningEffort } from "@t3tools/contracts";
 import {
   SilanConversation,
+  type SilanActorBot,
+  type SilanBotId,
   type SilanConversationId,
   type SilanConversationMessage,
   SilanMemoryId,
@@ -119,10 +121,16 @@ interface ConversationEditHelpers {
     message: SilanConversationMessage,
     prepared: PreparedRun | undefined,
     steeringRunId?: SilanRunId,
+    actorBot?: SilanActorBot,
   ) => Effect.Effect<
     { readonly runId?: SilanRunId },
     SilanAccessDeniedError | SilanRunRequestError | SqlError.SqlError
   >;
+  readonly resolveRunActorBot: (
+    owner: SilanOwner,
+    conversation: SilanConversation,
+    botMentions?: ReadonlyArray<SilanBotId>,
+  ) => Effect.Effect<SilanActorBot | undefined, SilanRunRequestError | SqlError.SqlError>;
 }
 
 export function makeConversationEditStore(
@@ -487,6 +495,7 @@ export function makeConversationEditStore(
         ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
         ...(input.clientMetadata === undefined ? {} : { clientMetadata: input.clientMetadata }),
         ...(input.noteReference === undefined ? {} : { noteReference: input.noteReference }),
+        ...(input.botMentions === undefined ? {} : { botMentions: input.botMentions }),
         runRequest: effectiveRunRequest,
       };
 
@@ -648,7 +657,19 @@ export function makeConversationEditStore(
               sequence,
               provenance,
             );
-            const { runId } = yield* helpers.queueRun(owner, caller, inserted, runnable);
+            const actorBot = yield* helpers.resolveRunActorBot(
+              owner,
+              conversation,
+              effectiveUserMessage.botMentions,
+            );
+            const { runId } = yield* helpers.queueRun(
+              owner,
+              caller,
+              inserted,
+              runnable,
+              undefined,
+              actorBot,
+            );
             if (!runId) return yield* Effect.die("Missing Silan run ID for edited message.");
 
             if (retractedMemory) {

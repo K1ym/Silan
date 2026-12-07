@@ -1,6 +1,6 @@
 import { type EnvironmentId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import type { SilanBotId } from "@t3tools/contracts/silan/bots";
+import { silanBotRunnerInstanceId, type SilanBotId } from "@t3tools/contracts/silan/bots";
 import {
   type SilanConversationId,
   type SilanMessageId,
@@ -333,7 +333,7 @@ export function SilanConversation({
           seed: entry.avatar.seed,
           title: entry.name,
           summary: entry.summary,
-          runnerInstanceId: effective.runner.instanceId,
+          runnerInstanceId: silanBotRunnerInstanceId(effective.runner),
         },
       });
     }
@@ -367,7 +367,7 @@ export function SilanConversation({
           seed: entry.avatar.seed,
           title: entry.name,
           summary: entry.summary,
-          runnerInstanceId: effective.runner.instanceId,
+          runnerInstanceId: silanBotRunnerInstanceId(effective.runner),
         },
       });
     }
@@ -399,7 +399,7 @@ export function SilanConversation({
           seed: entry.avatar.seed,
           title: entry.name,
           summary: entry.summary,
-          runnerInstanceId: override.runner.instanceId,
+          runnerInstanceId: silanBotRunnerInstanceId(override.runner),
         },
       });
     }

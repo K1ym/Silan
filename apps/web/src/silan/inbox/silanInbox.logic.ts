@@ -691,7 +691,8 @@ export function projectSilanInboxView(input: {
     );
 
     const sourceTopicTitle = sourceConvId ? conversationsById.get(sourceConvId)?.title : null;
-
+    const runner = bot.defaultRunner;
+    const runnerId = runner.kind === "codingCli" ? runner.instanceId : "Silan";
     allCards.push({
       key: `bot-proposal:${bot.id}`,
       category: "propose",
@@ -711,8 +712,8 @@ export function projectSilanInboxView(input: {
       title: bot.proposal.rationale,
       description: bot.summary,
       proposalMeta: {
-        runnerLabel: formatSilanRunnerName(bot.defaultRunner.instanceId),
-        model: bot.defaultRunner.model,
+        runnerLabel: formatSilanRunnerName(runnerId),
+        model: runner.model ?? "Silan",
         targetSpaceTitle: spaceBadge?.title ?? null,
         role: firstSpaceSuggestion?.role ?? firstLegacySuggestion?.role ?? null,
         access: firstSpaceSuggestion?.access ?? firstLegacySuggestion?.access ?? null,

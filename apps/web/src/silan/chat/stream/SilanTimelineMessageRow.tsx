@@ -5,6 +5,7 @@ import type {
   SilanCredentialSummary,
 } from "@t3tools/contracts/silan/credentials";
 import type {
+  SilanActorBot,
   SilanCodingProviderSetupCard,
   SilanConversation as Conversation,
   SilanConversationId,
@@ -40,6 +41,7 @@ import type { SilanOptimisticUserMessage } from "../types";
 import { startsNewDay } from "./citations.logic";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { ForkMessage } from "./ForkMessage";
+import { SilanBotAvatar } from "../../bots/SilanBotAvatar";
 import { SilanResponse } from "./SilanResponse";
 import { SilanUserBubble } from "./SilanUserBubble";
 import { SilanUserMessageText } from "../credentials/SilanCredentialRefChip";
@@ -53,6 +55,7 @@ export interface SilanTimelineMessageRowProps {
   readonly hostRef: ReturnType<typeof silanTopicPanelRef>;
   readonly conversations: ReadonlyArray<Conversation>;
   readonly message: SilanConversationMessage;
+  readonly runActorBot?: SilanActorBot | undefined;
   readonly previousMessageCreatedAt?: string | undefined;
   readonly nextMessageCreatedAt?: string | undefined;
   readonly isLatest: boolean;
@@ -114,6 +117,7 @@ export function SilanTimelineMessageRow({
   hostRef,
   conversations,
   message,
+  runActorBot,
   previousMessageCreatedAt,
   nextMessageCreatedAt,
   isLatest,
@@ -227,44 +231,58 @@ export function SilanTimelineMessageRow({
       </div>
     </article>
   );
+  const actorBotRosterEntry = runActorBot
+    ? bots.find((candidate) => candidate.id === runActorBot.botId)
+    : undefined;
   const responseNode = conversationId ? (
-    <SilanResponse
-      environmentId={environmentId}
-      explicitEnvironmentId={explicitEnvironmentId}
-      conversationId={conversationId}
-      hostRef={hostRef}
-      conversations={conversations}
-      message={message}
-      notes={notes}
-      memories={memories}
-      bots={bots}
-      anchoredWorks={anchoredWorks}
-      credentials={credentials}
-      conversationTitles={conversationTitles}
-      spacesById={spacesById}
-      fileAttachments={availableFileAttachments}
-      activeNoteReference={activeNoteReference}
-      canPauseMemory={canMutateMemory}
-      retainedPausedEntityKeys={retainedPausedEntityKeys}
-      getEntityPauseState={getEntityPauseState}
-      onOpenNotes={onOpenNotes}
-      onOpenWorkInPanel={onOpenWorkInPanel}
-      onWriteReplyToNote={onWriteReplyToNote}
-      onOpenEntity={onOpenEntity}
-      onClearNoteReference={onClearNoteReference}
-      onPauseEntity={onPauseEntity}
-      isLatest={isLatest}
-      nextMessageCreatedAt={nextMessageCreatedAt}
-      busy={busy}
-      modelConfigured={modelConfigured}
-      canSubmit={canSubmit}
-      recoveryError={recoveryError}
-      onRecover={(runId, action) => onRecover(runId, action, message)}
-      onContinueAfterProviderReady={onContinueAfterProviderReady}
-      onOpenModelPicker={onOpenModelPicker}
-      followEnd={followEnd}
-      canFork={canFork}
-    />
+    <div className="flex flex-col gap-1.5">
+      {runActorBot ? (
+        <div
+          data-testid="silan-reply-actor-bot"
+          className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"
+        >
+          <SilanBotAvatar seed={actorBotRosterEntry?.avatar.seed ?? runActorBot.botId} size={18} />
+          <span className="truncate">{runActorBot.name}</span>
+        </div>
+      ) : null}
+      <SilanResponse
+        environmentId={environmentId}
+        explicitEnvironmentId={explicitEnvironmentId}
+        conversationId={conversationId}
+        hostRef={hostRef}
+        conversations={conversations}
+        message={message}
+        notes={notes}
+        memories={memories}
+        bots={bots}
+        anchoredWorks={anchoredWorks}
+        credentials={credentials}
+        conversationTitles={conversationTitles}
+        spacesById={spacesById}
+        fileAttachments={availableFileAttachments}
+        activeNoteReference={activeNoteReference}
+        canPauseMemory={canMutateMemory}
+        retainedPausedEntityKeys={retainedPausedEntityKeys}
+        getEntityPauseState={getEntityPauseState}
+        onOpenNotes={onOpenNotes}
+        onOpenWorkInPanel={onOpenWorkInPanel}
+        onWriteReplyToNote={onWriteReplyToNote}
+        onOpenEntity={onOpenEntity}
+        onClearNoteReference={onClearNoteReference}
+        onPauseEntity={onPauseEntity}
+        isLatest={isLatest}
+        nextMessageCreatedAt={nextMessageCreatedAt}
+        busy={busy}
+        modelConfigured={modelConfigured}
+        canSubmit={canSubmit}
+        recoveryError={recoveryError}
+        onRecover={(runId, action) => onRecover(runId, action, message)}
+        onContinueAfterProviderReady={onContinueAfterProviderReady}
+        onOpenModelPicker={onOpenModelPicker}
+        followEnd={followEnd}
+        canFork={canFork}
+      />
+    </div>
   ) : null;
 
   return (

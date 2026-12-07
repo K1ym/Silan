@@ -20,6 +20,7 @@ import {
   type SilanBotThreadAssignment,
   type SilanBotThreadRole,
   type SilanProjectLead,
+  silanBotRunnerInstanceId,
 } from "@t3tools/contracts/silan/bots";
 import type { SilanWorkAction } from "@t3tools/contracts/silan/delegation";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
@@ -499,13 +500,18 @@ export function evaluateRuntimeRequest(
       };
     }
 
-    const matchedRule = input.delegationSettings.askBefore.find((rule) =>
-      askRuleMatches(rule, {
-        actions: inferredActions,
-        instanceId: input.instanceId ?? input.bot.defaultRunner.instanceId,
-        ...(input.directory === undefined ? {} : { directory: input.directory }),
-      }),
-    );
+    const effectiveInstanceId =
+      input.instanceId ?? silanBotRunnerInstanceId(input.bot.defaultRunner);
+    const matchedRule =
+      effectiveInstanceId === undefined
+        ? undefined
+        : input.delegationSettings.askBefore.find((rule) =>
+            askRuleMatches(rule, {
+              actions: inferredActions,
+              instanceId: effectiveInstanceId,
+              ...(input.directory === undefined ? {} : { directory: input.directory }),
+            }),
+          );
     if (matchedRule !== undefined) {
       return {
         verdict: "stepUp",

@@ -17,6 +17,7 @@ import {
 } from "./credentialSchemas.ts";
 import { SilanWorkActions, SilanWorkId } from "./delegation.ts";
 import {
+  SilanActorBot,
   SilanBotAccessLevel,
   SilanBotActivityState,
   SilanBotAvatar,
@@ -35,11 +36,13 @@ import {
   SilanBotSuggestedSpaceMembership,
   SilanBotTemplateId,
   SilanBotTenancy,
+  SilanCodingCliBotRunner,
   SilanCodingProviderInstallMethod,
   SilanCodingProviderSetupCard,
   SilanCodingProviderSetupOption,
   SilanConversationId,
   SilanLifecycle,
+  SilanModelBotRunner,
   SilanNoteChange,
   SilanRevision,
   SilanRunId,
@@ -48,6 +51,8 @@ import {
   SilanSpaceMountId,
   SilanWorkObjectId,
   isWellFormedUnicode,
+  silanBotRunnerEqual,
+  silanBotRunnerInstanceId,
 } from "./domain.ts";
 import {
   SilanAccessDeniedError,
@@ -58,6 +63,7 @@ import {
 } from "./protocol.ts";
 
 export {
+  SilanActorBot,
   SilanBotAccessLevel,
   SilanBotActivityState,
   SilanBotAvatar,
@@ -76,9 +82,13 @@ export {
   SilanBotSuggestedSpaceMembership,
   SilanBotTemplateId,
   SilanBotTenancy,
+  SilanCodingCliBotRunner,
   SilanCodingProviderInstallMethod,
   SilanCodingProviderSetupCard,
   SilanCodingProviderSetupOption,
+  SilanModelBotRunner,
+  silanBotRunnerEqual,
+  silanBotRunnerInstanceId,
 };
 
 const wellFormed = Schema.makeFilter<string>(
@@ -240,6 +250,8 @@ export const SilanBot = Schema.Struct({
   holds: Schema.Array(SilanBotHold).check(Schema.isMaxLength(8)),
   reportsTo: SilanProjectLead,
   defaultRunner: SilanBotRunner,
+  /** Bound Silan direct conversation for 1:1 pure-model chat (`kind = 'botDirect'`). */
+  directConversationId: Schema.optionalKey(Schema.NullOr(SilanConversationId)),
   budgetPolicy: SilanBotBudgetPolicy,
   skillNoteId: Schema.NullOr(SilanWorkObjectId),
   categoryId: Schema.NullOr(SilanBotCategoryId),
@@ -566,6 +578,10 @@ export const SilanBotChange = Schema.Union([
     categoryId: Schema.NullOr(SilanBotCategoryId),
     sortOrder: Schema.Finite,
     pinned: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("ensureDirectConversation"),
+    ...botTarget,
   }),
 ]);
 export type SilanBotChange = typeof SilanBotChange.Type;

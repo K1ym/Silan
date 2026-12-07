@@ -304,10 +304,43 @@ const make = Effect.gen(function* () {
                   const firstOutputMs =
                     binding.firstOutputTimeoutMs ?? SILAN_FIRST_OUTPUT_TIMEOUT_MS;
                   const runTimeout = silanRunWallClockBudgetMs(firstOutputMs / 1_000);
-                  const resolvedModel = run.requestedModel ?? binding.selection.model;
+                  let botRunnerModel: string | undefined;
+                  let botRunnerReasoningEffort: typeof run.requestedReasoningEffort;
+                  if (run.actorBot) {
+                    const actorOwner = yield* fenceRunning(job, run);
+                    const actorConv = yield* store.readConversation(actorOwner, run.conversationId);
+                    const actorProfile = yield* service
+                      .loadRunActorBot(job, run, run.actorBot.botId, actorConv.spaceId ?? null)
+                      .pipe(
+                        Effect.catchTags({
+                          SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
+                        }),
+                      );
+                    if (!actorProfile) {
+                      return yield* Effect.fail("accessChanged" as const);
+                    }
+                    if (actorProfile.bot.defaultRunner.kind === "silanModel") {
+                      botRunnerModel = actorProfile.bot.defaultRunner.model;
+                      botRunnerReasoningEffort = actorProfile.bot.defaultRunner.reasoningEffort;
+                    }
+                  }
+                  const effectiveRun =
+                    botRunnerModel === undefined && botRunnerReasoningEffort === undefined
+                      ? run
+                      : {
+                          ...run,
+                          ...(run.requestedModel === undefined && botRunnerModel !== undefined
+                            ? { requestedModel: botRunnerModel }
+                            : {}),
+                          ...(run.requestedReasoningEffort === undefined &&
+                          botRunnerReasoningEffort !== undefined
+                            ? { requestedReasoningEffort: botRunnerReasoningEffort }
+                            : {}),
+                        };
+                  const resolvedModel = effectiveRun.requestedModel ?? binding.selection.model;
                   const resolvedReasoningEffort =
-                    run.requestedReasoningEffort !== undefined
-                      ? run.requestedReasoningEffort
+                    effectiveRun.requestedReasoningEffort !== undefined
+                      ? effectiveRun.requestedReasoningEffort
                       : binding.reasoningEffort;
                   yield* runs.setRunModel(run.id, job.lease, {
                     model: resolvedModel,
@@ -327,7 +360,7 @@ const make = Effect.gen(function* () {
                   return yield* Effect.scoped(
                     foreground(
                       job,
-                      run,
+                      effectiveRun,
                       text,
                       binding,
                       yieldForWork,

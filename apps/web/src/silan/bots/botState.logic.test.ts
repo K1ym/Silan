@@ -101,7 +101,7 @@ function makeBot(
     lifecycle: "active",
     holds: [],
     reportsTo: { kind: "silan" },
-    defaultRunner: { instanceId: "codex" as never, model: "gpt-5.4" },
+    defaultRunner: { kind: "codingCli", instanceId: "codex" as never, model: "gpt-5.4" },
     budgetPolicy: { maxConsecutiveFailures: 3 },
     skillNoteId: null,
     categoryId: null,
@@ -880,10 +880,18 @@ describe("botState.logic", () => {
     // Session-level temporary runner override precedence: group > conversation > bot default.
     const convId = "conv-override" as never;
     const defaultBot = makeBot(BOT_A, "质量核查员", {
-      defaultRunner: { instanceId: "codex" as never, model: "gpt-5" },
+      defaultRunner: { kind: "codingCli", instanceId: "codex" as never, model: "gpt-5" },
     });
-    const claudeRunner = { instanceId: "claude" as never, model: "claude-sonnet-4-6" };
-    const cursorRunner = { instanceId: "cursor" as never, model: "cursor-fast" };
+    const claudeRunner = {
+      kind: "codingCli" as const,
+      instanceId: "claude" as never,
+      model: "claude-sonnet-4-6",
+    };
+    const cursorRunner = {
+      kind: "codingCli" as const,
+      instanceId: "cursor" as never,
+      model: "cursor-fast",
+    };
     expect(
       resolveEffectiveBotRunner({
         bot: defaultBot,
@@ -1267,5 +1275,42 @@ describe("botState.logic", () => {
     );
     expect(filtered.visibleMessages).toEqual([{ id: "q-srv-2" }]);
     expect([...filtered.nextCancelledIds]).toEqual(["q-srv-1"]);
+  });
+
+  it("treats silanModel bots as valid and direct-chat ready even in 0-mount spaces", () => {
+    expect(
+      validateCreateBotDraft({
+        name: "写作助手",
+        summary: "起草文档与长文",
+        runner: { kind: "silanModel" },
+      }),
+    ).toBeNull();
+    expect(
+      diagnoseBotRunnerAvailability(
+        { defaultRunner: { kind: "silanModel" } },
+        [],
+        undefined,
+        undefined,
+        true,
+      ),
+    ).toEqual({ kind: "ready", providerLabel: "Silan" });
+    expect(
+      resolveBotDirectDispatchReadiness({
+        hasActiveDirectAssignment: false,
+        launchTarget: {
+          kind: "pureResearchOnly",
+          spaceId: "space-research" as never,
+          spaceTitle: "调研空间",
+        },
+        botRunnerKind: "silanModel",
+      }),
+    ).toEqual({ kind: "ready" });
+    expect(
+      resolveBotDirectDispatchReadiness({
+        hasActiveDirectAssignment: false,
+        launchTarget: { kind: "none" },
+        botRunnerKind: "silanModel",
+      }),
+    ).toEqual({ kind: "ready" });
   });
 });
