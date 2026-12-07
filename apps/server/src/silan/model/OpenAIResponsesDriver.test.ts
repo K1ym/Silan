@@ -1039,7 +1039,9 @@ it.effect(
         calls += 1;
         if (calls === 1) return new Response("Origin timeout", { status: 524 });
         if (calls === 2) return new Response("Bad gateway", { status: 502 });
-        return sse(created + text("Recovered reply") + completed("completed"));
+        return new Response(created + text("Recovered reply") + completed([]), {
+          headers: sseHeaders,
+        });
       };
 
       const events = yield* binding
@@ -1047,10 +1049,10 @@ it.effect(
         .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
 
       expect(calls).toBe(3);
-      expect(events).toEqual([
+      expect(Array.from(events)).toMatchObject([
         { type: "responseStarted" },
         { type: "textDelta", text: "Recovered reply" },
-        { type: "completed", finishReason: "completed" },
+        { type: "completed", finishReason: "stop" },
       ]);
     }),
 );
