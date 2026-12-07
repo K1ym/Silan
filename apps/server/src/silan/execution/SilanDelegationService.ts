@@ -95,7 +95,7 @@ import {
   validateWorkModelOptions,
   workModelOptionsEqual,
 } from "./workModelOptions.ts";
-import { DELEGATED_WORK_PROJECT_TITLE, workPrompt, workRuntimeMode } from "./workPrompt.ts";
+import { workPrompt, workRuntimeMode } from "./workPrompt.ts";
 
 type Authorize = Effect.Effect<SilanOwner, SilanAccessDeniedError>;
 type Notify = (work: SilanWork, sequence: number) => Effect.Effect<void>;
@@ -1655,42 +1655,10 @@ const make = Effect.gen(function* () {
               }
             }
           } else {
-            const workspaceRoot = path.dirname(work.resource.directory);
-            const { project, created } = yield* execution
-              .bootstrapProject({
-                commandId: CommandId.make(`silan-work:project:${delegation.threadId}`),
-                projectId: ProjectId.make(`silan-work:${work.environmentId}`),
-                title: DELEGATED_WORK_PROJECT_TITLE,
-                workspaceRoot,
-              })
-              .pipe(
-                Effect.catchTags({
-                  SilanExecutionProjectConflictError: (conflict) =>
-                    Effect.succeed({
-                      project: { id: conflict.conflictingProjectId },
-                      created: false,
-                    }),
-                }),
-              );
-            // Existing projects keep a user-chosen title; only the old default is renamed.
-            if (!created && "title" in project && project.title === "Silan Work") {
-              yield* execution
-                .updateProject({
-                  commandId: CommandId.make(`silan-work:rename:${project.id}`),
-                  projectId: project.id,
-                  title: DELEGATED_WORK_PROJECT_TITLE,
-                })
-                .pipe(
-                  Effect.catch((cause) =>
-                    Effect.logWarning("Unable to rename the delegated Work project", {
-                      projectId: project.id,
-                      cause,
-                    }),
-                  ),
-                );
-            }
             yield* execution.initRepository(directory);
-            targetProjectId = project.id;
+            // Retire auto-bootstrapping legacy "Silan Work" fake projects; use the deterministic
+            // internal sandbox projectId directly (read-only compatible with legacy rows).
+            targetProjectId = ProjectId.make(`silan-work:${work.environmentId}`);
           }
           yield* policy.withClaim(authorize, work.id, row.claimId, () => Effect.void);
           let runtimeCredentials: Array<RuntimeCredentialLeaseEntry> | undefined;

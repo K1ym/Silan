@@ -1,4 +1,4 @@
-import { type ProjectId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts";
 import type {
   SilanCredentialApprovalDisclosure,
   SilanCredentialBinding,
@@ -8,10 +8,12 @@ import {
   SilanLaunchBotThreadResult,
   type SilanBot,
   type SilanBotGroup,
+  type SilanBotGroupId,
   type SilanBotProjectMembership,
   type SilanBotRunner,
   type SilanBotThreadAssignment,
   type SilanLaunchBotThreadInput,
+  type SilanMutateBotGroupInput,
 } from "@t3tools/contracts/silan/bots";
 import {
   SilanRevision,
@@ -24,6 +26,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { SilanOwner } from "../../foundation/SilanStore.ts";
 import {
   evaluateBotLaunch,
   intersectBotAccess,
@@ -32,6 +35,7 @@ import {
   type BotLaunchCaller,
 } from "../SilanBotGovernance.ts";
 import type * as SilanExecutionPort from "../port/SilanExecutionPort.ts";
+import { isBlindReviewGroupChange, makeBlindReviewEngine } from "./blindReview.ts";
 import {
   executeBotThreadLaunch,
   resolveUnspacedBotProjectTarget,
@@ -45,7 +49,6 @@ import {
 } from "./botPrompts.ts";
 import type { SilanBotShared } from "./botRunners.ts";
 import {
-  GROUP_DISCUSSION_PROJECT_TITLE,
   decodeAssignment,
   encodeAssignment,
   fail,
@@ -59,16 +62,68 @@ import type { SilanBotThreadSupervisor } from "./botThreadSupervisor.ts";
 import { makeGroupCrud } from "./groupCrud.ts";
 
 const launchThreadReceiptCodec = Schema.fromJsonString(SilanLaunchBotThreadResult);
+const GROUP_DISCUSSION_DIR_SEGMENTS = ["silan", "group-discussions"] as const;
 
 export function makeBotGroups(
   deps: SilanBotDeps,
   shared: SilanBotShared,
   prompts: SilanBotPrompts,
-  governance: SilanBotGovernance,
+  _governance: SilanBotGovernance,
   supervisor: SilanBotThreadSupervisor,
 ) {
-  const { store, sql, digest, lock, execution, spaces, encoder } = deps;
-  const { readActiveGroup, mutateGroup, stopBot } = makeGroupCrud(deps, shared);
+  const { store, sql, digest, lock, execution, spaces, config, fs, path, encoder } = deps;
+  const { readActiveGroup, mutateGroup: mutateGroupCrud, stopBot } = makeGroupCrud(deps, shared);
+  const { mutateBlindReview } = makeBlindReviewEngine(deps, shared, prompts);
+
+  const mutateGroup = Effect.fn("SilanBotService.mutateGroup.dispatch")(function* (
+    authorize: Authorize,
+    input: SilanMutateBotGroupInput,
+    notify: PublishBotEvent,
+  ) {
+    if (isBlindReviewGroupChange(input.change)) {
+      return yield* mutateBlindReview(authorize, { ...input, change: input.change }, notify);
+    }
+    return yield* mutateGroupCrud(authorize, { ...input, change: input.change }, notify);
+  });
+
+  const prepareGroupDiscussionDirectory = Effect.fn("SilanBotService.prepareGroupDiscussionDir")(
+    function* (owner: SilanOwner, groupId: SilanBotGroupId) {
+      if (!config || !fs || !path) {
+        return yield* fail("launchFailed");
+      }
+      const discussionsRoot = yield* Effect.gen(function* () {
+        let directory = yield* fs.realPath(config.baseDir);
+        for (const segment of GROUP_DISCUSSION_DIR_SEGMENTS) {
+          directory = path.join(directory, segment);
+          yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+          const stat = yield* fs.lstat(directory);
+          if (stat.type !== "Directory" || (yield* fs.realPath(directory)) !== directory) {
+            return yield* fail("launchFailed");
+          }
+        }
+        return directory;
+      }).pipe(Effect.mapError(() => fail("launchFailed")));
+
+      const groupHash = yield* digest.digestHex(
+        Digest.sha256,
+        encoder.encode(`${owner.environmentId}:${owner.ownerScope}:${groupId}`),
+      );
+      const groupDirectory = yield* Effect.gen(function* () {
+        const candidate = path.join(discussionsRoot, `group-${groupHash.slice(0, 24)}`);
+        yield* fs.makeDirectory(candidate, { recursive: true, mode: 0o700 });
+        const stat = yield* fs.lstat(candidate);
+        if (stat.type !== "Directory" || (yield* fs.realPath(candidate)) !== candidate) {
+          return yield* fail("launchFailed");
+        }
+        return candidate;
+      }).pipe(Effect.mapError(() => fail("launchFailed")));
+
+      return {
+        projectId: ProjectId.make(`silan-group-discuss:${owner.environmentId}`),
+        directory: groupDirectory,
+      };
+    },
+  );
 
   const launchBotThread = Effect.fn("SilanBotService.launchBotThread")(
     function* (authorize: Authorize, input: SilanLaunchBotThreadInput, notify: PublishBotEvent) {
@@ -208,7 +263,7 @@ export function makeBotGroups(
               : "member";
         }
 
-        let projectTitle = discussionGroup?.title ?? GROUP_DISCUSSION_PROJECT_TITLE;
+        let projectTitle = discussionGroup?.title ?? "Group Discussion";
         let projectWorkspaceRoot: string | undefined;
         if (!discussionOnly) {
           if (targetSpaceId !== null) {
@@ -440,7 +495,7 @@ export function makeBotGroups(
 
         let workspaceStrategy: SilanExecutionPort.SilanThreadWorkspaceStrategy = { type: "root" };
         if (discussionOnly) {
-          const workspace = yield* governance.ensureGroupDiscussionWorkspace(owner, input.groupId!);
+          const workspace = yield* prepareGroupDiscussionDirectory(owner, input.groupId!);
           resolvedProjectId = workspace.projectId;
           workspaceStrategy = { type: "existing_worktree", worktreePath: workspace.directory };
         } else if (

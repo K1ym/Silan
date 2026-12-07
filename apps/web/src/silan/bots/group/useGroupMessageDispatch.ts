@@ -7,16 +7,13 @@ import {
   type EnvironmentId,
   type ServerConfig,
   type ServerProvider,
-  type ThreadId,
 } from "@t3tools/contracts";
 import {
   silanBotRunnerInstanceId,
   type SilanBotGroup,
   SilanBotId,
   SilanBotRosterEntry,
-  SilanBotRunner,
   SilanBotRunnerOverride,
-  SilanBotThreadAssignment,
   SilanBotThreadRole,
 } from "@t3tools/contracts/silan/bots";
 import type { SilanConversation } from "@t3tools/contracts/silan/domain";
@@ -149,7 +146,6 @@ export function useGroupMessageDispatch({
   runnerOverrides,
   rawProviders,
   providerLabelsByInstanceId,
-  groupAssignments,
   spaces,
   serverConfig,
   silanReadiness,
@@ -162,7 +158,6 @@ export function useGroupMessageDispatch({
   onSetComposerOverrides,
   onAppendNotice,
   onRefreshConversationDetail,
-  onStartExistingAssignmentTurn,
 }: {
   readonly environmentId: EnvironmentId | null;
   readonly group: SilanBotGroup | null;
@@ -170,7 +165,6 @@ export function useGroupMessageDispatch({
   readonly runnerOverrides: ReadonlyArray<SilanBotRunnerOverride> | undefined;
   readonly rawProviders: ReadonlyArray<ServerProvider>;
   readonly providerLabelsByInstanceId: ReadonlyMap<string, string>;
-  readonly groupAssignments: ReadonlyArray<SilanBotThreadAssignment>;
   readonly spaces: ReadonlyArray<SilanSpaceEntry>;
   readonly serverConfig: ServerConfig | null;
   readonly silanReadiness: { readonly status: string; readonly modelConfigured?: boolean };
@@ -185,12 +179,6 @@ export function useGroupMessageDispatch({
     notice: Omit<GroupInlineNotice, "id" | "groupId" | "createdAt" | "sortMs">,
   ) => void;
   readonly onRefreshConversationDetail: () => void;
-  readonly onStartExistingAssignmentTurn: (input: {
-    readonly threadId: ThreadId;
-    readonly text: string;
-    readonly effectiveRunner: SilanBotRunner | undefined;
-    readonly readOnly: boolean;
-  }) => Promise<string | null>;
 }) {
   const gt = useGT();
   const launchBotThread = useAtomCommand(silanBots.launchBotThread, { reportFailure: false });
@@ -247,30 +235,6 @@ export function useGroupMessageDispatch({
           providerLabel: runnerAvailability.providerLabel,
         });
         onSetSending(false);
-        return true;
-      }
-
-      const existingAssignment = groupAssignments.find((a) => a.botId === targetBotId);
-      if (existingAssignment) {
-        const turnErr = await onStartExistingAssignmentTurn({
-          threadId: existingAssignment.threadId,
-          text: trimmed,
-          effectiveRunner,
-          readOnly: existingAssignment.effectiveAccess === "readOnly",
-        });
-        onSetSending(false);
-        if (turnErr !== null) {
-          onAppendNotice({
-            userText: trimmed,
-            speakerKind: "bot",
-            botName: targetBot?.name ?? String(targetBotId),
-            ...(targetBot ? { avatarSeed: targetBot.avatar.seed } : {}),
-            role: roleInTask,
-            reason: "failed",
-            detail: turnErr,
-          });
-          return true;
-        }
         return true;
       }
 

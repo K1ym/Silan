@@ -20,8 +20,6 @@ export const workRuntimeMode = (driver: string): RuntimeMode => {
 // The note follows the goal it corrects, so it has to win any conflict with it.
 const REPAIR_NOTE_PREFIX = "Correction from Silan (takes precedence over the goal above):";
 
-export const DELEGATED_WORK_PROJECT_TITLE = "Silan Work";
-
 export function workPrompt(
   work: SilanWork,
   failures: SilanWorkVerificationRecord["criteria"] | undefined,

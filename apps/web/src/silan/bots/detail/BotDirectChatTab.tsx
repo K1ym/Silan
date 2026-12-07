@@ -37,6 +37,32 @@ type TurnItemLike =
     }
   | { readonly type: string; readonly id?: string };
 
+export function buildBotAssignmentTurnItems(
+  assignment: SilanBotThreadAssignment,
+  bot: Pick<SilanBotRosterEntry, "activity">,
+): ReadonlyArray<{ readonly item: TurnItemLike }> {
+  const items: Array<{ readonly item: TurnItemLike }> = [];
+  if (assignment.headline) {
+    items.push({
+      item: {
+        type: "user_message",
+        id: `headline:${assignment.threadId}`,
+        text: assignment.headline,
+      },
+    });
+  }
+  if (bot.activity.threadId === assignment.threadId && bot.activity.headline) {
+    items.push({
+      item: {
+        type: "assistant_message",
+        id: `activity:${assignment.threadId}`,
+        text: bot.activity.headline,
+      },
+    });
+  }
+  return items;
+}
+
 export function BotDirectThreadMessagesView({
   environmentId: _environmentId,
   threadId: _threadId,

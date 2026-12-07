@@ -350,6 +350,98 @@ export const SilanBotGroupMember = Schema.Struct({
 });
 export type SilanBotGroupMember = typeof SilanBotGroupMember.Type;
 
+export const SilanBlindReviewId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+).pipe(Schema.brand("SilanBlindReviewId"));
+export type SilanBlindReviewId = typeof SilanBlindReviewId.Type;
+
+export const SilanBlindReviewStatus = Schema.Literals([
+  "round1_sealed",
+  "round2_critique",
+  "synthesizing",
+  "concluded",
+  "cancelled",
+]);
+export type SilanBlindReviewStatus = typeof SilanBlindReviewStatus.Type;
+
+export const SilanBlindReviewSubject = Schema.Struct({
+  summary: boundedTrimmed(4_000),
+  workId: Schema.optionalKey(SilanWorkId),
+  headCommit: Schema.optionalKey(boundedTrimmed(128)),
+});
+export type SilanBlindReviewSubject = typeof SilanBlindReviewSubject.Type;
+
+export const SilanBlindReviewSeatStatus = Schema.Literals([
+  "pending",
+  "running",
+  "submitted",
+  "abstained",
+]);
+export type SilanBlindReviewSeatStatus = typeof SilanBlindReviewSeatStatus.Type;
+
+export const SilanBlindReviewRound1Entry = Schema.Struct({
+  botId: SilanBotId,
+  status: SilanBlindReviewSeatStatus,
+  sealed: Schema.Boolean,
+  content: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(16_000))),
+  submittedAt: Schema.optionalKey(IsoDateTime),
+  abstainReason: Schema.optionalKey(boundedTrimmed(240)),
+});
+export type SilanBlindReviewRound1Entry = typeof SilanBlindReviewRound1Entry.Type;
+
+export const SilanBlindReviewRound2Entry = Schema.Struct({
+  botId: SilanBotId,
+  status: SilanBlindReviewSeatStatus,
+  critique: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(16_000))),
+  submittedAt: Schema.optionalKey(IsoDateTime),
+  abstainReason: Schema.optionalKey(boundedTrimmed(240)),
+});
+export type SilanBlindReviewRound2Entry = typeof SilanBlindReviewRound2Entry.Type;
+
+export const SilanBlindReviewOwnerDecisionOption = Schema.Struct({
+  id: boundedTrimmed(64),
+  label: boundedTrimmed(160),
+  rationale: Schema.optionalKey(boundedTrimmed(600)),
+});
+export type SilanBlindReviewOwnerDecisionOption = typeof SilanBlindReviewOwnerDecisionOption.Type;
+
+export const SilanBlindReviewOwnerDecision = Schema.Struct({
+  summary: boundedTrimmed(1_000),
+  options: Schema.Array(SilanBlindReviewOwnerDecisionOption).check(
+    Schema.isMinLength(2),
+    Schema.isMaxLength(6),
+  ),
+  chosenOptionId: Schema.optionalKey(boundedTrimmed(64)),
+  decidedAt: Schema.optionalKey(IsoDateTime),
+});
+export type SilanBlindReviewOwnerDecision = typeof SilanBlindReviewOwnerDecision.Type;
+
+export const SilanBlindReviewSynthesis = Schema.Struct({
+  summary: boundedTrimmed(4_000),
+  consensusItems: Schema.Array(boundedTrimmed(600)).check(Schema.isMaxLength(20)),
+  resolvedItems: Schema.Array(boundedTrimmed(600)).check(Schema.isMaxLength(20)),
+  needsOwnerDecision: Schema.optionalKey(SilanBlindReviewOwnerDecision),
+  synthesizedAt: IsoDateTime,
+});
+export type SilanBlindReviewSynthesis = typeof SilanBlindReviewSynthesis.Type;
+
+export const SilanBlindReview = Schema.Struct({
+  id: SilanBlindReviewId,
+  status: SilanBlindReviewStatus,
+  subject: SilanBlindReviewSubject,
+  moderator: SilanProjectLead,
+  seatBotIds: Schema.Array(SilanBotId).check(Schema.isMinLength(2), Schema.isMaxLength(5)),
+  round1: Schema.Array(SilanBlindReviewRound1Entry).check(Schema.isMaxLength(5)),
+  unsealedAt: Schema.optionalKey(IsoDateTime),
+  round2: Schema.Array(SilanBlindReviewRound2Entry).check(Schema.isMaxLength(5)),
+  synthesis: Schema.optionalKey(SilanBlindReviewSynthesis),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  concludedAt: Schema.optionalKey(IsoDateTime),
+});
+export type SilanBlindReview = typeof SilanBlindReview.Type;
+
 export const SilanBotGroup = Schema.Struct({
   id: SilanBotGroupId,
   environmentId: EnvironmentId,
@@ -363,6 +455,8 @@ export const SilanBotGroup = Schema.Struct({
   lead: SilanProjectLead,
   members: Schema.Array(SilanBotGroupMember).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
   lifecycle: SilanLifecycle,
+  activeBlindReview: Schema.optionalKey(Schema.NullOr(SilanBlindReview)),
+  blindReviews: Schema.optionalKey(Schema.Array(SilanBlindReview).check(Schema.isMaxLength(16))),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -765,6 +859,42 @@ export const SilanBotGroupChange = Schema.Union([
     action: Schema.Literal("unarchive"),
     groupId: SilanBotGroupId,
     expectedRevision: SilanRevision,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("startBlindReview"),
+    groupId: SilanBotGroupId,
+    expectedRevision: SilanRevision,
+    reviewId: Schema.optionalKey(SilanBlindReviewId),
+    subject: SilanBlindReviewSubject,
+    seatBotIds: Schema.optionalKey(
+      Schema.Array(SilanBotId).check(Schema.isMinLength(2), Schema.isMaxLength(5)),
+    ),
+    moderator: Schema.optionalKey(SilanProjectLead),
+    autoRun: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("submitBlindReviewSeat"),
+    groupId: SilanBotGroupId,
+    expectedRevision: SilanRevision,
+    reviewId: SilanBlindReviewId,
+    round: Schema.Literals([1, 2]),
+    botId: SilanBotId,
+    content: Schema.optionalKey(Schema.String.check(wellFormed, Schema.isMaxLength(16_000))),
+    abstained: Schema.optionalKey(Schema.Boolean),
+    abstainReason: Schema.optionalKey(boundedTrimmed(240)),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("decideBlindReviewOwnerChoice"),
+    groupId: SilanBotGroupId,
+    expectedRevision: SilanRevision,
+    reviewId: SilanBlindReviewId,
+    optionId: boundedTrimmed(64),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("cancelBlindReview"),
+    groupId: SilanBotGroupId,
+    expectedRevision: SilanRevision,
+    reviewId: SilanBlindReviewId,
   }),
 ]);
 export type SilanBotGroupChange = typeof SilanBotGroupChange.Type;

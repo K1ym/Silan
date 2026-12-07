@@ -2328,7 +2328,7 @@ describe("SilanBotFlows browser interactions", () => {
 
   it("keeps direct Bot message draft and renders inline error when send fails", async () => {
     await setup();
-    mockState.startTurnFailure = new Error("Connection dropped");
+    mockState.launchFailure = new Error("Connection dropped");
     mockState.roster = {
       bots: [
         {
@@ -3250,5 +3250,197 @@ describe("SilanBotFlows browser interactions", () => {
     await expect
       .element(spaceDialog.getByRole("alert"))
       .toHaveTextContent("Local path does not exist");
+  });
+
+  it("hides sealed Round 1 opinions and lets the owner decide a concluded Group blind review", async () => {
+    await setup();
+    const buildTestBot = (id: SilanBotId, name: string, seed: string) => ({
+      id,
+      environmentId: ENV_ID,
+      ownerScope: SCOPE_ID,
+      revision: SilanRevision.make(1),
+      name,
+      avatar: { seed },
+      summary: `${name} reviewer`,
+      instructions: "",
+      source: "ownerCreated" as const,
+      tenancy: "permanent" as const,
+      spaceId: null,
+      originText: null,
+      leaveAt: null,
+      lifecycle: "active" as const,
+      holds: [],
+      reportsTo: { kind: "silan" as const },
+      defaultRunner: {
+        kind: "codingCli" as const,
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+      },
+      budgetPolicy: { maxConsecutiveFailures: 3, dailyCostUsdLimit: 25 },
+      skillNoteId: null,
+      categoryId: null,
+      pinnedAt: null,
+      sortOrder: 0,
+      proposal: null,
+      createdAt: NOW as never,
+      updatedAt: NOW as never,
+      activity: { state: "idle" as const, headline: "Ready" },
+      memberships: [],
+      spaceMemberships: [],
+    });
+    const BOT_B = SilanBotId.make("bot-auditor");
+    const botA = buildTestBot(BOT_A, "Architect", "eng");
+    const botB = buildTestBot(BOT_B, "Auditor", "qa");
+    const initialRoster: SilanGetBotRosterResult = {
+      bots: [botA, botB],
+      categories: [],
+      groups: [
+        {
+          id: GROUP_ID,
+          environmentId: ENV_ID,
+          ownerScope: SCOPE_ID,
+          revision: SilanRevision.make(3),
+          title: "Blind Review Room",
+          goal: "Evaluate architecture independently",
+          spaceId: null,
+          projectId: null,
+          conversationId: null,
+          lead: { kind: "silan" },
+          members: [
+            { botId: BOT_A, role: "reviewer" },
+            { botId: BOT_B, role: "reviewer" },
+          ],
+          lifecycle: "active",
+          activeBlindReview: {
+            id: "brv_sealed_ui" as never,
+            status: "round1_sealed",
+            subject: { summary: "Check cache invalidation strategy", headCommit: "4176507b" },
+            moderator: { kind: "silan" },
+            seatBotIds: [BOT_A, BOT_B],
+            round1: [
+              {
+                botId: BOT_A,
+                status: "submitted",
+                sealed: true,
+                content: "HIDDEN_SEALED_CONTENT_SHOULD_NOT_RENDER",
+                submittedAt: NOW as never,
+              },
+              {
+                botId: BOT_B,
+                status: "pending",
+                sealed: true,
+              },
+            ],
+            round2: [],
+            createdAt: NOW as never,
+            updatedAt: NOW as never,
+          },
+          createdAt: NOW as never,
+          updatedAt: NOW as never,
+        },
+      ],
+      projectGovernance: [],
+      spaceGovernance: [],
+      threadAssignments: [],
+      pendingDecisions: [],
+      sequence: 1,
+    };
+    mockState.roster = initialRoster;
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+      { router: `/groups/${GROUP_ID}` },
+    );
+
+    const card = screen.getByTestId("group-blind-review-card");
+    await expect.element(card).toBeVisible();
+    await expect.element(card).toHaveAttribute("data-status", "round1_sealed");
+    expect(screen.container.textContent).not.toContain("HIDDEN_SEALED_CONTENT_SHOULD_NOT_RENDER");
+
+    // Re-render with concluded synthesis containing an owner strategic decision.
+    mockState.roster = {
+      ...initialRoster,
+      groups: [
+        {
+          ...initialRoster.groups[0]!,
+          revision: SilanRevision.make(5),
+          activeBlindReview: {
+            id: "brv_concluded_ui" as never,
+            status: "concluded",
+            subject: { summary: "Check cache invalidation strategy" },
+            moderator: { kind: "silan" },
+            seatBotIds: [BOT_A, BOT_B],
+            round1: [
+              {
+                botId: BOT_A,
+                status: "submitted",
+                sealed: false,
+                content: "Unsealed Alpha review",
+                submittedAt: NOW as never,
+              },
+              {
+                botId: BOT_B,
+                status: "submitted",
+                sealed: false,
+                content: "Unsealed Beta review",
+                submittedAt: NOW as never,
+              },
+            ],
+            unsealedAt: NOW as never,
+            round2: [
+              {
+                botId: BOT_A,
+                status: "submitted",
+                critique: "Beta missed TTL jitter",
+                submittedAt: NOW as never,
+              },
+              {
+                botId: BOT_B,
+                status: "submitted",
+                critique: "Alpha overlooked cold start",
+                submittedAt: NOW as never,
+              },
+            ],
+            synthesis: {
+              summary: "Add jittered TTL and pick invalidation transport.",
+              consensusItems: ["Add jitter to cache TTL"],
+              resolvedItems: ["Cold start storm mitigated by singleflight"],
+              needsOwnerDecision: {
+                summary: "Choose invalidation transport",
+                options: [
+                  { id: "pubsub", label: "Redis Pub/Sub", rationale: "Lowest latency" },
+                  { id: "poll", label: "Versioned polling", rationale: "Simpler ops" },
+                ],
+              },
+              synthesizedAt: NOW as never,
+            },
+            createdAt: NOW as never,
+            updatedAt: NOW as never,
+            concludedAt: NOW as never,
+          },
+        },
+      ],
+    };
+
+    await screen.rerender(
+      <SidebarProvider>
+        <SilanGroupPage groupId={GROUP_ID} search={{ environmentId: ENV_ID }} />
+      </SidebarProvider>,
+    );
+
+    const decisionBox = screen.getByTestId("blind-review-owner-decision");
+    await expect.element(decisionBox).toBeVisible();
+    const chooseBtns = decisionBox.getByRole("button", { name: "Choose this option" });
+    await userEvent.click(chooseBtns.first());
+
+    const decideCall = mockState.calls.find(
+      (call) =>
+        call.label === silanBots.mutateBotGroup.label &&
+        (call.value as { input?: { change?: { action?: string } } })?.input?.change?.action ===
+          "decideBlindReviewOwnerChoice",
+    );
+    expect(decideCall).toBeDefined();
   });
 });

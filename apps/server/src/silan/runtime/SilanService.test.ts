@@ -1036,7 +1036,7 @@ it.effect(
       const db = path.join(directory, "silan.sqlite");
       const fromDisk = () => silanLayer.pipe(Layer.provide(SqlitePersistence.layerFromPath(db)));
 
-      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 138);
+      assert.equal(SILAN_BUILD_MIGRATION_HEAD, 139);
       const at99 = silanLayer.pipe(
         Layer.provideMerge(
           Layer.effectDiscard(runMigrations({ silanToMigrationInclusive: 99 })).pipe(
@@ -6590,35 +6590,29 @@ it.effect.each([
           work.resource.directory,
         );
         assert.include(launch.initialMessage?.text ?? "", "Stay inside the current directory");
-        assert.equal(harness.projectBootstraps.at(-1)?.title, "Silan Work");
+        assert.equal(launch.projectId, ProjectId.make(`silan-work:${work.environmentId}`));
+        assert.lengthOf(harness.projectBootstraps, 0);
         assert.lengthOf(harness.projectUpdates, 0);
       }).pipe(Effect.provide(harness.layer));
     }),
 );
 
-it.effect.each([
-  { existingTitle: "Silan Work", failUpdate: false, expectedTitles: ["Silan Work"] },
-  { existingTitle: "My Work", failUpdate: false, expectedTitles: [] },
-  { existingTitle: "Silan Work", failUpdate: true, expectedTitles: ["Silan Work"] },
-] as const)(
-  "renames an existing '$existingTitle' Work project only at the old default (failUpdate=$failUpdate)",
-  ({ existingTitle, failUpdate, expectedTitles }) =>
+it.effect(
+  "runs sandbox Work without bootstrapping or mutating a legacy 'Silan Work' fake project",
+  () =>
     Effect.gen(function* () {
       const harness = yield* delegationFixture(undefined, undefined, undefined, {
-        existingTitle,
-        failUpdate,
+        existingTitle: "Silan Work",
+        failUpdate: false,
       });
       yield* Effect.gen(function* () {
-        const { start, request } = yield* harness.prepare();
+        const { start, request, work } = yield* harness.prepare();
         yield* start({ ...request });
-        assert.ok(harness.launches.at(-1));
-        assert.deepEqual(
-          harness.projectUpdates.map((update) => update.title),
-          [...expectedTitles],
-        );
-        for (const update of harness.projectUpdates) {
-          assert.equal(update.projectId, ProjectId.make("silan-work-project"));
-        }
+        const launch = harness.launches.at(-1);
+        assert.ok(launch);
+        assert.equal(launch.projectId, ProjectId.make(`silan-work:${work.environmentId}`));
+        assert.lengthOf(harness.projectBootstraps, 0);
+        assert.lengthOf(harness.projectUpdates, 0);
       }).pipe(Effect.provide(harness.layer));
     }),
 );

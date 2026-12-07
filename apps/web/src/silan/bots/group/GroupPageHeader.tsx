@@ -1,8 +1,8 @@
 import { type EnvironmentId } from "@t3tools/contracts";
 import type { SilanBotGroup, SilanBotId, SilanBotRosterEntry } from "@t3tools/contracts/silan/bots";
 import { Link } from "@tanstack/react-router";
-import { useGT } from "gt-react";
-import { InfoIcon, PanelRightIcon } from "lucide-react";
+import { useGT, useLocale } from "gt-react";
+import { InfoIcon, PanelRightIcon, ScaleIcon } from "lucide-react";
 
 import { Button } from "../../../components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "../../../components/ui/empty";
@@ -50,6 +50,11 @@ export function GroupEmptyShell({
   );
 }
 
+const BLIND_REVIEW_HEADER_LABELS = {
+  zh: { active: "盲评进行中", start: "发起双轮盲评" },
+  en: { active: "Review active", start: "Start blind review" },
+} as const;
+
 export function GroupPageHeader({
   anchorRef,
   environmentId,
@@ -65,6 +70,9 @@ export function GroupPageHeader({
   groupDetailsOpen,
   groupDetailsPopoverHandle,
   rightPanelOpen,
+  canStartBlindReview,
+  blindReviewActive,
+  onStartBlindReview,
   onToggleGroupDetails,
   onToggleInlineGroupDetails,
   onToggleRightPanel,
@@ -83,11 +91,22 @@ export function GroupPageHeader({
   readonly groupDetailsOpen: boolean;
   readonly groupDetailsPopoverHandle: ReturnType<typeof PopoverCreateHandle>;
   readonly rightPanelOpen: boolean;
+  readonly canStartBlindReview: boolean;
+  readonly blindReviewActive: boolean;
+  readonly onStartBlindReview: () => void;
   readonly onToggleGroupDetails: () => void;
   readonly onToggleInlineGroupDetails: () => void;
   readonly onToggleRightPanel: () => void;
 }) {
   const gt = useGT();
+  const isZh = useLocale()?.toLowerCase().startsWith("zh") ?? false;
+  const blindReviewBtnLabel = isZh
+    ? blindReviewActive
+      ? BLIND_REVIEW_HEADER_LABELS.zh.active
+      : BLIND_REVIEW_HEADER_LABELS.zh.start
+    : blindReviewActive
+      ? BLIND_REVIEW_HEADER_LABELS.en.active
+      : BLIND_REVIEW_HEADER_LABELS.en.start;
   return (
     <WorkspacePageHeader ref={anchorRef} electron={isElectron}>
       <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
@@ -130,6 +149,19 @@ export function GroupPageHeader({
         </div>
 
         <div className="[-webkit-app-region:no-drag] flex shrink-0 items-center gap-1.5">
+          {group.lifecycle === "active" ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canStartBlindReview || blindReviewActive}
+              data-testid="group-start-blind-review-btn"
+              onClick={onStartBlindReview}
+            >
+              <ScaleIcon className="size-3.5" />
+              <span>{blindReviewBtnLabel}</span>
+            </Button>
+          ) : null}
+
           <Tooltip>
             <TooltipTrigger
               render={

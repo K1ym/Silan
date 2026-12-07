@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { SILAN_FLOWER_PATH } from "@t3tools/client-runtime/state/silan";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import type { SilanBotId, SilanBotRunner } from "@t3tools/contracts/silan/bots";
@@ -10,13 +11,15 @@ import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import type { SilanWork } from "@t3tools/contracts/silan/work";
+import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { cn } from "../../../lib/utils";
-import { useProjects } from "../../../state/entities";
+import { useEnvironmentQuery } from "../../../state/query";
+import { silan } from "../../../state/silan";
 import type { ChatFileAttachment } from "../../../types";
 import type { SilanCitationEntity, SilanEntityPauseState } from "../stream/SilanEntityChip";
 import { formatSilanTraceVerb, SilanTraceExpandedItem } from "./SilanTraceExpandedItem";
@@ -30,6 +33,7 @@ import {
 } from "./SilanTurnTrace.logic";
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+const noCapabilityAtom = Atom.make(false);
 
 export function SilanTurnTrace({
   hostRef,
@@ -110,10 +114,17 @@ export function SilanTurnTrace({
 }) {
   const gt = useGT();
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY);
-  const allProjects = useProjects();
-  const hasWorkspaceProject = allProjects.some(
-    (project) => project.environmentId === hostRef.environmentId,
+  const spacesSupported = useAtomValue(
+    typeof silan.spacesCapability === "function"
+      ? silan.spacesCapability(hostRef.environmentId)
+      : noCapabilityAtom,
   );
+  const mountableProjectsQuery = useEnvironmentQuery(
+    spacesSupported && typeof silan.mountableProjectsAtom === "function"
+      ? silan.mountableProjectsAtom(hostRef.environmentId, null)
+      : null,
+  );
+  const hasWorkspaceProject = (mountableProjectsQuery.data?.projects.length ?? 0) > 0;
 
   const effectiveRun = forceSettled ? { ...run, status: "completed" as const } : run;
   const trace = projectSilanTurnTrace({

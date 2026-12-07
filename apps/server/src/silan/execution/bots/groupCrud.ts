@@ -60,7 +60,16 @@ export function makeGroupCrud(deps: SilanBotDeps, shared: SilanBotShared) {
   });
 
   const mutateGroup = Effect.fn("SilanBotService.mutateGroup")(
-    function* (authorize: Authorize, input: SilanMutateBotGroupInput, notify: PublishBotEvent) {
+    function* (
+      authorize: Authorize,
+      input: SilanMutateBotGroupInput & {
+        readonly change: Extract<
+          SilanMutateBotGroupInput["change"],
+          { readonly action: "create" | "update" | "archive" | "unarchive" }
+        >;
+      },
+      notify: PublishBotEvent,
+    ) {
       let syncedConversation: SilanConversation | undefined;
       let syncedConversationSequence: number | undefined;
       const committed = yield* store.commitBotCommand({

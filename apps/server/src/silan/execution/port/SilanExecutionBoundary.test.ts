@@ -208,16 +208,10 @@ it.effect("keeps execution/bots submodules strictly acyclic", () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-const LEGACY_WEB_T3_COUPLING_ALLOWLIST = new Set<string>([
-  "bots/SilanBotPage.tsx",
-  "bots/SilanGroupPage.tsx",
-  "chat/SilanConversationView.tsx",
-  "chat/thinking/SilanTurnTrace.tsx",
-  "shell/silanShellState.ts",
-]);
+const LEGACY_WEB_T3_COUPLING_ALLOWLIST = new Set<string>([]);
 
 const WEB_T3_COUPLING_PATTERN =
-  /\b(?:threadEnvironment|useThreadShells|useThreadVisibleTurnItems|useProjects)\b/;
+  /\b(?:threadEnvironment|useThreadShells|useThreadVisibleTurnItems|useProjects|useDelegatedUnderParent|useVisibleThreadShells)\b/;
 
 it.effect("ratchets direct T3 thread/project state usage in apps/web/src/silan (shrink-only)", () =>
   Effect.gen(function* () {

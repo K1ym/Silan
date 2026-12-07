@@ -2848,11 +2848,11 @@ it.effect(
         expect(dir1.startsWith(baseReal)).toBe(true);
         expect(launch1?.initialMessage?.text).toContain("no mounted code repository");
 
-        // Internal discussion project is archived and excluded from mountable projects.
+        // Pure discussion groups do not bootstrap a fake "Silan Group Discussions" project.
         const internalProj = projectStore.get(
           ProjectId.make(`silan-group-discuss:${environmentId}`),
         );
-        expect(internalProj?.archivedAt).not.toBeNull();
+        expect(internalProj).toBeUndefined();
         const mountables = yield* silan.listMountableProjects(owner, {});
         expect(mountables.projects.map((p) => p.projectId)).toEqual([realRepoProjectId]);
 

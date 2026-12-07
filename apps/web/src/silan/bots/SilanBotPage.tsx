@@ -1,10 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { type ProjectId, type ThreadId } from "@t3tools/contracts";
 import {
   silanBotRunnerEqual,
   type SilanBotMembershipPatch,
-  type SilanBotRosterEntry,
   type SilanBotRunner,
   type SilanBotSpaceMembershipPatch,
   type SilanBotThreadAssignment,
@@ -30,13 +28,12 @@ import { ScrollArea } from "../../components/ui/scroll-area";
 import { SidebarInset, useSidebarInsetBackground } from "../../components/ui/sidebar";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
-import { newMessageId, randomUUID } from "../../lib/utils";
+import { randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
-import { useProjects, useThreadShells, useThreadVisibleTurnItems } from "../../state/entities";
+import { useEnvironmentQuery } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
-import { threadEnvironment } from "../../state/threads";
+import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { CreateBotDialog, KeepTemporaryBotDialog, formatBotSourceBadge } from "./BotFlows";
@@ -69,6 +66,7 @@ import {
 import {
   BotDirectChatTab,
   BotDirectThreadMessagesView,
+  buildBotAssignmentTurnItems,
   NEW_THREAD_SENTINEL,
 } from "./detail/BotDirectChatTab";
 import { BotSkillsAndNotesTab } from "./detail/BotSkillsAndNotesTab";
@@ -83,45 +81,7 @@ import { CreateGroupDialog } from "./SilanGroupPage";
 
 const emptyProvidersAtom = Atom.make<ReadonlyArray<never>>([]);
 const emptyServerConfigAtom = Atom.make<null>(null);
-
-function isThreadRunning(status: string): boolean {
-  return (
-    status === "preparing" || status === "queued" || status === "starting" || status === "running"
-  );
-}
-
-function BotDirectThreadMessages({
-  environmentId,
-  threadId,
-  bot,
-  spaceTitle,
-  mountLabel,
-  branch,
-  cwd,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly bot: SilanBotRosterEntry;
-  readonly spaceTitle: string | null;
-  readonly mountLabel: string | null;
-  readonly branch: string | null;
-  readonly cwd: string | undefined;
-}) {
-  const threadRef = scopeThreadRef(environmentId, threadId);
-  const turnItems = useThreadVisibleTurnItems(threadRef);
-  return (
-    <BotDirectThreadMessagesView
-      environmentId={environmentId}
-      threadId={threadId}
-      turnItems={turnItems}
-      bot={bot}
-      spaceTitle={spaceTitle}
-      mountLabel={mountLabel}
-      branch={branch}
-      cwd={cwd}
-    />
-  );
-}
+const noCapabilityAtom = Atom.make(false);
 
 export function SilanBotPage({
   botId,
@@ -137,6 +97,17 @@ export function SilanBotPage({
   const workspace = useSilanBotWorkspace(environmentId);
   const spacesQuery = useSilanSpaces(environmentId);
   const spaces = spacesQuery.spaces;
+  const spacesSupported = useAtomValue(
+    environmentId !== null && typeof silan.spacesCapability === "function"
+      ? silan.spacesCapability(environmentId)
+      : noCapabilityAtom,
+  );
+  const mountableProjectsQuery = useEnvironmentQuery(
+    environmentId !== null && spacesSupported && typeof silan.mountableProjectsAtom === "function"
+      ? silan.mountableProjectsAtom(environmentId, null)
+      : null,
+  );
+  const mountableProjects = mountableProjectsQuery.data?.projects ?? [];
   const rawProviders = useAtomValue(
     environmentId === null ? emptyProvidersAtom : providersIgnoringCheckedAtAtom(environmentId),
   );
@@ -154,8 +125,6 @@ export function SilanBotPage({
   const providerEntries = deriveProviderInstanceEntries(rawProviders);
   const resolvedBot = workspace.roster?.bots.find((candidate) => candidate.id === botId) ?? null;
   const lightChat = useBotLightDirectChat({ environmentId, bot: resolvedBot });
-  const allProjects = useProjects();
-  const threadShells = useThreadShells(environmentId !== null);
 
   const mutateBot = useAtomCommand(silanBots.mutateBot, { reportFailure: false });
   const setSpaceGovernance = useAtomCommand(silanBots.setSpaceGovernance, {
@@ -163,9 +132,6 @@ export function SilanBotPage({
   });
   const launchBotThread = useAtomCommand(silanBots.launchBotThread, { reportFailure: false });
   const stopBot = useAtomCommand(silanBots.stopBot, { reportFailure: false });
-  const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
-    reportFailure: false,
-  });
 
   const activeTab: BotDetailTab = search.tab ?? "chat";
   const [selectedThreadKey, setSelectedThreadKey] = useState<string>("");
@@ -255,8 +221,31 @@ export function SilanBotPage({
   const botsById = new Map((roster?.bots ?? []).map((item) => [item.id, item] as const));
   const categories = roster?.categories ?? [];
   const groupsById = new Map((roster?.groups ?? []).map((item) => [item.id, item] as const));
-  const envProjects = allProjects.filter((p) => p.environmentId === environmentId);
-  const projectNamesById = new Map(envProjects.map((p) => [p.id, p.title] as const));
+  const projectNamesById = new Map<ProjectId, string>();
+  const projectRootsById = new Map<ProjectId, string>();
+  const projectBranchesById = new Map<ProjectId, string | null>();
+  for (const space of spaces) {
+    for (const mount of space.mounts) {
+      if (!projectNamesById.has(mount.projectId))
+        projectNamesById.set(
+          mount.projectId,
+          mount.label ?? mount.repoTitle ?? mount.workspaceRoot ?? String(mount.projectId),
+        );
+      if (mount.workspaceRoot !== null && !projectRootsById.has(mount.projectId))
+        projectRootsById.set(mount.projectId, mount.workspaceRoot);
+      if (!projectBranchesById.has(mount.projectId))
+        projectBranchesById.set(
+          mount.projectId,
+          mount.currentBranch ?? mount.defaultBranch ?? null,
+        );
+    }
+  }
+  for (const project of mountableProjects) {
+    if (!projectNamesById.has(project.projectId))
+      projectNamesById.set(project.projectId, project.title);
+    if (!projectRootsById.has(project.projectId))
+      projectRootsById.set(project.projectId, project.workspaceRoot);
+  }
 
   const joinedSpaces = resolveBotJoinedSpaces(bot, spaces);
   const joinedSpaceIds = new Set(joinedSpaces.map((s) => s.spaceId));
@@ -268,31 +257,34 @@ export function SilanBotPage({
     bot,
     spaces,
     preferredSpaceId,
-    fallbackProjectId: envProjects[0]?.id ?? null,
+    fallbackProjectId: mountableProjects[0]?.projectId ?? null,
   });
-
-  const shellsByThreadId = new Map<ThreadId, (typeof threadShells)[number]>();
-  for (const shell of threadShells) {
-    if (shell.environmentId === environmentId) {
-      shellsByThreadId.set(shell.id, shell);
-    }
-  }
 
   const botAssignments: ReadonlyArray<SilanBotThreadAssignment> = (roster?.threadAssignments ?? [])
     .filter((assignment) => assignment.botId === bot.id)
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 
+  const shellsByThreadId = new Map<
+    ThreadId,
+    { readonly title?: string | null; readonly branch?: string | null }
+  >(
+    botAssignments.map((assignment) => [
+      assignment.threadId,
+      {
+        title: assignment.headline,
+        branch: projectBranchesById.get(assignment.projectId) ?? null,
+      },
+    ]),
+  );
+
   const directAssignments = botAssignments.filter((assignment) => assignment.groupId === null);
-  const activeAssignments = botAssignments.filter((assignment) => {
-    const shell = shellsByThreadId.get(assignment.threadId);
-    if (shell?.latestRun && isThreadRunning(shell.latestRun.status)) return true;
-    return (
+  const activeAssignments = botAssignments.filter(
+    (assignment) =>
       (bot.activity.state === "thinking" ||
         bot.activity.state === "working" ||
         bot.activity.state === "needsYou") &&
-      bot.activity.threadId === assignment.threadId
-    );
-  });
+      bot.activity.threadId === assignment.threadId,
+  );
   const recentAssignments = botAssignments.filter(
     (assignment) => !activeAssignments.some((active) => active.threadId === assignment.threadId),
   );
@@ -538,28 +530,27 @@ export function SilanBotPage({
     }
 
     if (activeDirectAssignment) {
-      const turnRes = await startThreadTurn({
+      const followUpRes = await launchBotThread({
         environmentId,
         input: {
-          threadId: activeDirectAssignment.threadId,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            text: trimmed,
-            attachments: [],
-          },
-          runtimeMode:
-            activeDirectAssignment.effectiveAccess === "readOnly"
-              ? "approval-required"
-              : "auto-accept-edits",
-          interactionMode: "default",
+          commandId: SilanCommandId.make(randomUUID()),
+          botId: bot.id,
+          ...(activeDirectAssignment.spaceId ? { spaceId: activeDirectAssignment.spaceId } : {}),
+          ...(activeDirectAssignment.mountId ? { mountId: activeDirectAssignment.mountId } : {}),
+          projectId: activeDirectAssignment.projectId,
+          roleInTask: activeDirectAssignment.roleInTask,
+          title: trimmed.slice(0, 72),
+          initialMessage: trimmed,
         },
       });
       setSending(false);
-      const err = extractBotCommandErrorMessage(turnRes, gt);
+      const err = extractBotCommandErrorMessage(followUpRes, gt);
       if (err !== null) {
         setComposerError(err);
         return;
+      }
+      if (AsyncResult.isSuccess(followUpRes)) {
+        setSelectedThreadKey(followUpRes.value.threadId);
       }
       setComposerText("");
       return;
@@ -801,19 +792,17 @@ export function SilanBotPage({
                         runs={lightChat.runs}
                       />
                     ) : activeDirectAssignment ? (
-                      <BotDirectThreadMessages
+                      <BotDirectThreadMessagesView
                         environmentId={environmentId}
                         threadId={activeDirectAssignment.threadId}
+                        turnItems={buildBotAssignmentTurnItems(activeDirectAssignment, bot)}
                         bot={bot}
                         spaceTitle={activeDirectSpaceMeta?.spaceTitle ?? null}
                         mountLabel={activeDirectSpaceMeta?.mountLabel ?? null}
                         branch={
                           shellsByThreadId.get(activeDirectAssignment.threadId)?.branch ?? null
                         }
-                        cwd={
-                          envProjects.find((p) => p.id === activeDirectAssignment.projectId)
-                            ?.workspaceRoot
-                        }
+                        cwd={projectRootsById.get(activeDirectAssignment.projectId)}
                       />
                     ) : null
                   }

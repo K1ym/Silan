@@ -6,8 +6,11 @@ import {
   summarizeSilanEnvironmentFacts,
   type SilanHeaderState,
   type SilanNowState,
+  type SilanNowThreadInput,
+  type SilanSidebarProjectInput,
+  type SilanSidebarThreadInput,
 } from "@t3tools/client-runtime/state/silan";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type { SilanGetBotRosterResult } from "@t3tools/contracts/silan/bots";
 import type { SilanCredentialRequestRecord } from "@t3tools/contracts/silan/credentials";
 import type { SilanConversationId } from "@t3tools/contracts/silan/domain";
@@ -22,11 +25,11 @@ import {
 } from "../../components/silan/SilanConversation.logic";
 import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useDelegatedUnderParent, useProjects, useVisibleThreadShells } from "../../state/entities";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { silanNowAgendaQueryAtom } from "../her/inProgress/silanTemporalQueries";
+import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { isSilanCompanionPath } from "./silanCompanionNavigation";
 
 export const silanEnvironmentSelectionAtom = Atom.family(
@@ -135,6 +138,12 @@ const emptyPendingCredentialRequestsAtom = Atom.make<ReadonlyArray<SilanCredenti
   [],
 );
 
+type SilanShellThreadStub = SilanNowThreadInput &
+  SilanSidebarThreadInput & { readonly environmentId: EnvironmentId };
+
+const EMPTY_DELEGATED_UNDER_PARENT: ReadonlySet<string> = new Set();
+const EMPTY_SHELL_THREADS: ReadonlyArray<SilanShellThreadStub> = [];
+
 const dismissedNowDoneKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
   Atom.withLabel("silan-dismissed-now-done"),
@@ -204,11 +213,19 @@ export function useSilanShellEnvironmentState() {
     environmentId === null ? noLastSyncedAtAtom : lastSyncedAtAtom(environmentId),
   );
   const now = useMinuteNow();
-  const projects = useProjects();
-  const threads = useVisibleThreadShells();
-  const delegatedUnderParentKeys = useDelegatedUnderParent();
   const dismissedDoneKeys = useAtomValue(dismissedNowDoneKeysAtom);
   const environmentReady = environmentId !== null && selection.status === "ready";
+  const spacesView = useSilanSpaces(environmentReady ? environmentId : null);
+  const spacesSupported = useAtomValue(
+    environmentReady && typeof silan.spacesCapability === "function"
+      ? silan.spacesCapability(environmentId)
+      : noCapabilityAtom,
+  );
+  const mountableProjectsQuery = useEnvironmentQuery(
+    environmentReady && spacesSupported && typeof silan.mountableProjectsAtom === "function"
+      ? silan.mountableProjectsAtom(environmentId, null)
+      : null,
+  );
   const environmentWorks = useAtomValue(
     environmentReady ? silan.environmentWorksAtom(environmentId) : emptyEnvironmentWorksAtom,
   );
@@ -254,14 +271,39 @@ export function useSilanShellEnvironmentState() {
   const botDecisions = botRoster?.pendingDecisions;
   const threadAssignments = botRoster?.threadAssignments;
 
-  const envProjects =
-    environmentId === null
-      ? []
-      : projects.filter((project) => project.environmentId === environmentId);
-  const envThreads =
-    environmentId === null
-      ? []
-      : threads.filter((thread) => thread.environmentId === environmentId);
+  const envProjects: ReadonlyArray<SilanSidebarProjectInput> = (() => {
+    if (environmentId === null) return [];
+    const byId = new Map<ProjectId, SilanSidebarProjectInput>();
+    for (const space of spacesView.spaces) {
+      for (const mount of space.mounts) {
+        if (mount.workspaceRoot === null || byId.has(mount.projectId)) continue;
+        byId.set(mount.projectId, {
+          id: mount.projectId,
+          environmentId,
+          title: mount.label ?? mount.repoTitle ?? mount.workspaceRoot,
+          workspaceRoot: mount.workspaceRoot,
+          createdAt: mount.createdAt,
+          updatedAt: mount.updatedAt,
+        });
+      }
+    }
+    const fallbackIso = now.toISOString();
+    for (const project of mountableProjectsQuery.data?.projects ?? []) {
+      if (byId.has(project.projectId)) continue;
+      byId.set(project.projectId, {
+        id: project.projectId,
+        environmentId,
+        title: project.title,
+        workspaceRoot: project.workspaceRoot,
+        createdAt: fallbackIso,
+        updatedAt: fallbackIso,
+      });
+    }
+    return [...byId.values()];
+  })();
+  const threads = EMPTY_SHELL_THREADS;
+  const envThreads = EMPTY_SHELL_THREADS;
+  const delegatedUnderParentKeys = EMPTY_DELEGATED_UNDER_PARENT;
 
   const offline = environmentId !== null && selection.status === "offline";
   const botRosterLoading = environmentReady && AsyncResult.isInitial(botRosterResult);

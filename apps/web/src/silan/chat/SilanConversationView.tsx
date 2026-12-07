@@ -35,7 +35,6 @@ import {
 } from "../../silan/shell/silanShellState";
 import { SilanCompanionAvatar } from "../../silan/silanAvatars";
 import { useSilanSpacesState } from "../../silan/spaces";
-import { useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
@@ -180,9 +179,7 @@ export function SilanConversation({
     }
   }
 
-  const allProjects = useProjects();
-  const projects = id === null ? [] : allProjects.filter((project) => project.environmentId === id);
-  const { spaces: envSpaces } = useSilanSpacesState(id);
+  const { spaces: envSpaces, mountableProjects } = useSilanSpacesState(id);
   const workSupported = useAtomValue(id === null ? noCapability : silan.workCapability(id));
   const topicWorksResult = useAtomValue(
     id !== null && workSupported && search.conversationId
@@ -288,10 +285,28 @@ export function SilanConversation({
     if (activeMount) return activeMount.projectId;
     return null;
   })();
-  const selectedProject =
-    inferredProjectId !== null
-      ? (projects.find((project) => project.id === inferredProjectId) ?? null)
-      : null;
+  const selectedProject = (() => {
+    if (inferredProjectId === null) return null;
+    for (const space of envSpaces) {
+      const mount = space.mounts.find((m) => m.projectId === inferredProjectId);
+      if (mount && mount.workspaceRoot !== null) {
+        return {
+          id: mount.projectId,
+          title: mount.label ?? mount.repoTitle ?? mount.workspaceRoot,
+          workspaceRoot: mount.workspaceRoot,
+        };
+      }
+    }
+    const mountable = mountableProjects.find((p) => p.projectId === inferredProjectId);
+    if (mountable) {
+      return {
+        id: mountable.projectId,
+        title: mountable.title,
+        workspaceRoot: mountable.workspaceRoot,
+      };
+    }
+    return null;
+  })();
 
   const activeGroup =
     botRoster && search.conversationId

@@ -1,17 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
-import type {
-  SilanBotGroupId,
-  SilanBotRosterEntry,
-  SilanBotThreadAssignment,
-} from "@t3tools/contracts/silan/bots";
+import { CommandId, type ThreadId } from "@t3tools/contracts";
+import type { SilanBotThreadAssignment } from "@t3tools/contracts/silan/bots";
 import type {
   SilanConversationMessage,
   SilanMessageId,
   SilanQueuedMessage as ContractSilanQueuedMessage,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
+import { SilanCommandId, type SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
@@ -29,7 +24,7 @@ import { PopoverCreateHandle } from "../../components/ui/popover";
 import { ScrollArea } from "../../components/ui/scroll-area";
 import { SidebarInset, useSidebarInsetBackground } from "../../components/ui/sidebar";
 import { useClientSettings } from "../../hooks/useSettings";
-import { newMessageId, randomUUID } from "../../lib/utils";
+import { randomUUID } from "../../lib/utils";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   selectThreadPanelOpen,
@@ -37,19 +32,16 @@ import {
   silanGroupPanelRef,
   useRightPanelStore,
 } from "../../rightPanelStore";
-import { useProjects, useThreadShells, useThreadVisibleTurnItems } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { silan } from "../../state/silan";
-import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { silanEnvironmentSearch } from "../shell/silanSearch";
 import { silanEnvironmentSelectionAtom } from "../shell/silanShellState";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { BotDecisionCard } from "./BotDecisionCard";
 import { CreateBotDialog } from "./BotFlows";
-import { extractBotCommandErrorMessage, useSilanBotWorkspace } from "./botOperations";
+import { silanBots, useSilanBotWorkspace } from "./botOperations";
 import {
   buildGroupSilanTimelineEntries,
   clearBotGroupSearchOverlay,
@@ -58,10 +50,10 @@ import {
   resolveGroupBoundSpace,
   summarizeGroupActiveWork,
   summarizeGroupMemberPresence,
-  type BotAvatarRingState,
   type BotGroupDialog,
   type BotGroupSearch,
 } from "./botState.logic";
+import { GroupBlindReviewCard, StartBlindReviewDialog } from "./group/GroupBlindReviewCard";
 import { GroupComposerSection } from "./group/GroupComposerSection";
 import { AddGroupMemberDialog, DissolveGroupDialog, RenameGroupDialog } from "./group/GroupDialogs";
 import { GroupEmptyShell, GroupPageHeader } from "./group/GroupPageHeader";
@@ -88,60 +80,6 @@ const emptyReadinessAtom = Atom.make<{ readonly status: "loading" }>({ status: "
 const emptyBoolAtom = Atom.make(false);
 const emptyQueuedMessagesAtom = Atom.make<ReadonlyArray<ContractSilanQueuedMessage>>([]);
 
-function isThreadShellRunning(status: string): boolean {
-  return (
-    status === "preparing" || status === "queued" || status === "starting" || status === "running"
-  );
-}
-
-function GroupBotStreamEntry({
-  environmentId,
-  groupId,
-  assignment,
-  bot,
-  ringState,
-  branch,
-  running,
-  waiting,
-  cwd,
-  knownMentionNames,
-  silanUserTexts,
-  onOpenDiffInPanel,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly groupId: SilanBotGroupId;
-  readonly assignment: SilanBotThreadAssignment;
-  readonly bot: SilanBotRosterEntry | undefined;
-  readonly ringState: BotAvatarRingState;
-  readonly branch: string | null;
-  readonly running: boolean;
-  readonly waiting: boolean;
-  readonly cwd: string | undefined;
-  readonly knownMentionNames: ReadonlyArray<string>;
-  readonly silanUserTexts: ReadonlySet<string>;
-  readonly onOpenDiffInPanel: () => void;
-}) {
-  const threadRef = scopeThreadRef(environmentId, assignment.threadId);
-  const turnItems = useThreadVisibleTurnItems(threadRef);
-  return (
-    <GroupBotStreamEntryView
-      environmentId={environmentId}
-      groupId={groupId}
-      assignment={assignment}
-      turnItems={turnItems}
-      bot={bot}
-      ringState={ringState}
-      branch={branch}
-      running={running}
-      waiting={waiting}
-      cwd={cwd}
-      knownMentionNames={knownMentionNames}
-      silanUserTexts={silanUserTexts}
-      onOpenDiffInPanel={onOpenDiffInPanel}
-    />
-  );
-}
-
 export function SilanGroupPage({
   groupId,
   search,
@@ -157,8 +95,17 @@ export function SilanGroupPage({
   const environmentId = selection.status === "select-environment" ? null : selection.environmentId;
   const workspace = useSilanBotWorkspace(environmentId);
   const spacesView = useSilanSpaces(environmentId);
-  const allProjects = useProjects();
-  const threadShells = useThreadShells(environmentId !== null);
+  const spacesSupported = useAtomValue(
+    environmentId !== null && typeof silan.spacesCapability === "function"
+      ? silan.spacesCapability(environmentId)
+      : emptyBoolAtom,
+  );
+  const mountableProjectsQuery = useEnvironmentQuery(
+    environmentId !== null && spacesSupported && typeof silan.mountableProjectsAtom === "function"
+      ? silan.mountableProjectsAtom(environmentId, null)
+      : null,
+  );
+  const mountableProjects = mountableProjectsQuery.data?.projects ?? [];
   const serverConfig = useAtomValue(
     environmentId !== null ? serverEnvironment.configValueAtom(environmentId) : emptyConfigAtom,
   );
@@ -166,14 +113,10 @@ export function SilanGroupPage({
     environmentId !== null ? providersIgnoringCheckedAtAtom(environmentId) : emptyProvidersAtom,
   );
 
-  const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
-    reportFailure: false,
-  });
-  const interruptThreadTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
-    reportFailure: false,
-  });
+  const stopBot = useAtomCommand(silanBots.stopBot, { reportFailure: false });
   const stopSilanRun = useAtomCommand(silan.stopRun, { reportFailure: false });
   const [stoppingGroup, setStoppingGroup] = useState(false);
+  const [blindReviewDialogOpen, setBlindReviewDialogOpen] = useState(false);
 
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
   const [canvasStore] = useState(() => createChatCanvasStore());
@@ -335,21 +278,30 @@ export function SilanGroupPage({
     providerEntries.map((entry) => [String(entry.instanceId), entry.displayName] as const),
   );
 
-  const shellsByThreadId = new Map<ThreadId, (typeof threadShells)[number]>();
+  const boundSpaceResolved = group ? resolveGroupBoundSpace(group, spacesView.spaces) : null;
+  const defaultMountBranch =
+    boundSpaceResolved?.primaryMount?.currentBranch ??
+    boundSpaceResolved?.primaryMount?.defaultBranch ??
+    null;
+
   const runningThreadIds = new Set<ThreadId>();
-  if (environmentId !== null) {
-    for (const shell of threadShells) {
-      if (shell.environmentId !== environmentId) continue;
-      shellsByThreadId.set(shell.id, shell);
-      if (shell.latestRun && isThreadShellRunning(shell.latestRun.status)) {
-        runningThreadIds.add(shell.id);
-      }
+  for (const bot of bots) {
+    if (
+      (bot.activity.state === "thinking" ||
+        bot.activity.state === "working" ||
+        bot.activity.state === "needsYou") &&
+      bot.activity.threadId
+    ) {
+      runningThreadIds.add(bot.activity.threadId);
     }
   }
 
   const groupAssignments = group
     ? (roster?.threadAssignments ?? []).filter((assignment) => assignment.groupId === group.id)
     : [];
+  const shellsByThreadId = new Map<ThreadId, { readonly branch: string | null }>(
+    groupAssignments.map((assignment) => [assignment.threadId, { branch: defaultMountBranch }]),
+  );
   const activeWorkSummary = group
     ? summarizeGroupActiveWork({
         groupId: group.id,
@@ -388,7 +340,6 @@ export function SilanGroupPage({
     runnerOverrides: roster?.runnerOverrides,
     rawProviders,
     providerLabelsByInstanceId,
-    groupAssignments,
     spaces: spacesView.spaces,
     serverConfig,
     silanReadiness,
@@ -404,43 +355,21 @@ export function SilanGroupPage({
       setGroupNotices((prev) => [...prev, createGroupInlineNotice(group.id, notice)]);
     },
     onRefreshConversationDetail: detailQuery.refresh,
-    onStartExistingAssignmentTurn: async ({ threadId, text, effectiveRunner, readOnly }) => {
-      if (!environmentId) return null;
-      const turnRes = await startThreadTurn({
-        environmentId,
-        input: {
-          threadId,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            text,
-            attachments: [],
-          },
-          ...(effectiveRunner?.kind === "codingCli"
-            ? {
-                modelSelection: {
-                  instanceId: effectiveRunner.instanceId,
-                  model: effectiveRunner.model,
-                },
-              }
-            : {}),
-          runtimeMode: readOnly ? "approval-required" : "auto-accept-edits",
-          interactionMode: "default",
-        },
-      });
-      return extractBotCommandErrorMessage(turnRes, gt);
-    },
   });
 
   const interruptActiveAssignments = async () => {
-    if (!environmentId || !activeWorkSummary || activeWorkSummary.activeAssignments.length === 0) {
+    if (!environmentId || !activeWorkSummary || activeWorkSummary.activeBotIds.length === 0) {
       return;
     }
     await Promise.allSettled(
-      activeWorkSummary.activeAssignments.map((assignment) =>
-        interruptThreadTurn({
+      activeWorkSummary.activeBotIds.map((botId) =>
+        stopBot({
           environmentId,
-          input: { threadId: assignment.threadId },
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            botId,
+            hold: false,
+          },
         }),
       ),
     );
@@ -463,11 +392,15 @@ export function SilanGroupPage({
         }),
       );
     }
-    for (const assignment of activeWorkSummary?.activeAssignments ?? []) {
+    for (const botId of activeWorkSummary?.activeBotIds ?? []) {
       tasks.push(
-        interruptThreadTurn({
+        stopBot({
           environmentId,
-          input: { threadId: assignment.threadId },
+          input: {
+            commandId: SilanCommandId.make(randomUUID()),
+            botId,
+            hold: false,
+          },
         }),
       );
     }
@@ -534,18 +467,44 @@ export function SilanGroupPage({
     );
   }
 
-  const envProjects = allProjects.filter((p) => p.environmentId === environmentId);
-  const boundSpaceResolved = resolveGroupBoundSpace(group, spacesView.spaces);
-  const boundProject = boundSpaceResolved?.primaryMount
-    ? (envProjects.find((p) => p.id === boundSpaceResolved.primaryMount!.projectId) ?? null)
-    : group.projectId
-      ? (envProjects.find((p) => p.id === group.projectId) ?? null)
-      : null;
+  const boundProject = (() => {
+    const primaryMount = boundSpaceResolved?.primaryMount;
+    if (primaryMount && primaryMount.workspaceRoot !== null) {
+      return {
+        id: primaryMount.projectId,
+        title: primaryMount.label ?? primaryMount.repoTitle ?? primaryMount.workspaceRoot,
+        workspaceRoot: primaryMount.workspaceRoot,
+      };
+    }
+    if (group.projectId) {
+      const mountable = mountableProjects.find((p) => p.projectId === group.projectId);
+      if (mountable) {
+        return {
+          id: mountable.projectId,
+          title: mountable.title,
+          workspaceRoot: mountable.workspaceRoot,
+        };
+      }
+    }
+    return null;
+  })();
 
   const activeBranch =
     activeWorkSummary.activeAssignments
       .map((a) => shellsByThreadId.get(a.threadId)?.branch ?? null)
       .find((b): b is string => Boolean(b)) ?? null;
+
+  const activeBlindReview = group.activeBlindReview ?? null;
+  const blindReviewActive =
+    activeBlindReview !== null &&
+    (activeBlindReview.status === "round1_sealed" ||
+      activeBlindReview.status === "round2_critique" ||
+      activeBlindReview.status === "synthesizing");
+  const eligibleBlindReviewSeats = group.members.filter((m) => {
+    const bot = botsById.get(m.botId);
+    return bot !== undefined && bot.lifecycle === "active" && bot.holds.length === 0;
+  }).length;
+  const canStartBlindReview = eligibleBlindReviewSeats >= 2;
 
   const leadName =
     group.lead.kind === "silan"
@@ -669,6 +628,9 @@ export function SilanGroupPage({
           groupDetailsOpen={groupDetailsOpen}
           groupDetailsPopoverHandle={groupDetailsPopoverHandle}
           rightPanelOpen={rightPanelState.isOpen}
+          canStartBlindReview={canStartBlindReview}
+          blindReviewActive={blindReviewActive}
+          onStartBlindReview={() => setBlindReviewDialogOpen(true)}
           onToggleGroupDetails={() => {
             if (!hostRef) return;
             useRightPanelStore
@@ -700,6 +662,13 @@ export function SilanGroupPage({
                   className="py-5"
                 >
                   <div data-silan-grp-lane="" className="flex flex-col gap-5">
+                    <GroupBlindReviewCard
+                      environmentId={environmentId}
+                      group={group}
+                      botsById={botsById}
+                      cwd={boundProject?.workspaceRoot}
+                    />
+
                     {groupDecisions.map((decision) => (
                       <div key={decision.id} className="max-w-125">
                         <BotDecisionCard
@@ -725,16 +694,15 @@ export function SilanGroupPage({
                         const ring =
                           presence.ringByBotId.get(assignment.botId) ??
                           (memberBot ? deriveBotAvatarRingState(memberBot) : "idle");
-                        const isRunning =
-                          presence.runningBotIds.has(assignment.botId) ||
-                          (shell?.latestRun ? isThreadShellRunning(shell.latestRun.status) : false);
+                        const isRunning = presence.runningBotIds.has(assignment.botId);
                         const isWaiting = presence.waitingBotIds.has(assignment.botId);
                         return (
-                          <GroupBotStreamEntry
+                          <GroupBotStreamEntryView
                             key={key}
                             environmentId={environmentId}
                             groupId={group.id}
                             assignment={assignment}
+                            turnItems={[]}
                             bot={memberBot}
                             ringState={ring}
                             branch={shell?.branch ?? null}
@@ -853,6 +821,18 @@ export function SilanGroupPage({
             ) : null}
           </ChatCanvas>
         </div>
+
+        {blindReviewDialogOpen ? (
+          <StartBlindReviewDialog
+            key={`blind-review:${group.id}:${group.revision}`}
+            open
+            onOpenChange={setBlindReviewDialogOpen}
+            environmentId={environmentId}
+            group={group}
+            botsById={botsById}
+            initialSubject={composerQueue.composerText}
+          />
+        ) : null}
 
         {createBotTab !== null ? (
           <CreateBotDialog
