@@ -239,7 +239,7 @@ it("walks from cover to setup, enforces initial state, and connects & auto-saves
     environmentId: primaryId,
     input: {
       model: {
-        protocol: "chatCompletions",
+        protocol: "anthropicMessages",
         baseUrl: "https://api.anthropic.com/v1",
         model: "claude-sonnet-5-5",
         apiKey: ANTHROPIC_KEY,
@@ -284,7 +284,7 @@ it("expands Layer 2 to import more models, tests connection, and finishes on Ent
     expect.objectContaining({
       environmentId: primaryId,
       input: {
-        protocol: "chatCompletions",
+        protocol: "anthropicMessages",
         baseUrl: "https://api.anthropic.com/v1",
         apiKey: ANTHROPIC_KEY,
         testModel: "claude-sonnet-5-5",
@@ -299,7 +299,7 @@ it("expands Layer 2 to import more models, tests connection, and finishes on Ent
     environmentId: primaryId,
     input: {
       model: {
-        protocol: "chatCompletions",
+        protocol: "anthropicMessages",
         baseUrl: "https://api.anthropic.com/v1",
         model: "claude-sonnet-5-5",
         models: ["claude-sonnet-5-5", "claude-haiku-5-5"],
