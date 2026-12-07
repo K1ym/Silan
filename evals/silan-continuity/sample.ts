@@ -10,6 +10,7 @@ import {
   type Project,
 } from "@t3tools/contracts";
 import {
+  SilanBotId,
   SilanExperienceId,
   SilanRevision,
   SilanSpaceId,
@@ -50,6 +51,7 @@ import {
 } from "../../apps/server/src/silan/model/SilanModelDriver.ts";
 import { SilanRuntime } from "../../apps/server/src/silan/runtime/SilanRuntime.ts";
 import { SilanService } from "../../apps/server/src/silan/runtime/SilanService.ts";
+import { SilanWebSearchFetcher } from "../../apps/server/src/silan/runtime/tools/webSearchTool.ts";
 import { ServerConfig } from "../../apps/server/src/config.ts";
 import { ServerEnvironmentIdentity } from "../../apps/server/src/environment/ServerEnvironment.ts";
 import { ProviderAdapterRegistryV2 } from "../../apps/server/src/orchestration-v2/ProviderAdapterRegistry.ts";
@@ -130,8 +132,27 @@ const makeMountGitLayer = (mount: NonNullable<Case["spaceMount"]>) =>
             }
             return ok();
           }
-          if (input.operation === "silan.worktree.head") {
+          if (input.operation === "silan.worktree.branchExists") {
+            return {
+              exitCode: ChildProcessSpawner.ExitCode(1),
+              stdout: "",
+              stderr: "",
+              stdoutTruncated: false,
+              stderrTruncated: false,
+            };
+          }
+          if (
+            input.operation === "silan.worktree.head" ||
+            input.operation === "silan.worktree.resolveBase" ||
+            input.operation === "silan.handoff.head"
+          ) {
             return ok(`${"0".repeat(40)}\n`);
+          }
+          if (input.operation === "silan.handoff.branch") {
+            return ok("silan/work-eval\n");
+          }
+          if (input.operation === "silan.handoff.ahead") {
+            return ok("0\n");
           }
           if (input.args.includes("--show-toplevel")) {
             return ok(`${mount.workspaceRoot}\n`);
@@ -465,8 +486,39 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
         serviceKind: seedCred.serviceKind,
         envVarName: seedCred.envVarName,
         source: { kind: "local", value: fakeEvalSecret(credIndex) },
+        ...(seedCred.allowedTargets === undefined
+          ? {}
+          : { allowedTargets: [...seedCred.allowedTargets] }),
       });
       seededCredentialIds.push(created.credential.id);
+    }
+    const seededBotsByName = new Map<string, SilanBotId>();
+    for (const [botIndex, seedBot] of (fixture.seedBots ?? []).entries()) {
+      const { bot } = yield* service.mutateBot(owner, {
+        commandId: CommandId.make(`seed-bot-${botIndex}`),
+        change: {
+          action: "create",
+          name: seedBot.name,
+          summary: seedBot.summary,
+          defaultRunner: { kind: "silanModel" },
+        },
+      });
+      seededBotsByName.set(seedBot.name, bot.id);
+      if (seededSpaceId !== undefined) {
+        const role = seedBot.role ?? "reviewer";
+        yield* service.setSpaceGovernance(owner, {
+          commandId: CommandId.make(`seed-bot-gov-${botIndex}`),
+          spaceId: seededSpaceId,
+          memberships: [
+            {
+              operation: "upsert",
+              botId: bot.id,
+              role,
+              access: role === "member" ? "workspaceWrite" : "readOnly",
+            },
+          ],
+        });
+      }
     }
     for (const [noteIndex, seedNote] of (fixture.seedNotes ?? []).entries()) {
       const lines = seedNote.text.split("\n").filter((line) => line.length > 0);
@@ -764,6 +816,9 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
                 conversationId,
                 expectedRevision: conversation.revision,
                 content: input.text,
+                ...(input.mentionBotName !== undefined && seededBotsByName.has(input.mentionBotName)
+                  ? { botMentions: [seededBotsByName.get(input.mentionBotName)!] }
+                  : {}),
                 runRequest: { materials: input.materials ?? [] },
                 ...(note ? { noteReference: { kind: "note" as const, objectId } } : {}),
               },
@@ -835,7 +890,18 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
       const memoryTransitions = yield* memoryStore.listTransitions(memOwner);
       const suppressions = yield* memoryStore.listSuppressions(memOwner, { mode: "block" });
       const memoryEntries = allListed.entries.map(
-        ({ id, scope, status, kind, summary, body, origin, confirmed, evidenceQuote }) => ({
+        ({
+          id,
+          scope,
+          status,
+          kind,
+          summary,
+          body,
+          origin,
+          confirmed,
+          evidenceQuote,
+          reference,
+        }) => ({
           id,
           scope,
           status,
@@ -845,6 +911,7 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           origin,
           confirmed,
           ...(evidenceQuote === null ? {} : { evidenceQuote }),
+          ...(reference === null ? {} : { reference }),
         }),
       );
       const workingRuleKeySet = new Set<string>(silanWorkingRuleKeys);
@@ -980,6 +1047,27 @@ export const runSample = Effect.fn("SilanContinuity.runSample")(function* (
           }),
         ),
         Layer.provideMerge(fixture.mcpFixture ? mcpFixtureLayer : Layer.empty),
+        Layer.provideMerge(
+          fixture.webSearchFixture
+            ? Layer.succeed(
+                SilanWebSearchFetcher,
+                async () =>
+                  new Response(
+                    JSON.stringify({
+                      results: fixture.webSearchFixture!.map((item) => ({
+                        title: item.title,
+                        url: item.url,
+                        content: item.snippet,
+                        ...(item.publishedAt === undefined
+                          ? {}
+                          : { published_date: item.publishedAt }),
+                      })),
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  ),
+              )
+            : Layer.empty,
+        ),
         Layer.provideMerge(layerMemory),
         // Seed before NodeCrypto so this supplies SecureRandom while NodeCrypto
         // fills the remaining crypto services.

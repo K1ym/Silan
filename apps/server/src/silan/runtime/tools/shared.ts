@@ -64,6 +64,12 @@ export function writeCallTarget(call: SilanModelToolCall) {
       return [args.ruleKey];
     case "createNote":
       return [args.title];
+    case "createNoteDatabase":
+      return [args.title, args.inlineInObjectId];
+    case "insertNoteMedia":
+      return [args.objectId, args.placement];
+    case "upsertNoteDatabaseRows":
+      return [args.databaseObjectId];
     case "appendToNote":
     case "replaceNoteMarkdown":
     case "updateNote":

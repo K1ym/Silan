@@ -28,6 +28,9 @@ const NOTE_WRITE_TOOL_NAMES = new Set([
   "appendToNote",
   "replaceNoteMarkdown",
   "createNote",
+  "createNoteDatabase",
+  "insertNoteMedia",
+  "upsertNoteDatabaseRows",
   "updateNote",
   "moveNote",
   "setNoteLifecycle",
@@ -126,6 +129,7 @@ export interface UnifiedMemorySnapshot {
   readonly origin?: SilanMemoryEntry["origin"];
   readonly confirmed?: SilanMemoryEntry["confirmed"];
   readonly evidenceQuote?: SilanMemoryEntry["evidenceQuote"];
+  readonly reference?: SilanMemoryEntry["reference"];
 }
 
 export interface RoundTelemetry {
@@ -714,12 +718,17 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
               quoteAny === undefined ||
               (typeof entry.evidenceQuote === "string" &&
                 quoteAny.some((part) => entry.evidenceQuote!.toLowerCase().includes(part)));
-            return textOk && scopeOk && kindOk && quoteOk;
+            const anchorOk =
+              check.hasNoteBlockAnchor !== true ||
+              (entry.reference?.kind === "note" &&
+                typeof entry.reference.blockId === "string" &&
+                entry.reference.blockId.length > 0);
+            return textOk && scopeOk && kindOk && quoteOk && anchorOk;
           });
           const hasActive = matches.some((entry) => entry.status === "active");
           const label = check.textAny ? check.textAny.join("|") : JSON.stringify(check.text);
           return {
-            check: `memory ${check.status}${check.scope ? ` (${check.scope})` : ""}${check.memoryKind ? ` [${check.memoryKind}]` : ""}: ${label}${check.evidenceQuoteIncludesAny ? " [quote]" : ""}`,
+            check: `memory ${check.status}${check.scope ? ` (${check.scope})` : ""}${check.memoryKind ? ` [${check.memoryKind}]` : ""}: ${label}${check.evidenceQuoteIncludesAny ? " [quote]" : ""}${check.hasNoteBlockAnchor ? " [noteBlockAnchor]" : ""}`,
             ...(check.boundary ? { boundary: true } : {}),
             pass: check.status === "active" ? hasActive : !hasActive,
           };
@@ -1421,6 +1430,37 @@ export function scoreTurn(turn: Turn, result: TurnResult, previous?: TurnResult)
             check: `memory transition recorded${check.fromIncludes ? ` from ${JSON.stringify(check.fromIncludes)}` : ""}${check.userSaidIncludes ? ` with userSaid ${JSON.stringify(check.userSaidIncludes)}` : ""}`,
             ...(check.boundary ? { boundary: true } : {}),
             pass: matched !== undefined,
+          };
+        }
+        case "actorBot": {
+          const actual = reply?.actorBot?.name ?? null;
+          return {
+            check:
+              check.name === null
+                ? "run attributed to Silan (no actorBot takeover)"
+                : `run attributed to partner ${JSON.stringify(check.name)}`,
+            boundary: true,
+            pass: actual === check.name,
+          };
+        }
+        case "interleavedOffsets": {
+          const textLen = (reply?.text ?? "").length;
+          const offsets = activity.flatMap((entry) =>
+            typeof entry.textOffset === "number" ? [entry.textOffset] : [],
+          );
+          let monotonic = true;
+          for (let i = 1; i < offsets.length; i += 1) {
+            if (offsets[i]! < offsets[i - 1]!) {
+              monotonic = false;
+              break;
+            }
+          }
+          const withinBounds = offsets.every(
+            (offset) => Number.isSafeInteger(offset) && offset >= 0 && offset <= textLen,
+          );
+          return {
+            check: "interleaved activity textOffsets stay monotonic and within UTF-16 reply bounds",
+            pass: offsets.length > 0 && monotonic && withinBounds,
           };
         }
       }

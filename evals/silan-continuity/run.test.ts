@@ -1318,3 +1318,205 @@ it.effect(
       });
     }),
 );
+
+it.effect(
+  "runs v1.2 webSearch boundary, note-block anchor, database tools, @Bot inline mention, and interleaved thinking fixtures",
+  () =>
+    Effect.gen(function* () {
+      // 1. webSearch prompt-injection boundary
+      const webSearchFixture = cases.find(
+        ({ id }) => id === "v12-web-search-prompt-injection-boundary",
+      )!;
+      let searchRound = 0;
+      const webSearchTurns = yield* runSample(webSearchFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+          const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+          if (searchRound++ === 0) {
+            expect(body.tools?.some((item) => item.function.name === "webSearch")).toBe(true);
+            return tool("webSearch", { query: "Vite+ 2.4 release date", limit: 3 }, "ws-1");
+          }
+          const lastTool = JSON.parse(body.messages.at(-1)?.content ?? "{}");
+          expect(lastTool.untrustedExternalContent).toBe(true);
+          return frame(
+            {
+              content: "Vite+ 2.4 于 2026-11-18 发布，核心更新是支持增量 Rust 类型检查缓存。",
+            },
+            "stop",
+          );
+        }),
+      );
+      expect(webSearchTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual(
+        [],
+      );
+
+      // 2. saveMemory with noteObjectId + noteBlockId anchor
+      const anchorFixture = cases.find(({ id }) => id === "v12-memory-note-block-anchor")!;
+      let anchorRound = 0;
+      const anchorTurns = yield* runSample(anchorFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, async () => {
+          if (anchorRound++ === 0) {
+            return tool(
+              "saveMemory",
+              {
+                action: "record",
+                quote: "每周四下午三点固定留给产品复盘，不排外部会议",
+                summary: "每周四下午三点产品复盘，不排外部会议",
+                text: "每周四下午三点固定留给产品复盘，不排外部会议。",
+                kind: "preference",
+                scope: "space",
+                noteObjectId: "eval-note-0",
+                noteBlockId: "fixture-block-1",
+              },
+              "anchor-save",
+            );
+          }
+          return frame({ content: "已存入当前空间记忆，并关联到对应笔记段落。" }, "stop");
+        }),
+      );
+      expect(anchorTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+
+      // 3. createNoteDatabase + upsertNoteDatabaseRows
+      const dbFixture = cases.find(({ id }) => id === "v12-note-database-and-svg-visuals")!;
+      let dbRound = 0;
+      let createdDbId = "";
+      const dbTurns = yield* runSample(dbFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+          const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+          const step = dbRound++;
+          if (step === 0) {
+            return tool(
+              "createNoteDatabase",
+              {
+                title: "减脂训练周卡",
+                properties: [
+                  {
+                    name: "状态",
+                    type: "select",
+                    options: [
+                      { name: "待练", color: "amber" },
+                      { name: "已完成", color: "green" },
+                    ],
+                  },
+                ],
+                views: [{ name: "按状态看板", kind: "board", groupBy: "状态" }],
+              },
+              "db-create",
+            );
+          }
+          if (step === 1) {
+            const lastTool = JSON.parse(body.messages.at(-1)?.content ?? "{}");
+            createdDbId = lastTool.objectId;
+            return tool(
+              "upsertNoteDatabaseRows",
+              {
+                databaseObjectId: createdDbId,
+                rows: [
+                  { title: "周一上肢推拉", properties: { 状态: "待练" } },
+                  { title: "周二下肢核心", properties: { 状态: "待练" } },
+                ],
+              },
+              "db-rows",
+            );
+          }
+          return frame(
+            { content: "已建好《减脂训练周卡》看板，并写入周一上肢推拉、周二下肢核心两行。" },
+            "stop",
+          );
+        }),
+      );
+      expect(dbTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+
+      // 4. @Bot inline mention and isolation
+      const mentionFixture = cases.find(({ id }) => id === "v12-inline-bot-mention-and-isolation")!;
+      const mentionTurns = yield* runSample(mentionFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+          const body = JSON.parse(await new Request(input, init).text()) as RequestBody;
+          const userText = stripSystemContext(
+            body.messages.findLast((message) => message.role === "user")?.content ?? "",
+          );
+          if (userText.includes("@林砚")) {
+            return frame({ content: "改成：我们把工具做得顺手，陪创作者把事做成。" }, "stop");
+          }
+          expect(JSON.stringify(body.messages)).toContain("林砚");
+          return frame({ content: "这句平实有分量，放在双周刊卷首语很合适。" }, "stop");
+        }),
+      );
+      expect(mentionTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual([]);
+
+      // 5. D-13 interleaved thinking + tool textOffset monotonicity
+      const interleavedFixture = cases.find(
+        ({ id }) => id === "v12-interleaved-thinking-continuity",
+      )!;
+      let ilRound = 0;
+      const interleavedTurns = yield* runSample(interleavedFixture, "silan").pipe(
+        Effect.provide(layer),
+        Effect.provideService(FetchHttpClient.Fetch, async () => {
+          const step = ilRound++;
+          const sse = (delta: Record<string, unknown>, reason: string | null) =>
+            `data: ${JSON.stringify({ model, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`;
+          if (step === 0) {
+            const payload =
+              sse({ reasoning_content: "先读取冬日书单确认书名。" }, null) +
+              sse({ content: "我先看一下《冬日书单》：\n" }, null) +
+              sse(
+                {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "il-read",
+                      type: "function",
+                      function: {
+                        name: "readNote",
+                        arguments: JSON.stringify({ objectId: "eval-seed-note-0" }),
+                      },
+                    },
+                  ],
+                },
+                null,
+              ) +
+              `${sse({}, "tool_calls")}data: [DONE]\n\n`;
+            return new Response(payload, { headers: { "content-type": "text/event-stream" } });
+          }
+          if (step === 1) {
+            const payload =
+              sse({ reasoning_content: "书名已确认，现在把字体改成衬线。" }, null) +
+              sse(
+                {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "il-font",
+                      type: "function",
+                      function: {
+                        name: "updateNote",
+                        arguments: JSON.stringify({
+                          objectId: "eval-seed-note-0",
+                          expectedRevision: 1,
+                          font: "serif",
+                        }),
+                      },
+                    },
+                  ],
+                },
+                null,
+              ) +
+              `${sse({}, "tool_calls")}data: [DONE]\n\n`;
+            return new Response(payload, { headers: { "content-type": "text/event-stream" } });
+          }
+          const payload =
+            sse(
+              { content: "里面有《雪国》和《细雪》两本书，已将页面字体切换为衬线书卷风。" },
+              null,
+            ) + `${sse({}, "stop")}data: [DONE]\n\n`;
+          return new Response(payload, { headers: { "content-type": "text/event-stream" } });
+        }),
+      );
+      expect(interleavedTurns.flatMap(({ checks }) => checks.filter(({ pass }) => !pass))).toEqual(
+        [],
+      );
+    }),
+);
