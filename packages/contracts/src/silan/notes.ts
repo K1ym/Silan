@@ -112,6 +112,20 @@ export const SilanNoteStoredFile = Schema.Struct({
 });
 export type SilanNoteStoredFile = typeof SilanNoteStoredFile.Type;
 
+export const SilanNoteCoverId = Schema.Literals([
+  "slate",
+  "dawn",
+  "moss",
+  "tide",
+  "orchid",
+  "clay",
+  "ink",
+  "paper",
+]);
+export type SilanNoteCoverId = typeof SilanNoteCoverId.Type;
+export const SilanNoteFont = Schema.Literals(["default", "serif", "mono"]);
+export type SilanNoteFont = typeof SilanNoteFont.Type;
+
 export const SilanNotePageFields = Schema.Struct({
   kind: Schema.optionalKey(Schema.Literals(["document", "database"])),
   parent_id: Schema.optionalKey(Schema.NullOr(SilanWorkObjectId)),
@@ -119,7 +133,7 @@ export const SilanNotePageFields = Schema.Struct({
   title_content: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Json))),
   cover: Schema.optionalKey(Schema.NullOr(Schema.String)),
   cover_image: Schema.optionalKey(Schema.NullOr(SilanNoteStoredFile)),
-  font: Schema.optionalKey(Schema.NullOr(Schema.Literals(["default", "serif", "mono"]))),
+  font: Schema.optionalKey(Schema.NullOr(SilanNoteFont)),
   full_width: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   layout: Schema.optionalKey(Schema.NullOr(Schema.Literals(["list", "gallery"]))),
   row_order: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
@@ -530,12 +544,55 @@ const exportNoteBlock = Schema.Struct({
   language: Schema.optionalKey(Schema.String),
   parentBlockId: Schema.optionalKey(SilanNoteBlockId),
 });
+const exportDbOption = Schema.Struct({
+  id: Schema.optionalKey(Schema.String),
+  name: Schema.String,
+  color: Schema.String,
+  group: Schema.optionalKey(Schema.String),
+});
+export const SilanExportNoteDatabase = Schema.Struct({
+  titleName: Schema.optionalKey(Schema.String),
+  properties: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      type: Schema.String,
+      options: Schema.optionalKey(Schema.Array(exportDbOption)),
+      defaultStatus: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  views: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      kind: Schema.String,
+      groupBy: Schema.optionalKey(Schema.String),
+      dateBy: Schema.optionalKey(Schema.String),
+      cardPreview: Schema.optionalKey(Schema.String),
+      cardProperties: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
+  rows: Schema.Array(
+    Schema.Struct({
+      rowId: SilanWorkObjectId,
+      revision: SilanRevision,
+      title: Schema.String,
+      icon: Schema.optionalKey(Schema.String),
+      properties: Schema.Record(Schema.String, Schema.Json),
+    }),
+  ),
+  totalRowCount: NonNegativeInt,
+});
+export type SilanExportNoteDatabase = typeof SilanExportNoteDatabase.Type;
+
 export const SilanExportNoteMarkdownResult = Schema.Struct({
   objectId: SilanWorkObjectId,
   title,
   revision: SilanRevision,
+  kind: Schema.optionalKey(Schema.Literals(["document", "database"])),
   markdown: Schema.String,
   blocks: Schema.optionalKey(Schema.Array(exportNoteBlock)),
+  database: Schema.optionalKey(SilanExportNoteDatabase),
   losses: Schema.Array(
     Schema.Struct({
       blockId: Schema.optionalKey(SilanNoteBlockId),
@@ -549,6 +606,10 @@ export const SilanCreateNotePageInput = Schema.Struct({
   objectId: SilanWorkObjectId,
   spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
   title: title.check(Schema.isPattern(/\S/u)),
+  icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  cover: Schema.optionalKey(SilanNoteCoverId),
+  font: Schema.optionalKey(SilanNoteFont),
+  fullWidth: Schema.optionalKey(Schema.Boolean),
 });
 export const SilanCreateNoteBlockInput = Schema.Struct({
   commandId,
@@ -607,15 +668,189 @@ export const SilanUpdateNotePageInput = Schema.Struct({
   title: Schema.optionalKey(title),
   icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   favorite: Schema.optionalKey(Schema.Boolean),
+  cover: Schema.optionalKey(Schema.NullOr(SilanNoteCoverId)),
+  font: Schema.optionalKey(SilanNoteFont),
+  fullWidth: Schema.optionalKey(Schema.Boolean),
 }).check(
   Schema.makeFilter(
     (input) =>
       input.title !== undefined ||
       input.icon !== undefined ||
       input.favorite !== undefined ||
-      "updatePage changes at least one of title, icon or favorite",
+      input.cover !== undefined ||
+      input.font !== undefined ||
+      input.fullWidth !== undefined ||
+      "updatePage changes at least one of title, icon, favorite, cover, font or fullWidth",
   ),
 );
+export const MAX_SILAN_NOTE_SVG_BYTES = 131_072;
+export const SilanInsertNoteMediaInput = Schema.Struct({
+  commandId,
+  ...target,
+  svg: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_SILAN_NOTE_SVG_BYTES),
+      Schema.makeFilter(isWellFormedUnicode),
+      Schema.makeFilter((v) => new TextEncoder().encode(v).length <= MAX_SILAN_NOTE_SVG_BYTES),
+    ),
+  ),
+  placement: Schema.optionalKey(Schema.Literals(["block", "cover"])),
+  fileName: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(255),
+      Schema.makeFilter(isWellFormedUnicode),
+    ),
+  ),
+  caption: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(2_048), Schema.makeFilter(isWellFormedUnicode)),
+  ),
+  width: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 40, maximum: 4000 }))),
+  parentBlockId: Schema.optionalKey(SilanNoteBlockId),
+  afterBlockId: Schema.optionalKey(SilanNoteBlockId),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      !(input.parentBlockId && input.afterBlockId) ||
+      "Give parentBlockId or afterBlockId, not both",
+  ),
+  Schema.makeFilter(
+    (input) =>
+      input.placement !== "cover" ||
+      (input.parentBlockId === undefined && input.afterBlockId === undefined) ||
+      "cover placement does not take parentBlockId or afterBlockId",
+  ),
+);
+export const SilanNoteDatabaseOptionColor = Schema.Literals([
+  "default",
+  "gray",
+  "brown",
+  "orange",
+  "yellow",
+  "green",
+  "blue",
+  "purple",
+  "pink",
+  "red",
+]);
+export type SilanNoteDatabaseOptionColor = typeof SilanNoteDatabaseOptionColor.Type;
+export const SilanNoteDatabasePropertyType = Schema.Literals([
+  "text",
+  "number",
+  "checkbox",
+  "select",
+  "multi_select",
+  "status",
+  "date",
+  "relation",
+]);
+export type SilanNoteDatabasePropertyType = typeof SilanNoteDatabasePropertyType.Type;
+export const SilanNoteDatabaseViewKind = Schema.Literals([
+  "table",
+  "board",
+  "list",
+  "gallery",
+  "calendar",
+]);
+export type SilanNoteDatabaseViewKind = typeof SilanNoteDatabaseViewKind.Type;
+const dbLabel = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(120),
+  Schema.makeFilter(isWellFormedUnicode),
+);
+const dbKeyId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/));
+const dbOptionInput = Schema.Struct({
+  id: Schema.optionalKey(dbKeyId),
+  name: dbLabel,
+  color: Schema.optionalKey(SilanNoteDatabaseOptionColor),
+  group: Schema.optionalKey(Schema.Literals(["todo", "progress", "complete"])),
+});
+const dbPropertyInput = Schema.Struct({
+  id: Schema.optionalKey(dbKeyId),
+  name: dbLabel,
+  type: SilanNoteDatabasePropertyType,
+  options: Schema.optionalKey(Schema.Array(dbOptionInput).check(Schema.isMaxLength(64))),
+  defaultStatus: Schema.optionalKey(dbLabel),
+});
+const dbViewInput = Schema.Struct({
+  name: Schema.optionalKey(dbLabel),
+  kind: SilanNoteDatabaseViewKind,
+  groupBy: Schema.optionalKey(dbLabel),
+  dateBy: Schema.optionalKey(dbLabel),
+  cardPreview: Schema.optionalKey(Schema.Literals(["cover", "content", "none"])),
+  cardProperties: Schema.optionalKey(Schema.Array(dbLabel).check(Schema.isMaxLength(16))),
+});
+export const SilanCreateNoteDatabaseInput = Schema.Struct({
+  commandId,
+  objectId: SilanWorkObjectId,
+  spaceId: Schema.optionalKey(Schema.NullOr(SilanSpaceId)),
+  parentNoteId: Schema.optionalKey(SilanWorkObjectId),
+  inlineInObjectId: Schema.optionalKey(SilanWorkObjectId),
+  expectedRevision: Schema.optionalKey(SilanRevision),
+  afterBlockId: Schema.optionalKey(SilanNoteBlockId),
+  title: title.check(Schema.isPattern(/\S/u)),
+  titleName: Schema.optionalKey(dbLabel),
+  icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  cover: Schema.optionalKey(SilanNoteCoverId),
+  font: Schema.optionalKey(SilanNoteFont),
+  fullWidth: Schema.optionalKey(Schema.Boolean),
+  properties: Schema.optionalKey(Schema.Array(dbPropertyInput).check(Schema.isMaxLength(32))),
+  views: Schema.optionalKey(Schema.Array(dbViewInput).check(Schema.isMaxLength(12))),
+}).check(
+  Schema.makeFilter(
+    (i) =>
+      !(i.parentNoteId && i.inlineInObjectId) || "Give parentNoteId or inlineInObjectId, not both",
+  ),
+  Schema.makeFilter(
+    (i) =>
+      i.inlineInObjectId === undefined ||
+      i.expectedRevision !== undefined ||
+      "inlineInObjectId requires expectedRevision",
+  ),
+  Schema.makeFilter(
+    (i) =>
+      i.afterBlockId === undefined ||
+      i.inlineInObjectId !== undefined ||
+      "afterBlockId requires inlineInObjectId",
+  ),
+);
+const dbRowPropertyValue = Schema.Union([
+  Schema.String.check(Schema.isMaxLength(4_096), Schema.makeFilter(isWellFormedUnicode)),
+  Schema.Finite,
+  Schema.Boolean,
+  Schema.Array(
+    Schema.String.check(Schema.isMaxLength(256), Schema.makeFilter(isWellFormedUnicode)),
+  ).check(Schema.isMaxLength(32)),
+  Schema.Null,
+]);
+const dbRowInput = Schema.Struct({
+  rowObjectId: Schema.optionalKey(SilanWorkObjectId),
+  expectedRevision: Schema.optionalKey(SilanRevision),
+  title: Schema.optionalKey(title),
+  icon: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  cover: Schema.optionalKey(Schema.NullOr(SilanNoteCoverId)),
+  properties: Schema.optionalKey(Schema.Record(Schema.String, dbRowPropertyValue)),
+  markdown: Schema.optionalKey(noteText),
+}).check(
+  Schema.makeFilter(
+    (r) =>
+      r.rowObjectId !== undefined ||
+      (r.title !== undefined && /\S/u.test(r.title)) ||
+      "New rows require a non-empty title",
+  ),
+  Schema.makeFilter(
+    (r) =>
+      r.rowObjectId === undefined ||
+      r.expectedRevision !== undefined ||
+      "Updating an existing row requires expectedRevision",
+  ),
+);
+export const SilanUpsertNoteDatabaseRowsInput = Schema.Struct({
+  commandId,
+  databaseObjectId: SilanWorkObjectId,
+  rows: Schema.NonEmptyArray(dbRowInput).check(Schema.isMaxLength(64)),
+});
 export const SilanMoveNotePageInput = Schema.Struct({
   commandId,
   ...target,
@@ -686,6 +921,9 @@ export type SilanCreateNoteBlockInput = typeof SilanCreateNoteBlockInput.Type;
 export type SilanImportNoteMarkdownInput = typeof SilanImportNoteMarkdownInput.Type;
 export type SilanReplaceNoteMarkdownInput = typeof SilanReplaceNoteMarkdownInput.Type;
 export type SilanUpdateNotePageInput = typeof SilanUpdateNotePageInput.Type;
+export type SilanInsertNoteMediaInput = typeof SilanInsertNoteMediaInput.Type;
+export type SilanCreateNoteDatabaseInput = typeof SilanCreateNoteDatabaseInput.Type;
+export type SilanUpsertNoteDatabaseRowsInput = typeof SilanUpsertNoteDatabaseRowsInput.Type;
 export type SilanMoveNotePageInput = typeof SilanMoveNotePageInput.Type;
 export type SilanSetNotePageLifecycleInput = typeof SilanSetNotePageLifecycleInput.Type;
 export type SilanUpdateNoteBlocksInput = typeof SilanUpdateNoteBlocksInput.Type;

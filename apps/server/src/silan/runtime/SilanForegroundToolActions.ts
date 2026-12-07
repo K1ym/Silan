@@ -7,11 +7,7 @@ import {
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryScope } from "@t3tools/contracts/silan/memory";
-import {
-  SilanAccessDeniedError,
-  SilanValidationError,
-  type SilanModelToolCall,
-} from "@t3tools/contracts/silan/protocol";
+import { SilanAccessDeniedError, SilanValidationError } from "@t3tools/contracts/silan/protocol";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -29,22 +25,24 @@ import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import { SilanJournalCommand, type SilanJob, type SilanOutbox } from "../foundation/SilanOutbox.ts";
 import type { SilanRunStore } from "../foundation/SilanRunStore.ts";
 import type { SilanOwner, SilanStore } from "../foundation/SilanStore.ts";
-import { resolveNamedNote } from "../execution/SilanActionGate.ts";
 import type { YieldForWork } from "../execution/SilanWorkerScheduler.ts";
 import type * as SilanRunControl from "./SilanRunControl.ts";
 import type * as SilanService from "./SilanService.ts";
 import type { BotMemoryActor, RunActorBotProfile } from "./SilanForegroundContext.ts";
 import { runtimeEncoder, type RunExchange } from "./SilanStreamRound.ts";
-import {
-  summarizeSilanToolTarget,
-  type executeSilanTool,
-  type SilanSaveMemoryActionResult,
-} from "./SilanTools.ts";
+import { type executeSilanTool, type SilanSaveMemoryActionResult } from "./SilanTools.ts";
 import { toTemporalInput } from "./silanTemporalTools.ts";
+import {
+  buildForegroundNoteActions,
+  resolveToolStartTarget,
+  type ToolStartMaterialRef,
+} from "./tools/noteVisualAndDbTools.ts";
 import {
   executeWebSearchRequest,
   type SelectedWebSearchCredential,
 } from "./tools/webSearchTool.ts";
+
+export { resolveToolStartTarget, type ToolStartMaterialRef };
 
 type RuntimeRun = NonNullable<Effect.Success<ReturnType<SilanRunStore["Service"]["get"]>>>;
 type DisclosureContext = Effect.Success<
@@ -52,76 +50,6 @@ type DisclosureContext = Effect.Success<
 >;
 type ConversationRecord = Effect.Success<ReturnType<SilanStore["Service"]["readConversation"]>>;
 type CurrentSpace = Effect.Success<ReturnType<SilanService.SilanService["Service"]["getRunSpace"]>>;
-
-export interface ToolStartMaterialRef {
-  readonly materialId: string;
-  readonly name: string;
-}
-
-export function resolveToolStartTarget(
-  call: SilanModelToolCall,
-  contextMaterials: ReadonlyArray<ToolStartMaterialRef>,
-  steeredMaterials: ReadonlyArray<ToolStartMaterialRef>,
-  externalTarget: string | undefined,
-): string | undefined {
-  if (call.toolName === "saveMemory") {
-    return undefined;
-  }
-  if (call.toolName === "inspectMaterial") {
-    const materialId = call.arguments.materialId;
-    if (typeof materialId !== "string") return undefined;
-    const found =
-      contextMaterials.find((item) => item.materialId === materialId) ??
-      steeredMaterials.find((item) => item.materialId === materialId);
-    return summarizeSilanToolTarget(found?.name);
-  }
-  if (
-    call.toolName === "findNotes" ||
-    call.toolName === "findConversations" ||
-    call.toolName === "searchMemory" ||
-    call.toolName === "webSearch"
-  ) {
-    return summarizeSilanToolTarget(call.arguments.query);
-  }
-  if (call.toolName === "openMemory" && Array.isArray(call.arguments.memoryIds)) {
-    const ids = call.arguments.memoryIds.filter((id): id is string => typeof id === "string");
-    return summarizeSilanToolTarget(ids.join(", "));
-  }
-  if (call.toolName === "readMemoryEvidence") {
-    return summarizeSilanToolTarget(call.arguments.memoryId);
-  }
-  if (
-    call.toolName === "createNote" ||
-    call.toolName === "proposeWork" ||
-    call.toolName === "setConversationTitle"
-  ) {
-    return summarizeSilanToolTarget(call.arguments.title);
-  }
-  if (call.toolName === "proposeBot") {
-    return summarizeSilanToolTarget(call.arguments.name);
-  }
-  if (call.toolName === "createBotFromTemplate") {
-    return summarizeSilanToolTarget(call.arguments.name ?? call.arguments.templateId);
-  }
-  if (call.toolName === "readWorkFile") {
-    return summarizeSilanToolTarget(call.arguments.path);
-  }
-  if (call.toolName === "recallToolResult") {
-    return summarizeSilanToolTarget(call.arguments.id);
-  }
-  if (call.toolName === "delegateSubtask") {
-    return summarizeSilanToolTarget(call.arguments.task);
-  }
-  if (call.toolName === "requestCredential") {
-    return summarizeSilanToolTarget(call.arguments.label);
-  }
-  if (call.toolName === "proposeMcpWrite") {
-    return typeof call.arguments.server === "string" && typeof call.arguments.tool === "string"
-      ? summarizeSilanToolTarget(`${call.arguments.server}/${call.arguments.tool}`)
-      : undefined;
-  }
-  return externalTarget;
-}
 
 export interface ForegroundToolActionsDeps {
   readonly sql: SqlClient.SqlClient;
@@ -317,65 +245,23 @@ export function buildForegroundToolActions(
     userEvidence: steered.length
       ? { id: steered.at(-1)!.inputMessageId, text: steered.at(-1)!.input }
       : { id: run.inputMessageId, text: contextBasisInput },
-    notes: {
-      findNotes: (input) =>
-        service.findRunNotePages(job, run, input).pipe(
-          Effect.tap((result) =>
-            Effect.sync(() => {
-              if (input.after !== undefined) return;
-              const named = resolveNamedNote(
-                steered.at(-1)?.input ?? contextBasisInput,
-                input.query,
-                result,
-              );
-              if (named) namedNotes.add(named);
-            }),
-          ),
-        ),
-      readNote: (input) =>
-        service.exportRunNoteMarkdown(job, run, input).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              const matched = disclosure.noteSections.find(
-                (section) => section.objectId === input.objectId,
-              );
-              if (!matched) return;
-              const sectionForBlocks =
-                input.blockIds && input.blockIds.length > 0
-                  ? disclosure.noteSections.find(
-                      (section) =>
-                        section.objectId === input.objectId &&
-                        input.blockIds!.some((id) => section.blockIds.includes(id)),
-                    )
-                  : undefined;
-              trackMemoryAccess({
-                actorKind,
-                ...actorBotProp,
-                conversationId: run.conversationId,
-                runId: run.id,
-                noteObjectId: input.objectId,
-                noteSectionId: sectionForBlocks?.sectionId ?? matched.sectionId,
-                layer: "L2",
-                accessKind: "opened",
-                sourceSpaceId: matched.spaceId,
-                targetSpaceId: conversation.spaceId ?? null,
-              });
-            }),
-          ),
-        ),
-      createNote: (input) =>
-        service.createRunNote(job, run, { ...input, commandId }).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              markHasCreatedNote();
-            }),
-          ),
-        ),
-      appendToNote: (input) =>
-        service.appendRunNote(job, run, { ...input, commandId }, namedNotes.has(input.objectId)),
-      replaceNoteMarkdown: (input) =>
-        service.replaceRunNote(job, run, { ...input, commandId }, namedNotes.has(input.objectId)),
-    },
+    notes: buildForegroundNoteActions({
+      sql,
+      control,
+      service,
+      job,
+      run,
+      commandId,
+      conversation,
+      actorKind,
+      actorBotProp,
+      disclosure,
+      contextBasisInput,
+      steered,
+      namedNotes,
+      trackMemoryAccess,
+      markHasCreatedNote,
+    }),
     proposeWorkingRule: (proposal) =>
       service.proposeRunWorkingRule(job, run, { proposal }).pipe(
         Effect.tap((result) =>

@@ -98,6 +98,7 @@ import type {
 } from "@t3tools/contracts/silan/memory";
 import type {
   SilanCreateNoteBlockInput,
+  SilanCreateNoteDatabaseInput,
   SilanCreateNotePageInput,
   SilanDeleteNoteBlocksInput,
   SilanExportNoteMarkdownInput,
@@ -105,6 +106,7 @@ import type {
   SilanFindNotePagesInput,
   SilanFindNotePagesResult,
   SilanImportNoteMarkdownInput,
+  SilanInsertNoteMediaInput,
   SilanMoveNoteBlocksInput,
   SilanMoveNotePageInput,
   SilanMutateNotesInput,
@@ -120,6 +122,7 @@ import type {
   SilanSetNotePageLifecycleInput,
   SilanUpdateNoteBlocksInput,
   SilanUpdateNotePageInput,
+  SilanUpsertNoteDatabaseRowsInput,
 } from "@t3tools/contracts/silan/notes";
 import type {
   SilanAccessDeniedError,
@@ -537,6 +540,9 @@ export class SilanService extends Context.Service<
     readonly importNoteMarkdown: NoteOperation<SilanImportNoteMarkdownInput>;
     readonly replaceNoteMarkdown: NoteOperation<SilanReplaceNoteMarkdownInput>;
     readonly updateNotePage: NoteOperation<SilanUpdateNotePageInput>;
+    readonly insertNoteMedia: NoteOperation<SilanInsertNoteMediaInput>;
+    readonly createNoteDatabase: NoteOperation<SilanCreateNoteDatabaseInput>;
+    readonly upsertNoteDatabaseRows: NoteOperation<SilanUpsertNoteDatabaseRowsInput>;
     readonly moveNotePage: NoteOperation<SilanMoveNotePageInput>;
     readonly setNotePageLifecycle: NoteOperation<SilanSetNotePageLifecycleInput>;
     readonly updateNoteBlocks: NoteOperation<SilanUpdateNoteBlocksInput>;
@@ -562,6 +568,25 @@ export class SilanService extends Context.Service<
       job: SilanJob,
       run: NoteRun,
       input: SilanReplaceNoteMarkdownInput,
+      namedPage: boolean,
+    ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+    readonly insertRunNoteMedia: (
+      job: SilanJob,
+      run: NoteRun,
+      input: SilanInsertNoteMediaInput,
+      namedPage: boolean,
+      resolvedAttachment?: SilanNotes.VerifiedConversationAttachment,
+    ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+    readonly createRunNoteDatabase: (
+      job: SilanJob,
+      run: NoteRun,
+      input: Omit<SilanCreateNoteDatabaseInput, "objectId">,
+      namedHostPage: boolean,
+    ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
+    readonly upsertRunNoteDatabaseRows: (
+      job: SilanJob,
+      run: NoteRun,
+      input: SilanUpsertNoteDatabaseRowsInput,
       namedPage: boolean,
     ) => Effect.Effect<SilanMutateNotesResult, SilanNoteMutationError>;
     readonly mutateNotes: (

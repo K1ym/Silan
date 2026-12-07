@@ -352,6 +352,20 @@ export interface ForegroundContextLoaderDeps {
 
 const RECENT_NOTE_ACTIVITY_SCAN_LIMIT = 32;
 
+function appendImageAttachmentIdHints(
+  text: string,
+  attachments:
+    | ReadonlyArray<{ readonly id: string; readonly type: string; readonly name: string }>
+    | undefined,
+): string {
+  const hints = (attachments ?? [])
+    .filter((attachment) => attachment.type === "image")
+    .map((attachment) => `[Image attachment: ${attachment.name} (attachmentId: ${attachment.id})]`);
+  if (hints.length === 0) return text;
+  const suffix = hints.join("\n");
+  return text === "" ? suffix : `${text}\n\n${suffix}`;
+}
+
 function activityJsonMatches(
   raw: string,
   predicate: (entry: Record<string, unknown>) => boolean,
@@ -418,12 +432,16 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
     // one, keep enough raw turns to fill the context window instead of trimming
     // history to the compacted-tail size.
     const recentLimit = checkpoint ? RECENT_TURN_LIMIT : UNCOMPACTED_TURN_LIMIT;
-    const recent = yield* store.recentContextTurns(run, {
+    const recent = (yield* store.recentContextTurns(run, {
       after: checkpoint?.through ?? 0,
       before: runInput.ordinal,
       limit: recentLimit,
       minEpoch: yield* unifiedMemory.inferenceEpoch(run),
-    });
+    })).map((turn) =>
+      turn.attachments?.some((a) => a.type === "image")
+        ? { ...turn, input: appendImageAttachmentIdHints(turn.input, turn.attachments) }
+        : turn,
+    );
     const materials = (yield* runs.materials(run.id)).map(materialMetadata);
     const noteReference = yield* loadNoteReference(owner, runInput.noteReference);
     return {
@@ -432,7 +450,7 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
       recentLimit,
       recent,
       materials,
-      input: runInput.input,
+      input: appendImageAttachmentIdHints(runInput.input, runInput.attachments),
       ...(runInput.attachments ? { attachments: runInput.attachments } : {}),
       ...(runInput.botMentions ? { botMentions: runInput.botMentions } : {}),
       ...(noteReference ? { noteReference } : {}),
@@ -454,7 +472,7 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
       if (!input) break;
       pending.push({
         ...item,
-        input: input.input,
+        input: appendImageAttachmentIdHints(input.input, input.attachments),
         ...(input.attachments ? { attachments: input.attachments } : {}),
         noteReference: yield* loadNoteReference(owner.value, input.noteReference),
         materials: yield* runs.materials(item.id),

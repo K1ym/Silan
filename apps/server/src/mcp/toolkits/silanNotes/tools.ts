@@ -1,5 +1,6 @@
 import {
   SilanCreateNoteBlockInput,
+  SilanCreateNoteDatabaseInput,
   SilanCreateNotePageInput,
   SilanDeleteNoteBlocksInput,
   SilanExportNoteMarkdownInput,
@@ -7,6 +8,7 @@ import {
   SilanFindNotePagesInput,
   SilanFindNotePagesResult,
   SilanImportNoteMarkdownInput,
+  SilanInsertNoteMediaInput,
   SilanMoveNoteBlocksInput,
   SilanMoveNotePageInput,
   SilanMutateNotesResult,
@@ -16,6 +18,7 @@ import {
   SilanSetNotePageLifecycleInput,
   SilanUpdateNoteBlocksInput,
   SilanUpdateNotePageInput,
+  SilanUpsertNoteDatabaseRowsInput,
 } from "@t3tools/contracts/silan/notes";
 import { Tool, Toolkit } from "effect/ai";
 
@@ -44,7 +47,7 @@ export const SilanNotesToolkit = Toolkit.make(
   Tool.make("t3_notes_export_markdown", {
     ...read,
     description:
-      "Export a Notes page or selected blocks as Markdown together with ordered blocks ({id, kind, text} plus optional color, icon, checked, language, parentBlockId when set; table blocks include cell text) and loss reports. Continue with nextCursor.",
+      "Export a Notes page or selected blocks as Markdown together with ordered blocks ({id, kind, text} plus optional color, icon, checked, language, parentBlockId when set; table blocks include cell text), database schema and child rows when kind is database, and loss reports. Continue with nextCursor.",
     parameters: SilanExportNoteMarkdownInput,
     success: SilanExportNoteMarkdownResult,
   })
@@ -52,7 +55,8 @@ export const SilanNotesToolkit = Toolkit.make(
     .annotate(Tool.Destructive, false),
   Tool.make("t3_notes_create_page", {
     ...write,
-    description: "Create an empty Notes page with a new objectId and a commandId for safe retries.",
+    description:
+      "Create an empty Notes page with a new objectId and commandId. Optionally set a 64px top icon, gradient cover (slate, dawn, moss, tide, orchid, clay, ink, paper), font (default, serif, mono), and fullWidth.",
     parameters: SilanCreateNotePageInput,
   })
     .annotate(Tool.Idempotent, true)
@@ -84,8 +88,32 @@ export const SilanNotesToolkit = Toolkit.make(
   Tool.make("t3_notes_update_page", {
     ...write,
     description:
-      "Change a Notes page's title, icon or favorite flag at expectedRevision. At least one is required.",
+      "Change a Notes page's title, 64px top icon, favorite flag, gradient cover (slate, dawn, moss, tide, orchid, clay, ink, paper, or null to clear cover and cover_image), font (default, serif, mono), or fullWidth at expectedRevision. At least one is required.",
     parameters: SilanUpdateNotePageInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, false),
+  Tool.make("t3_notes_insert_media", {
+    ...write,
+    description:
+      "Sanitize and upload a self-contained vector SVG diagram (<=128KB, no scripts or external URLs) and insert it into a Notes page as an inline image block (placement: 'block', default) or set it as the page's top banner (placement: 'cover') at expectedRevision.",
+    parameters: SilanInsertNoteMediaInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, false),
+  Tool.make("t3_notes_create_database", {
+    ...write,
+    description:
+      "Create a Notes database (standalone, nested under parentNoteId, or embedded inline inside a document via inlineInObjectId + expectedRevision) with custom properties, option colors, and views (table, board, list, gallery, calendar).",
+    parameters: SilanCreateNoteDatabaseInput,
+  })
+    .annotate(Tool.Idempotent, true)
+    .annotate(Tool.Destructive, false),
+  Tool.make("t3_notes_upsert_database_rows", {
+    ...write,
+    description:
+      "Batch create or update up to 64 rows in a Notes database. Maps property names/IDs and status/select option names/IDs against the database schema and optionally sets row markdown content.",
+    parameters: SilanUpsertNoteDatabaseRowsInput,
   })
     .annotate(Tool.Idempotent, true)
     .annotate(Tool.Destructive, false),

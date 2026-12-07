@@ -60,6 +60,7 @@ import {
   writeCallTarget,
   type SilanToolActorRole,
 } from "./SilanTools.ts";
+import { noteVisualAndDbWriteCallTarget } from "./tools/noteVisualAndDbTools.ts";
 import type { SelectedWebSearchCredential } from "./tools/webSearchTool.ts";
 
 const decodeMcpProposal = Schema.decodeUnknownOption(
@@ -201,7 +202,7 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
 
   return Effect.fn("SilanRuntime.executeTool")(function* (call: SilanModelToolCall) {
     let nextEpoch = run.epoch;
-    const target = writeCallTarget(call);
+    const target = writeCallTarget(call) ?? noteVisualAndDbWriteCallTarget(call);
     const fingerprint = writeCallFingerprint(call, target);
     const count = fingerprint === undefined ? 0 : (callCounts.get(fingerprint) ?? 0);
     const repeated = count >= 2;

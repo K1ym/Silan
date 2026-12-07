@@ -175,6 +175,103 @@ it.effect("exposes t3_notes_replace_markdown and rich export blocks over MCP", (
         markdown: "updated",
       });
       expect(missing).toMatchObject({ _tag: "SilanNoteError", reason: "blockNotFound" });
+
+      // Visual fields + SVG media + inline database + database rows + database export over MCP.
+      const styledId = SilanWorkObjectId.make("mcp-note-styled-1");
+      const styledCreated = yield* callTool("t3_notes_create_page", {
+        commandId: CommandId.make("mcp-styled-c-1"),
+        objectId: styledId,
+        title: "视觉策划书",
+        icon: "🎨",
+        cover: "tide",
+        font: "serif",
+        fullWidth: true,
+      });
+      expect((styledCreated.changes as Array<{ revision: number }>)[0]?.revision).toBe(1);
+
+      const unsafeSvg = yield* callTool("t3_notes_insert_media", {
+        commandId: CommandId.make("mcp-svg-bad-1"),
+        objectId: styledId,
+        expectedRevision: SilanRevision.make(1),
+        svg: '<svg viewBox="0 0 100 100"><script>alert(1)</script></svg>',
+      });
+      expect(unsafeSvg).toMatchObject({ _tag: "SilanNoteError", reason: "invalidChange" });
+
+      const svgAdded = yield* callTool("t3_notes_insert_media", {
+        commandId: CommandId.make("mcp-svg-ok-1"),
+        objectId: styledId,
+        expectedRevision: SilanRevision.make(1),
+        svg: '<svg viewBox="0 0 400 100"><rect width="400" height="100" fill="#4facfe"/></svg>',
+        caption: "架构简图",
+      });
+      expect((svgAdded.changes as Array<{ revision: number }>)[0]?.revision).toBe(2);
+      expect((svgAdded.createdBlockIds as Array<string>)?.length).toBe(1);
+
+      const updatedStyle = yield* callTool("t3_notes_update_page", {
+        commandId: CommandId.make("mcp-styled-u-1"),
+        objectId: styledId,
+        expectedRevision: SilanRevision.make(2),
+        cover: null,
+        font: "mono",
+        fullWidth: false,
+      });
+      expect((updatedStyle.changes as Array<{ revision: number }>)[0]?.revision).toBe(3);
+
+      const dbId = SilanWorkObjectId.make("mcp-db-1");
+      const dbCreated = yield* callTool("t3_notes_create_database", {
+        commandId: CommandId.make("mcp-db-c-1"),
+        objectId: dbId,
+        inlineInObjectId: styledId,
+        expectedRevision: SilanRevision.make(3),
+        title: "任务板",
+        icon: "📋",
+        properties: [
+          {
+            id: "status",
+            name: "状态",
+            type: "status",
+            options: [
+              { id: "todo", name: "待办", color: "gray", group: "todo" },
+              { id: "done", name: "完成", color: "green", group: "complete" },
+            ],
+          },
+          { name: "分值", type: "number" },
+        ],
+        views: [
+          { name: "看板", kind: "board", groupBy: "状态" },
+          { name: "表格", kind: "table" },
+        ],
+      });
+      expect((dbCreated.changes as Array<{ objectId: string }>).map((c) => c.objectId)).toEqual([
+        dbId,
+        styledId,
+      ]);
+
+      const rowsUpserted = yield* callTool("t3_notes_upsert_database_rows", {
+        commandId: CommandId.make("mcp-db-rows-1"),
+        databaseObjectId: dbId,
+        rows: [
+          { title: "实现 SVG 清洗", icon: "🛡️", properties: { 状态: "done", 分值: 10 } },
+          { title: "补齐看板测试", properties: { 状态: "todo", 分值: 5 } },
+        ],
+      });
+      expect((rowsUpserted.changes as Array<unknown>).length).toBe(2);
+
+      const dbExported = yield* callTool("t3_notes_export_markdown", { objectId: dbId });
+      expect(dbExported.kind).toBe("database");
+      const dbMeta = dbExported.database as {
+        properties: Array<{ name: string }>;
+        views: Array<{ kind: string; groupBy?: string }>;
+        rows: Array<{ title: string; properties: Record<string, unknown> }>;
+        totalRowCount: number;
+      };
+      expect(dbMeta.properties.map((p) => p.name)).toEqual(["状态", "分值"]);
+      expect(dbMeta.views[0]).toMatchObject({ kind: "board", groupBy: "status" });
+      expect(dbMeta.totalRowCount).toBe(2);
+      expect(dbMeta.rows[0]).toMatchObject({
+        title: "实现 SVG 清洗",
+        properties: { 状态: "完成", 分值: "10" },
+      });
     }).pipe(Effect.provide(testLayer));
   }).pipe(Effect.provide(NodeServices.layer)),
 );

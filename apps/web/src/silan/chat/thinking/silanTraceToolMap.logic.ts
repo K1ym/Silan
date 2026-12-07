@@ -276,7 +276,10 @@ export const MUTATION_TOOL_DUPLICATES: ReadonlySet<string> = new Set([
   "proposeSpace",
   "changeMatter",
   "createNote",
+  "createNoteDatabase",
   "appendToNote",
+  "insertNoteMedia",
+  "upsertNoteDatabaseRows",
   "proposeBot",
   "updatePlan",
   "setConversationTitle",
@@ -297,8 +300,18 @@ export function mapToolNameToStep(tool: string): {
     case "readNote":
       return { verb: "readNote", preSpeechVerb: "readingNote", bucket: "read" };
     case "createNote":
+    case "createNoteDatabase":
       return { verb: "createdNote", preSpeechVerb: "writingNote", bucket: "other" };
     case "appendToNote":
+    case "insertNoteMedia":
+    case "upsertNoteDatabaseRows":
+    case "replaceNoteMarkdown":
+    case "updateNote":
+    case "moveNote":
+    case "setNoteLifecycle":
+    case "updateNoteBlocks":
+    case "deleteNoteBlocks":
+    case "moveNoteBlocks":
       return { verb: "updatedNote", preSpeechVerb: "writingNote", bucket: "other" };
     case "readWorkFile":
     case "inspectMaterial":
@@ -469,7 +482,16 @@ export function buildTraceToolPill(input: {
         input.materialSet.has(parsed.cleanPath),
     };
   }
-  if (tool === "readNote" || tool === "createNote" || tool === "appendToNote") {
+  if (
+    tool === "readNote" ||
+    tool === "createNote" ||
+    tool === "createNoteDatabase" ||
+    tool === "appendToNote" ||
+    tool === "insertNoteMedia" ||
+    tool === "upsertNoteDatabaseRows" ||
+    tool === "replaceNoteMarkdown" ||
+    tool === "updateNote"
+  ) {
     const refNote = input.findReferencedNote(target);
     const rawTitle = target?.trim() || refNote?.title.trim() || "";
     if (!refNote && !rawTitle) return undefined;

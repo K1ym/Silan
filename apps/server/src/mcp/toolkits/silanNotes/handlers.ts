@@ -45,6 +45,15 @@ export const layer = McpToolAccess.toLayer(SilanNotesToolkit, {
   t3_notes_update_page: ownerOperation((service, caller, input) =>
     service.updateNotePage(caller, input),
   ),
+  t3_notes_insert_media: ownerOperation((service, caller, input) =>
+    service.insertNoteMedia(caller, input),
+  ),
+  t3_notes_create_database: ownerOperation((service, caller, input) =>
+    service.createNoteDatabase(caller, input),
+  ),
+  t3_notes_upsert_database_rows: ownerOperation((service, caller, input) =>
+    service.upsertNoteDatabaseRows(caller, input),
+  ),
   t3_notes_move_page: ownerOperation((service, caller, input) =>
     service.moveNotePage(caller, input),
   ),

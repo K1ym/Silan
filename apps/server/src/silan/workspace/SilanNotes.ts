@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/silan/domain";
 import {
   SilanCreateNoteBlockInput,
+  type SilanCreateNoteDatabaseInput,
   SilanCreateNotePageInput,
   type SilanDeleteNoteBlocksInput,
   type SilanExportNoteMarkdownInput,
@@ -13,6 +14,7 @@ import {
   type SilanFindNotePagesInput,
   type SilanFindNotePagesResult,
   SilanImportNoteMarkdownInput,
+  type SilanInsertNoteMediaInput,
   type SilanMoveNoteBlocksInput,
   SilanMoveNotePageInput,
   type SilanObjectRef,
@@ -20,6 +22,7 @@ import {
   SilanSetNotePageLifecycleInput,
   type SilanUpdateNoteBlocksInput,
   SilanUpdateNotePageInput,
+  type SilanUpsertNoteDatabaseRowsInput,
   type SilanGetNoteHistoryInput,
   type SilanGetNoteHistoryResult,
   type SilanGetNoteInput,
@@ -60,14 +63,18 @@ import {
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
+import * as ServerConfig from "../../config.ts";
 import * as SilanStore from "../foundation/SilanStore.ts";
 import { makeNoteBlockEdits } from "./notes/noteBlockEdits.ts";
+import { makeNoteDatabaseOps } from "./notes/noteDatabaseOps.ts";
 import {
   checkRevision,
   editableFields,
@@ -78,11 +85,13 @@ import {
   pageState,
   type SilanNoteBotAuthor,
 } from "./notes/noteHistory.ts";
+import { makeNoteMediaOps, type VerifiedConversationAttachment } from "./notes/noteMediaAndSvg.ts";
 import { makeNoteSchemaAndFts } from "./notes/noteSchemaAndFts.ts";
+import { makeNoteSpaceHelpers } from "./notes/noteSpaceHelpers.ts";
 import * as SilanNoteFiles from "./SilanNoteFiles.ts";
 import * as SilanWorkObjects from "./SilanWorkObjects.ts";
 
-export type { SilanNoteBotAuthor };
+export type { SilanNoteBotAuthor, VerifiedConversationAttachment };
 
 type Read<Input, Result> = (
   caller: SilanStore.SilanCaller,
@@ -138,6 +147,15 @@ export class SilanNotes extends Context.Service<
     readonly importMarkdown: NoteWrite<SilanImportNoteMarkdownInput>;
     readonly replaceMarkdown: NoteWrite<SilanReplaceNoteMarkdownInput>;
     readonly updatePage: NoteWrite<SilanUpdateNotePageInput>;
+    readonly insertMedia: (
+      authorize: Authorize,
+      input: SilanInsertNoteMediaInput,
+      actor: SilanNoteActor,
+      resolvedAttachment?: VerifiedConversationAttachment,
+      botAuthor?: SilanNoteBotAuthor,
+    ) => Effect.Effect<SilanStore.Committed<SilanMutateNotesResult>, SilanNoteMutationError>;
+    readonly createDatabase: NoteWrite<SilanCreateNoteDatabaseInput>;
+    readonly upsertDatabaseRows: NoteWrite<SilanUpsertNoteDatabaseRowsInput>;
     readonly movePage: NoteWrite<SilanMoveNotePageInput>;
     readonly setPageLifecycle: NoteWrite<SilanSetNotePageLifecycleInput>;
     readonly updateBlocks: NoteWrite<SilanUpdateNoteBlocksInput>;
@@ -161,6 +179,8 @@ const make = Effect.gen(function* () {
   const store = yield* SilanStore.SilanStore;
   const objects = yield* SilanWorkObjects.SilanWorkObjects;
   const noteFiles = yield* SilanNoteFiles.SilanNoteFiles;
+  const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   const scope = (owner: SilanStore.SilanOwner) =>
     sql`environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}`;
   const target = (owner: SilanStore.SilanOwner, id: SilanWorkObjectId) =>
@@ -181,7 +201,7 @@ const make = Effect.gen(function* () {
     readPage,
     readBlocks,
     pinReference,
-    exportMarkdown,
+    exportMarkdown: exportRawMarkdown,
     list,
     get,
     listHistory,
@@ -233,83 +253,10 @@ const make = Effect.gen(function* () {
     return committed;
   });
 
-  const ensureValidSpace = Effect.fn("SilanNotes.ensureValidSpace")(function* (
-    owner: SilanStore.SilanOwner,
-    objectId: SilanWorkObjectId,
-    spaceId: SilanSpaceId | null | undefined,
-  ) {
-    if (spaceId === undefined || spaceId === null) return;
-    const [row] = yield* sql`
-      SELECT 1 FROM silan_spaces
-      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-        AND space_id = ${spaceId} AND status <> 'candidate'
-      LIMIT 1
-    `;
-    if (!row) {
-      return yield* new SilanNoteError({ objectId, reason: "invalidChange" });
-    }
-  });
-
-  const resolveParentSpace = Effect.fn("SilanNotes.resolveParentSpace")(function* (
-    owner: SilanStore.SilanOwner,
-    objectId: SilanWorkObjectId,
-    parentId: SilanWorkObjectId,
-    explicitSpaceId: SilanSpaceId | null | undefined,
-  ) {
-    const invalid = new SilanNoteError({ objectId, reason: "invalidChange" });
-    if (parentId === objectId) return yield* invalid;
-    const parentObject = yield* objects.read(owner, parentId).pipe(Effect.mapError(() => invalid));
-    if (parentObject.lifecycle !== "active") return yield* invalid;
-    let cursor: string | null | undefined = (yield* readPage(owner, parentId)).parent_id;
-    let depth = 0;
-    while (cursor !== null && cursor !== undefined) {
-      const ancestorId = SilanWorkObjectId.make(cursor);
-      if (ancestorId === objectId || depth > 64) return yield* invalid;
-      depth += 1;
-      const ancestorObj = yield* objects
-        .read(owner, ancestorId)
-        .pipe(Effect.orElseSucceed(() => undefined));
-      if (!ancestorObj) break;
-      cursor = (yield* readPage(owner, ancestorId)).parent_id;
-    }
-    const inheritedSpaceId = parentObject.spaceId ?? null;
-    if (explicitSpaceId !== undefined && explicitSpaceId !== inheritedSpaceId) {
-      return yield* invalid;
-    }
-    return inheritedSpaceId;
-  });
-
-  const propagateDescendantSpace = Effect.fn("SilanNotes.propagateDescendantSpace")(function* (
-    owner: SilanStore.SilanOwner,
-    rootId: SilanWorkObjectId,
-    spaceId: SilanSpaceId | null,
-    now: string,
-  ) {
-    const descendants = yield* sql<{ objectId: SilanWorkObjectId }>`
-      WITH RECURSIVE tree(object_id) AS (
-        SELECT p.object_id
-        FROM silan_note_pages p
-        JOIN silan_work_objects o USING (environment_id, owner_scope, object_id)
-        WHERE p.environment_id = ${owner.environmentId} AND p.owner_scope = ${owner.ownerScope}
-          AND o.lifecycle <> 'deleted'
-          AND json_extract(p.page_json, '$.parent_id') = ${rootId}
-        UNION
-        SELECT p.object_id
-        FROM silan_note_pages p
-        JOIN silan_work_objects o USING (environment_id, owner_scope, object_id)
-        JOIN tree t ON json_extract(p.page_json, '$.parent_id') = t.object_id
-        WHERE p.environment_id = ${owner.environmentId} AND p.owner_scope = ${owner.ownerScope}
-          AND o.lifecycle <> 'deleted'
-      )
-      SELECT object_id AS objectId FROM tree
-    `;
-    if (descendants.length === 0) return;
-    yield* sql`
-      UPDATE silan_work_objects
-      SET space_id = ${spaceId}, revision = revision + 1, updated_at = ${now}
-      WHERE environment_id = ${owner.environmentId} AND owner_scope = ${owner.ownerScope}
-        AND object_id IN ${sql.in(descendants.map((row) => row.objectId))}
-    `;
+  const { ensureValidSpace, resolveParentSpace, propagateDescendantSpace } = makeNoteSpaceHelpers({
+    sql,
+    objects,
+    readPage,
   });
 
   const mutateObject = Effect.fn("SilanNotes.mutateObject")(function* (
@@ -560,7 +507,13 @@ const make = Effect.gen(function* () {
       yield* authorize;
       return yield* new SilanNoteError({ objectId: input.objectId, reason: "invalidChange" });
     }
-    const { commandId, objectId, spaceId, title } = decoded.success;
+    const { commandId, objectId, spaceId, title, icon, cover, font, fullWidth } = decoded.success;
+    const fields: SilanNotePageFields = {
+      ...(icon === undefined ? {} : { icon }),
+      ...(cover === undefined ? {} : { cover }),
+      ...(font === undefined ? {} : { font }),
+      ...(fullWidth === undefined ? {} : { full_width: fullWidth }),
+    };
     return yield* commitNotes(
       authorize,
       {
@@ -571,6 +524,7 @@ const make = Effect.gen(function* () {
           objectId,
           title,
           ...(spaceId === undefined ? [] : [["space", spaceId]]),
+          ...(Object.keys(fields).length ? [["fields", stableStringify(fields)]] : []),
         ],
       },
       actor,
@@ -583,6 +537,7 @@ const make = Effect.gen(function* () {
               objectId,
               title,
               ...(spaceId === undefined ? {} : { spaceId }),
+              ...(Object.keys(fields).length ? { fields } : {}),
             },
             actor,
             now,
@@ -766,6 +721,9 @@ const make = Effect.gen(function* () {
           const fields: SilanNotePageFields = {
             ...(payload.icon === undefined ? {} : { icon: payload.icon }),
             ...(payload.favorite === undefined ? {} : { favorite: payload.favorite }),
+            ...(payload.cover === undefined ? {} : { cover: payload.cover, cover_image: null }),
+            ...(payload.font === undefined ? {} : { font: payload.font }),
+            ...(payload.fullWidth === undefined ? {} : { full_width: payload.fullWidth }),
           };
           const change = yield* mutateObject(
             owner,
@@ -876,6 +834,39 @@ const make = Effect.gen(function* () {
     mutateObject,
     commitNotes,
   });
+  const { insertMedia } = makeNoteMediaOps({
+    store,
+    objects,
+    noteFiles,
+    fileSystem,
+    config,
+    readPage,
+    readBlocks,
+    mutateObject,
+    commitNotes,
+  });
+  const { createDatabase, upsertDatabaseRows, readDatabaseExport } = makeNoteDatabaseOps({
+    sql,
+    store,
+    objects,
+    readPage,
+    readBlocks,
+    resolveAgentWikilinksInBlocks,
+    mutateObject,
+    commitNotes,
+  });
+  const exportMarkdown = Effect.fn("SilanNotes.exportMarkdown")(function* (
+    authorize: Authorize,
+    input: SilanExportNoteMarkdownInput,
+  ) {
+    const owner = yield* authorize;
+    const exported = yield* exportRawMarkdown(Effect.succeed(owner), input);
+    if (input.cursor !== undefined) return exported;
+    const dbMeta = yield* readDatabaseExport(owner, exported.objectId);
+    return dbMeta.database
+      ? { ...exported, kind: "database" as const, database: dbMeta.database }
+      : exported;
+  }, store.readSnapshot);
 
   return SilanNotes.of({
     list,
@@ -893,6 +884,9 @@ const make = Effect.gen(function* () {
     importMarkdown,
     replaceMarkdown,
     updatePage,
+    insertMedia,
+    createDatabase,
+    upsertDatabaseRows,
     movePage,
     setPageLifecycle,
     updateBlocks,

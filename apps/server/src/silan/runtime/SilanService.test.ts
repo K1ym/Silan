@@ -142,7 +142,7 @@ import type { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAd
 import * as SilanPrompts from "../context/SilanPrompts.ts";
 import * as SilanWorkerScheduler from "../execution/SilanWorkerScheduler.ts";
 import * as SilanRuntimeModule from "./SilanRuntime.ts";
-import { SILAN_TOOLS } from "./SilanTools.ts";
+import { selectSilanTools } from "./SilanTools.ts";
 import { SilanWorkPolicy } from "../execution/SilanWorkPolicy.ts";
 import { SilanJournalCommand, SilanOutbox } from "../foundation/SilanOutbox.ts";
 import { SilanRunStore } from "../foundation/SilanRunStore.ts";
@@ -3489,7 +3489,18 @@ it.effect.each(["timeout", "epoch", "truncated"] as const)(
           );
         },
         true,
-        2 * Math.ceil(estimateSilanInput([SilanPrompts.defaultSilanPrompts.system], SILAN_TOOLS)) +
+        2 *
+          Math.ceil(
+            estimateSilanInput(
+              [SilanPrompts.defaultSilanPrompts.system],
+              selectSilanTools({
+                hasMaterials: false,
+                hasCompactedResults: false,
+                hasConversationWork: false,
+                hasEditableNote: false,
+              }),
+            ),
+          ) +
           2_000,
       );
       yield* Effect.gen(function* () {
@@ -7890,6 +7901,9 @@ it.effect("uses owner Notes tools without a Notes client or conversation", () =>
         "t3_notes_import_markdown",
         "t3_notes_replace_markdown",
         "t3_notes_update_page",
+        "t3_notes_insert_media",
+        "t3_notes_create_database",
+        "t3_notes_upsert_database_rows",
         "t3_notes_move_page",
         "t3_notes_set_page_lifecycle",
         "t3_notes_update_blocks",

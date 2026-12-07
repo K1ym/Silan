@@ -2,11 +2,13 @@ import { SilanWorkObjectId, type SilanSpaceId } from "@t3tools/contracts/silan/d
 import {
   SilanNoteError,
   type SilanCreateNoteBlockInput,
+  type SilanCreateNoteDatabaseInput,
   type SilanCreateNotePageInput,
   type SilanDeleteNoteBlocksInput,
   type SilanExportNoteMarkdownInput,
   type SilanFindNotePagesInput,
   type SilanImportNoteMarkdownInput,
+  type SilanInsertNoteMediaInput,
   type SilanMoveNoteBlocksInput,
   type SilanMoveNotePageInput,
   type SilanMutateNotesResult,
@@ -16,6 +18,7 @@ import {
   type SilanSetNotePageLifecycleInput,
   type SilanUpdateNoteBlocksInput,
   type SilanUpdateNotePageInput,
+  type SilanUpsertNoteDatabaseRowsInput,
 } from "@t3tools/contracts/silan/notes";
 import { SilanAccessDeniedError } from "@t3tools/contracts/silan/protocol";
 import {
@@ -35,6 +38,7 @@ import type * as SilanActionGate from "../../execution/SilanActionGate.ts";
 import type { CurrentSpaceContext } from "../../context/SilanContext.ts";
 import type { SilanJob } from "../../foundation/SilanOutbox.ts";
 import type * as SilanStore from "../../foundation/SilanStore.ts";
+import type { VerifiedConversationAttachment } from "../../workspace/SilanNotes.ts";
 import type { NoteRun, SilanLiveEvent, SilanServiceContext } from "./shared.ts";
 
 export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
@@ -294,6 +298,17 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
     clientNotes(notes.replaceMarkdown),
   );
   const updateNotePage = Effect.fn("SilanService.updateNotePage")(clientNotes(notes.updatePage));
+  const insertNoteMedia = Effect.fn("SilanService.insertNoteMedia")(
+    clientNotes((authorize, input: SilanInsertNoteMediaInput, actor) =>
+      notes.insertMedia(authorize, input, actor),
+    ),
+  );
+  const createNoteDatabase = Effect.fn("SilanService.createNoteDatabase")(
+    clientNotes(notes.createDatabase),
+  );
+  const upsertNoteDatabaseRows = Effect.fn("SilanService.upsertNoteDatabaseRows")(
+    clientNotes(notes.upsertDatabaseRows),
+  );
   const moveNotePage = Effect.fn("SilanService.moveNotePage")(clientNotes(notes.movePage));
   const setNotePageLifecycle = Effect.fn("SilanService.setNotePageLifecycle")(
     clientNotes(notes.setPageLifecycle),
@@ -416,6 +431,78 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
         ),
       ),
   );
+  const insertRunNoteMedia = Effect.fn("SilanService.insertRunNoteMedia")(
+    (
+      job: SilanJob,
+      run: NoteRun,
+      input: SilanInsertNoteMediaInput,
+      namedPage: boolean,
+      resolvedAttachment?: VerifiedConversationAttachment,
+    ) =>
+      commitRunNote(job, run, "appendToNote", input.objectId, (authorize) =>
+        notes.insertMedia(
+          authorizeRunNoteWrite(authorize, run, input.objectId, namedPage),
+          input,
+          "silan",
+          resolvedAttachment,
+        ),
+      ),
+  );
+  const createRunNoteDatabase = Effect.fn("SilanService.createRunNoteDatabase")(function* (
+    job: SilanJob,
+    run: NoteRun,
+    input: Omit<SilanCreateNoteDatabaseInput, "objectId">,
+    namedHostPage: boolean,
+  ) {
+    const hash = yield* digest.digestHex(Digest.sha256, encoder.encode(input.commandId));
+    const objectId = SilanWorkObjectId.make(`note_${hash}`);
+    return yield* commitRunNote(
+      job,
+      run,
+      "createNote",
+      objectId,
+      (authorize) =>
+        Effect.gen(function* () {
+          const owner =
+            input.inlineInObjectId !== undefined
+              ? yield* authorizeRunNoteWrite(authorize, run, input.inlineInObjectId, namedHostPage)
+              : yield* authorize;
+          const conversation = yield* store
+            .readConversation(owner, run.conversationId)
+            .pipe(Effect.mapError(() => new SilanAccessDeniedError({})));
+          if (input.parentNoteId !== undefined) {
+            const parentObj = yield* notes
+              .readObject(owner, input.parentNoteId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            if (parentObj && (parentObj.spaceId ?? null) !== (conversation.spaceId ?? null)) {
+              return yield* new SilanAccessDeniedError({});
+            }
+          }
+          const spaceId =
+            input.inlineInObjectId !== undefined || input.parentNoteId !== undefined
+              ? input.spaceId
+              : input.spaceId !== undefined
+                ? input.spaceId
+                : (conversation.spaceId ?? null);
+          return yield* notes.createDatabase(
+            Effect.succeed(owner),
+            { ...input, objectId, ...(spaceId === undefined ? {} : { spaceId }) },
+            "silan",
+          );
+        }),
+      input.title,
+    );
+  });
+  const upsertRunNoteDatabaseRows = Effect.fn("SilanService.upsertRunNoteDatabaseRows")(
+    (job: SilanJob, run: NoteRun, input: SilanUpsertNoteDatabaseRowsInput, namedPage: boolean) =>
+      commitRunNote(job, run, "appendToNote", input.databaseObjectId, (authorize) =>
+        notes.upsertDatabaseRows(
+          authorizeRunNoteWrite(authorize, run, input.databaseObjectId, namedPage),
+          input,
+          "silan",
+        ),
+      ),
+  );
   const mutateNotes = Effect.fn("SilanService.mutateNotes")(clientNotes(notes.mutate));
 
   return {
@@ -439,6 +526,9 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
     importNoteMarkdown,
     replaceNoteMarkdown,
     updateNotePage,
+    insertNoteMedia,
+    createNoteDatabase,
+    upsertNoteDatabaseRows,
     moveNotePage,
     setNotePageLifecycle,
     updateNoteBlocks,
@@ -449,6 +539,9 @@ export function makeSpacesAndNotesMethods(ctx: SilanServiceContext) {
     createRunNote,
     appendRunNote,
     replaceRunNote,
+    insertRunNoteMedia,
+    createRunNoteDatabase,
+    upsertRunNoteDatabaseRows,
     mutateNotes,
   };
 }

@@ -114,7 +114,10 @@ const BOT_FORBIDDEN_TOOLS = new Set<string>([
 export function isToolAllowedForActor(toolName: string, actorRole?: SilanToolActorRole): boolean {
   if (!actorRole) return true;
   if (BOT_FORBIDDEN_TOOLS.has(toolName)) return false;
-  if (!actorRole.canWriteNotes && (toolName === "createNote" || noteWriteTools.has(toolName))) {
+  if (
+    !actorRole.canWriteNotes &&
+    (toolName === "createNote" || toolName === "createNoteDatabase" || noteWriteTools.has(toolName))
+  ) {
     return false;
   }
   return true;

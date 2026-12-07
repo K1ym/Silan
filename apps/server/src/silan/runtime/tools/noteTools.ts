@@ -24,6 +24,13 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import {
+  executeNoteVisualAndDbTool,
+  noteCoverIds,
+  noteFonts,
+  noteVisualAndDbToolEntries,
+  type NoteVisualAndDbActions,
+} from "./noteVisualAndDbTools.ts";
+import {
   blockIdsProperty,
   cursorProperties,
   formatToolSchemaError,
@@ -59,7 +66,7 @@ export const noteToolEntries = [
     name: "readNote",
     access: "readOnly",
     description:
-      "Read a page or selected blocks as Markdown together with ordered blocks ({id, kind, text} plus optional color, icon, checked, language, parentBlockId when set; table blocks include cell text) for block-level or section edits (updateNoteBlocks, deleteNoteBlocks, moveNoteBlocks, replaceNoteMarkdown). Supply the reference revision and block IDs when reading a selection. Continue with nextCursor.",
+      "Read a page or selected blocks as Markdown together with ordered blocks ({id, kind, text} plus optional color, icon, checked, language, parentBlockId when set; table blocks include cell text) for block-level or section edits (updateNoteBlocks, deleteNoteBlocks, moveNoteBlocks, replaceNoteMarkdown). When reading a database page (kind: 'database'), also returns its database schema (properties, options, views) and child rows (rowId, revision, title, icon, properties). Supply the reference revision and block IDs when reading a selection. Continue with nextCursor.",
     parameters: {
       type: "object",
       properties: {
@@ -81,10 +88,17 @@ export const noteToolEntries = [
   {
     name: "createNote",
     access: "write",
-    description: "Create a new empty Notes page when the user asks for one.",
+    description:
+      "Create a new Notes page when the user asks for one. Optionally set a 64px top page icon (prefer icon over putting emoji inside title), a gradient cover banner (slate, dawn, moss, tide, orchid, clay, ink, paper), page font (default, serif, mono), and fullWidth layout.",
     parameters: {
       type: "object",
-      properties: { title: { type: "string", minLength: 1, maxLength: 512 } },
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 512 },
+        icon: { type: "string", maxLength: 64 },
+        cover: { enum: noteCoverIds },
+        font: { enum: noteFonts },
+        fullWidth: { type: "boolean" },
+      },
       required: ["title"],
       additionalProperties: false,
     },
@@ -138,7 +152,7 @@ export const noteToolEntries = [
     name: "updateNote",
     access: "write",
     description:
-      "Change a Notes page's title, icon or favorite flag in place. At least one is required. On revision conflict, read the latest revision and decide again.",
+      "Change a Notes page's title, 64px top icon (prefer icon over emoji inside title), favorite flag, gradient cover banner (slate, dawn, moss, tide, orchid, clay, ink, paper, or null to clear cover and cover_image), font (default, serif, mono), or fullWidth layout in place. At least one field is required. On revision conflict, read the latest revision and decide again.",
     parameters: {
       type: "object",
       properties: {
@@ -147,6 +161,9 @@ export const noteToolEntries = [
         title: { type: "string", minLength: 1, maxLength: 512 },
         icon: { type: "string", maxLength: 64 },
         favorite: { type: "boolean" },
+        cover: { anyOf: [{ enum: noteCoverIds }, { type: "null" }] },
+        font: { enum: noteFonts },
+        fullWidth: { type: "boolean" },
       },
       required: ["objectId", "expectedRevision"],
       additionalProperties: false,
@@ -255,12 +272,15 @@ export const noteToolEntries = [
       additionalProperties: false,
     },
   },
+  ...noteVisualAndDbToolEntries,
 ] as const satisfies ReadonlyArray<SilanToolInventoryEntry>;
 
 export const noteWriteTools = new Set([
   "appendToNote",
   "replaceNoteMarkdown",
   "updateNote",
+  "insertNoteMedia",
+  "upsertNoteDatabaseRows",
   "moveNote",
   "setNoteLifecycle",
   "updateNoteBlocks",
@@ -270,7 +290,13 @@ export const noteWriteTools = new Set([
 
 const decodeFindNotes = Schema.decodeUnknownResult(SilanFindNotePagesInput, noteArgs);
 const decodeReadNote = Schema.decodeUnknownResult(SilanExportNoteMarkdownInput, noteArgs);
-const CreateNoteArguments = Schema.Struct({ title: SilanCreateNotePageInput.fields.title });
+const CreateNoteArguments = Schema.Struct({
+  title: SilanCreateNotePageInput.fields.title,
+  icon: SilanCreateNotePageInput.fields.icon,
+  cover: SilanCreateNotePageInput.fields.cover,
+  font: SilanCreateNotePageInput.fields.font,
+  fullWidth: SilanCreateNotePageInput.fields.fullWidth,
+});
 const decodeCreateNote = Schema.decodeUnknownResult(CreateNoteArguments, noteArgs);
 const { commandId: _blockCommandId, ...blockFields } = SilanCreateNoteBlockInput.fields;
 const { commandId: _importCommandId, ...importFields } = SilanImportNoteMarkdownInput.fields;
@@ -307,7 +333,10 @@ const UpdateNotePageArguments = Schema.Struct(updatePageFields).check(
       input.title !== undefined ||
       input.icon !== undefined ||
       input.favorite !== undefined ||
-      "updateNote changes at least one of title, icon or favorite",
+      input.cover !== undefined ||
+      input.font !== undefined ||
+      input.fullWidth !== undefined ||
+      "updateNote changes at least one of title, icon, favorite, cover, font or fullWidth",
   ),
 );
 const MoveNotePageArguments = Schema.Struct(movePageFields);
@@ -349,7 +378,7 @@ type AppendNoteArgumentsType =
   | typeof DeleteNoteBlocksArguments.Type
   | typeof MoveNoteBlocksArguments.Type;
 
-type NoteActions = {
+type NoteActions = NoteVisualAndDbActions & {
   readonly findNotes: (
     input: SilanFindNotePagesInput,
   ) => Effect.Effect<SilanFindNotePagesResult, SilanNoteReadError>;
@@ -461,6 +490,8 @@ export const executeNoteTool = Effect.fnUntraced(function* (
       ...(noteTarget === undefined ? {} : { target: noteTarget }),
     });
   }
+  const fromVisualOrDb = yield* executeNoteVisualAndDbTool(call, notes, respond, noteError);
+  if (fromVisualOrDb !== undefined) return fromVisualOrDb;
   if (call.toolName === "createNote" || noteWriteTools.has(call.toolName)) {
     const operation = decodeNoteWriteOperation(call, notes);
     if (Result.isFailure(operation)) return invalidNoteArguments(respond, operation.failure);
