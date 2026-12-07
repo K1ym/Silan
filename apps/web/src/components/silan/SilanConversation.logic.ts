@@ -304,6 +304,11 @@ export function describeSilanRunFailure(
   if (run.status !== "failed") return null;
   const kind: SilanRunFailure = run.failure ?? "modelFailed";
   const canRetry = canActOnTurn && isSilanRunRetryable(run as SilanRunSummary);
+  const canContinueAfterMutations = canActOnTurn && !canRetry;
+  const retryOrContinue = (
+    retryAction: "retry" | "retryLater",
+  ): ReadonlyArray<"retry" | "retryLater" | "continueNewTurn"> =>
+    canRetry ? [retryAction] : canContinueAfterMutations ? ["continueNewTurn"] : [];
   switch (kind) {
     case "modelTimeout": {
       const waitedSeconds =
@@ -313,28 +318,28 @@ export function describeSilanRunFailure(
       return {
         kind,
         ...(waitedSeconds === undefined ? {} : { waitedSeconds }),
-        actions: [...(canRetry ? (["retry"] as const) : []), "settings"],
+        actions: [...retryOrContinue("retry"), "settings"],
       };
     }
     case "rateLimited":
       return {
         kind,
-        actions: [...(canRetry ? (["retryLater"] as const) : []), "settings"],
+        actions: [...retryOrContinue("retryLater"), "settings"],
       };
     case "modelUnavailable":
       return {
         kind,
-        actions: [...(canRetry ? (["retry"] as const) : []), "changeModel"],
+        actions: [...retryOrContinue("retry"), "changeModel"],
       };
     case "modelFailed":
       return {
         kind,
-        actions: [...(canRetry ? (["retry"] as const) : []), "settings"],
+        actions: [...retryOrContinue("retry"), "settings"],
       };
     case "invalidResponse":
       return {
         kind,
-        actions: canRetry ? ["retry"] : [],
+        actions: retryOrContinue("retry"),
       };
     case "budgetExceeded": {
       let budgetLimit: SilanRunBudget | undefined;

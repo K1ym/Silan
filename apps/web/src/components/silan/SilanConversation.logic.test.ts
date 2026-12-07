@@ -194,14 +194,35 @@ it("chooses failure explanations and recovery actions from run status and activi
       {
         status: "failed",
         failure: "rateLimited",
-        // Non-retry-safe side effect already committed: manual retry is withheld.
+        // Non-retry-safe side effect already committed: manual retry is withheld, continueNewTurn offered.
         activity: [{ kind: "memory", action: "record", memoryKind: "practical" }],
       },
       ready,
     ),
   ).toEqual({
     kind: "rateLimited",
-    actions: ["settings"],
+    actions: ["continueNewTurn", "settings"],
+  });
+
+  expect(
+    describeSilanRunFailure(
+      {
+        status: "failed",
+        failure: "modelFailed",
+        activity: [
+          {
+            kind: "note",
+            tool: "appendToNote",
+            objectId: "note_1" as never,
+            revision: 2 as never,
+          },
+        ],
+      },
+      ready,
+    ),
+  ).toEqual({
+    kind: "modelFailed",
+    actions: ["continueNewTurn", "settings"],
   });
 
   expect(

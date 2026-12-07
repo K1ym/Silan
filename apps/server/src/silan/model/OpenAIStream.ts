@@ -230,6 +230,11 @@ export function reportedCost(usage: { readonly cost?: unknown }) {
   return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? { costUsd: cost } : {};
 }
 
+const TRANSIENT_GATEWAY_STATUSES: ReadonlySet<number> = new Set([
+  408, 502, 503, 504, 520, 521, 522, 523, 524,
+]);
+const MAX_TRANSIENT_OPEN_RETRIES = 2;
+
 export const openModelStream = Effect.fn("SilanOpenAI.openModelStream")(function* (
   request: HttpClientRequest.HttpClientRequest,
   apiKey: string,
@@ -239,62 +244,96 @@ export const openModelStream = Effect.fn("SilanOpenAI.openModelStream")(function
 ) {
   const http = yield* HttpClient.HttpClient;
   const fetch = yield* FetchHttpClient.Fetch;
-  const startedAt = yield* Clock.currentTimeMillis;
   request = HttpClientRequest.accept(request, "text/event-stream");
   if (options?.authMode !== "none" && apiKey.trim() !== "") {
     request = HttpClientRequest.bearerToken(request, apiKey);
   }
 
-  const response = yield* HttpClient.withScope(http)
-    .execute(request)
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-      // The caller's signal can fire while the stream consumer is between pulls.
-      Effect.provideService(
-        FetchHttpClient.Fetch,
-        signal === undefined
-          ? fetch
-          : (url, init) =>
-              fetch(url, {
-                ...init,
-                signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
-              }),
-      ),
-      Effect.mapError(() => new SilanModelError({ reason: "transportError" })),
-      Effect.timeoutOrElse({
-        duration: firstOutputTimeoutMs,
-        orElse: () => Effect.fail(new SilanModelError({ reason: "modelTimeout" })),
-      }),
-    );
-  const success = response.status >= 200 && response.status < 300;
-  if (
-    !success ||
-    response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream"
-  ) {
-    const error = yield* readError(response, apiKey);
-    const reason =
-      options?.hasImages === true &&
-      isVisionUnsupportedError(response.status, error?.providerMessage)
-        ? "visionUnsupported"
-        : success
-          ? error?.rateLimited === true
-            ? "rateLimited"
-            : "protocolError"
-          : statusReason(response.status, error?.quotaExceeded === true);
-    return yield* new SilanModelError({
-      reason,
-      status: response.status,
-      ...(error?.providerMessage === undefined ? {} : { providerMessage: error.providerMessage }),
-    });
-  }
+  for (let attempt = 0; ; attempt += 1) {
+    const attemptStartedAt = yield* Clock.currentTimeMillis;
+    const responseResult = yield* HttpClient.withScope(http)
+      .execute(request)
+      .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        // The caller's signal can fire while the stream consumer is between pulls.
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          signal === undefined
+            ? fetch
+            : (url, init) =>
+                fetch(url, {
+                  ...init,
+                  signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+                }),
+        ),
+        Effect.mapError(
+          () => new SilanModelError({ reason: signal?.aborted ? "aborted" : "transportError" }),
+        ),
+        Effect.timeoutOrElse({
+          duration: firstOutputTimeoutMs,
+          orElse: () => Effect.fail(new SilanModelError({ reason: "modelTimeout" })),
+        }),
+        Effect.result,
+      );
+    if (Result.isFailure(responseResult)) {
+      if (
+        responseResult.failure.reason === "transportError" &&
+        attempt < MAX_TRANSIENT_OPEN_RETRIES &&
+        !signal?.aborted
+      ) {
+        yield* Effect.logWarning("Silan model stream open failed before headers; retrying", {
+          attempt: attempt + 1,
+        });
+        yield* Effect.yieldNow;
+        continue;
+      }
+      return yield* responseResult.failure;
+    }
 
-  return {
-    response,
-    // Shared between readSse and firstOutputBound: the byte-level idle timeout
-    // arms only after the driver emits the first real output event.
-    firstOutput: { deadline: startedAt + firstOutputTimeoutMs, seen: false },
-  };
+    const response = responseResult.success;
+    const success = response.status >= 200 && response.status < 300;
+    if (
+      !success ||
+      response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream"
+    ) {
+      const error = yield* readError(response, apiKey);
+      if (
+        !success &&
+        TRANSIENT_GATEWAY_STATUSES.has(response.status) &&
+        attempt < MAX_TRANSIENT_OPEN_RETRIES &&
+        !signal?.aborted
+      ) {
+        yield* Effect.logWarning("Silan model gateway returned transient status; retrying", {
+          status: response.status,
+          attempt: attempt + 1,
+        });
+        yield* Effect.yieldNow;
+        continue;
+      }
+      const reason =
+        options?.hasImages === true &&
+        isVisionUnsupportedError(response.status, error?.providerMessage)
+          ? "visionUnsupported"
+          : success
+            ? error?.rateLimited === true
+              ? "rateLimited"
+              : "protocolError"
+            : statusReason(response.status, error?.quotaExceeded === true);
+      return yield* new SilanModelError({
+        reason,
+        status: response.status,
+        ...(error?.providerMessage === undefined ? {} : { providerMessage: error.providerMessage }),
+      });
+    }
+
+    return {
+      response,
+      // Shared between readSse and firstOutputBound: the byte-level idle timeout
+      // arms only after the driver emits the first real output event.
+      firstOutput: { deadline: attemptStartedAt + firstOutputTimeoutMs, seen: false },
+    };
+  }
 });
 
 export interface FirstOutputWindow {

@@ -1028,3 +1028,29 @@ it.effect(
       ]);
     }),
 );
+
+it.effect(
+  "retries transient 524/502 gateway responses before SSE headers and completes cleanly",
+  () =>
+    Effect.gen(function* () {
+      const binding = yield* bind();
+      let calls = 0;
+      const upstream: typeof fetch = async () => {
+        calls += 1;
+        if (calls === 1) return new Response("Origin timeout", { status: 524 });
+        if (calls === 2) return new Response("Bad gateway", { status: 502 });
+        return sse(created + text("Recovered reply") + completed("completed"));
+      };
+
+      const events = yield* binding
+        .stream({ selection: binding.selection, messages })
+        .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(calls).toBe(3);
+      expect(events).toEqual([
+        { type: "responseStarted" },
+        { type: "textDelta", text: "Recovered reply" },
+        { type: "completed", finishReason: "completed" },
+      ]);
+    }),
+);
