@@ -100,6 +100,14 @@
       "types": "./src/features/database/database-model.ts",
       "import": "./src/features/database/database-model.ts"
     },
+    "./database/DatabaseViews": {
+      "types": "./src/features/database/DatabaseViews.tsx",
+      "import": "./src/features/database/DatabaseViews.tsx"
+    },
+    "./database/RowProperties": {
+      "types": "./src/features/database/DatabaseRowProperties.tsx",
+      "import": "./src/features/database/DatabaseRowProperties.tsx"
+    },
     "./editor/adapters": {
       "types": "./src/features/editor/adapters.ts",
       "import": "./src/features/editor/adapters.ts"

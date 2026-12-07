@@ -4952,7 +4952,7 @@
     border-top: 1px solid var(--hairline);
     background: color-mix(in srgb, var(--ink) 3%, var(--paper));
     color: var(--ink);
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .dbv--minimal .db__table .db__name {
@@ -5046,7 +5046,7 @@
     background: none;
     color: var(--ink);
     font-size: var(--read);
-    font-weight: 600;
+    font-weight: 500;
     line-height: 1.3;
     outline: 0;
   }
@@ -6057,7 +6057,7 @@
     gap: 6px;
     color: var(--ink);
     font-size: 13.5px;
-    font-weight: 600;
+    font-weight: 500;
     text-align: left;
   }
 
@@ -6173,7 +6173,7 @@
   .db-cal__month {
     color: var(--ink);
     font-size: 14px;
-    font-weight: 600;
+    font-weight: 500;
     white-space: nowrap;
   }
 
@@ -6244,7 +6244,7 @@
   .db-cal__day.is-today .db-cal__date {
     background: var(--today);
     color: #ffffff;
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .db-cal__add {
@@ -6750,6 +6750,273 @@
   .dbv--readonly .view-tab--add {
     display: none;
   }
+
+  .db__cell--number {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .db__cell--checkbox {
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+  }
+
+  .db__checkbox {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    cursor: pointer;
+  }
+
+  .db__cell--relation {
+    gap: 4px;
+    cursor: default;
+  }
+
+  .db__cell--relation.is-editable {
+    cursor: pointer;
+  }
+
+  .db__placeholder {
+    color: var(--ink-4);
+    font-size: 13px;
+  }
+
+  .db__relation-pill {
+    display: inline-flex;
+    max-width: 100%;
+    height: 21px;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    padding: 0 4px 0 6px;
+    border-radius: var(--r-xs);
+    background: var(--fill);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 400;
+  }
+
+  .db__relation-link {
+    display: inline-flex;
+    min-width: 0;
+    align-items: center;
+    gap: 4px;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .db__relation-link:hover .db__relation-label {
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
+  }
+
+  .db__relation-icon {
+    display: inline-flex;
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .db__relation-label {
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .db__relation-remove {
+    display: grid;
+    width: 15px;
+    height: 15px;
+    flex: none;
+    place-items: center;
+    border-radius: var(--r-xs);
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .db__relation-remove:hover {
+    background: var(--fill-hover);
+    color: var(--ink);
+  }
+
+  .db-chip--number {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .db-chip--checked,
+  .db-chip--relation {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .db-filterbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 2px;
+    border-bottom: 1px solid var(--hairline);
+    font-size: 12.5px;
+    font-weight: 400;
+  }
+
+  .db-filterbar__rules {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .db-filterbar__row {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px;
+    border-radius: var(--r-sm);
+    background: var(--fill);
+  }
+
+  .db-filterbar__join {
+    min-width: 36px;
+    color: var(--ink-3);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .db-filterbar__select,
+  .db-filterbar__input {
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-xs);
+    background: var(--paper);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 400;
+    outline: 0;
+  }
+
+  .db-filterbar__input {
+    width: 112px;
+  }
+
+  .db-filterbar__input--number {
+    width: 82px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .db-filterbar__combinator {
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .db-filterbar__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .db-filterbar__btn {
+    display: inline-flex;
+    height: 24px;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px;
+    border-radius: var(--r-xs);
+    color: var(--ink-3);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background var(--t-tap) var(--e-out),
+      color var(--t-tap) var(--e-out);
+  }
+
+  .db-filterbar__btn:hover {
+    background: var(--fill-hover);
+    color: var(--ink);
+  }
+
+  .db-filter__empty {
+    padding: 8px 10px;
+    color: var(--ink-3);
+    font-size: 12.5px;
+  }
+
+  .page-props {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 4px 0 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .page-props__row {
+    display: grid;
+    grid-template-columns: minmax(112px, 160px) minmax(0, 1fr);
+    align-items: start;
+    min-height: 32px;
+    gap: 8px;
+  }
+
+  .page-props__label {
+    display: flex;
+    height: 32px;
+    align-items: center;
+    gap: 7px;
+    padding: 0 6px;
+    border-radius: var(--r-xs);
+    color: var(--ink-3);
+    font-size: 13px;
+    font-weight: 400;
+  }
+
+  .page-props__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .page-props__value {
+    min-width: 0;
+    border-radius: var(--r-xs);
+    transition: background var(--t-tap) var(--e-out);
+  }
+
+  .page-props__value:hover {
+    background: var(--fill);
+  }
+
+  .page-props__add {
+    display: inline-flex;
+    width: fit-content;
+    height: 28px;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    padding: 0 6px;
+    border-radius: var(--r-xs);
+    color: var(--ink-3);
+    font-size: 13px;
+    font-weight: 400;
+    cursor: pointer;
+    transition:
+      background var(--t-tap) var(--e-out),
+      color var(--t-tap) var(--e-out);
+  }
+
+  .page-props__add:hover {
+    background: var(--fill-hover);
+    color: var(--ink-2);
+  }
+
   .published {
     min-height: 100vh;
     overflow-y: auto;

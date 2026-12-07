@@ -53,8 +53,39 @@ const validChange = Schema.is(SilanMutateNotesInput);
 const validId = Schema.is(SilanWorkObjectId);
 const fields = new Set(Object.keys(SilanNotePageFields.fields));
 const localPath = new Set(["roots", "preferences", "versions"]);
-const maxBatchMutations = 16;
-const maxAutoListPages = 16;
+const maxBatchMutations = 64;
+const maxAutoListPages = 64;
+
+type NoteBlockChange = NonNullable<
+  Extract<SilanNoteMutation, { action: "edit" }>["blocks"]
+>[number];
+
+function summaryFieldsOf(page: NotePage): SilanNotePageFields {
+  const record = page as Record<string, unknown>;
+  return Object.fromEntries(
+    [...fields].flatMap((name) => {
+      const value = record[name];
+      if (value === undefined) return [];
+      return [[name, JSON.parse(JSON.stringify(value))]];
+    }),
+  ) as SilanNotePageFields;
+}
+
+function withSubmittedBlocks(
+  baseTree: NotePage["block_tree"],
+  localPage: NotePage,
+  submittedBlocks: readonly NoteBlockChange[],
+): NotePage {
+  const byId = { ...baseTree.by_id };
+  for (const change of submittedBlocks) {
+    if (change.action === "delete") delete byId[change.blockId];
+    else {
+      const localBlock = localPage.block_tree.by_id[change.block.id];
+      if (localBlock) byId[change.block.id] = localBlock;
+    }
+  }
+  return { ...localPage, block_tree: { by_id: byId } };
+}
 
 function project(page: SilanNotePage, blocks?: LoadedPage["blocks"]): NotePage {
   const { id, title, createdAt, updatedAt, createdBy, updatedBy } = page;
@@ -87,37 +118,45 @@ function project(page: SilanNotePage, blocks?: LoadedPage["blocks"]): NotePage {
 function mutationFor(
   objectId: SilanWorkObjectId,
   before: ConfirmedPage | undefined,
+  summary: SilanNotePage | undefined,
   local: NotePage | undefined,
   pendingSpaceId?: SilanSpaceId | null,
 ): SilanNoteMutation | null {
+  const baseline: ConfirmedPage | undefined =
+    before ??
+    (summary
+      ? { page: project(summary), revision: summary.revision, lifecycle: summary.lifecycle }
+      : undefined);
   const exists = local && !local.archived;
-  if (!before && !exists) return null;
-  if (before && !exists) {
-    return before.lifecycle === "active"
-      ? { action: "trash", objectId, expectedRevision: before.revision }
+  if (!baseline && !exists) return null;
+  if (baseline && !exists) {
+    return baseline.lifecycle === "active"
+      ? { action: "trash", objectId, expectedRevision: baseline.revision }
       : null;
   }
-  if (before?.lifecycle !== undefined && before.lifecycle !== "active") {
-    return { action: "restore", objectId, expectedRevision: before.revision };
+  if (baseline?.lifecycle !== undefined && baseline.lifecycle !== "active") {
+    return { action: "restore", objectId, expectedRevision: baseline.revision };
   }
   const { block_tree: tree, title } = local!;
-  const old = before?.page.block_tree.by_id ?? {};
-  const blocks: NonNullable<Extract<SilanNoteMutation, { action: "edit" }>["blocks"]>[number][] =
-    [];
-  for (const [id, block] of Object.entries(tree.by_id)) {
-    if (block !== old[id] && !sameValue(block, old[id])) {
-      // Workspace values can have optional properties explicitly set to undefined.
-      blocks.push({ action: "put", block: JSON.parse(JSON.stringify(block)) });
+  const summaryOnly = !before && Boolean(summary) && Boolean(local?.body_unread);
+  const old = baseline?.page.block_tree.by_id ?? {};
+  const blocks: NoteBlockChange[] = [];
+  if (!summaryOnly) {
+    for (const [id, block] of Object.entries(tree.by_id)) {
+      if (block !== old[id] && !sameValue(block, old[id])) {
+        // Workspace values can have optional properties explicitly set to undefined.
+        blocks.push({ action: "put", block: JSON.parse(JSON.stringify(block)) });
+      }
     }
-  }
-  for (const id of Object.keys(old)) {
-    if (!tree.by_id[id]) blocks.push({ action: "delete", blockId: id });
+    for (const id of Object.keys(old)) {
+      if (!tree.by_id[id]) blocks.push({ action: "delete", blockId: id });
+    }
   }
   const patch = Object.fromEntries(
     [...fields].flatMap((name) => {
       const key = name as keyof NotePage;
       const value = local![key];
-      return sameValue(before?.page[key], value) ? [] : [[key, value ?? null]];
+      return sameValue(baseline?.page[key], value) ? [] : [[key, value ?? null]];
     }),
   );
   const explicitSpace =
@@ -127,13 +166,13 @@ function mutationFor(
     ...(Object.keys(patch).length ? { fields: JSON.parse(JSON.stringify(patch)) } : {}),
     ...(blocks.length ? { blocks } : {}),
   };
-  if (!before) return { action: "create", objectId, title, ...changes };
-  const renamed = before.page.title !== title;
+  if (!baseline) return { action: "create", objectId, title, ...changes };
+  const renamed = baseline.page.title !== title;
   return renamed || blocks.length || changes.fields || explicitSpace.spaceId !== undefined
     ? {
         action: "edit",
         objectId,
-        expectedRevision: before.revision,
+        expectedRevision: baseline.revision,
         ...(renamed ? { title } : {}),
         ...changes,
       }
@@ -216,7 +255,9 @@ export class SilanNotesEditor {
     if (!validId(pageId)) return false;
     const page = this.workspace.pages[pageId];
     const header = this.summaries.get(pageId);
-    return Boolean(page && !page.body_unread && !page.archived && !header?.readOnly);
+    if (!page || page.archived || header?.readOnly) return false;
+    if (page.body_unread) return Boolean(header && header.lifecycle === "active");
+    return true;
   };
 
   readonly blockStamp = (pageId: string, blockId: string) => {
@@ -314,7 +355,18 @@ export class SilanNotesEditor {
       const id = path[1];
       if (path[0] !== "pages" || !validId(id)) return;
       const header = this.summaries.get(id);
-      if (header?.readOnly || this.workspace.pages[id]?.body_unread) return;
+      if (header?.readOnly) return;
+      if (this.workspace.pages[id]?.body_unread) {
+        const field = path[2];
+        if (
+          !header ||
+          header.lifecycle !== "active" ||
+          field === undefined ||
+          field === "block_tree"
+        ) {
+          return;
+        }
+      }
       ids.add(id);
     }
     const before = this.workspace;
@@ -394,7 +446,7 @@ export class SilanNotesEditor {
           const previous = this.summaries.get(header.id);
           if (previous && previous.revision > header.revision) continue;
           this.summaries.set(header.id, header);
-          if (!pages[header.id] || pages[header.id]?.body_unread) {
+          if (!pages[header.id] || (pages[header.id]?.body_unread && !this.dirty.has(header.id))) {
             pages[header.id] = project(header);
           } else if (Boolean(pages[header.id]?.archived) !== (header.lifecycle !== "active")) {
             const current = pages[header.id]!;
@@ -881,137 +933,205 @@ export class SilanNotesEditor {
     };
   }
 
+  private buildNextPendingSave():
+    | { readonly pending: PendingSave; readonly hasMoreChunks: boolean }
+    | "empty"
+    | "invalid" {
+    const batch: SilanNoteMutation[] = [];
+    const submittedPages = new Map<SilanWorkObjectId, NotePage | undefined>();
+    let batchBlocks = 0;
+    let hasMoreChunks = false;
+
+    for (const id of this.dirty) {
+      const confirmed = this.confirmed.get(id);
+      const summary = this.summaries.get(id);
+      const local = this.workspace.pages[id];
+      const mutation = mutationFor(id, confirmed, summary, local, this.pendingSpaces.get(id));
+      if (!mutation) {
+        this.dirty.delete(id);
+        continue;
+      }
+      const blockChanges = "blocks" in mutation ? mutation.blocks : undefined;
+      const blockCount = blockChanges?.length ?? 0;
+
+      if (
+        blockCount > maxBatchMutations &&
+        (mutation.action === "edit" || mutation.action === "create") &&
+        blockChanges &&
+        local
+      ) {
+        hasMoreChunks = true;
+        if (batch.length > 0) break;
+        const slice = blockChanges.slice(0, maxBatchMutations);
+        const slicedMutation: SilanNoteMutation = { ...mutation, blocks: slice };
+        batch.push(slicedMutation);
+        const baseTree = confirmed?.page.block_tree ?? { by_id: {} };
+        submittedPages.set(id, withSubmittedBlocks(baseTree, local, slice));
+        break;
+      }
+
+      if (
+        batch.length >= maxBatchMutations ||
+        (batch.length > 0 && batchBlocks + blockCount > maxBatchMutations)
+      ) {
+        hasMoreChunks = true;
+        break;
+      }
+
+      batch.push(mutation);
+      batchBlocks += blockCount;
+      submittedPages.set(id, local);
+    }
+
+    if (!batch.length) return "empty";
+    const input = { commandId: CommandId.make(crypto.randomUUID()), mutations: batch };
+    if (!validChange(input)) return "invalid";
+    return { pending: { input, pages: submittedPages }, hasMoreChunks };
+  }
+
   readonly save = async () => {
     const { status } = this.snapshot;
     if (this.composing || status === "saving" || status === "conflict") return;
     clearTimeout(this.timer);
-    if (!this.pending) {
-      const changes = [...this.dirty].flatMap((id) => {
-        const mutation = mutationFor(
-          id,
-          this.confirmed.get(id),
-          this.workspace.pages[id],
-          this.pendingSpaces.get(id),
-        );
-        if (mutation) return [mutation];
-        this.dirty.delete(id);
-        return [];
-      });
-      if (!changes.length) {
-        this.publish({ status: "saved" });
-        return;
-      }
-      const input = { commandId: CommandId.make(crypto.randomUUID()), mutations: changes };
-      if (!validChange(input)) {
-        this.publish({ status: "invalid" });
-        return;
-      }
-      this.pending = {
-        input,
-        pages: new Map(changes.map(({ objectId }) => [objectId, this.workspace.pages[objectId]])),
-      };
-    }
 
-    const pending = this.pending;
-    this.publish({ status: "saving" });
     try {
-      const result = await this.transport.mutate(pending.input);
-      const returned = new Map(result.changes.map((change) => [change.objectId, change]));
-      if (
-        result.receipt.commandId !== pending.input.commandId ||
-        result.receipt.operation !== "mutateNotes" ||
-        returned.size !== pending.input.mutations.length ||
-        pending.input.mutations.some((mutation) => {
-          const change = returned.get(mutation.objectId);
-          const expected = "expectedRevision" in mutation ? mutation.expectedRevision + 1 : 1;
-          return !change?.lifecycle || change.revision !== expected;
-        })
-      )
-        throw new Error("The Notes receipt did not match the submitted command.");
+      while (true) {
+        let hasMoreChunks = false;
+        if (!this.pending) {
+          const next = this.buildNextPendingSave();
+          if (next === "empty") {
+            this.publish({ status: "saved" });
+            return;
+          }
+          if (next === "invalid") {
+            this.publish({ status: "invalid" });
+            return;
+          }
+          this.pending = next.pending;
+          hasMoreChunks = next.hasMoreChunks;
+        }
 
-      const resolveSpaceForParent = (parentId: string | null | undefined): SilanSpaceId | null => {
-        if (!parentId || !validId(parentId)) return null;
-        return this.summaries.get(parentId)?.spaceId ?? this.pendingSpaces.get(parentId) ?? null;
-      };
+        const pending = this.pending;
+        this.publish({ status: "saving" });
+        const result = await this.transport.mutate(pending.input);
+        const returned = new Map(result.changes.map((change) => [change.objectId, change]));
+        if (
+          result.receipt.commandId !== pending.input.commandId ||
+          result.receipt.operation !== "mutateNotes" ||
+          returned.size !== pending.input.mutations.length ||
+          pending.input.mutations.some((mutation) => {
+            const change = returned.get(mutation.objectId);
+            const expected = "expectedRevision" in mutation ? mutation.expectedRevision + 1 : 1;
+            return !change?.lifecycle || change.revision !== expected;
+          })
+        )
+          throw new Error("The Notes receipt did not match the submitted command.");
 
-      for (const mutation of pending.input.mutations) {
-        const { objectId: id, action } = mutation;
-        const { revision, lifecycle } = returned.get(id)!;
-        const page =
-          action === "trash" || action === "restore"
-            ? this.confirmed.get(id)?.page
-            : pending.pages.get(id);
-        if (!page || !lifecycle) continue;
-        this.confirmed.set(id, { page, revision, lifecycle });
-        const existingSummary = this.summaries.get(id);
-        const prevSpaceId = existingSummary?.spaceId ?? null;
-        const nextSpaceId =
-          action === "create"
-            ? page.parent_id
-              ? resolveSpaceForParent(page.parent_id)
-              : (mutation.spaceId ?? null)
-            : action === "edit"
+        const resolveSpaceForParent = (
+          parentId: string | null | undefined,
+        ): SilanSpaceId | null => {
+          if (!parentId || !validId(parentId)) return null;
+          return this.summaries.get(parentId)?.spaceId ?? this.pendingSpaces.get(parentId) ?? null;
+        };
+
+        for (const mutation of pending.input.mutations) {
+          const { objectId: id, action } = mutation;
+          const { revision, lifecycle } = returned.get(id)!;
+          const page =
+            action === "trash" || action === "restore"
+              ? (this.confirmed.get(id)?.page ?? pending.pages.get(id))
+              : pending.pages.get(id);
+          if (!page || !lifecycle) continue;
+          if (!page.body_unread || this.confirmed.has(id)) {
+            this.confirmed.set(id, { page, revision, lifecycle });
+          }
+          const existingSummary = this.summaries.get(id);
+          const prevSpaceId = existingSummary?.spaceId ?? null;
+          const nextSpaceId =
+            action === "create"
               ? page.parent_id
                 ? resolveSpaceForParent(page.parent_id)
-                : mutation.spaceId !== undefined
-                  ? mutation.spaceId
-                  : prevSpaceId
-              : prevSpaceId;
+                : (mutation.spaceId ?? null)
+              : action === "edit"
+                ? page.parent_id
+                  ? resolveSpaceForParent(page.parent_id)
+                  : mutation.spaceId !== undefined
+                    ? mutation.spaceId
+                    : prevSpaceId
+                : prevSpaceId;
 
-        if (
-          (action === "create" || action === "edit") &&
-          this.pendingSpaces.get(id) === (mutation.spaceId ?? this.pendingSpaces.get(id))
-        ) {
-          this.pendingSpaces.delete(id);
-        }
-
-        if (existingSummary) {
-          this.summaries.set(id, {
-            ...existingSummary,
-            spaceId: nextSpaceId,
-            title: page.title,
-            revision,
-            lifecycle,
-            updatedAt: result.receipt.committedAt,
-          });
-          if (action === "edit" && prevSpaceId !== nextSpaceId) {
-            this.propagateDescendantSpaceLocally(id, nextSpaceId, result.receipt.committedAt);
+          if (
+            (action === "create" || action === "edit") &&
+            this.pendingSpaces.get(id) === (mutation.spaceId ?? this.pendingSpaces.get(id))
+          ) {
+            this.pendingSpaces.delete(id);
           }
-        } else if (action === "create") {
-          this.summaries.set(id, {
-            id,
-            kind: "note",
-            environmentId: result.receipt.environmentId,
-            ownerScope: result.receipt.targetScope,
-            spaceId: nextSpaceId,
-            revision,
-            lifecycle,
-            readOnly: false,
-            title: page.title,
-            createdAt: result.receipt.committedAt,
-            updatedAt: result.receipt.committedAt,
-            createdBy: { principalId: result.receipt.principalId, actor: "client" },
-            updatedBy: { principalId: result.receipt.principalId, actor: "client" },
-            participants: [{ principalId: result.receipt.principalId, actor: "client" }],
-          });
-        }
-        if (
-          !mutationFor(
-            id,
-            this.confirmed.get(id),
-            this.workspace.pages[id],
-            this.pendingSpaces.get(id),
+
+          const nextSummaryFields =
+            action === "create" || action === "edit"
+              ? summaryFieldsOf(page)
+              : existingSummary?.fields;
+
+          if (existingSummary) {
+            this.summaries.set(id, {
+              ...existingSummary,
+              spaceId: nextSpaceId,
+              title: page.title,
+              revision,
+              lifecycle,
+              updatedAt: result.receipt.committedAt,
+              ...(nextSummaryFields ? { fields: nextSummaryFields } : {}),
+            });
+            if (action === "edit" && prevSpaceId !== nextSpaceId) {
+              this.propagateDescendantSpaceLocally(id, nextSpaceId, result.receipt.committedAt);
+            }
+          } else if (action === "create") {
+            this.summaries.set(id, {
+              id,
+              kind: "note",
+              environmentId: result.receipt.environmentId,
+              ownerScope: result.receipt.targetScope,
+              spaceId: nextSpaceId,
+              revision,
+              lifecycle,
+              readOnly: false,
+              title: page.title,
+              ...(nextSummaryFields ? { fields: nextSummaryFields } : {}),
+              createdAt: result.receipt.committedAt,
+              updatedAt: result.receipt.committedAt,
+              createdBy: { principalId: result.receipt.principalId, actor: "client" },
+              updatedBy: { principalId: result.receipt.principalId, actor: "client" },
+              participants: [{ principalId: result.receipt.principalId, actor: "client" }],
+            });
+          }
+          if (
+            !mutationFor(
+              id,
+              this.confirmed.get(id),
+              this.summaries.get(id),
+              this.workspace.pages[id],
+              this.pendingSpaces.get(id),
+            )
           )
-        )
-          this.dirty.delete(id);
+            this.dirty.delete(id);
+        }
+        this.pending = null;
+        if (hasMoreChunks && this.dirty.size > 0 && !this.composing) {
+          this.publish({
+            status: "saving",
+            summaries: new Map(this.summaries),
+            pendingSpaces: new Map(this.pendingSpaces),
+          });
+          continue;
+        }
+        this.publish({
+          status: this.dirty.size ? "dirty" : "saved",
+          summaries: new Map(this.summaries),
+          pendingSpaces: new Map(this.pendingSpaces),
+        });
+        if (this.dirty.size) this.schedule();
+        break;
       }
-      this.pending = null;
-      this.publish({
-        status: this.dirty.size ? "dirty" : "saved",
-        summaries: new Map(this.summaries),
-        pendingSpaces: new Map(this.pendingSpaces),
-      });
-      if (this.dirty.size) this.schedule();
     } catch (error) {
       const tag = errorTag(error);
       if (tag === "SilanRevisionConflictError") {
@@ -1038,7 +1158,9 @@ export class SilanNotesEditor {
     this.publish({ status: "saving" });
     try {
       const loaded = await Promise.all(
-        [...this.dirty].filter((id) => this.confirmed.has(id)).map((id) => this.transport.read(id)),
+        [...this.dirty]
+          .filter((id) => this.confirmed.has(id) || this.summaries.has(id))
+          .map((id) => this.transport.read(id)),
       );
       if (loaded.some(({ page }) => page.readOnly || page.lifecycle !== "active")) {
         this.publish({ status: "conflict" });
@@ -1047,7 +1169,12 @@ export class SilanNotesEditor {
       for (const remote of loaded) {
         const id = remote.page.id;
         const local = this.workspace.pages[id];
-        const intent = pageChanges(id, this.confirmed.get(id)?.page, local);
+        const summary = this.summaries.get(id);
+        const beforePage = this.confirmed.get(id)?.page ?? (summary ? project(summary) : undefined);
+        const rawIntent = pageChanges(id, beforePage, local);
+        const intent = local?.body_unread
+          ? rawIntent.filter((write) => write.path[2] !== "block_tree")
+          : rawIntent;
         this.accept(remote);
         this.workspace = applyMutations(this.workspace, intent);
       }

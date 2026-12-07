@@ -9,11 +9,13 @@ import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
 import { useWorkspace } from "@t3tools/notes/app/workspace-context";
 import { pageName } from "@t3tools/notes/core/block-tree";
 import type { NotePage } from "@t3tools/notes/core/types";
+import { DatabaseViews } from "@t3tools/notes/database/DatabaseViews";
+import { DatabaseRowProperties } from "@t3tools/notes/database/RowProperties";
 import { DocumentEditor } from "@t3tools/notes/editor/DocumentEditor";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon, Table2Icon } from "lucide-react";
 import type { RefObject } from "react";
 
 import { SilanNoteAuthorshipLayer } from "../../silan/notes/SilanNoteAuthorshipLayer";
@@ -139,7 +141,7 @@ export function NoteDocumentWithCoEditing({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const { applyBlockMutations } = useWorkspace();
+  const { applyBlockMutations, updatePage } = useWorkspace();
   const updatedText = formatUpdatedMeta(pageSummary?.updatedAt ?? page.updated_at, gt);
   const wikiLinks = useSilanWikiLinkOptions({
     environmentId,
@@ -187,6 +189,100 @@ export function NoteDocumentWithCoEditing({
     </span>
   );
 
+  const metaRow = (
+    <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      {updatedText ? (
+        <>
+          <span>{updatedText}</span>
+          <span aria-hidden="true">·</span>
+        </>
+      ) : null}
+      {canMoveSpace && spaces.length > 0 ? (
+        <Menu>
+          <MenuTrigger
+            render={
+              <button
+                type="button"
+                data-testid="silan-note-space-chip"
+                className="inline-flex h-6 max-w-64 cursor-pointer items-center gap-1.5 rounded-md bg-silan-mist px-2.25 text-xs text-muted-foreground outline-hidden hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              />
+            }
+          >
+            {spaceChipBody}
+          </MenuTrigger>
+          <MenuPopup align="start">
+            <MenuGroup>
+              <MenuGroupLabel>
+                {gt("Spaces", { $context: "silan notes spaces group" })}
+              </MenuGroupLabel>
+              {spaces.map((space) => (
+                <MenuItem key={space.id} onClick={() => onMoveToSpace(space.id)}>
+                  <SilanSpaceSeal space={space} size="xs" />
+                  <span className="truncate">{space.title}</span>
+                  {activeSpace?.id === space.id ? (
+                    <CheckIcon className="ms-auto size-3.5 text-primary" />
+                  ) : null}
+                </MenuItem>
+              ))}
+            </MenuGroup>
+            <MenuSeparator />
+            <MenuItem onClick={() => onMoveToSpace(null)}>
+              <span className="truncate">{otherLabel}</span>
+              {activeSpace === null ? (
+                <CheckIcon className="ms-auto size-3.5 text-primary" />
+              ) : null}
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+      ) : (
+        <span
+          data-testid="silan-note-space-chip"
+          className="inline-flex h-6 max-w-64 items-center gap-1.5 rounded-md bg-silan-mist px-2.25 text-xs text-muted-foreground"
+        >
+          {spaceChipBody}
+        </span>
+      )}
+      {pageSummary?.readOnly ? (
+        <span className="rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
+          {gt("Read only")}
+        </span>
+      ) : null}
+    </div>
+  );
+
+  if (page.kind === "database") {
+    return (
+      <div
+        className="mx-auto flex w-full flex-col px-6 pt-8 pb-16 sm:px-10"
+        data-testid="silan-note-database-page"
+        data-page-id={page.id}
+      >
+        <div className="mb-2 flex items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground"
+          >
+            {page.icon || <Table2Icon className="size-5" strokeWidth={1.5} />}
+          </span>
+          <input
+            type="text"
+            data-silan-note-title=""
+            className="w-full min-w-0 flex-1 border-0 bg-transparent text-2xl leading-tight font-medium text-foreground outline-hidden placeholder:text-muted-foreground/50"
+            value={page.title}
+            placeholder={gt("Untitled")}
+            aria-label={gt("Database")}
+            readOnly={readOnly}
+            onChange={(event) => {
+              if (!readOnly) updatePage(page.id, { title: event.target.value });
+            }}
+          />
+        </div>
+        {metaRow}
+        <DatabaseViews databaseId={page.id} variant="page" readOnly={readOnly} />
+      </div>
+    );
+  }
+
   return (
     <>
       <DocumentEditor
@@ -195,64 +291,10 @@ export function NoteDocumentWithCoEditing({
         contents={false}
         readOnly={readOnly}
         properties={
-          <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {updatedText ? (
-              <>
-                <span>{updatedText}</span>
-                <span aria-hidden="true">·</span>
-              </>
-            ) : null}
-            {canMoveSpace && spaces.length > 0 ? (
-              <Menu>
-                <MenuTrigger
-                  render={
-                    <button
-                      type="button"
-                      data-testid="silan-note-space-chip"
-                      className="inline-flex h-6 max-w-64 cursor-pointer items-center gap-1.5 rounded-md bg-silan-mist px-2.25 text-xs text-muted-foreground outline-hidden hover:bg-silan-row hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                    />
-                  }
-                >
-                  {spaceChipBody}
-                </MenuTrigger>
-                <MenuPopup align="start">
-                  <MenuGroup>
-                    <MenuGroupLabel>
-                      {gt("Spaces", { $context: "silan notes spaces group" })}
-                    </MenuGroupLabel>
-                    {spaces.map((space) => (
-                      <MenuItem key={space.id} onClick={() => onMoveToSpace(space.id)}>
-                        <SilanSpaceSeal space={space} size="xs" />
-                        <span className="truncate">{space.title}</span>
-                        {activeSpace?.id === space.id ? (
-                          <CheckIcon className="ms-auto size-3.5 text-primary" />
-                        ) : null}
-                      </MenuItem>
-                    ))}
-                  </MenuGroup>
-                  <MenuSeparator />
-                  <MenuItem onClick={() => onMoveToSpace(null)}>
-                    <span className="truncate">{otherLabel}</span>
-                    {activeSpace === null ? (
-                      <CheckIcon className="ms-auto size-3.5 text-primary" />
-                    ) : null}
-                  </MenuItem>
-                </MenuPopup>
-              </Menu>
-            ) : (
-              <span
-                data-testid="silan-note-space-chip"
-                className="inline-flex h-6 max-w-64 items-center gap-1.5 rounded-md bg-silan-mist px-2.25 text-xs text-muted-foreground"
-              >
-                {spaceChipBody}
-              </span>
-            )}
-            {pageSummary?.readOnly ? (
-              <span className="rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
-                {gt("Read only")}
-              </span>
-            ) : null}
-          </div>
+          <>
+            {metaRow}
+            <DatabaseRowProperties pageId={page.id} readOnly={readOnly} />
+          </>
         }
         renderSelectionToolbar={(fmt, acts) => (
           <SilanSelectionActions

@@ -47,8 +47,80 @@ export class WorkspaceDocument {
     return readProjected();
   }
 
-  openRows(_id: string): Reading {
-    return readProjected();
+  openRows(databaseId: string): Reading {
+    let released = false;
+    const queued = new Set<string>();
+    const pending: string[] = [];
+    let inFlight = 0;
+    const maxConcurrency = 4;
+    const maxHydrateRows = 32;
+    let hydratedCount = 0;
+    let resolveInitial: (() => void) | null = null;
+    const ready = new Promise<void>((resolve) => {
+      resolveInitial = resolve;
+    });
+
+    const settleIfIdle = () => {
+      if (inFlight === 0 && pending.length === 0 && resolveInitial) {
+        const done = resolveInitial;
+        resolveInitial = null;
+        done();
+      }
+    };
+
+    const pump = () => {
+      if (released) {
+        settleIfIdle();
+        return;
+      }
+      while (inFlight < maxConcurrency && pending.length > 0) {
+        const rowId = pending.shift()!;
+        inFlight += 1;
+        void this.plane
+          .readPage(rowId)
+          .catch(() => undefined)
+          .finally(() => {
+            inFlight -= 1;
+            if (!released) pump();
+            settleIfIdle();
+          });
+      }
+      settleIfIdle();
+    };
+
+    const enqueueUnread = () => {
+      if (released || hydratedCount >= maxHydrateRows) return;
+      const pages = this.state.pages;
+      for (const page of Object.values(pages)) {
+        if (hydratedCount >= maxHydrateRows) break;
+        if (
+          !page ||
+          page.parent_id !== databaseId ||
+          page.archived ||
+          !page.body_unread ||
+          queued.has(page.id)
+        ) {
+          continue;
+        }
+        queued.add(page.id);
+        pending.push(page.id);
+        hydratedCount += 1;
+      }
+      pump();
+    };
+
+    const unsubscribe = this.plane.subscribe(enqueueUnread);
+    enqueueUnread();
+
+    return {
+      ready,
+      release() {
+        released = true;
+        pending.length = 0;
+        unsubscribe();
+        settleIfIdle();
+      },
+    };
   }
 
   async loadSubtree(id: string): Promise<() => void> {

@@ -19,17 +19,45 @@ import type {
   SelectOption,
   StatusGroup,
   StatusOption,
+  ViewFilterGroup,
   ViewSort,
 } from "../../core/types.ts";
 import { capitalized } from "../../core/title.ts";
+import {
+  FILTER_OPERATOR_LABELS,
+  defaultOperatorFor,
+  evaluateFilterGroup,
+  evaluateFilterRule,
+  filterOperatorsFor,
+  formatNumberValue,
+  isCheckboxChecked,
+  normalizeFilterGroup,
+  operatorNeedsValue,
+  parseNumberValue,
+} from "./database-filter.ts";
+
+export {
+  FILTER_OPERATOR_LABELS,
+  defaultOperatorFor,
+  evaluateFilterGroup,
+  evaluateFilterRule,
+  filterOperatorsFor,
+  formatNumberValue,
+  isCheckboxChecked,
+  operatorNeedsValue,
+  parseNumberValue,
+};
 
 export const PROPERTY_LABELS: Record<PropertyType, string> = {
   text: "Text",
+  number: "Number",
+  checkbox: "Checkbox",
   status: "Status",
   person: "Person",
   select: "Select",
   multi_select: "Multi-select",
   date: "Date",
+  relation: "Relation",
   image: "Image",
 };
 
@@ -246,11 +274,30 @@ export function renameStatusOption(
   return {
     config: {
       ...next,
-      views: next.views.map((view) =>
-        view.filter?.property_id === propertyId && view.filter.value === option.name
-          ? { ...view, filter: { property_id: propertyId, value: clean } }
-          : view,
-      ),
+      views: next.views.map((view) => {
+        let updated = view;
+        if (updated.filter?.property_id === propertyId && updated.filter.value === option.name) {
+          updated = { ...updated, filter: { property_id: propertyId, value: clean } };
+        }
+        if (
+          updated.filters?.rules.some(
+            (r) => r.property_id === propertyId && r.value === option.name,
+          )
+        ) {
+          updated = {
+            ...updated,
+            filters: {
+              ...updated.filters,
+              rules: updated.filters.rules.map((r) =>
+                r.property_id === propertyId && r.value === option.name
+                  ? { ...r, value: clean }
+                  : r,
+              ),
+            },
+          };
+        }
+        return updated;
+      }),
     },
     writes: rows
       .filter((row) => names(option, row.properties?.[propertyId]))
@@ -339,11 +386,23 @@ export function removeStatusOption(
     config: {
       ...next,
       views: next.views.map((view) => {
-        if (view.filter?.property_id !== propertyId || view.filter.value !== option.name)
-          return view;
-        const unfiltered = { ...view };
-        delete unfiltered.filter;
-        return unfiltered;
+        let updated = view;
+        if (updated.filter?.property_id === propertyId && updated.filter.value === option.name) {
+          const unfiltered = { ...updated };
+          delete unfiltered.filter;
+          updated = unfiltered;
+        }
+        if (
+          updated.filters?.rules.some(
+            (r) => r.property_id === propertyId && r.value === option.name,
+          )
+        ) {
+          const keptRules = updated.filters.rules.filter(
+            (r) => !(r.property_id === propertyId && r.value === option.name),
+          );
+          updated = withFilters(updated, { ...updated.filters, rules: keptRules });
+        }
+        return updated;
       }),
     },
     writes: rows
@@ -587,14 +646,21 @@ export function changePropertyType(
   return {
     ...config,
     properties: config.properties.map((property) => (property.id === propertyId ? next : property)),
-    views: filterable(next)
-      ? config.views
-      : config.views.map((view) => {
-          if (view.filter?.property_id !== propertyId) return view;
-          const next: DatabaseView = { ...view };
-          delete next.filter;
-          return next;
-        }),
+    views: config.views.map((view) => {
+      let updated: DatabaseView = view;
+      if (!hasOptions(next) && updated.filter?.property_id === propertyId) {
+        const cleaned = { ...updated };
+        delete cleaned.filter;
+        updated = cleaned;
+      }
+      if (updated.filters?.rules.some((rule) => rule.property_id === propertyId)) {
+        const keptRules = filterable(next)
+          ? updated.filters.rules.filter((rule) => rule.property_id !== propertyId)
+          : updated.filters.rules.filter((rule) => rule.property_id !== propertyId);
+        updated = withFilters(updated, { ...updated.filters, rules: keptRules });
+      }
+      return updated;
+    }),
   };
 }
 
@@ -638,8 +704,14 @@ export function removeProperty(config: DatabaseConfig, propertyId: string): Data
     ...config,
     properties: config.properties.filter((property) => property.id !== propertyId),
     views: config.views.map((view) => {
-      const next: DatabaseView = { ...view };
+      let next: DatabaseView = { ...view };
       if (next.filter?.property_id === propertyId) delete next.filter;
+      if (next.filters?.rules.some((rule) => rule.property_id === propertyId)) {
+        next = withFilters(next, {
+          ...next.filters,
+          rules: next.filters.rules.filter((rule) => rule.property_id !== propertyId),
+        });
+      }
       if (
         Array.isArray(next.sorts) &&
         next.sorts.some((sort) => sort?.property_id === propertyId)
@@ -748,9 +820,40 @@ export function choosesOptions(type: PropertyType): boolean {
   return type === "select" || type === "multi_select";
 }
 
-/** Whether a view can be filtered by a property: by one of its options. */
-export function filterable(property: Pick<DatabaseProperty, "type">): boolean {
+/** Whether a property has discrete named options (Status, Select, Multi-select). */
+export function hasOptions(property: Pick<DatabaseProperty, "type">): boolean {
   return property.type === "status" || choosesOptions(property.type);
+}
+
+/** Whether a view can be filtered by a property (every non-image type). */
+export function filterable(property: Pick<DatabaseProperty, "type">): boolean {
+  return property.type !== "image";
+}
+
+export function viewFilters(
+  view: Pick<DatabaseView, "filter" | "filters">,
+  properties: readonly DatabaseProperty[],
+): ViewFilterGroup {
+  return normalizeFilterGroup(view, properties, TITLE_COLUMN, filterable);
+}
+
+export function withFilters(view: DatabaseView, group: ViewFilterGroup): DatabaseView {
+  const next: DatabaseView = { ...view };
+  delete next.filter;
+  if (group.rules.length > 0) {
+    next.filters = {
+      combinator: group.combinator === "or" ? "or" : "and",
+      rules: group.rules.map((rule) => ({
+        id: rule.id,
+        property_id: rule.property_id,
+        operator: rule.operator,
+        ...(rule.value === undefined ? {} : { value: rule.value }),
+      })),
+    };
+  } else {
+    delete next.filters;
+  }
+  return next;
 }
 
 /** The options a status, select or multi-select property offers, in their
@@ -800,9 +903,14 @@ export function valueList(value: unknown): string[] {
  *  or — a list — its options joined with ", " for Text and a Multi-select,
  *  its first for a column that holds one. */
 export function valueText(value: unknown, type: PropertyType): string {
+  if (type === "checkbox") return isCheckboxChecked(value) ? "true" : "";
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
+  if (typeof value === "boolean") return value ? "true" : "";
   if (typeof value === "string") return value;
   const list = valueList(value);
-  return type === "text" || type === "multi_select" ? list.join(", ") : (list[0] ?? "");
+  return type === "text" || type === "multi_select" || type === "relation"
+    ? list.join(", ")
+    : (list[0] ?? "");
 }
 
 /** What a row shows for a property, as words. A status always shows one of
@@ -1098,13 +1206,23 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "bas
 function comparerFor(
   property: DatabaseProperty | undefined,
 ): (left: string, right: string) => number {
-  if (property && filterable(property)) {
+  if (property && hasOptions(property)) {
     // Options sort in the order they are offered, not alphabetically: a status
     // sorted A–Z puts Done before In progress before Not started.
     const options = propertyOptions(property);
     const ranks = new Map(options.map((option, index) => [option, index]));
     const rank = (value: string) => ranks.get(value) ?? options.length;
     return (left, right) => rank(left) - rank(right);
+  }
+  if (property?.type === "number") {
+    return (left, right) => {
+      const a = parseNumberValue(left);
+      const b = parseNumberValue(right);
+      if (a !== null && b !== null) return a - b;
+      if (a !== null) return -1;
+      if (b !== null) return 1;
+      return collator.compare(left, right);
+    };
   }
   return collator.compare;
 }
@@ -1215,34 +1333,47 @@ export function reorderedRows(
 }
 
 /** What decides where a row stands in a view: whether its search and its
- *  filter keep it, and its values for each sort key. */
-function viewReader(view: DatabaseView, properties: DatabaseProperty[], query: string) {
+ *  filters keep it, and its values for each sort key. */
+function viewReader(
+  view: DatabaseView,
+  properties: DatabaseProperty[],
+  query: string,
+  pages?: Readonly<Record<string, NotePage>>,
+) {
   const needle = query.trim().toLowerCase();
-  const filter = view.filter;
-  const filtered = filter
-    ? properties.find((property) => property.id === filter.property_id)
-    : undefined;
+  const activeFilters = viewFilters(view, properties);
   const keys = viewSorts(view, properties).map((sort) => {
     const property = properties.find((item) => item.id === sort.property_id);
     return {
-      // A Multi-select sorts by its first option, as Notion's does.
-      read: (page: NotePage) =>
-        !property
-          ? page.title
-          : property.type === "multi_select"
-            ? (propertyValues(page, property)[0] ?? "")
-            : propertyValue(page, property),
+      // A Multi-select sorts by its first option; Relation by first target title; Checkbox by checked state.
+      read: (page: NotePage) => {
+        if (!property) return page.title;
+        if (property.type === "multi_select") return propertyValues(page, property)[0] ?? "";
+        if (property.type === "checkbox") {
+          return isCheckboxChecked(page.properties?.[property.id]) ? "1" : "0";
+        }
+        if (property.type === "relation") {
+          const first = propertyValues(page, property)[0];
+          if (!first) return "";
+          return pages?.[first]?.title || first;
+        }
+        return propertyValue(page, property);
+      },
       compare: comparerFor(property),
       sign: sort.direction === "desc" ? -1 : 1,
     };
   });
   const keep = (page: NotePage): boolean => {
     if (needle && !page.title.toLowerCase().includes(needle)) return false;
-    // A Multi-select keeps the rows holding the option among the others.
-    if (filter && filtered) {
-      return filtered.type === "multi_select"
-        ? propertyValues(page, filtered).includes(filter.value)
-        : propertyValue(page, filtered) === filter.value;
+    if (activeFilters.rules.length > 0) {
+      return evaluateFilterGroup(
+        page,
+        activeFilters,
+        properties,
+        TITLE_COLUMN,
+        propertyValue,
+        propertyValues,
+      );
     }
     return true;
   };
@@ -1256,8 +1387,9 @@ export function viewRows(
   view: DatabaseView,
   properties: DatabaseProperty[],
   query: string,
+  pages?: Readonly<Record<string, NotePage>>,
 ): NotePage[] {
-  const { keep, keys, values } = viewReader(view, properties, query);
+  const { keep, keys, values } = viewReader(view, properties, query, pages);
   const next = rows.filter(keep);
   if (!keys.length) return next;
   // Each row's values are read once, not at every comparison. Rows alike on
@@ -1288,9 +1420,10 @@ export function viewRowsAfter(
   view: DatabaseView,
   properties: DatabaseProperty[],
   query: string,
+  pages?: Readonly<Record<string, NotePage>>,
 ): NotePage[] | null {
   if (before.length !== rows.length) return null;
-  const { keep, values } = viewReader(view, properties, query);
+  const { keep, values } = viewReader(view, properties, query, pages);
   const changed = new Map<string, NotePage>();
   for (let at = 0; at < rows.length; at += 1) {
     const was = before[at]!;

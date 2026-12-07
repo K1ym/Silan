@@ -33,9 +33,12 @@ import {
   columnWidth,
   createDatabaseProperty,
   databaseRows,
+  formatNumberValue,
+  isCheckboxChecked,
   newDatabaseConfig,
   propertyName,
   propertyValue,
+  propertyValues,
   rowImages,
   statusOf,
   TITLE_COLUMN,
@@ -289,7 +292,22 @@ export function databaseConvertible(
 }
 
 /** A property's value as its view shows it (5). */
-function shownValue(row: NotePage, property: DatabaseProperty): string {
+function shownValue(
+  row: NotePage,
+  property: DatabaseProperty,
+  pages: Record<string, NotePage>,
+): string {
+  if (property.type === "checkbox") {
+    return isCheckboxChecked(row.properties?.[property.id]) ? "Yes" : "";
+  }
+  if (property.type === "number") {
+    return formatNumberValue(row.properties?.[property.id]);
+  }
+  if (property.type === "relation") {
+    return propertyValues(row, property)
+      .map((targetId) => pages[targetId]?.title || targetId)
+      .join(", ");
+  }
   const value = propertyValue(row, property);
   return property.type === "date" ? (value ? formatDay(value) : "") : value;
 }
@@ -314,8 +332,10 @@ function blocksFromDatabase(
   const config = database.database as DatabaseConfig;
   const shown = view ?? config.views[0];
   const all = databaseRows(pages, database.id);
-  const { filter: _filter, ...unfiltered } = shown ?? {};
-  const rows = shown ? viewRows(all, unfiltered as DatabaseView, config.properties, "") : [...all];
+  const { filter: _filter, filters: _filters, ...unfiltered } = shown ?? {};
+  const rows = shown
+    ? viewRows(all, unfiltered as DatabaseView, config.properties, "", pages)
+    : [...all];
   const properties = config.properties.filter((property) => property.type !== "image");
   if (as === "table") {
     const header: InlineContent[] = [
@@ -324,7 +344,7 @@ function blocksFromDatabase(
     ];
     const cells = rows.map((row) => [
       rowName(row),
-      ...properties.map((property) => inlineFromText(shownValue(row, property))),
+      ...properties.map((property) => inlineFromText(shownValue(row, property, pages))),
     ]);
     const widths = shown
       ? [

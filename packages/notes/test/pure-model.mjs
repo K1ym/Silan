@@ -28,6 +28,8 @@ const uiExports = new Set([
   "./app/ui-context",
   "./editor/DocumentEditor",
   "./editor/folds",
+  "./database/DatabaseViews",
+  "./database/RowProperties",
   "./hooks/useReturnFocus",
   "./hooks/useCaretListbox",
   "./hooks/useRovingFocus",

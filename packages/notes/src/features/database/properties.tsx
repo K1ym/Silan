@@ -2,19 +2,26 @@
 // @effect-diagnostics globalDate:off -- Browser editor events use native dates and timers.
 import {
   ALargeSmall,
+  ArrowUpRight,
   Calendar,
+  Check,
   CircleChevronDown,
+  Hash,
   ImageIcon,
   List,
   ListFilter,
+  SquareCheck,
   Text as TextIcon,
   UserRound,
 } from "lucide-react";
+import { useState } from "react";
 import { Avatar } from "../../components/Avatar.tsx";
 import { imeComposing } from "../../core/keyboard.ts";
 import type { DatabaseProperty, NotePage, PropertyValue } from "../../core/types.ts";
 import {
+  isCheckboxChecked,
   optionColor,
+  parseNumberValue,
   propertyName,
   STATUS_GROUPS,
   statusOf,
@@ -24,6 +31,7 @@ import {
 } from "./database-model.ts";
 import { ImageProperty } from "./ImageProperty.tsx";
 import { OptionSelectValue, type OptionEditing } from "./OptionSelect.tsx";
+import { RelationSelectValue } from "./RelationSelect.tsx";
 import { useColumnIcon } from "./property-icon-store.ts";
 
 /* The pieces every place that shows a database value shares: the table's
@@ -50,6 +58,9 @@ export function TypeIcon({
   type: DatabaseProperty["type"];
   size?: number | undefined;
 }) {
+  if (type === "number") return <Hash size={size} />;
+  if (type === "checkbox") return <SquareCheck size={size} />;
+  if (type === "relation") return <ArrowUpRight size={size} />;
   if (type === "person") return <UserRound size={size} />;
   if (type === "date") return <Calendar size={size} />;
   if (type === "status") return <ListFilter size={size} />;
@@ -192,6 +203,76 @@ function TextValue({
   );
 }
 
+function NumberValue({
+  property,
+  value,
+  readOnly,
+  onChange,
+}: {
+  property: DatabaseProperty;
+  value: string;
+  readOnly: boolean;
+  onChange(next: string): void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [focused, setFocused] = useState(false);
+
+  const commit = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setDraft("");
+      onChange("");
+      return;
+    }
+    const parsed = parseNumberValue(trimmed);
+    if (parsed !== null) {
+      const normalized = String(parsed);
+      setDraft(normalized);
+      onChange(normalized);
+    } else {
+      setDraft(value);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      className="db__cell db__cell--number"
+      value={focused ? draft : value}
+      aria-label={propertyName(property)}
+      data-history-field={`property:${property.id}`}
+      placeholder="Empty"
+      readOnly={readOnly}
+      onFocus={() => {
+        setDraft(value);
+        setFocused(true);
+      }}
+      onChange={(event) => {
+        const next = event.target.value;
+        setDraft(next);
+        if (next.trim() === "") {
+          onChange("");
+        } else {
+          const parsed = parseNumberValue(next);
+          if (parsed !== null) onChange(String(parsed));
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        if (!readOnly) commit(draft);
+      }}
+      onKeyDown={(event) => {
+        if (imeComposing(event)) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 export function PropertyEditor({
   property,
   value,
@@ -221,6 +302,48 @@ export function PropertyEditor({
     return row ? (
       <ImageProperty row={row} property={property} readOnly={readOnly} cell={cell} />
     ) : null;
+  }
+  if (property.type === "checkbox") {
+    const checked = isCheckboxChecked(value);
+    return (
+      <div className="db__cell db__cell--checkbox">
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={checked}
+          aria-label={propertyName(property)}
+          data-history-field={`property:${property.id}`}
+          disabled={readOnly}
+          className={`checkbox db__checkbox ${checked ? "is-checked" : ""}`}
+          onClick={() => {
+            if (!readOnly) onChange(checked ? "" : "true");
+          }}
+        >
+          {checked ? <Check size={12} /> : null}
+        </button>
+      </div>
+    );
+  }
+  if (property.type === "relation") {
+    return (
+      <RelationSelectValue
+        property={property}
+        value={valueList(value)}
+        rowId={row?.id}
+        readOnly={readOnly}
+        onChange={onChange}
+      />
+    );
+  }
+  if (property.type === "number") {
+    return (
+      <NumberValue
+        property={property}
+        value={valueText(value, "number")}
+        readOnly={readOnly}
+        onChange={onChange}
+      />
+    );
   }
   if (property.type === "multi_select" || property.type === "select") {
     // A select starts genuinely empty, the way an unset Notion property does.

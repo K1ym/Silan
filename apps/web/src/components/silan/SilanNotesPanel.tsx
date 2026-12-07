@@ -9,11 +9,12 @@ import {
   type SilanNoteBlockId,
   type SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
-import { SilanObjectRef } from "@t3tools/contracts/silan/notes";
+import { SilanObjectRef, type SilanNoteHistoryEntry } from "@t3tools/contracts/silan/notes";
 import type { SilanRunSummary } from "@t3tools/contracts/silan/protocol";
 import { UiProvider } from "@t3tools/notes/app/ui-context";
 import { WorkspaceProvider } from "@t3tools/notes/app/workspace-context";
 import { pageName } from "@t3tools/notes/core/block-tree";
+import type { NotePage } from "@t3tools/notes/core/types";
 import { LAND_EVENT, requestLanding } from "@t3tools/notes/editor/landing";
 import { newPageWrites, pagePatchWrites } from "@t3tools/notes/model/actions";
 import { useNavigate } from "@tanstack/react-router";
@@ -32,6 +33,7 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { SilanNoteToc } from "../../silan/notes/SilanNoteToc";
+import { buildHistoryRestoreWrites } from "../../silan/notes/silanDatabaseAndHistory.logic";
 import { exportSilanNoteMarkdown } from "../../silan/notes/silanNoteExport.logic";
 import { SilanNotesCompactToolbar } from "../../silan/notes/SilanNotesCompactToolbar";
 import {
@@ -64,6 +66,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { NotesSurface } from "./NotesSurface";
 import { NoteDocumentWithCoEditing } from "./SilanNoteDocument";
+import { SilanNoteHistoryPreview } from "./SilanNoteHistoryPreview";
+import { SilanNoteSidePeek } from "./SilanNoteSidePeek";
 import { NotesMainTopBar } from "./SilanNotesTopBar";
 import { SilanPaper, SilanPaperCallout } from "./SilanPaper";
 import { SilanWorkspacePanel } from "./SilanWorkspacePanel";
@@ -147,6 +151,12 @@ export default function SilanNotesPanel({
   const viewportRef = useRef<HTMLDivElement>(null);
   const [activeReviewBlockId, setActiveReviewBlockId] = useState<string | null>(null);
   const [sideFocusBlockId, setSideFocusBlockId] = useState<SilanNoteBlockId | undefined>(undefined);
+  const [historyPreview, setHistoryPreview] = useState<{
+    readonly pageId: SilanWorkObjectId;
+    readonly entry: SilanNoteHistoryEntry;
+  } | null>(null);
+  const activeHistoryPreview =
+    historyPreview && pageId && historyPreview.pageId === pageId ? historyPreview.entry : null;
 
   const notesPanelRef = silanNotesPanelRef(environmentId);
   const notesRightPanelState = useRightPanelStore((store) =>
@@ -357,7 +367,10 @@ export default function SilanNotesPanel({
     });
   };
 
-  const tocEntries = page && !isSidePanel ? extractNoteTocEntries(page, untitledLabel) : [];
+  const tocEntries =
+    page && !isSidePanel && page.kind !== "database"
+      ? extractNoteTocEntries(page, untitledLabel)
+      : [];
 
   const openNoteInChat = useStableCallback(
     (targetPageId: SilanWorkObjectId, blockIds?: readonly string[], promptText?: string) => {
@@ -449,6 +462,18 @@ export default function SilanNotesPanel({
     void editor.movePagesToSpace([pageId], targetSpaceId);
   };
 
+  const handleRestoreHistorySnapshot = (snapshot: NotePage) => {
+    if (!page || !pageId || !canWrite || !online) return;
+    const writes = buildHistoryRestoreWrites(page, snapshot, {
+      id: environmentId,
+      name: environmentId,
+    });
+    if (writes.length > 0) {
+      editor.commit(writes);
+    }
+    setHistoryPreview(null);
+  };
+
   const status = {
     saved: gt("All changes saved"),
     dirty: gt("Unsaved changes"),
@@ -503,6 +528,10 @@ export default function SilanNotesPanel({
           spacesById={spacesById}
           activeSpace={activeSpace}
           historyEntries={pageId ? (snapshot.history.get(pageId) ?? []) : []}
+          activeHistoryRevision={activeHistoryPreview?.revision ?? null}
+          onSelectHistoryRevision={(entry) =>
+            setHistoryPreview(entry && pageId ? { pageId, entry } : null)
+          }
           otherLabel={otherBreadcrumbLabel}
           untitledLabel={untitledLabel}
           canWrite={canWrite && online}
@@ -529,7 +558,9 @@ export default function SilanNotesPanel({
           onMoveToSpace={handleMoveActivePageToSpace}
           onSelectAncestor={(ancestorId) => choosePage(ancestorId)}
           onFocusTitle={() => {
-            const titleEl = viewportRef.current?.querySelector<HTMLElement>(".doc__title");
+            const titleEl = viewportRef.current?.querySelector<HTMLElement>(
+              ".doc__title, [data-silan-note-title]",
+            );
             titleEl?.focus();
           }}
           onCreateSubpage={() => {
@@ -538,6 +569,18 @@ export default function SilanNotesPanel({
             const { id, mutations } = newPageWrites(
               editor.getState(),
               { kind: "document", parentId: pageId, block: false },
+              author,
+            );
+            editor.commit(mutations);
+            requestSilanNoteTitleFocus(id);
+            choosePage(id);
+          }}
+          onCreateDatabase={() => {
+            if (!canWrite || !online) return;
+            const author = { id: environmentId, name: environmentId };
+            const { id, mutations } = newPageWrites(
+              editor.getState(),
+              { kind: "database", parentId: pageId, block: false },
               author,
             );
             editor.commit(mutations);
@@ -725,8 +768,27 @@ export default function SilanNotesPanel({
             pasteLinkPlaceholder={gt("Paste link", { $context: "notes link input placeholder" })}
             filterPlaceholder={gt("Filter", { $context: "notes icon filter placeholder" })}
           >
-            {page && !page.body_unread ? (
-              <div className="relative mx-auto flex w-full max-w-235 items-start justify-center">
+            {activeHistoryPreview && pageId ? (
+              <SilanNoteHistoryPreview
+                key={`${pageId}:${activeHistoryPreview.revision}`}
+                environmentId={environmentId}
+                pageId={pageId}
+                entry={activeHistoryPreview}
+                knownEntries={snapshot.history.get(pageId) ?? []}
+                canRestore={Boolean(
+                  canWrite && online && page && !isArchivedPreview && editor.canEdit(page.id),
+                )}
+                onClose={() => setHistoryPreview(null)}
+                onRestore={handleRestoreHistorySnapshot}
+              />
+            ) : page && (!page.body_unread || page.kind === "database") ? (
+              <div
+                className={
+                  page.kind === "database"
+                    ? "relative mx-auto flex w-full max-w-300 items-start justify-center"
+                    : "relative mx-auto flex w-full max-w-235 items-start justify-center"
+                }
+              >
                 <div className="min-w-0 flex-1">
                   <NoteDocumentWithCoEditing
                     page={page}
@@ -802,6 +864,13 @@ export default function SilanNotesPanel({
                 ) : null}
               </SilanPaper>
             )}
+            <SilanNoteSidePeek
+              pages={state.pages}
+              editor={editor}
+              online={online}
+              canWrite={canWrite && online}
+              onExpandFullPage={choosePage}
+            />
           </UiProvider>
         </NotesSurface>
       </div>

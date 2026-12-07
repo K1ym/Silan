@@ -8,10 +8,14 @@ import type {
 
 export type {
   BlockRecord,
+  FilterOperator,
   HistoryPart,
   PageRecord,
   SettingsRecord,
   StoredFile,
+  ViewFilterCombinator,
+  ViewFilterGroup,
+  ViewFilterRule,
 } from "../../schema.ts";
 
 /** The editor's page kind represents an embedded sub-page in a composed tree. It is never stored as a block. */

@@ -44,6 +44,8 @@ export function NotesMainTopBar({
   spacesById,
   activeSpace,
   historyEntries,
+  activeHistoryRevision,
+  onSelectHistoryRevision,
   otherLabel,
   untitledLabel,
   canWrite,
@@ -59,6 +61,7 @@ export function NotesMainTopBar({
   onSelectAncestor,
   onFocusTitle,
   onCreateSubpage,
+  onCreateDatabase,
   onTogglePin,
   onToggleReadOnly,
   markdownCopied,
@@ -78,6 +81,8 @@ export function NotesMainTopBar({
   readonly spacesById: ReadonlyMap<SilanSpaceId, SilanNotesSpaceDescriptor>;
   readonly activeSpace: SilanNotesSpaceDescriptor | null;
   readonly historyEntries: readonly SilanNoteHistoryEntry[];
+  readonly activeHistoryRevision: number | null;
+  readonly onSelectHistoryRevision: (entry: SilanNoteHistoryEntry | null) => void;
   readonly otherLabel: string;
   readonly untitledLabel: string;
   readonly canWrite: boolean;
@@ -93,6 +98,7 @@ export function NotesMainTopBar({
   readonly onSelectAncestor: (id: string) => void;
   readonly onFocusTitle: () => void;
   readonly onCreateSubpage: () => void;
+  readonly onCreateDatabase: () => void;
   readonly onTogglePin: () => void;
   readonly onToggleReadOnly: () => void;
   readonly markdownCopied: boolean;
@@ -277,26 +283,46 @@ export function NotesMainTopBar({
                 {historyEntries.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{gt("No version history")}</p>
                 ) : (
-                  <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
-                    {historyEntries.map((entry) => (
-                      <li
-                        key={entry.revision}
-                        className="flex items-center justify-between gap-2 px-1 py-1.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-medium text-foreground">
-                            {entry.author.actor === "silan" ? "Silan" : gt("You")}
-                          </span>
-                          <span className="ms-1.5 text-muted-foreground">· v{entry.revision}</span>
-                        </div>
-                        <span
-                          data-silan-mono=""
-                          className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums"
-                        >
-                          {formatShortSilanMonthDay(entry.createdAt)}
-                        </span>
-                      </li>
-                    ))}
+                  <ul className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
+                    {historyEntries.map((entry) => {
+                      const isCurrentRevision =
+                        pageSummary !== undefined && entry.revision === pageSummary.revision;
+                      const isSelected = activeHistoryRevision === entry.revision;
+                      return (
+                        <li key={entry.revision}>
+                          <button
+                            type="button"
+                            data-testid={`silan-note-history-item-${entry.revision}`}
+                            aria-current={isSelected ? "true" : undefined}
+                            onClick={() =>
+                              onSelectHistoryRevision(isCurrentRevision ? null : entry)
+                            }
+                            className={cn(
+                              "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left text-xs transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden focus-visible:ring-inset",
+                              isSelected && "bg-muted text-foreground",
+                            )}
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="font-medium text-foreground">
+                                {entry.author.actor === "silan" ? "Silan" : gt("You")}
+                              </span>
+                              <span className="text-muted-foreground">· v{entry.revision}</span>
+                              {isCurrentRevision ? (
+                                <span className="rounded-sm bg-muted px-1 py-0.5 text-2xs font-normal text-muted-foreground">
+                                  {gt("Current", { $context: "silan machine switcher current" })}
+                                </span>
+                              ) : null}
+                            </div>
+                            <span
+                              data-silan-mono=""
+                              className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums"
+                            >
+                              {formatShortSilanMonthDay(entry.createdAt)}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -358,6 +384,9 @@ export function NotesMainTopBar({
               </MenuItem>
               <MenuItem disabled={!canWrite} onClick={onCreateSubpage}>
                 {gt("New subpage")}
+              </MenuItem>
+              <MenuItem disabled={!canWrite} onClick={onCreateDatabase}>
+                {gt("Database")}
               </MenuItem>
               <MenuItem disabled={!canWrite} onClick={onTogglePin}>
                 {notePinLabel}

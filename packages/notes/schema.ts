@@ -55,14 +55,43 @@ export const COVER_IDS = [
 /** What a database's property holds, and the layouts of its views. */
 export const PROPERTY_TYPES = [
   "text",
+  "number",
+  "checkbox",
   "select",
   "multi_select",
   "status",
   "date",
   "person",
+  "relation",
   "image",
 ] as const;
 export const VIEW_KINDS = ["table", "board", "list", "gallery", "calendar"] as const;
+export const FILTER_OPERATORS = [
+  "eq",
+  "neq",
+  "contains",
+  "not_contains",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "is_empty",
+  "is_not_empty",
+] as const;
+export type FilterOperator = (typeof FILTER_OPERATORS)[number];
+export type ViewFilterCombinator = "and" | "or";
+
+export interface ViewFilterRule {
+  id: string;
+  property_id: string;
+  operator: FilterOperator;
+  value?: string;
+}
+
+export interface ViewFilterGroup {
+  combinator: ViewFilterCombinator;
+  rules: ViewFilterRule[];
+}
 
 /** The member's colour schemes: the system's, or one held. */
 export const THEMES = ["system", "light", "dark"] as const;
@@ -287,6 +316,7 @@ interface ViewRecord {
   name: string;
   kind: (typeof VIEW_KINDS)[number];
   filter?: { property_id: string; value: string };
+  filters?: ViewFilterGroup;
   sorts?: Array<{ property_id: string; direction: "asc" | "desc" }>;
   group_by?: string;
   date_by?: string;

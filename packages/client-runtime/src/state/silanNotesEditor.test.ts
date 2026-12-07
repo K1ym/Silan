@@ -564,3 +564,217 @@ it("preserves cover_image across local edits, saves, and remote reloads", async 
     },
   ]);
 });
+
+it("edits properties and row_order on unread summary database rows without overwriting blocks or emitting create", async () => {
+  const dbId = SilanWorkObjectId.make("db-board");
+  const rowId = SilanWorkObjectId.make("row-card-1");
+  const commands: SilanMutateNotesInput[] = [];
+  const reads: SilanWorkObjectId[] = [];
+  let rowRevision = 3;
+
+  const summaryRow = {
+    id: rowId,
+    kind: "note" as const,
+    title: "Card A",
+    environmentId,
+    ownerScope,
+    lifecycle: "active" as const,
+    revision: revision(rowRevision),
+    readOnly: false,
+    createdAt: date,
+    updatedAt: date,
+    createdBy: client,
+    updatedBy: client,
+    participants: [client],
+    fields: {
+      kind: "document" as const,
+      parent_id: dbId,
+      row_order: 10,
+      properties: { status: "Not started" },
+    },
+  };
+
+  const editor = new SilanNotesEditor({
+    list: async () => ({ pages: [summaryRow], nextCursor: null }),
+    read: async (id) => {
+      reads.push(id);
+      return {
+        ...page(rowRevision, "Card A", "server body text"),
+        page: { ...summaryRow, revision: revision(rowRevision) },
+      };
+    },
+    mutate: async (command) => {
+      commands.push(command);
+      rowRevision += 1;
+      return {
+        receipt: {
+          commandId: command.commandId,
+          operation: "mutateNotes",
+          environmentId,
+          principalId: owner,
+          targetScope: ownerScope,
+          revision: revision(rowRevision),
+          committedAt: date,
+        },
+        changes: command.mutations.map((m) => ({
+          objectId: m.objectId,
+          revision: revision(rowRevision),
+          lifecycle: "active" as const,
+        })),
+        scopeContextEpoch: SilanScopeContextEpoch.make(1),
+      };
+    },
+  });
+
+  await editor.list();
+  expect(editor.getState().pages[rowId]?.body_unread).toBe(true);
+  expect(editor.canEdit(rowId)).toBe(true);
+  expect(reads).toEqual([]);
+
+  // Block-tree edits are still rejected while body_unread is true.
+  editor.commit([{ type: "set", path: ["pages", rowId, "block_tree", "by_id", "b1"], value: {} }]);
+  expect(editor.getState().pages[rowId]?.block_tree.by_id).toEqual({});
+
+  // Property and row_order edits succeed without reading the row body.
+  editor.commit([
+    ...pagePatchWrites(
+      editor.getState(),
+      rowId,
+      { properties: { status: "In progress" }, row_order: 25 },
+      { id: "owner", name: "owner" },
+    ),
+  ]);
+  await editor.save();
+
+  expect(editor.getSnapshot().status).toBe("saved");
+  expect(commands).toHaveLength(1);
+  expect(commands[0]?.mutations).toEqual([
+    {
+      action: "edit",
+      objectId: rowId,
+      expectedRevision: 3,
+      fields: {
+        properties: { status: "In progress" },
+        row_order: 25,
+      },
+    },
+  ]);
+  expect("blocks" in commands[0]!.mutations[0]!).toBe(false);
+  expect(editor.getSnapshot().summaries.get(rowId)?.revision).toBe(4);
+  expect(editor.getState().pages[rowId]?.body_unread).toBe(true);
+
+  // Subsequent readPage still fetches the full server body because confirmed was not polluted.
+  await editor.readPage(rowId);
+  expect(reads).toEqual([rowId]);
+  expect(editor.getState().pages[rowId]?.body_unread).toBeUndefined();
+  expect(editor.getState().pages[rowId]?.block_tree.by_id.root?.content[0]?.text).toBe(
+    "server body text",
+  );
+});
+
+it("chunks save() automatically when more than 64 dirty pages or 64 block changes are queued", async () => {
+  const dbId = SilanWorkObjectId.make("db-large");
+  const rowIds = Array.from({ length: 70 }, (_, idx) => SilanWorkObjectId.make(`row-${idx + 1}`));
+  const summaryRows = rowIds.map((id, idx) => ({
+    id,
+    kind: "note" as const,
+    title: `Row ${idx + 1}`,
+    environmentId,
+    ownerScope,
+    lifecycle: "active" as const,
+    revision: revision(1),
+    readOnly: false,
+    createdAt: date,
+    updatedAt: date,
+    createdBy: client,
+    updatedBy: client,
+    participants: [client],
+    fields: {
+      kind: "document" as const,
+      parent_id: dbId,
+      row_order: idx + 1,
+    },
+  }));
+  const revisions = new Map<SilanWorkObjectId, number>(rowIds.map((id) => [id, 1]));
+  const batches: number[] = [];
+
+  const editor = new SilanNotesEditor({
+    list: async () => ({ pages: summaryRows, nextCursor: null }),
+    read: async (id) => ({
+      ...page(revisions.get(id) ?? 1, "Loaded"),
+      page: { ...summaryRows[0]!, id, revision: revision(revisions.get(id) ?? 1) },
+    }),
+    mutate: async (command) => {
+      batches.push(command.mutations.length);
+      const changes = command.mutations.map((mutation) => {
+        const nextRev = (revisions.get(mutation.objectId) ?? 0) + 1;
+        revisions.set(mutation.objectId, nextRev);
+        return {
+          objectId: mutation.objectId,
+          revision: revision(nextRev),
+          lifecycle: "active" as const,
+        };
+      });
+      return {
+        receipt: {
+          commandId: command.commandId,
+          operation: "mutateNotes",
+          environmentId,
+          principalId: owner,
+          targetScope: ownerScope,
+          revision: revision(2),
+          committedAt: date,
+        },
+        changes,
+        scopeContextEpoch: SilanScopeContextEpoch.make(1),
+      };
+    },
+  });
+
+  await editor.list();
+  editor.commit(
+    rowIds.map((id, idx) => ({
+      type: "set" as const,
+      path: ["pages", id, "row_order"],
+      value: 1000 + idx,
+    })),
+  );
+  await editor.save();
+
+  expect(editor.getSnapshot().status).toBe("saved");
+  expect(batches).toEqual([64, 6]);
+
+  // Also test > 64 block changes on a single loaded page (e.g. large version restore).
+  const bigId = rowIds[0]!;
+  await editor.readPage(bigId);
+  const blockBatches: number[] = [];
+  const bigEditor = new SilanNotesEditor({
+    list: async () => ({ pages: [], nextCursor: null }),
+    read: async () => page(1, "Big Note"),
+    mutate: async (command) => {
+      const m = command.mutations[0]!;
+      const count = "blocks" in m ? (m.blocks?.length ?? 0) : 0;
+      blockBatches.push(count);
+      const nextRev = ("expectedRevision" in m ? m.expectedRevision : 0) + 1;
+      return receipt(command, nextRev);
+    },
+  });
+  await bigEditor.refresh(objectId);
+  bigEditor.commit(
+    Array.from({ length: 75 }, (_, idx) => ({
+      type: "set" as const,
+      path: ["pages", objectId, "block_tree", "by_id", `block_${idx}`],
+      value: {
+        id: `block_${idx}`,
+        parent_id: null,
+        order: idx + 2,
+        kind: "text",
+        content: [{ text: `Line ${idx}` }],
+      },
+    })),
+  );
+  await bigEditor.save();
+
+  expect(bigEditor.getSnapshot().status).toBe("saved");
+  expect(blockBatches).toEqual([64, 11]);
+});

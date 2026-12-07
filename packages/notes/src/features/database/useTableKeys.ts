@@ -13,10 +13,13 @@ interface Cell {
  *  options, a date, people. A status always has one; a picture is a file. */
 const CLEARABLE = new Set<DatabaseProperty["type"]>([
   "text",
+  "number",
+  "checkbox",
   "select",
   "multi_select",
   "date",
   "person",
+  "relation",
 ]);
 
 export function useTableKeys({
