@@ -7,6 +7,8 @@ import {
   type SilanListMemoryEntriesResult,
   type SilanListMemoryGrantsInput,
   type SilanListMemoryGrantsResult,
+  type SilanListMemoryTransitionsInput,
+  type SilanListMemoryTransitionsResult,
   type SilanMemoryRestorationRecord,
   type SilanMutateMemoryEntryInput,
   type SilanMutateMemoryEntryResult,
@@ -116,6 +118,16 @@ export function makeMemoryAndConsolidationMethods(ctx: SilanServiceContext) {
     const owner = yield* actions.authorizeClient(caller);
     if (!unifiedMemory) return { entries: [], nextCursor: null };
     return yield* unifiedMemory.listAccessLogDetailed(owner, input);
+  });
+
+  const listMemoryTransitions = Effect.fn("SilanService.listMemoryTransitions")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanListMemoryTransitionsInput,
+  ): Effect.fn.Return<SilanListMemoryTransitionsResult, SilanAccessDeniedError> {
+    const owner = yield* actions.authorizeClient(caller);
+    if (!unifiedMemory) return { transitions: [] };
+    const transitions = yield* unifiedMemory.listTransitions(owner, input);
+    return { transitions };
   });
 
   const listMemoryGrants = Effect.fn("SilanService.listMemoryGrants")(function* (
@@ -868,6 +880,7 @@ export function makeMemoryAndConsolidationMethods(ctx: SilanServiceContext) {
     listMemoryEntries,
     searchMemoryEntries,
     listMemoryAccessLog,
+    listMemoryTransitions,
     listMemoryGrants,
     revokeMemoryGrant,
     mutateMemoryEntry,

@@ -49,6 +49,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanCancelWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanAcceptWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanRejectWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanReadWorkDiff]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanRebaseWork]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanMergeWorkFastForward]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanRunWorkGate]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanGetBotRoster]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListBotTemplates]: AuthOrchestrationReadScope,
   [WS_METHODS.silanCreateBotFromTemplate]: AuthOrchestrationOperateScope,
@@ -62,6 +66,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanStopBot]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanDecideBotRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanAppendBotSkillNote]: AuthOrchestrationOperateScope,
+  [WS_METHODS.silanFindNotePages]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListNoteBacklinks]: AuthOrchestrationReadScope,
   [WS_METHODS.silanMutateNotes]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanRewriteNoteSelection]: AuthOrchestrationOperateScope,
@@ -75,6 +80,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.silanMutateMemoryTemporal]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanExportAgendaIcs]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListMemoryAccessLog]: AuthOrchestrationReadScope,
+  [WS_METHODS.silanListMemoryTransitions]: AuthOrchestrationReadScope,
   [WS_METHODS.silanListMemoryGrants]: AuthOrchestrationReadScope,
   [WS_METHODS.silanRevokeMemoryGrant]: AuthOrchestrationOperateScope,
   [WS_METHODS.silanListConsolidationRuns]: AuthOrchestrationReadScope,
@@ -199,6 +205,11 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanCancelWork ||
     method === WS_METHODS.silanAcceptWork ||
     method === WS_METHODS.silanRejectWork ||
+    method === WS_METHODS.silanReadWorkDiff ||
+    method === WS_METHODS.silanRebaseWork ||
+    method === WS_METHODS.silanMergeWorkFastForward ||
+    method === WS_METHODS.silanRunWorkGate ||
+    method === WS_METHODS.silanFindNotePages ||
     method === WS_METHODS.silanListNoteBacklinks ||
     method === WS_METHODS.silanMutateNotes ||
     method === WS_METHODS.silanRewriteNoteSelection ||
@@ -212,6 +223,7 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.silanMutateMemoryTemporal ||
     method === WS_METHODS.silanExportAgendaIcs ||
     method === WS_METHODS.silanListMemoryAccessLog ||
+    method === WS_METHODS.silanListMemoryTransitions ||
     method === WS_METHODS.silanListMemoryGrants ||
     method === WS_METHODS.silanRevokeMemoryGrant ||
     method === WS_METHODS.silanListConsolidationRuns ||

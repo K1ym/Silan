@@ -1,28 +1,21 @@
 import type { SilanObjectRef } from "@t3tools/contracts/silan/domain";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import {
-  makeSilanPendingMessage,
-  resolveSilanClientTimeZone,
-} from "@t3tools/client-runtime/operations/silan";
 import { isSilanAccessDenied } from "@t3tools/client-runtime/state/silan";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   type SilanConversation as Conversation,
   type SilanConversationId,
-  type SilanRunId,
   type SilanSpaceId,
   type SilanSpaceMountId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
-import { SilanCommandId, isSilanRunRetryable } from "@t3tools/contracts/silan/protocol";
-import { useRouter } from "@tanstack/react-router";
+import { isSilanRunRetryable } from "@t3tools/contracts/silan/protocol";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { useContext, useEffect, useRef, useState } from "react";
-import { isElectron } from "../../../env";
 import { useClientSettings } from "../../../hooks/useSettings";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { cn, randomUUID } from "../../../lib/utils";
@@ -40,23 +33,17 @@ import {
   applyNonVisionFallbackModelSelection,
   buildSilanComposerModelChoices,
   buildSilanModelSettingsWriteWithFavorites,
-  buildSilanRunRequestOverrides,
   findFallbackVisionModel,
   isKnownNonVisionSilanModel,
   isSilanComposerExpanded,
   readRecentSilanModels,
   recordRecentSilanModel,
-  resetOnceComposerOverrides,
   resolveEffectiveComposerSelection,
   toggleFavoriteSilanModel,
   type SilanComposerOverrideState,
 } from "../../../components/silan/silanComposerPill.logic";
 import { SilanQueueCloud } from "../../../components/silan/SilanQueueCloud";
-import {
-  SILAN_QUEUE_MAX_ITEMS,
-  formatSilanQueueErrorMessage,
-  mergeWithdrawnQueueItemIntoDraft,
-} from "../../../components/silan/silanQueueCloud.logic";
+import { mergeWithdrawnQueueItemIntoDraft } from "../../../components/silan/silanQueueCloud.logic";
 import { useSilanQueueStore } from "../../../components/silan/silanQueueStore";
 import {
   resolveSilanPendingDisplay,
@@ -70,20 +57,17 @@ import { noRun } from "../state";
 import type { SilanOptimisticUserMessage } from "../types";
 import {
   composerOverrideScopeKey,
-  deleteComposerOverrideState,
-  readComposerOverrideState,
   updateComposerOverrideState,
   useComposerOverrideState,
-  writeComposerOverrideState,
 } from "./composerOverridesStore";
 import {
-  resolveSilanComposerSaveError,
   SilanComposerTextarea,
   SilanComposerToolbar,
   SilanComposerTopTray,
 } from "./SilanComposerChrome";
 import { useSilanComposerQueue } from "./useSilanComposerQueue";
 import { useSilanComposerSecretGuard } from "./useSilanComposerSecretGuard";
+import { useSilanComposerSubmit } from "./useSilanComposerSubmit";
 
 export function SilanComposer({
   environmentId,
@@ -111,6 +95,7 @@ export function SilanComposer({
   maxWidthClass = "max-w-180",
   openPopover: controlledOpenPopover,
   onOpenPopoverChange,
+  onRequestEditLastMessage,
 }: {
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
@@ -139,9 +124,9 @@ export function SilanComposer({
   readonly maxWidthClass?: string;
   readonly openPopover?: SilanComposerPopoverKind | undefined;
   readonly onOpenPopoverChange?: ((next: SilanComposerPopoverKind) => void) | undefined;
+  readonly onRequestEditLastMessage?: (() => void) | undefined;
 }) {
   const gt = useGT();
-  const router = useRouter();
   const registry = useContext(RegistryContext);
   const draftAtom = silanDrafts.atom(environmentId, conversationId);
   const draft = useAtomValue(draftAtom);
@@ -232,9 +217,6 @@ export function SilanComposer({
   const canRetry = latestRun ? isSilanRunRetryable(latestRun) : false;
   const stopRun = useAtomCommand(silan.stopRun);
   const [stopping, setStopping] = useState(false);
-  const createConversation = useAtomCommand(silan.createConversation, { reportFailure: false });
-  const appendUserMessage = useAtomCommand(silan.appendUserMessage, { reportFailure: false });
-  const mutateQueue = useAtomCommand(silan.mutateQueue, { reportFailure: false });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isComposingRef = useRef(false);
@@ -406,6 +388,45 @@ export function SilanComposer({
     onDenied,
   });
 
+  const { save } = useSilanComposerSubmit({
+    environmentId,
+    conversationId,
+    draftSpaceId,
+    draftMountId,
+    conversation,
+    messageCount,
+    modelConfigured,
+    savedModel,
+    resolvedSelection,
+    overrideScopeKey,
+    updateOverrideState,
+    noteReference,
+    readyChatAttachments,
+    mentionedBotIds,
+    canSubmit,
+    canStop,
+    replying,
+    activeRun,
+    hasBlockingAttachments,
+    isComposingRef,
+    isSaving,
+    markSaving,
+    setStopping,
+    setError,
+    queueScopeKey,
+    queueItemCount: queueState.items.length,
+    serverQueueEnabled,
+    handleQueueMutationFailure,
+    interceptBeforeSend,
+    resetInterception,
+    clearMentions,
+    clearLocalAttachments,
+    onOptimisticMessageChange,
+    onCreated,
+    onConflict,
+    onDenied,
+  });
+
   async function stop() {
     if (!conversationId || !activeRun || !canStop || stopping) return;
     setStopping(true);
@@ -417,240 +438,6 @@ export function SilanComposer({
     if (result._tag === "Failure" && isSilanAccessDenied(squashAtomCommandFailure(result))) {
       onDenied();
     }
-  }
-
-  async function save(
-    continueFromRunId?: SilanRunId,
-    options?: { readonly bypassSecretCheck?: boolean },
-  ) {
-    if (!canSubmit || isSaving.current || hasBlockingAttachments || isComposingRef.current) return;
-    const current = registry.get(draftAtom);
-    if (!continueFromRunId && current.pending === null && !options?.bypassSecretCheck) {
-      if (interceptBeforeSend(current.text)) return;
-    }
-    resetInterception();
-    if (
-      (replying || queueState.items.length > 0) &&
-      !continueFromRunId &&
-      conversation &&
-      queueScopeKey &&
-      current.pending === null
-    ) {
-      const trimmed = current.text.trim();
-      if (trimmed.length === 0 && readyChatAttachments.length === 0) return;
-      if (queueState.items.length >= SILAN_QUEUE_MAX_ITEMS) {
-        setError(formatSilanQueueErrorMessage("queueFull", gt));
-        return;
-      }
-      const overrides = buildSilanRunRequestOverrides({
-        selection: resolvedSelection,
-        savedModel,
-      });
-      if (serverQueueEnabled && conversationId) {
-        const timeZone = resolveSilanClientTimeZone();
-        isSaving.current = true;
-        setSaving(true);
-        setError(null);
-        const result = await mutateQueue({
-          environmentId,
-          input: {
-            commandId: SilanCommandId.make(randomUUID()),
-            conversationId,
-            change: {
-              action: "enqueue",
-              content: trimmed,
-              ...(readyChatAttachments.length > 0 ? { attachments: readyChatAttachments } : {}),
-              clientMetadata: {
-                surface: isElectron ? "desktop" : "web",
-                ...(timeZone === undefined ? {} : { timeZone }),
-              },
-              ...(noteReference ? { noteReference } : {}),
-              ...(modelConfigured
-                ? {
-                    runRequest: {
-                      materials: current.materials ?? [],
-                      ...(overrides.model !== undefined ? { model: overrides.model } : {}),
-                      ...(overrides.reasoningEffort !== undefined
-                        ? { reasoningEffort: overrides.reasoningEffort }
-                        : {}),
-                    },
-                  }
-                : {}),
-              mode: "queue",
-            },
-          },
-        });
-        isSaving.current = false;
-        setSaving(false);
-        if (result._tag === "Failure") {
-          handleQueueMutationFailure(
-            squashAtomCommandFailure(result),
-            gt("Could not update the queue. Try again."),
-          );
-          return;
-        }
-        if (result.value.status === "dispatched") {
-          useSilanQueueStore.getState().markLandedContent(queueScopeKey, trimmed);
-        }
-      } else {
-        useSilanQueueStore.getState().enqueue(queueScopeKey, {
-          id: randomUUID(),
-          content: trimmed,
-          ...(readyChatAttachments.length > 0 ? { attachments: readyChatAttachments } : {}),
-          ...(current.materials && current.materials.length > 0
-            ? { materials: current.materials }
-            : {}),
-          ...(noteReference ? { noteReference } : {}),
-          ...(overrides.model !== undefined || overrides.reasoningEffort !== undefined
-            ? { runOverrides: overrides }
-            : {}),
-        });
-      }
-      silanDrafts.setText(registry, environmentId, conversationId, "");
-      if (current.materials && current.materials.length > 0) {
-        silanDrafts.editMaterials(registry, environmentId, conversationId, () => []);
-      }
-      clearMentions();
-      updateOverrideState((prev) => resetOnceComposerOverrides(prev));
-      clearLocalAttachments({ clearPersisted: true });
-      setError(null);
-      return;
-    }
-    const rawPending =
-      current.pending ??
-      (continueFromRunId && conversation
-        ? {
-            _tag: "Append" as const,
-            input: {
-              commandId: CommandId.make(randomUUID()),
-              conversationId: conversation.id,
-              expectedRevision: conversation.revision,
-              continueFromRunId,
-            },
-          }
-        : makeSilanPendingMessage({
-            conversation,
-            text: current.text,
-            ...(readyChatAttachments.length > 0 ? { attachments: readyChatAttachments } : {}),
-            surface: isElectron ? "desktop" : "web",
-            commandId: randomUUID(),
-            ...(conversation === null && draftSpaceId ? { spaceId: draftSpaceId } : {}),
-            ...(conversation === null && draftSpaceId && draftMountId
-              ? { mountId: draftMountId }
-              : {}),
-            ...(noteReference ? { noteReference } : {}),
-            ...(modelConfigured
-              ? {
-                  runRequest: {
-                    materials: current.materials ?? [],
-                    ...buildSilanRunRequestOverrides({
-                      selection: resolvedSelection,
-                      savedModel,
-                    }),
-                  },
-                }
-              : {}),
-          }));
-    const pending =
-      rawPending === null
-        ? null
-        : current.pending === null && mentionedBotIds.length > 0
-          ? rawPending._tag === "Create" && rawPending.input.initialMessage
-            ? {
-                ...rawPending,
-                input: {
-                  ...rawPending.input,
-                  initialMessage: {
-                    ...rawPending.input.initialMessage,
-                    botMentions: mentionedBotIds,
-                  },
-                },
-              }
-            : rawPending._tag === "Append" && "content" in rawPending.input
-              ? {
-                  ...rawPending,
-                  input: {
-                    ...rawPending.input,
-                    botMentions: mentionedBotIds,
-                  },
-                }
-              : rawPending
-          : rawPending;
-    if (pending === null) return;
-    const sendingFreshMessage = current.pending === null;
-    const location = router.state.location;
-    const sent =
-      pending._tag === "Create"
-        ? pending.input.initialMessage
-        : "content" in pending.input
-          ? pending.input
-          : undefined;
-    silanDrafts.update(registry, environmentId, conversationId, (draft) => ({
-      ...draft,
-      ...(sendingFreshMessage ? { text: "" } : {}),
-      pending,
-    }));
-    if (sent && (sent.content.trim().length > 0 || (sent.attachments?.length ?? 0) > 0)) {
-      onOptimisticMessageChange?.({
-        commandId: pending.input.commandId,
-        environmentId,
-        conversationId,
-        baseMessageCount: messageCount,
-        content: sent.content,
-        ...(sent.attachments?.length ? { attachments: sent.attachments } : {}),
-      });
-    }
-    isSaving.current = true;
-    setSaving(true);
-    setError(null);
-
-    const settleDraft = (saved: boolean, createdConversationId?: SilanConversationId) => {
-      silanDrafts.settlePending(registry, environmentId, conversationId, {
-        commandId: pending.input.commandId,
-        saved,
-        sentContent: sent?.content,
-        sentMaterials: sent?.runRequest?.materials,
-        sentAttachments: sent?.attachments,
-        ...(createdConversationId === undefined ? {} : { createdConversationId }),
-        canMoveLocalFollowUp: router.state.location === location,
-      });
-    };
-
-    const result = await (pending._tag === "Create"
-      ? createConversation({ environmentId, input: pending.input })
-      : appendUserMessage({ environmentId, input: pending.input }));
-    isSaving.current = false;
-    setSaving(false);
-    if (result._tag === "Success") {
-      clearMentions();
-      const nextOverrides = resetOnceComposerOverrides(readComposerOverrideState(overrideScopeKey));
-      if (pending._tag === "Create") {
-        const createdKey = composerOverrideScopeKey(environmentId, result.value.conversation.id);
-        if (nextOverrides.topicModel !== null || nextOverrides.topicEffort !== "default") {
-          writeComposerOverrideState(createdKey, nextOverrides);
-        }
-        deleteComposerOverrideState(overrideScopeKey);
-      } else {
-        updateComposerOverrideState(overrideScopeKey, resetOnceComposerOverrides);
-      }
-      clearLocalAttachments();
-      settleDraft(true, pending._tag === "Create" ? result.value.conversation.id : undefined);
-      if (pending._tag === "Create" && router.state.location === location) {
-        await onCreated(result.value.conversation.id);
-      }
-      onOptimisticMessageChange?.(null);
-      return;
-    }
-    onOptimisticMessageChange?.(null);
-    const failure = squashAtomCommandFailure(result);
-    if (isSilanAccessDenied(failure)) {
-      onDenied();
-      return;
-    }
-    const resolvedError = resolveSilanComposerSaveError(failure, gt);
-    if (resolvedError.shouldSettleFalse) settleDraft(false);
-    if (resolvedError.shouldNotifyConflict) onConflict();
-    setError(resolvedError.message);
   }
 
   function discardPending() {
@@ -776,6 +563,8 @@ export function SilanComposer({
       onApplyMenuOption={applyMenuOption}
       onDismissMenu={() => setDismissedTriggerKey(triggerKey)}
       onRequestSubmit={() => form.current?.requestSubmit()}
+      onRequestInterruptSend={() => void save(undefined, { mode: "interrupt" })}
+      onRequestEditLastMessage={onRequestEditLastMessage}
     />
   );
 
@@ -929,9 +718,16 @@ export function SilanComposer({
           stopping={stopping}
           sendDisabled={sendDisabled}
           submitLabel={submitLabel}
+          canInterruptSend={Boolean(
+            replying &&
+            !showPendingBanner &&
+            conversation !== null &&
+            (serverQueueEnabled || canStop),
+          )}
           onPickFiles={() => fileInput.current?.click()}
           onRetryOrContinue={(runId) => void save(runId)}
           onStop={() => void stop()}
+          onInterruptSend={() => void save(undefined, { mode: "interrupt" })}
         />
       </form>
     </div>

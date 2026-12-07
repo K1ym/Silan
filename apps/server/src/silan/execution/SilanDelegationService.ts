@@ -89,6 +89,7 @@ import { isLiveWorkRun } from "./SilanRecovery.ts";
 import * as SilanResultVerifier from "./SilanResultVerifier.ts";
 import { SilanWorkerScheduler } from "./SilanWorkerScheduler.ts";
 import { collectCompletionArtifacts, makeWorkGitHandoffOperations } from "./workGitHandoff.ts";
+import { makeWorkHostGateRunner } from "./workHostGateRunner.ts";
 import {
   buildConfirmedWorkSelection,
   validateWorkModelOptions,
@@ -1903,6 +1904,19 @@ const make = Effect.gen(function* () {
     loadRedactionSecrets,
   });
 
+  const hostGateRunner = makeWorkHostGateRunner({
+    sql,
+    fs,
+    path,
+    random,
+    execution,
+    credentials,
+    lock,
+    latest,
+    loadRedactionSecrets,
+    recordWorkGateReceipt: gitHandoffOps.recordWorkGateReceipt,
+  });
+
   return {
     start,
     list,
@@ -1919,6 +1933,7 @@ const make = Effect.gen(function* () {
     recordWorkGateReceipt: gitHandoffOps.recordWorkGateReceipt,
     rebaseWork: gitHandoffOps.rebaseWork,
     mergeWorkFastForward: gitHandoffOps.mergeWorkFastForward,
+    runWorkGate: hostGateRunner.runWorkGate,
   };
 });
 

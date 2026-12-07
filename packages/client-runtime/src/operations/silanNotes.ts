@@ -258,6 +258,18 @@ export function createSilanNotesOperations<R, E>(
     }),
   });
 
+  const findPages = createEnvironmentRpcCommand(runtime, {
+    label: "silan-find-note-pages",
+    tag: WS_METHODS.silanFindNotePages,
+    execute: Effect.fn("SilanNotesClient.findPages")(function* (
+      input: EnvironmentRpcInput<typeof WS_METHODS.silanFindNotePages>,
+      _registry,
+      environmentId,
+    ) {
+      return yield* requestNotes(environmentId, WS_METHODS.silanFindNotePages, input);
+    }),
+  });
+
   const editors = new WeakMap<AtomRegistry.AtomRegistry, Map<EnvironmentId, SilanNotesEditor>>();
   function editor(registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) {
     let environments = editors.get(registry);
@@ -317,6 +329,7 @@ export function createSilanNotesOperations<R, E>(
     },
     pageAtom: silanNoteAtom,
     loadPage,
+    findPages,
     mutate,
     rewriteSelection,
     rememberSelection,

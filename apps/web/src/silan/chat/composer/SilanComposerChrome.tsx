@@ -5,6 +5,8 @@ import { ArrowUpIcon, NotebookPenIcon, PlusIcon, SquareIcon, XIcon } from "lucid
 import type { ReactNode, RefObject } from "react";
 
 import { Button, InlineButton } from "../../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { isMacPlatform } from "../../../lib/utils";
 import { SILAN_COMPOSER_TEXTAREA_CLASS } from "../../../components/silan/SilanComposerBox";
 import {
   SilanAttachmentTray,
@@ -260,9 +262,11 @@ export function SilanComposerToolbar({
   stopping,
   sendDisabled,
   submitLabel,
+  canInterruptSend,
   onPickFiles,
   onRetryOrContinue,
   onStop,
+  onInterruptSend,
 }: {
   readonly modelConfigured: boolean;
   readonly hasBlockingAttachments: boolean;
@@ -282,11 +286,15 @@ export function SilanComposerToolbar({
   readonly stopping: boolean;
   readonly sendDisabled: boolean;
   readonly submitLabel: string;
+  readonly canInterruptSend?: boolean | undefined;
   readonly onPickFiles: () => void;
   readonly onRetryOrContinue: (runId: SilanRunId) => void;
   readonly onStop: () => void;
+  readonly onInterruptSend?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const modEnterShortcut =
+    typeof navigator !== "undefined" && isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵";
   return (
     <div data-silan-composer-toolbar="">
       <div data-silan-composer-toolbar-left="">
@@ -310,7 +318,10 @@ export function SilanComposerToolbar({
           </p>
         ) : replying ? (
           <span className="text-xs font-medium text-primary">
-            {gt("Replying, sends when finished")}
+            {gt("Replying · ↵ queues, {shortcut} interrupts", {
+              shortcut: modEnterShortcut,
+              $context: "silan composer streaming status",
+            })}
           </span>
         ) : null}
       </div>
@@ -329,7 +340,27 @@ export function SilanComposerToolbar({
         ) : null}
         {trailingStartSlot}
         {modelEffortPills}
-        {expanded && replying && composerAction === "send" ? (
+        {replying && composerAction === "send" && canInterruptSend && onInterruptSend ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="silan-composer-interrupt-send"
+            disabled={sendDisabled || stopping}
+            onClick={onInterruptSend}
+          >
+            <span>
+              {gt("Interrupt & send", { $context: "silan composer interrupt send button" })}
+            </span>
+            <kbd
+              aria-hidden="true"
+              data-silan-mono=""
+              className="ms-1 text-2xs text-muted-foreground"
+            >
+              {modEnterShortcut}
+            </kbd>
+          </Button>
+        ) : expanded && replying && composerAction === "send" ? (
           <span className="me-1 text-xs">
             <InlineButton tone="muted" disabled={!canStop || stopping} onClick={onStop}>
               {gt("Stop")}
@@ -347,6 +378,29 @@ export function SilanComposerToolbar({
           >
             <SquareIcon aria-hidden="true" className="size-3 fill-current" />
           </button>
+        ) : replying ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="submit"
+                  data-silan-pill-send=""
+                  data-state={sendDisabled ? "disabled" : "ready"}
+                  data-testid="silan-composer-queue-send"
+                  aria-label={submitLabel}
+                  aria-busy={saving}
+                  disabled={sendDisabled}
+                />
+              }
+            >
+              <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2} />
+            </TooltipTrigger>
+            <TooltipPopup side="top">
+              {gt("Queue (sends after reply) · ↵", {
+                $context: "silan composer queue button tooltip",
+              })}
+            </TooltipPopup>
+          </Tooltip>
         ) : (
           <button
             type="submit"
@@ -384,6 +438,8 @@ export function SilanComposerTextarea({
   onApplyMenuOption,
   onDismissMenu,
   onRequestSubmit,
+  onRequestInterruptSend,
+  onRequestEditLastMessage,
 }: {
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
   readonly replying: boolean;
@@ -404,17 +460,28 @@ export function SilanComposerTextarea({
   readonly onApplyMenuOption: (option: ComposerMenuOption) => void;
   readonly onDismissMenu: () => void;
   readonly onRequestSubmit: () => void;
+  readonly onRequestInterruptSend?: (() => void) | undefined;
+  readonly onRequestEditLastMessage?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const defaultPlaceholder = gt("Write a message…", { $context: "silan composer placeholder" });
+  const modEnterShortcut =
+    typeof navigator !== "undefined" && isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵";
+  const streamingPlaceholder = gt(
+    "Enter to queue after reply, or {shortcut} to interrupt and send now",
+    {
+      shortcut: modEnterShortcut,
+      $context: "silan composer streaming placeholder",
+    },
+  );
   return (
     <textarea
       ref={textareaRef}
       data-silan-composer-input=""
       aria-label={
-        replying ? gt("Send to chime in") : (placeholderOverride ?? gt("Message for Silan"))
+        replying ? streamingPlaceholder : (placeholderOverride ?? gt("Message for Silan"))
       }
-      placeholder={replying ? gt("Send to chime in") : (placeholderOverride ?? defaultPlaceholder)}
+      placeholder={replying ? streamingPlaceholder : (placeholderOverride ?? defaultPlaceholder)}
       value={value}
       maxLength={32000}
       rows={1}
@@ -471,6 +538,40 @@ export function SilanComposerTextarea({
             onDismissMenu();
             return;
           }
+        }
+        if (
+          !hasActiveMenu &&
+          !replying &&
+          value.length === 0 &&
+          event.key === "ArrowUp" &&
+          !event.shiftKey &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !isComposing() &&
+          !event.nativeEvent.isComposing &&
+          event.keyCode !== 229 &&
+          onRequestEditLastMessage
+        ) {
+          event.preventDefault();
+          onRequestEditLastMessage();
+          return;
+        }
+        if (
+          replying &&
+          value.trim().length > 0 &&
+          event.key === "Enter" &&
+          (event.metaKey || event.ctrlKey) &&
+          !event.shiftKey &&
+          !event.altKey &&
+          !isComposing() &&
+          !event.nativeEvent.isComposing &&
+          event.keyCode !== 229 &&
+          onRequestInterruptSend
+        ) {
+          event.preventDefault();
+          onRequestInterruptSend();
+          return;
         }
         if (
           shouldSubmitSilanComposerKeyDown({

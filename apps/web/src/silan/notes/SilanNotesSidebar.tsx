@@ -1,14 +1,18 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { SilanNotesEditor } from "@t3tools/client-runtime/state/silanNotes";
-import { SilanWorkObjectId, type SilanSpaceId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanWorkObjectId,
+  type SilanNoteBlockId,
+  type SilanSpaceId,
+} from "@t3tools/contracts/silan/domain";
 import { newPageWrites, pagePatchWrites } from "@t3tools/notes/model/actions";
 import { canMovePage, descendantPageIds } from "@t3tools/notes/core/page-tree";
 import { pageName } from "@t3tools/notes/core/block-tree";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { T, useGT } from "gt-react";
-import { ChevronDownIcon, ChevronLeftIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import { useGT } from "gt-react";
+import { PlusIcon } from "lucide-react";
 import {
   useContext,
   useEffect,
@@ -20,39 +24,33 @@ import {
 } from "react";
 
 import { validateSilanNotesSearch } from "../../components/silan/SilanConversation.logic";
-import { SilanConfirmDialog } from "../../components/silan/SilanConfirmDialog";
-import { showSilanUndoToast } from "../../components/silan/silanUndoToast";
-import { Button, InlineButton } from "../../components/ui/button";
-import {
-  Menu,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuItem,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
-} from "../../components/ui/menu";
+import { InlineButton } from "../../components/ui/button";
 import { useSidebar } from "../../components/ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
-import { cn, isMacPlatform } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { silan } from "../../state/silan";
 import { GlideMenu } from "../settings/GlideMenu";
 import { openSilanNote } from "../shell/silanNavigation";
 import { useSilanShellEnvironmentState } from "../shell/silanShellState";
-import { SilanEmptyIllustration } from "../silanEmptyIllustration";
-import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { getSilanSpaceMonogram, useSilanSpaces } from "../spaces/silanSpacesQuery";
 import { SilanNotesSpaceFilterBar } from "./SilanNotesSpaceFilterBar";
+import {
+  mergeSilanNotesSearchHits,
+  SilanNotesSidebarBatchBar,
+  SilanNotesSidebarHeader,
+  SilanNotesSidebarLifecycleView,
+  SilanNotesSidebarSearchBox,
+  SilanNotesSidebarSearchResults,
+  useSilanNotesFtsSearch,
+  useSilanNotesRowCollapse,
+} from "./SilanNotesSidebarSearch";
 import { SilanNotesTree, type SilanNotesDropIndicator } from "./SilanNotesTree";
 import {
   buildSilanNotesSidebarModel,
   computeSiblingDropOrder,
   isNotePinned,
-  planSilanNoteLifecycleGuard,
   resolveNewNoteTargetSpaceId,
   resolveNoteEffectiveSpaceId,
-  resolveSilanNotesSearchKeyAction,
   searchSilanNotePages,
   SILAN_NOTE_PINNED_PROP,
   withNotePropertyPatch,
@@ -61,23 +59,12 @@ import {
   type SilanNotesSpaceDescriptor,
   type SilanNotesTreeNode,
 } from "./silanNotes.logic";
-import {
-  prefersReducedMotion,
-  runSilanNoteSoftLifecycleAction,
-  SILAN_NOTE_COLLAPSE_MS,
-} from "./silanNotesGuards";
+import { runSilanNoteSoftLifecycleAction } from "./silanNotesGuards";
 import { requestSilanNoteTitleFocus, useSilanNotesSidebarPrefs } from "./silanNotesStorage";
 
 const validId = Schema.is(SilanWorkObjectId);
 const noPermissionAtom = Atom.make(false);
 const localSpaces: Record<string, { role?: string }> = {};
-
-function isImeComposing(event: {
-  readonly nativeEvent: KeyboardEvent;
-  readonly keyCode?: number;
-}): boolean {
-  return event.nativeEvent.isComposing || event.keyCode === 229;
-}
 
 const noopSubscribe = () => () => undefined;
 const EMPTY_SIDEBAR_WORKSPACE = {
@@ -157,7 +144,6 @@ export function SilanNotesSidebar() {
   const [query, setQuery] = useState("");
   const [searchHighlightIndex, setSearchHighlightIndex] = useState(0);
   const searchListRef = useRef<HTMLDivElement>(null);
-  const createdFromMenuRef = useRef(false);
   const [renamingPageId, setRenamingPageId] = useState<SilanWorkObjectId | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [selectedIds, setSelectedIds] = useState<SilanWorkObjectId[]>([]);
@@ -166,67 +152,7 @@ export function SilanNotesSidebar() {
   const [dropIndicator, setDropIndicator] = useState<SilanNotesDropIndicator | null>(null);
   const [confirmPermanentDelete, setConfirmPermanentDelete] =
     useState<SilanNoteLifecycleGuardPlan | null>(null);
-  const [collapsingPageIds, setCollapsingPageIds] = useState<ReadonlySet<SilanWorkObjectId>>(
-    () => new Set(),
-  );
-  const collapseTimersRef = useRef<Map<SilanWorkObjectId, ReturnType<typeof setTimeout>>>(
-    new Map(),
-  );
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clear pending row-collapse timers on unmount.
-  useEffect(
-    () => () => {
-      for (const timer of collapseTimersRef.current.values()) {
-        clearTimeout(timer);
-      }
-      collapseTimersRef.current.clear();
-    },
-    [],
-  );
-
-  const startRowCollapse = (ids: readonly SilanWorkObjectId[]) => {
-    if (prefersReducedMotion() || ids.length === 0) return;
-    setCollapsingPageIds((prev) => {
-      const next = new Set(prev);
-      for (const id of ids) next.add(id);
-      return next;
-    });
-    for (const id of ids) {
-      const existing = collapseTimersRef.current.get(id);
-      if (existing !== undefined) clearTimeout(existing);
-      collapseTimersRef.current.set(
-        id,
-        setTimeout(() => {
-          collapseTimersRef.current.delete(id);
-          setCollapsingPageIds((prev) => {
-            if (!prev.has(id)) return prev;
-            const next = new Set(prev);
-            next.delete(id);
-            return next;
-          });
-        }, SILAN_NOTE_COLLAPSE_MS),
-      );
-    }
-  };
-
-  const cancelRowCollapse = (ids: readonly SilanWorkObjectId[]) => {
-    if (ids.length === 0) return;
-    for (const id of ids) {
-      const existing = collapseTimersRef.current.get(id);
-      if (existing !== undefined) {
-        clearTimeout(existing);
-        collapseTimersRef.current.delete(id);
-      }
-    }
-    setCollapsingPageIds((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      for (const id of ids) {
-        if (next.delete(id)) changed = true;
-      }
-      return changed ? next : prev;
-    });
-  };
+  const { collapsingPageIds, startRowCollapse, cancelRowCollapse } = useSilanNotesRowCollapse();
 
   // Load active, archived, and trashed note lists when online.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch initial note lifecycles for the sidebar.
@@ -333,7 +259,7 @@ export function SilanNotesSidebar() {
     .filter((item) => item.lifecycle === "trashed")
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-  const searchHits = searchSilanNotePages({
+  const localSearchHits = searchSilanNotePages({
     pages: workspace.pages,
     summaries: snapshot.summaries,
     pendingSpaces: snapshot.pendingSpaces,
@@ -343,9 +269,25 @@ export function SilanNotesSidebar() {
     untitledLabel,
   });
 
+  const { ftsPages, searching: ftsSearching } = useSilanNotesFtsSearch({
+    environmentId,
+    enabled: online && subview === "main",
+    query,
+  });
+
+  const searchHits = mergeSilanNotesSearchHits({
+    localHits: localSearchHits,
+    ftsPages,
+    query,
+    summaries: snapshot.summaries,
+    spacesById: spaceDescriptorsById,
+    otherLabel: otherPathLabel,
+    untitledLabel,
+  });
+
   const author = { id: environmentId ?? "owner", name: environmentId ?? "owner" };
 
-  const selectSinglePage = (id: SilanWorkObjectId) => {
+  const selectSinglePage = (id: SilanWorkObjectId, blockId?: SilanNoteBlockId) => {
     if (!environmentId) return;
     setSelectedIds([]);
     lastClickedIdRef.current = id;
@@ -353,7 +295,8 @@ export function SilanNotesSidebar() {
       environmentId,
       explicitEnvironmentId,
       pageId: id,
-      replace: urlPageId === id,
+      ...(blockId === undefined ? {} : { blockId }),
+      replace: urlPageId === id && blockId === undefined,
     });
     if (isMobile) setOpenMobile(false);
   };
@@ -611,153 +554,29 @@ export function SilanNotesSidebar() {
 
   // Archive or Recently Deleted subview
   if (subview !== "main") {
-    const isTrash = subview === "trash";
-    const items = isTrash ? trashedSummaries : archivedSummaries;
-    const title = isTrash
-      ? gt("Recently deleted", { $context: "silan notes sidebar trash" })
-      : gt("Archive", { $context: "silan notes sidebar archive" });
-
     return (
-      <aside
-        aria-label={title}
-        data-testid={`silan-notes-subview-${subview}`}
-        className="relative flex min-h-0 flex-1 flex-col bg-(--silan-side-panel)"
-      >
-        <div className="flex items-center gap-1.5 pt-6 pr-3.5 pb-2 pl-3.5">
-          <Button
-            size="icon-sm"
-            variant="ghost-muted"
-            aria-label={gt("Back to notes")}
-            onClick={() => setSubview("main")}
-          >
-            <ChevronLeftIcon className="size-4" />
-          </Button>
-          <h2 data-silan-display="" className="text-base font-medium text-foreground">
-            {title}
-          </h2>
-          <span
-            data-silan-mono=""
-            className="text-xs font-normal text-muted-foreground tabular-nums"
-          >
-            {items.length}
-          </span>
-        </div>
-
-        <GlideMenu className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-3">
-          {items.length === 0 ? (
-            <div className="px-3 py-6 text-xs text-muted-foreground">
-              {isTrash ? <T>No recently deleted notes.</T> : <T>No archived notes.</T>}
-            </div>
-          ) : (
-            items.map((item) => (
-              <div
-                key={item.id}
-                data-glide-item=""
-                className="group/arow relative flex h-9 items-center gap-2 rounded-lg px-3 text-sm text-foreground"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (environmentId) {
-                      void openSilanNote(navigate, {
-                        environmentId,
-                        explicitEnvironmentId,
-                        pageId: item.id,
-                        replace: urlPageId === item.id,
-                      });
-                    }
-                  }}
-                  className="min-w-0 flex-1 cursor-pointer truncate text-start outline-hidden"
-                >
-                  {item.title.trim() || untitledLabel}
-                </button>
-                <span className="inline-flex shrink-0 items-center gap-2.5 opacity-0 group-focus-within/arow:opacity-100 group-hover/arow:opacity-100 pointer-coarse:opacity-100">
-                  <InlineButton
-                    tone="default"
-                    disabled={!canWrite}
-                    onClick={() => {
-                      if (!editor) return;
-                      void editor.restorePages([item.id]);
-                    }}
-                  >
-                    {gt("Restore", { $context: "silan notes restore" })}
-                  </InlineButton>
-                  {isTrash ? (
-                    <InlineButton
-                      tone="destructive"
-                      disabled={!canWrite}
-                      onClick={() => {
-                        const plan = planSilanNoteLifecycleGuard({
-                          action: "permanentlyDelete",
-                          ids: [item.id],
-                          pages: workspace.pages,
-                          summaries: snapshot.summaries,
-                          untitledLabel,
-                        });
-                        if (plan) setConfirmPermanentDelete(plan);
-                      }}
-                    >
-                      {gt("Delete permanently", { $context: "silan notes delete permanently" })}
-                    </InlineButton>
-                  ) : null}
-                </span>
-              </div>
-            ))
-          )}
-        </GlideMenu>
-
-        <SilanConfirmDialog
-          open={confirmPermanentDelete !== null}
-          onOpenChange={(open) => {
-            if (!open) setConfirmPermanentDelete(null);
-          }}
-          title={
-            confirmPermanentDelete && confirmPermanentDelete.ids.length === 1
-              ? gt('Delete "{title}" permanently?', {
-                  title: confirmPermanentDelete.titles[0]!,
-                  $context: "silan notes permanent delete title",
-                })
-              : gt("Delete {count} notes permanently?", {
-                  count: confirmPermanentDelete?.ids.length ?? 0,
-                  $context: "silan notes permanent delete title plural",
-                })
-          }
-          consequence={
-            confirmPermanentDelete && confirmPermanentDelete.ids.length > 1
-              ? gt(
-                  "This permanently removes these notes and their version histories. They cannot be restored.",
-                  { $context: "silan notes permanent delete consequence plural" },
-                )
-              : gt(
-                  "This permanently removes the note and its version history. It cannot be restored.",
-                  { $context: "silan notes permanent delete consequence" },
-                )
-          }
-          confirmLabel={gt("Delete permanently", { $context: "silan notes delete permanently" })}
-          pendingLabel={gt("Deleting…", { $context: "silan notes delete permanently pending" })}
-          fallbackError={gt("Could not delete this note. Check the connection and try again.")}
-          onConfirm={async () => {
-            const target = confirmPermanentDelete;
-            if (!target || !editor) return false;
-            const ok = await editor.permanentlyDeletePages(target.ids);
-            if (!ok) return false;
-            showSilanUndoToast({
-              message:
-                target.ids.length === 1
-                  ? gt('Deleted "{title}" permanently', {
-                      title: target.titles[0]!,
-                      $context: "silan notes permanently deleted toast",
-                    })
-                  : gt("Deleted {count} notes permanently", {
-                      count: target.ids.length,
-                      $context: "silan notes permanently deleted plural toast",
-                    }),
-              durationMs: 3_000,
+      <SilanNotesSidebarLifecycleView
+        subview={subview}
+        items={subview === "trash" ? trashedSummaries : archivedSummaries}
+        pages={workspace.pages}
+        summaries={snapshot.summaries}
+        untitledLabel={untitledLabel}
+        canWrite={canWrite}
+        editor={editor}
+        confirmPermanentDelete={confirmPermanentDelete}
+        onConfirmPermanentDeleteChange={setConfirmPermanentDelete}
+        onBack={() => setSubview("main")}
+        onOpenNote={(pageId) => {
+          if (environmentId) {
+            void openSilanNote(navigate, {
+              environmentId,
+              explicitEnvironmentId,
+              pageId,
+              replace: urlPageId === pageId,
             });
-            return true;
-          }}
-        />
-      </aside>
+          }
+        }}
+      />
     );
   }
 
@@ -783,158 +602,25 @@ export function SilanNotesSidebar() {
       className="relative flex min-h-0 flex-1 flex-col bg-(--silan-side-panel)"
     >
       {/* Header aligned to 20px left axis with sunken top breathing room */}
-      <div className="flex shrink-0 items-center justify-between pt-7.5 pr-4 pb-3 pl-5 2xl:pt-8.5">
-        <span data-silan-notes-hd-title="" className="text-foreground">
-          {gt("Notes")}
-        </span>
-        <div className="flex items-center gap-0.5">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  size="icon-sm"
-                  variant="ghost-muted"
-                  aria-label={gt("New note")}
-                  disabled={!canWrite}
-                  onClick={() => handleCreateNote()}
-                />
-              }
-            >
-              <PlusIcon strokeWidth={1.5} />
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">{newNoteTooltip}</TooltipPopup>
-          </Tooltip>
-          {spaceDescriptors.length > 0 ? (
-            <Menu>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <MenuTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label={gt("New note in space…", {
-                            $context: "silan notes add menu trigger",
-                          })}
-                          disabled={!canWrite}
-                        />
-                      }
-                    />
-                  }
-                >
-                  <ChevronDownIcon strokeWidth={1.5} />
-                </TooltipTrigger>
-                <TooltipPopup side="bottom">
-                  {gt("New note in space…", { $context: "silan notes add menu trigger" })}
-                </TooltipPopup>
-              </Tooltip>
-              <MenuPopup
-                align="end"
-                finalFocus={() => {
-                  if (createdFromMenuRef.current) {
-                    createdFromMenuRef.current = false;
-                    return false;
-                  }
-                  return true;
-                }}
-              >
-                <MenuGroup>
-                  <MenuGroupLabel>
-                    {gt("New in space", { $context: "silan notes add menu space group" })}
-                  </MenuGroupLabel>
-                  {spaceDescriptors.map((space) => (
-                    <MenuItem
-                      key={space.id}
-                      onClick={() => {
-                        createdFromMenuRef.current = true;
-                        handleCreateNote({ spaceId: space.id });
-                      }}
-                    >
-                      <SilanSpaceSeal space={space} size="xs" />
-                      <span className="truncate">{space.title}</span>
-                    </MenuItem>
-                  ))}
-                </MenuGroup>
-                <MenuSeparator />
-                <MenuItem
-                  onClick={() => {
-                    createdFromMenuRef.current = true;
-                    handleCreateNote({ spaceId: null });
-                  }}
-                >
-                  {gt("New quick note (Other)", { $context: "silan notes add menu quick" })}
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
-          ) : null}
-        </div>
-      </div>
+      <SilanNotesSidebarHeader
+        newNoteTooltip={newNoteTooltip}
+        canWrite={canWrite}
+        spaceDescriptors={spaceDescriptors}
+        onCreateNote={handleCreateNote}
+      />
 
       {/* Combined search + quick-create box */}
-      <div
-        data-silan-notes-search=""
-        className="mx-3.5 mb-2.5 flex h-8.5 shrink-0 items-center gap-1.75 bg-background px-2.5"
-      >
-        <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        <input
-          type="text"
-          value={query}
-          aria-label={gt("Search or create…", {
-            $context: "silan notes sidebar search",
-          })}
-          placeholder={gt("Search or create…", {
-            $context: "silan notes sidebar search",
-          })}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setSearchHighlightIndex(0);
-          }}
-          onKeyDown={(event) => {
-            const action = resolveSilanNotesSearchKeyAction({
-              key: event.key,
-              metaKey: event.metaKey,
-              ctrlKey: event.ctrlKey,
-              isComposing: isImeComposing(event),
-              query,
-              hits: searchHits,
-              activeIndex: activeSearchIndex,
-              canWrite,
-            });
-            if (action.kind === "noop") return;
-            event.preventDefault();
-            if (action.kind === "move") {
-              setSearchHighlightIndex(action.nextIndex);
-              searchListRef.current
-                ?.querySelector<HTMLElement>(`[data-search-hit-index="${action.nextIndex}"]`)
-                ?.scrollIntoView({ block: "nearest" });
-            } else if (action.kind === "open") {
-              selectSinglePage(action.pageId);
-              setQuery("");
-              setSearchHighlightIndex(0);
-            } else if (action.kind === "create") {
-              handleCreateNote({ title: action.title });
-            } else if (action.kind === "clear") {
-              setQuery("");
-              setSearchHighlightIndex(0);
-            }
-          }}
-          className="min-w-0 flex-1 bg-transparent text-foreground outline-hidden placeholder:text-muted-foreground"
-        />
-        {query ? (
-          <button
-            type="button"
-            aria-label={gt("Clear search")}
-            onClick={() => {
-              setQuery("");
-              setSearchHighlightIndex(0);
-            }}
-            className="grid size-5 cursor-pointer place-items-center rounded-sm text-muted-foreground hover:bg-silan-row hover:text-foreground"
-          >
-            <XIcon className="size-3.5" />
-          </button>
-        ) : null}
-      </div>
+      <SilanNotesSidebarSearchBox
+        query={query}
+        searchHits={searchHits}
+        activeSearchIndex={activeSearchIndex}
+        canWrite={canWrite}
+        searchListRef={searchListRef}
+        onQueryChange={setQuery}
+        onHighlightChange={setSearchHighlightIndex}
+        onOpenHit={(pageId, blockId) => selectSinglePage(pageId, blockId)}
+        onCreateNote={(title) => handleCreateNote({ title })}
+      />
 
       {/* Space Filter Capsule Bar (`全部 / 各空间 / 其他`) */}
       {!trimmedQuery ? (
@@ -971,73 +657,21 @@ export function SilanNotesSidebar() {
         )}
       >
         {trimmedQuery ? (
-          <div ref={searchListRef} className="flex flex-col gap-0.5 px-2">
-            {searchHits.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 px-3 py-5 text-center">
-                <SilanEmptyIllustration id="search-empty" maxWidthPx={108} />
-                <p className="text-xs text-muted-foreground">
-                  {gt('Nothing matched "{query}".', { query: trimmedQuery })}
-                </p>
-              </div>
-            ) : (
-              searchHits.map((hit, index) => {
-                const before = hit.title.slice(0, hit.matchStart);
-                const matched = hit.title.slice(hit.matchStart, hit.matchEnd);
-                const after = hit.title.slice(hit.matchEnd);
-                const isHighlighted = index === activeSearchIndex;
-                return (
-                  <button
-                    key={hit.id}
-                    type="button"
-                    data-glide-item=""
-                    data-active={isHighlighted ? "true" : undefined}
-                    data-search-hit-index={index}
-                    onMouseEnter={() => setSearchHighlightIndex(index)}
-                    onClick={() => {
-                      selectSinglePage(hit.id);
-                      setQuery("");
-                      setSearchHighlightIndex(0);
-                    }}
-                    className={cn(
-                      "flex w-full cursor-pointer flex-col items-start rounded-lg px-3 py-1.5 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      isHighlighted && "bg-silan-row-on",
-                    )}
-                  >
-                    <span className="w-full truncate text-sm leading-5 text-foreground">
-                      {before}
-                      <span className="font-medium text-primary">{matched}</span>
-                      {after}
-                    </span>
-                    <span className="w-full truncate text-xs leading-4 text-muted-foreground">
-                      {hit.pathLabel}
-                    </span>
-                  </button>
-                );
-              })
-            )}
-            {canWrite ? (
-              <button
-                type="button"
-                data-glide-item=""
-                onClick={() => handleCreateNote({ title: trimmedQuery })}
-                className="mt-1 flex h-8 w-full cursor-pointer items-center gap-2 border-t border-border px-3 pt-1 text-start text-xs font-medium text-primary outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-              >
-                <span className="min-w-0 flex-1 truncate">
-                  {gt('+ New "{query}"', {
-                    query: trimmedQuery,
-                    $context: "silan notes quick create from search",
-                  })}
-                </span>
-                <kbd
-                  aria-hidden="true"
-                  data-silan-mono=""
-                  className="shrink-0 text-2xs font-normal text-muted-foreground"
-                >
-                  {isMacPlatform(navigator.platform) ? "⌘↵" : "Ctrl+↵"}
-                </kbd>
-              </button>
-            ) : null}
-          </div>
+          <SilanNotesSidebarSearchResults
+            trimmedQuery={trimmedQuery}
+            searchHits={searchHits}
+            activeSearchIndex={activeSearchIndex}
+            searching={ftsSearching}
+            canWrite={canWrite}
+            searchListRef={searchListRef}
+            onHighlightChange={setSearchHighlightIndex}
+            onOpenHit={(pageId, blockId) => {
+              selectSinglePage(pageId, blockId);
+              setQuery("");
+              setSearchHighlightIndex(0);
+            }}
+            onCreateNote={(title) => handleCreateNote({ title })}
+          />
         ) : totalActiveCount === 0 ? (
           <div className="px-5 py-3 text-xs text-muted-foreground">
             {snapshot.listing ? (
@@ -1158,85 +792,39 @@ export function SilanNotesSidebar() {
 
       {/* Floating multi-select batch bar */}
       {selectedIds.length > 0 ? (
-        <div
-          role="toolbar"
-          aria-label={gt("Selected notes actions")}
-          data-testid="silan-notes-batch-bar"
-          className="absolute right-2.5 bottom-2.5 left-2.5 z-20 flex h-10 items-center gap-3 rounded-xl bg-popover px-3 text-xs text-popover-foreground shadow-silan-overlay"
-        >
-          <span className="font-medium text-muted-foreground tabular-nums">
-            {gt("{count} selected", {
-              count: selectedIds.length,
-              $context: "silan notes batch selected count",
-            })}
-          </span>
-          <span className="flex-1" />
-          <Menu>
-            <MenuTrigger render={<InlineButton tone="default" disabled={!canWrite} />}>
-              {gt("Move to space…", { $context: "silan notes move to space" })}
-            </MenuTrigger>
-            <MenuPopup align="end">
-              {spaceDescriptors.length > 0 ? (
-                <MenuGroup>
-                  <MenuGroupLabel>
-                    {gt("Spaces", { $context: "silan notes spaces group" })}
-                  </MenuGroupLabel>
-                  {spaceDescriptors.map((space) => (
-                    <MenuItem
-                      key={space.id}
-                      onClick={() => moveNotesToSpace(selectedIds, space.id)}
-                    >
-                      <SilanSpaceSeal space={space} size="xs" />
-                      <span className="truncate">{space.title}</span>
-                    </MenuItem>
-                  ))}
-                </MenuGroup>
-              ) : null}
-              {spaceDescriptors.length > 0 ? <MenuSeparator /> : null}
-              <MenuItem onClick={() => moveNotesToSpace(selectedIds, null)}>
-                {otherSectionLabel}
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-          <InlineButton
-            tone="muted"
-            disabled={!canWrite}
-            onClick={() => {
-              const ids = selectedIds;
-              setSelectedIds([]);
-              if (!editor) return;
-              void runSilanNoteSoftLifecycleAction({
-                editor,
-                action: "archive",
-                ids,
-                untitledLabel,
-                onStartCollapse: startRowCollapse,
-                onCancelCollapse: cancelRowCollapse,
-              });
-            }}
-          >
-            {gt("Archive")}
-          </InlineButton>
-          <InlineButton
-            tone="destructive"
-            disabled={!canWrite}
-            onClick={() => {
-              const ids = selectedIds;
-              setSelectedIds([]);
-              if (!editor) return;
-              void runSilanNoteSoftLifecycleAction({
-                editor,
-                action: "trash",
-                ids,
-                untitledLabel,
-                onStartCollapse: startRowCollapse,
-                onCancelCollapse: cancelRowCollapse,
-              });
-            }}
-          >
-            {gt("Delete")}
-          </InlineButton>
-        </div>
+        <SilanNotesSidebarBatchBar
+          selectedIds={selectedIds}
+          spaceDescriptors={spaceDescriptors}
+          otherSectionLabel={otherSectionLabel}
+          canWrite={canWrite}
+          onMoveToSpace={(spaceId) => moveNotesToSpace(selectedIds, spaceId)}
+          onArchiveSelected={() => {
+            const ids = selectedIds;
+            setSelectedIds([]);
+            if (!editor) return;
+            void runSilanNoteSoftLifecycleAction({
+              editor,
+              action: "archive",
+              ids,
+              untitledLabel,
+              onStartCollapse: startRowCollapse,
+              onCancelCollapse: cancelRowCollapse,
+            });
+          }}
+          onTrashSelected={() => {
+            const ids = selectedIds;
+            setSelectedIds([]);
+            if (!editor) return;
+            void runSilanNoteSoftLifecycleAction({
+              editor,
+              action: "trash",
+              ids,
+              untitledLabel,
+              onStartCollapse: startRowCollapse,
+              onCancelCollapse: cancelRowCollapse,
+            });
+          }}
+        />
       ) : null}
 
       {/* Sticky bottom footer: Archive & Recently deleted */}

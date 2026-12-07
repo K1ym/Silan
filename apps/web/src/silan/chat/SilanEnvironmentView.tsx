@@ -241,6 +241,16 @@ export function SilanEnvironmentView({
   );
   const [draftBotDialogOpen, setDraftBotDialogOpen] = useState(false);
   const [composerPopover, setComposerPopover] = useState<SilanComposerPopoverKind>(null);
+  const [editingMessageState, setEditingMessageState] = useState<{
+    readonly conversationId: SilanConversationId | null;
+    readonly messageId: SilanMessageId;
+  } | null>(null);
+  const editingMessageId =
+    editingMessageState !== null && editingMessageState.conversationId === conversationId
+      ? editingMessageState.messageId
+      : null;
+  const setEditingMessageId = (nextId: SilanMessageId | null) =>
+    setEditingMessageState(nextId === null ? null : { conversationId, messageId: nextId });
   const requestDenied = deniedSession !== undefined && deniedSession === session;
   const onDenied = () => setDeniedSession(session);
   if (
@@ -333,6 +343,8 @@ export function SilanEnvironmentView({
               more={
                 conversationId !== null && active?.cursor ? { environmentId, conversationId } : null
               }
+              editingMessageId={editingMessageId}
+              onEditingMessageIdChange={setEditingMessageId}
             />
           )}
           {status === "ready" || status === "offline" ? (
@@ -435,6 +447,13 @@ export function SilanEnvironmentView({
                   maxWidthClass={showNewTopicStage || embeddedInPanel ? "max-w-none" : "max-w-180"}
                   openPopover={composerPopover}
                   onOpenPopoverChange={setComposerPopover}
+                  onRequestEditLastMessage={() => {
+                    if (!canSaveMessage || !conversationId) return;
+                    const lastActive = active?.messages.at(-1);
+                    if (lastActive && lastActive.lifecycle === "active") {
+                      setEditingMessageId(lastActive.id);
+                    }
+                  }}
                 />
                 {showNewTopicStage &&
                 status === "ready" &&

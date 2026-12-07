@@ -8,10 +8,13 @@ import {
 import type {
   SilanConversation,
   SilanConversationId,
+  SilanMemoryId,
+  SilanNoteBlockId,
   SilanSpaceId,
   SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
-import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
+import type { SilanFindNotePagesResult, SilanNotePage } from "@t3tools/contracts/silan/notes";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 
 import type { SettingsPath } from "../../components/settings/settingsSearch";
@@ -22,6 +25,7 @@ export const SILAN_PALETTE_SCOPES = [
   "spaces",
   "topics",
   "notes",
+  "memories",
   "bots",
   "settings",
 ] as const;
@@ -130,6 +134,17 @@ export type SilanPaletteRow =
       readonly title: string;
       readonly spaceId: SilanSpaceId | null;
       readonly spaceTitle: string | null;
+      readonly blockId?: SilanNoteBlockId | undefined;
+      readonly snippet?: string | undefined;
+    }
+  | {
+      readonly kind: "memory";
+      readonly key: string;
+      readonly memoryId: SilanMemoryId;
+      readonly summary: string;
+      readonly body: string;
+      readonly spaceId: SilanSpaceId | null;
+      readonly spaceTitle: string | null;
     }
   | {
       readonly kind: "create-bot";
@@ -212,6 +227,7 @@ export interface SilanPaletteGroup {
     | "bot-templates"
     | "spaces"
     | "topics-notes"
+    | "memories"
     | "bots-settings"
     | "existing-spaces"
     | "create-new";
@@ -234,6 +250,8 @@ export function buildSilanPaletteSearchGroups(input: {
   readonly spaces: ReadonlyArray<SilanSpaceEntry>;
   readonly conversations: ReadonlyArray<SilanConversation>;
   readonly notes: ReadonlyArray<SilanNotePage>;
+  readonly ftsNotes?: ReadonlyArray<SilanFindNotePagesResult["pages"][number]> | undefined;
+  readonly memories?: ReadonlyArray<SilanMemoryEntry> | undefined;
   readonly bots: ReadonlyArray<SilanBotRosterEntry>;
   readonly botGroups?: ReadonlyArray<SilanBotGroup> | undefined;
   readonly settings: ReadonlyArray<SilanPaletteSettingsCandidate>;
@@ -451,30 +469,97 @@ export function buildSilanPaletteSearchGroups(input: {
       }
     }
     if (input.scope === "all" || input.scope === "notes") {
-      const noteCap = input.scope === "notes" ? 20 : q ? 1 : 2;
-      const matchedNotes = activeNotes
-        .map((note) => {
-          const spaceTitle = note.spaceId ? (spaceTitleById.get(note.spaceId) ?? null) : null;
-          const directMatch = matchesQueryTerms(q, note.title);
-          const anyMatch = directMatch || matchesQueryTerms(q, spaceTitle);
-          return { note, spaceTitle, directMatch, anyMatch };
-        })
-        .filter((item) => item.anyMatch)
-        .toSorted((a, b) => Number(b.directMatch) - Number(a.directMatch));
+      const noteCap = input.scope === "notes" ? 24 : q ? 5 : 2;
+      const activeNotesById = new Map<SilanWorkObjectId, SilanNotePage>();
+      for (const note of activeNotes) {
+        activeNotesById.set(note.id, note);
+      }
 
-      for (const { note, spaceTitle } of matchedNotes.slice(0, noteCap)) {
-        topicNoteRows.push({
-          kind: "note",
-          key: `note:${note.id}`,
-          noteId: note.id,
-          title: note.title.trim(),
-          spaceId: note.spaceId ?? null,
-          spaceTitle,
-        });
+      const addedNoteIds = new Set<SilanWorkObjectId>();
+      let addedNotes = 0;
+
+      if (q && input.ftsNotes && input.ftsNotes.length > 0) {
+        for (const ftsPage of input.ftsNotes) {
+          if (addedNoteIds.has(ftsPage.objectId)) continue;
+          addedNoteIds.add(ftsPage.objectId);
+          const localNote = activeNotesById.get(ftsPage.objectId);
+          const spaceId = localNote?.spaceId ?? null;
+          const spaceTitle = spaceId ? (spaceTitleById.get(spaceId) ?? null) : null;
+          topicNoteRows.push({
+            kind: "note",
+            key: `note:${ftsPage.objectId}`,
+            noteId: ftsPage.objectId,
+            title: ftsPage.title.trim(),
+            spaceId,
+            spaceTitle,
+            ...(ftsPage.match
+              ? { blockId: ftsPage.match.blockId, snippet: ftsPage.match.snippet }
+              : {}),
+          });
+          addedNotes += 1;
+          if (addedNotes >= noteCap) break;
+        }
+      }
+
+      if (addedNotes < noteCap) {
+        const matchedNotes = activeNotes
+          .filter((note) => !addedNoteIds.has(note.id))
+          .map((note) => {
+            const spaceTitle = note.spaceId ? (spaceTitleById.get(note.spaceId) ?? null) : null;
+            const directMatch = matchesQueryTerms(q, note.title);
+            const anyMatch = directMatch || matchesQueryTerms(q, spaceTitle);
+            return { note, spaceTitle, directMatch, anyMatch };
+          })
+          .filter((item) => item.anyMatch)
+          .toSorted((a, b) => Number(b.directMatch) - Number(a.directMatch));
+
+        for (const { note, spaceTitle } of matchedNotes.slice(0, noteCap - addedNotes)) {
+          addedNoteIds.add(note.id);
+          topicNoteRows.push({
+            kind: "note",
+            key: `note:${note.id}`,
+            noteId: note.id,
+            title: note.title.trim(),
+            spaceId: note.spaceId ?? null,
+            spaceTitle,
+          });
+        }
       }
     }
     if (topicNoteRows.length > 0) {
       groups.push({ id: "topics-notes", rows: topicNoteRows });
+    }
+  }
+
+  if (
+    hasEnvironment &&
+    input.canViewMemory !== false &&
+    (input.scope === "memories" || (input.scope === "all" && q.length > 0))
+  ) {
+    const memoryCap = input.scope === "memories" ? 20 : 5;
+    const memoryRows: SilanPaletteRow[] = [];
+    for (const entry of input.memories ?? []) {
+      if (entry.status !== "active" && entry.status !== "candidate") continue;
+      const spaceId =
+        entry.scope.kind === "space" || entry.scope.kind === "botInSpace"
+          ? entry.scope.spaceId
+          : entry.scope.kind === "conversation"
+            ? (entry.scope.spaceId ?? null)
+            : null;
+      const spaceTitle = spaceId ? (spaceTitleById.get(spaceId) ?? null) : null;
+      memoryRows.push({
+        kind: "memory",
+        key: `memory:${entry.id}`,
+        memoryId: entry.id,
+        summary: entry.summary,
+        body: entry.body,
+        spaceId,
+        spaceTitle,
+      });
+      if (memoryRows.length >= memoryCap) break;
+    }
+    if (memoryRows.length > 0) {
+      groups.push({ id: "memories", rows: memoryRows });
     }
   }
 

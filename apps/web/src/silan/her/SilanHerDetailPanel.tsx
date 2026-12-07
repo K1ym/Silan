@@ -25,7 +25,11 @@ import {
   resolveMemoryNoteSource,
   resolveSpaceMemberBotsForEntry,
 } from "./silanHer.logic";
-import { silanMemoryAccessLogQueryAtom, silanMemoryGrantsQueryAtom } from "./silanHerQueries";
+import {
+  silanMemoryAccessLogQueryAtom,
+  silanMemoryGrantsQueryAtom,
+  silanMemoryTransitionsQueryAtom,
+} from "./silanHerQueries";
 import { SilanMemoryNoteSource } from "./SilanMemoryNoteSource";
 
 export interface SilanHerDetailPanelProps {
@@ -85,8 +89,16 @@ export function SilanHerDetailPanel({
       input: { environmentId, memoryId: entry.id },
     }),
   );
+  const transitionsQuery = useEnvironmentQuery(
+    silanMemoryTransitionsQueryAtom({
+      environmentId,
+      input: { environmentId, lineageId: entry.lineageId },
+    }),
+  );
 
   const citations = accessLogQuery.data?.entries ?? [];
+  const transitions = transitionsQuery.data?.transitions ?? [];
+  const showTransitionsSection = entry.revision > 1 || transitions.length > 0;
   const activeGrants = (grantsQuery.data?.grants ?? []).filter((grant) => grant.revokedAt === null);
   const restricted = isEntryRestrictedForBotGrants(entry);
   const entrySpaceId = resolveMemoryEntrySpaceId(entry);
@@ -280,6 +292,62 @@ export function SilanHerDetailPanel({
               <span>{originLabel}</span>
             </div>
           </div>
+
+          {/* Memory revision transitions */}
+          {showTransitionsSection ? (
+            <div data-testid="silan-her-transitions">
+              <div className="mb-2 text-xs font-medium text-muted-foreground">
+                <T context="silan her detail section">Revision history</T>
+              </div>
+              {transitionsQuery.isPending && transitionsQuery.data === null ? (
+                <p className="text-xs text-muted-foreground">
+                  <T context="silan her detail loading">Loading revision history…</T>
+                </p>
+              ) : transitionsQuery.error !== null && transitionsQuery.data === null ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-silan-mist px-2.75 py-2 text-xs">
+                  <span className="text-muted-foreground">
+                    <T context="silan her detail error">Could not load revision history.</T>
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="compact"
+                    onClick={() => transitionsQuery.refresh()}
+                  >
+                    <T>Retry</T>
+                  </Button>
+                </div>
+              ) : transitions.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  <T context="silan her detail empty transitions">No prior revisions recorded.</T>
+                </p>
+              ) : (
+                <ol className="flex flex-col gap-2.5 border-s border-border ps-3">
+                  {transitions.map((transition) => (
+                    <li
+                      key={`${transition.memoryId}:${transition.fromMemoryId ?? "origin"}:${transition.changedAt}`}
+                      className="flex flex-col gap-1"
+                    >
+                      <div className="text-xs text-muted-foreground tabular-nums">
+                        {formatShortSilanMonthDay(transition.changedAt)}
+                      </div>
+                      <div className="text-xs leading-4.5 text-foreground/85 break-words">
+                        {gt("Previously: {summary}", {
+                          summary: transition.fromSummary,
+                          $context: "silan her transition previous summary",
+                        })}
+                      </div>
+                      {transition.userSaid ? (
+                        <blockquote data-silan-her-quote="" className="text-xs">
+                          {`“${transition.userSaid}”`}
+                        </blockquote>
+                      ) : null}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          ) : null}
 
           {/* Real citations from silan_memory_access_log */}
           <div>

@@ -1446,6 +1446,7 @@ export function silanNotesRpcHandlers(
 ) {
   return WsSilanNotesRpcGroup.of({
     [WS_METHODS.silanListNotes]: (input) => silan.listNotes(session, input),
+    [WS_METHODS.silanFindNotePages]: (input) => silan.findNotePages(session, input),
     [WS_METHODS.silanGetNote]: (input) => silan.getNote(session, input),
     [WS_METHODS.silanListNoteBacklinks]: (input) => silan.listNoteBacklinks(session, input),
     [WS_METHODS.silanListNoteHistory]: (input) => silan.listNoteHistory(session, input),
@@ -2090,6 +2091,11 @@ export const layerWsRpc = (
         [WS_METHODS.silanCancelWork]: (input) => silan.cancelWork(currentSession, input),
         [WS_METHODS.silanAcceptWork]: (input) => silan.acceptWork(currentSession, input),
         [WS_METHODS.silanRejectWork]: (input) => silan.rejectWork(currentSession, input),
+        [WS_METHODS.silanReadWorkDiff]: (input) => silan.readWorkDiff(currentSession, input),
+        [WS_METHODS.silanRebaseWork]: (input) => silan.rebaseWork(currentSession, input),
+        [WS_METHODS.silanMergeWorkFastForward]: (input) =>
+          silan.mergeWorkFastForward(currentSession, input),
+        [WS_METHODS.silanRunWorkGate]: (input) => silan.runWorkGate(currentSession, input),
         [WS_METHODS.silanGetBotRoster]: (input) => silan.getBotRoster(currentSession, input),
         [WS_METHODS.silanListBotTemplates]: () => silan.listBotTemplates(currentSession),
         [WS_METHODS.silanCreateBotFromTemplate]: (input) =>
@@ -2134,6 +2140,8 @@ export const layerWsRpc = (
         [WS_METHODS.silanExportAgendaIcs]: (input) => silan.exportAgendaIcs(currentSession, input),
         [WS_METHODS.silanListMemoryAccessLog]: (input) =>
           silan.listMemoryAccessLog(currentSession, input),
+        [WS_METHODS.silanListMemoryTransitions]: (input) =>
+          silan.listMemoryTransitions(currentSession, input),
         [WS_METHODS.silanListMemoryGrants]: (input) =>
           silan.listMemoryGrants(currentSession, input),
         [WS_METHODS.silanRevokeMemoryGrant]: (input) =>

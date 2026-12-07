@@ -585,6 +585,35 @@ export function createSilanOperations<R, E>(
     onSuccess: onMutation,
   });
 
+  const editAndResendLastMessage = createEnvironmentRpcCommand(runtime, {
+    label: "silan-edit-and-resend-last-message",
+    tag: WS_METHODS.silanEditAndResendLastMessage,
+    execute: (input, _registry, id) =>
+      requestSilan(id, WS_METHODS.silanEditAndResendLastMessage, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        update(registry, target.environmentId, (state) => {
+          const detail = state.details.get(result.conversation.id);
+          const prunedState =
+            detail === undefined
+              ? state
+              : {
+                  ...state,
+                  details: new Map(state.details).set(result.conversation.id, {
+                    ...detail,
+                    messages: detail.messages.filter(
+                      (entry) => entry.id !== result.replacedMessageId,
+                    ),
+                  }),
+                };
+          return applySilanMutation(prunedState, {
+            conversation: result.conversation,
+            message: result.message,
+          });
+        });
+      }),
+  });
+
   const listQueue = createEnvironmentRpcCommand(runtime, {
     label: "silan-list-queue",
     tag: WS_METHODS.silanListQueue,
@@ -682,6 +711,56 @@ export function createSilanOperations<R, E>(
     tag: WS_METHODS.silanRejectWork,
     execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanRejectWork, input),
     onSuccess: refreshWorkConversation,
+  });
+
+  const readWorkDiff = createEnvironmentRpcCommand(runtime, {
+    label: "silan-read-work-diff",
+    tag: WS_METHODS.silanReadWorkDiff,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanReadWorkDiff, input),
+  });
+
+  const rebaseWork = createEnvironmentRpcCommand(runtime, {
+    label: "silan-rebase-work",
+    tag: WS_METHODS.silanRebaseWork,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanRebaseWork, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        registry.refresh(
+          workFamily(conversationKey(target.environmentId, result.work.conversationId)),
+        );
+      }),
+  });
+
+  const mergeWorkFastForward = createEnvironmentRpcCommand(runtime, {
+    label: "silan-merge-work-fast-forward",
+    tag: WS_METHODS.silanMergeWorkFastForward,
+    execute: (input, _registry, id) =>
+      requestSilan(id, WS_METHODS.silanMergeWorkFastForward, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        registry.refresh(
+          workFamily(conversationKey(target.environmentId, result.work.conversationId)),
+        );
+      }),
+  });
+
+  const runWorkGate = createEnvironmentRpcCommand(runtime, {
+    label: "silan-run-work-gate",
+    tag: WS_METHODS.silanRunWorkGate,
+    execute: (input, _registry, id) => requestSilan(id, WS_METHODS.silanRunWorkGate, input),
+    onSuccess: (target, registry, result) =>
+      Effect.sync(() => {
+        registry.refresh(
+          workFamily(conversationKey(target.environmentId, result.work.conversationId)),
+        );
+      }),
+  });
+
+  const listMemoryTransitions = createEnvironmentRpcCommand(runtime, {
+    label: "silan-list-memory-transitions",
+    tag: WS_METHODS.silanListMemoryTransitions,
+    execute: (input, _registry, id) =>
+      requestSilan(id, WS_METHODS.silanListMemoryTransitions, input),
   });
 
   const refreshBotRoster = (
@@ -1449,6 +1528,10 @@ export function createSilanOperations<R, E>(
     cancelWork,
     acceptWork,
     rejectWork,
+    readWorkDiff,
+    rebaseWork,
+    mergeWorkFastForward,
+    runWorkGate,
     botsCapability: workCapability,
     botRosterAtom,
     mutateBot,
@@ -1471,6 +1554,7 @@ export function createSilanOperations<R, E>(
     memoryReminderSyncAtom,
     memoryEntriesAtom: (id: EnvironmentId, params: SilanListMemoryEntriesInput = {}) =>
       memoryEntriesFamily(JSON.stringify([id, params])),
+    listMemoryTransitions,
     mutateMemoryEntry,
     credentialRequestsAtom,
     pendingCredentialRequestsAtom,
@@ -1497,6 +1581,7 @@ export function createSilanOperations<R, E>(
     listQueue,
     mutateQueue,
     appendUserMessage,
+    editAndResendLastMessage,
     setConversationTitle,
     stopRun,
     loadMoreConversations,

@@ -70,6 +70,14 @@ import {
   SilanDecideWorkResult,
   SilanListWorkInput,
   SilanListWorkResult,
+  SilanMergeWorkFastForwardInput,
+  SilanMergeWorkFastForwardResult,
+  SilanReadWorkDiffInput,
+  SilanReadWorkDiffResult,
+  SilanRebaseWorkInput,
+  SilanRebaseWorkResult,
+  SilanRunWorkGateInput,
+  SilanRunWorkGateResult,
   SilanStartWorkInput,
   SilanWorkRpcError,
 } from "./silan/work.ts";
@@ -80,6 +88,8 @@ import {
   SilanListMemoryEntriesResult,
   SilanListMemoryGrantsInput,
   SilanListMemoryGrantsResult,
+  SilanListMemoryTransitionsInput,
+  SilanListMemoryTransitionsResult,
   SilanMutateMemoryEntryInput,
   SilanMutateMemoryEntryResult,
   SilanRevokeMemoryGrantInput,
@@ -146,6 +156,8 @@ import {
 import {
   SilanApplyNoteRewriteInput,
   SilanApplyNoteRewriteResult,
+  SilanFindNotePagesInput,
+  SilanFindNotePagesResult,
   SilanGetNoteInput,
   SilanGetNoteResult,
   SilanGetNoteHistoryInput,
@@ -2642,6 +2654,30 @@ const WsSilanRejectWorkRpc = Rpc.make(WS_METHODS.silanRejectWork, {
   error: SilanWorkRpcError,
 });
 
+const WsSilanReadWorkDiffRpc = Rpc.make(WS_METHODS.silanReadWorkDiff, {
+  payload: SilanReadWorkDiffInput,
+  success: SilanReadWorkDiffResult,
+  error: SilanWorkRpcError,
+});
+
+const WsSilanRebaseWorkRpc = Rpc.make(WS_METHODS.silanRebaseWork, {
+  payload: SilanRebaseWorkInput,
+  success: SilanRebaseWorkResult,
+  error: SilanWorkRpcError,
+});
+
+const WsSilanMergeWorkFastForwardRpc = Rpc.make(WS_METHODS.silanMergeWorkFastForward, {
+  payload: SilanMergeWorkFastForwardInput,
+  success: SilanMergeWorkFastForwardResult,
+  error: SilanWorkRpcError,
+});
+
+const WsSilanRunWorkGateRpc = Rpc.make(WS_METHODS.silanRunWorkGate, {
+  payload: SilanRunWorkGateInput,
+  success: SilanRunWorkGateResult,
+  error: SilanWorkRpcError,
+});
+
 const WsSilanSetConversationSpaceRpc = Rpc.make(WS_METHODS.silanSetConversationSpace, {
   payload: SilanSetConversationSpaceInput,
   success: SilanSetConversationSpaceResult,
@@ -2681,6 +2717,12 @@ const WsSilanMutateSpaceMountRpc = Rpc.make(WS_METHODS.silanMutateSpaceMount, {
 const WsSilanListNotesRpc = Rpc.make(WS_METHODS.silanListNotes, {
   payload: SilanListNotesInput,
   success: SilanListNotesResult,
+  error: SilanNoteReadError,
+});
+
+const WsSilanFindNotePagesRpc = Rpc.make(WS_METHODS.silanFindNotePages, {
+  payload: SilanFindNotePagesInput,
+  success: SilanFindNotePagesResult,
   error: SilanNoteReadError,
 });
 
@@ -2777,6 +2819,12 @@ const WsSilanExportAgendaIcsRpc = Rpc.make(WS_METHODS.silanExportAgendaIcs, {
 const WsSilanListMemoryAccessLogRpc = Rpc.make(WS_METHODS.silanListMemoryAccessLog, {
   payload: SilanListMemoryAccessLogInput,
   success: SilanListMemoryAccessLogResult,
+  error: SilanAccessDeniedError,
+});
+
+const WsSilanListMemoryTransitionsRpc = Rpc.make(WS_METHODS.silanListMemoryTransitions, {
+  payload: SilanListMemoryTransitionsInput,
+  success: SilanListMemoryTransitionsResult,
   error: SilanAccessDeniedError,
 });
 
@@ -2931,6 +2979,7 @@ const WsSilanAppendBotSkillNoteRpc = Rpc.make(WS_METHODS.silanAppendBotSkillNote
 
 export const WsSilanNotesRpcGroup = RpcGroup.make(
   WsSilanListNotesRpc,
+  WsSilanFindNotePagesRpc,
   WsSilanGetNoteRpc,
   WsSilanListNoteBacklinksRpc,
   WsSilanListNoteHistoryRpc,
@@ -2968,6 +3017,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanCancelWorkRpc,
   WsSilanAcceptWorkRpc,
   WsSilanRejectWorkRpc,
+  WsSilanReadWorkDiffRpc,
+  WsSilanRebaseWorkRpc,
+  WsSilanMergeWorkFastForwardRpc,
+  WsSilanRunWorkGateRpc,
   WsSilanListSpacesRpc,
   WsSilanGetSpaceRpc,
   WsSilanMutateSpaceRpc,
@@ -2981,6 +3034,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSilanMutateMemoryTemporalRpc,
   WsSilanExportAgendaIcsRpc,
   WsSilanListMemoryAccessLogRpc,
+  WsSilanListMemoryTransitionsRpc,
   WsSilanListMemoryGrantsRpc,
   WsSilanRevokeMemoryGrantRpc,
   WsSilanListConsolidationRunsRpc,

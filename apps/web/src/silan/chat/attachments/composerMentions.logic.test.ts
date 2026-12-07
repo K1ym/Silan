@@ -1,6 +1,11 @@
 import { IsoDateTime, ProviderInstanceId } from "@t3tools/contracts";
 import { SilanBotId } from "@t3tools/contracts/silan/bots";
-import { SilanMemoryId, SilanWorkObjectId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanMemoryId,
+  SilanNoteBlockId,
+  SilanRevision,
+  SilanWorkObjectId,
+} from "@t3tools/contracts/silan/domain";
 import { describe, expect, it } from "vite-plus/test";
 import { buildComposerMentionMenuData, extractMentionedBotIds } from "./composerMentions.logic";
 
@@ -110,5 +115,41 @@ describe("composerMentions.logic", () => {
       { key: "bot:4", label: "@Extra", token: "@Extra", botId: b4 },
     ]);
     expect(extracted).toEqual([b1, b2, b3]);
+  });
+
+  it("merges server FTS5 note matches beyond 32 local pages and deduplicates by pageId", () => {
+    const localNotes = Array.from({ length: 32 }, (_, idx) =>
+      makeNote(idx + 1, idx === 0 ? "Quorum Overview" : `General Note ${idx + 1}`),
+    );
+    const page33Id = SilanWorkObjectId.make("note-33-body-match");
+    const result = buildComposerMentionMenuData({
+      query: "quorum",
+      notes: localNotes,
+      ftsNotes: [
+        {
+          objectId: SilanWorkObjectId.make("note-1"),
+          revision: SilanRevision.make(1),
+          title: "Quorum Overview",
+        },
+        {
+          objectId: page33Id,
+          revision: SilanRevision.make(2),
+          title: "Distributed Locks",
+          match: {
+            blockId: SilanNoteBlockId.make("blk-33"),
+            snippet: "quorum lease renewal window",
+          },
+        },
+      ],
+      bots: [],
+      memories: [],
+      labels: LABELS,
+    });
+
+    const noteOptions = result.options.filter((option) => option.kind === "note");
+    expect(noteOptions.map((option) => option.pageId)).toEqual([
+      SilanWorkObjectId.make("note-1"),
+      page33Id,
+    ]);
   });
 });

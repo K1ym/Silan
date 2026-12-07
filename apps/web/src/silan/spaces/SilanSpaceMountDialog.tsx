@@ -30,6 +30,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { cn, newProjectId } from "../../lib/utils";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { SilanRemotePathInput } from "./SilanRemotePathInput";
 import { SilanSpaceSeal } from "./SilanSpaceSeal";
 import {
   executeSpaceDialogSubmit,
@@ -423,24 +424,19 @@ export function SilanSpaceMountDialog({
                       <label className="block text-xs font-medium text-foreground">
                         <T>Local workspace path</T>
                       </label>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          size="sm"
-                          value={localPath}
-                          onChange={(event) => setLocalPath(event.target.value)}
-                          placeholder="/Users/you/code/my-repo"
-                        />
-                        {typeof window !== "undefined" && window.desktopBridge?.pickFolder ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => void handlePickNativeFolder()}
-                          >
-                            <T>Browse…</T>
-                          </Button>
-                        ) : null}
-                      </div>
+                      <SilanRemotePathInput
+                        environmentId={environmentId}
+                        value={localPath}
+                        placeholder="/Users/you/code/my-repo"
+                        ariaLabel={gt("Local workspace path")}
+                        onChange={setLocalPath}
+                        onSelectPath={(selectedPath) => {
+                          if (!customTitle.trim()) {
+                            setCustomTitle(inferProjectTitleFromPath(selectedPath));
+                          }
+                        }}
+                        onPickNativeFolder={() => void handlePickNativeFolder()}
+                      />
                     </div>
                     <div className="space-y-1">
                       <label className="block text-xs font-medium text-foreground">
@@ -471,11 +467,17 @@ export function SilanSpaceMountDialog({
                       <label className="block text-xs font-medium text-foreground">
                         <T>Clone destination path</T>
                       </label>
-                      <Input
-                        size="sm"
+                      <SilanRemotePathInput
+                        environmentId={environmentId}
                         value={destinationPath}
-                        onChange={(event) => setDestinationPath(event.target.value)}
                         placeholder="/Users/you/code/repo"
+                        ariaLabel={gt("Clone destination path")}
+                        onChange={setDestinationPath}
+                        onSelectPath={(selectedPath) => {
+                          if (!customTitle.trim()) {
+                            setCustomTitle(inferProjectTitleFromPath(selectedPath));
+                          }
+                        }}
                       />
                     </div>
                   </div>

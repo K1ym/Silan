@@ -32,8 +32,12 @@ import {
   type SilanDecideWorkInput,
   type SilanDecideWorkResult,
   type SilanListWorkInput,
+  type SilanMergeWorkFastForwardInput,
+  type SilanReadWorkDiffInput,
   type SilanReadWorkFile,
+  type SilanRebaseWorkInput,
   type SilanRecordWorkJudgement,
+  type SilanRunWorkGateInput,
   type SilanStartWorkInput,
   type SilanWork,
   type SilanWorkAttemptInput,
@@ -41,6 +45,7 @@ import {
   type SilanWorkProposal,
   type SilanWorkResultTarget,
 } from "@t3tools/contracts/silan/work";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlError from "effect/sql/SqlError";
 
@@ -199,6 +204,52 @@ export function makeWorkAndBotsMethods(ctx: SilanServiceContext) {
         ?.decideResult(actions.authorizeClient(caller), input, false)
         .pipe(Effect.flatMap(publishWork)) ?? unavailable,
   );
+  const publishWorkMutationEvent = Effect.fn("SilanService.publishWorkMutationEvent")(function* (
+    owner: SilanStore.SilanOwner,
+    updatedWork: SilanWork,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const sequence = yield* store.nextScopeEventSequence(owner, now).pipe(Effect.orDie);
+    if (sequence > 0) {
+      yield* publishWorkChange(updatedWork, sequence);
+    }
+  });
+  const readWorkDiff = Effect.fn("SilanService.readWorkDiff")(
+    (caller: SilanStore.SilanCaller, input: SilanReadWorkDiffInput) =>
+      delegation?.readWorkDiff(actions.authorizeClient(caller), input) ?? unavailable,
+  );
+  const rebaseWork = Effect.fn("SilanService.rebaseWork")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanRebaseWorkInput,
+  ) {
+    if (!delegation) return yield* unavailable;
+    const owner = yield* actions.authorizeClient(caller);
+    const result = yield* delegation.rebaseWork(owner, input);
+    if (result.status === "rebased") {
+      yield* publishWorkMutationEvent(owner, result.work);
+    }
+    return result;
+  });
+  const mergeWorkFastForward = Effect.fn("SilanService.mergeWorkFastForward")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanMergeWorkFastForwardInput,
+  ) {
+    if (!delegation) return yield* unavailable;
+    const owner = yield* actions.authorizeClient(caller);
+    const result = yield* delegation.mergeWorkFastForward(owner, input);
+    yield* publishWorkMutationEvent(owner, result.work);
+    return result;
+  });
+  const runWorkGate = Effect.fn("SilanService.runWorkGate")(function* (
+    caller: SilanStore.SilanCaller,
+    input: SilanRunWorkGateInput,
+  ) {
+    if (!delegation) return yield* unavailable;
+    const owner = yield* actions.authorizeClient(caller);
+    const result = yield* delegation.runWorkGate(owner, input);
+    yield* publishWorkMutationEvent(owner, result.work);
+    return result;
+  });
   const getBotRoster = Effect.fn("SilanService.getBotRoster")(
     (caller: SilanStore.SilanCaller, input?: SilanGetBotRosterInput) =>
       bots.getRoster(actions.authorizeClient(caller), input),
@@ -673,6 +724,10 @@ export function makeWorkAndBotsMethods(ctx: SilanServiceContext) {
     cancelWork,
     acceptWork,
     rejectWork,
+    readWorkDiff,
+    rebaseWork,
+    mergeWorkFastForward,
+    runWorkGate,
     getBotRoster,
     listBotTemplates,
     createBotFromTemplate,

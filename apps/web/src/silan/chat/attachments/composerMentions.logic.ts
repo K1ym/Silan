@@ -5,7 +5,7 @@ import {
 } from "@t3tools/contracts/silan/bots";
 import { SILAN_MAX_BOT_MENTIONS } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
-import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import type { SilanFindNotePagesResult, SilanNotePage } from "@t3tools/contracts/silan/notes";
 
 import {
   formatShortSilanMonthDay,
@@ -32,6 +32,7 @@ const SEARCH_PER_GROUP_LIMIT = 5;
 export function buildComposerMentionMenuData(input: {
   readonly query: string;
   readonly notes: ReadonlyArray<Pick<SilanNotePage, "id" | "title">>;
+  readonly ftsNotes?: ReadonlyArray<SilanFindNotePagesResult["pages"][number]> | undefined;
   readonly bots: ReadonlyArray<{
     readonly id: SilanBotId;
     readonly lifecycle: string;
@@ -54,10 +55,12 @@ export function buildComposerMentionMenuData(input: {
   const limit = q.length > 0 ? SEARCH_PER_GROUP_LIMIT : DEFAULT_PER_GROUP_LIMIT;
 
   const noteOptions: ComposerMenuOption[] = [];
+  const seenNoteIds = new Set<string>();
   for (const page of input.notes) {
     const title = page.title.trim();
     if (!title) continue;
     if (q && !title.toLowerCase().includes(q)) continue;
+    seenNoteIds.add(page.id);
     noteOptions.push({
       kind: "note",
       id: `note:${page.id}`,
@@ -66,6 +69,22 @@ export function buildComposerMentionMenuData(input: {
       kindLabel: input.labels.noteKind,
     });
     if (noteOptions.length >= limit) break;
+  }
+  if (q && input.ftsNotes && noteOptions.length < limit) {
+    for (const ftsPage of input.ftsNotes) {
+      if (seenNoteIds.has(ftsPage.objectId)) continue;
+      const title = ftsPage.title.trim();
+      if (!title) continue;
+      seenNoteIds.add(ftsPage.objectId);
+      noteOptions.push({
+        kind: "note",
+        id: `note:${ftsPage.objectId}`,
+        pageId: ftsPage.objectId,
+        label: title,
+        kindLabel: input.labels.noteKind,
+      });
+      if (noteOptions.length >= limit) break;
+    }
   }
 
   const botOptions: ComposerMenuOption[] = [];

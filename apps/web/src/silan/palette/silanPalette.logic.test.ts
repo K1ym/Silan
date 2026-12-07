@@ -7,6 +7,8 @@ import {
 import { SilanBotGroupId, SilanBotId } from "@t3tools/contracts/silan/bots";
 import {
   SilanConversationId,
+  SilanMemoryId,
+  SilanNoteBlockId,
   SilanPrincipalId,
   SilanRevision,
   SilanScopeId,
@@ -267,5 +269,106 @@ describe("silanPalette.logic", () => {
       rawQuery: "",
     }).flatMap((group) => group.rows);
     expect(unconnectedRows).toEqual([]);
+  });
+
+  it("merges FTS5 note hits beyond 32 local pages with blockId/snippet and includes the Memories group", () => {
+    const ftsNoteId = SilanWorkObjectId.make("z".repeat(32));
+    const ftsBlockId = SilanNoteBlockId.make("blk-fts-42");
+    const memoryId = SilanMemoryId.make("m".repeat(32));
+    const localNotes = Array.from({ length: 32 }, (_, idx) => ({
+      id: SilanWorkObjectId.make(`note-${String(idx).padStart(2, "0")}`),
+      kind: "note" as const,
+      environmentId: ENV_ID,
+      ownerScope: OWNER_SCOPE,
+      spaceId: null,
+      revision: SilanRevision.make(1),
+      lifecycle: "active" as const,
+      readOnly: false,
+      title: `Local note ${idx}`,
+      createdAt: "2026-11-20T00:00:00.000Z",
+      updatedAt: "2026-11-20T00:00:00.000Z",
+      createdBy: { principalId: PRINCIPAL_ID, actor: "client" as const },
+      updatedBy: { principalId: PRINCIPAL_ID, actor: "client" as const },
+      participants: [],
+    }));
+
+    const groups = buildSilanPaletteSearchGroups({
+      scope: "all",
+      rawQuery: "quorum",
+      canMutateSpace: false,
+      hasMovableConversation: false,
+      spaces: [],
+      conversations: [],
+      notes: localNotes,
+      ftsNotes: [
+        {
+          objectId: ftsNoteId,
+          revision: SilanRevision.make(3),
+          title: "Deep Storage Design",
+          match: {
+            blockId: ftsBlockId,
+            snippet: "Keep the quorum lease strictly bounded.",
+          },
+        },
+      ],
+      memories: [
+        {
+          id: memoryId,
+          lineageId: memoryId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          revision: SilanRevision.make(1),
+          scope: { kind: "global" },
+          conversationId: null,
+          kind: "fact",
+          origin: "userStated",
+          author: { kind: "user", principalId: PRINCIPAL_ID },
+          status: "active",
+          sensitivity: "standard",
+          confirmed: true,
+          pinned: false,
+          summary: "Quorum timeout must stay under 5s",
+          body: "Quorum timeout must stay under 5s in production.",
+          source: null,
+          evidenceQuote: null,
+          reference: null,
+          validFrom: "2026-11-20T00:00:00.000Z",
+          validUntil: null,
+          expiresAt: null,
+          supersededBy: null,
+          conflictWithId: null,
+          consolidationBatchId: null,
+          hitCount: 0,
+          lastUsedAt: null,
+          createdAt: "2026-11-20T00:00:00.000Z",
+          updatedAt: "2026-11-20T00:00:00.000Z",
+        } as never,
+      ],
+      bots: [],
+      settings: [],
+    });
+
+    const noteRow = groups
+      .flatMap((group) => group.rows)
+      .find((row) => row.kind === "note" && row.noteId === ftsNoteId);
+    expect(noteRow).toMatchObject({
+      kind: "note",
+      noteId: ftsNoteId,
+      blockId: ftsBlockId,
+      snippet: "Keep the quorum lease strictly bounded.",
+    });
+
+    const memoriesGroup = groups.find((group) => group.id === "memories");
+    expect(memoriesGroup?.rows).toEqual([
+      {
+        kind: "memory",
+        key: `memory:${memoryId}`,
+        memoryId,
+        summary: "Quorum timeout must stay under 5s",
+        body: "Quorum timeout must stay under 5s in production.",
+        spaceId: null,
+        spaceTitle: null,
+      },
+    ]);
   });
 });

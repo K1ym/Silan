@@ -16,6 +16,7 @@ import type {
   SilanListMemoryEntriesInput,
   SilanListMemoryEntriesResult,
   SilanListMemoryGrantsResult,
+  SilanListMemoryTransitionsResult,
 } from "@t3tools/contracts/silan/memory";
 import type {
   SilanAccessDeniedError,
@@ -52,6 +53,11 @@ export const mutateMemoryEntryRpcCommand = createEnvironmentRpcCommand(connectio
 const listMemoryAccessLogRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "silan-list-memory-access-log",
   tag: WS_METHODS.silanListMemoryAccessLog,
+});
+
+const listMemoryTransitionsRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "silan-list-memory-transitions",
+  tag: WS_METHODS.silanListMemoryTransitions,
 });
 
 const listMemoryGrantsRpcCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -279,6 +285,42 @@ export const silanMemorySourceNoteQueryAtom = createEnvironmentQueryAtomFamily(
         }
         cursor = nextCursor;
       }
+    }),
+  },
+);
+
+export const silanMemoryTransitionsQueryAtom = createEnvironmentQueryAtomFamily(
+  connectionAtomRuntime,
+  {
+    label: "environment-data:silan:memory-transitions",
+    staleTimeMs: 10_000,
+    idleTtlMs: 2 * 60_000,
+    refreshTrigger: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
+      Atom.make((get) => get(silan.stateAtom(environmentId)).memorySequence),
+    execute: Effect.fn("SilanHerClient.listMemoryTransitions")(function* (input: {
+      readonly environmentId: EnvironmentId;
+      readonly lineageId: SilanMemoryId;
+    }): Effect.fn.Return<
+      SilanListMemoryTransitionsResult,
+      SilanAccessDeniedError | Error,
+      AtomRegistry.AtomRegistry
+    > {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      const res = yield* Effect.promise(() =>
+        runAtomCommand(
+          registry,
+          listMemoryTransitionsRpcCommand,
+          {
+            environmentId: input.environmentId,
+            input: { lineageId: input.lineageId },
+          },
+          { reportFailure: false },
+        ),
+      );
+      if (AsyncResult.isSuccess(res)) {
+        return res.value;
+      }
+      return yield* Effect.failCause(res.cause);
     }),
   },
 );

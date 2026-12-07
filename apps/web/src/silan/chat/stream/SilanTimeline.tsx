@@ -132,6 +132,8 @@ export function SilanTimeline({
   onDenied,
   pending,
   more,
+  editingMessageId,
+  onEditingMessageIdChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
@@ -166,6 +168,8 @@ export function SilanTimeline({
     readonly environmentId: EnvironmentId;
     readonly conversationId: SilanConversationId;
   } | null;
+  readonly editingMessageId?: SilanMessageId | null | undefined;
+  readonly onEditingMessageIdChange?: ((messageId: SilanMessageId | null) => void) | undefined;
 }) {
   const gt = useGT();
   const router = useRouter();
@@ -187,6 +191,11 @@ export function SilanTimeline({
   const newest = visibleOptimisticMessage?.commandId ?? messages.at(-1)?.id;
   const canFork = useAtomValue(silan.canFork(environmentId));
   const canAppend = useAtomValue(silan.appendUserMessage.permissionAtom(environmentId));
+  const canEditLastMessagePerm = useAtomValue(
+    typeof silan.editAndResendLastMessage?.permissionAtom === "function"
+      ? silan.editAndResendLastMessage.permissionAtom(environmentId)
+      : noCredentialListPermissionAtom,
+  );
   const canMutateMemory = useAtomValue(silan.mutateMemoryEntry.permissionAtom(environmentId));
   const mutateMemoryEntry = useAtomCommand(silan.mutateMemoryEntry, { reportFailure: false });
   const { spacesById } = useSilanSpaces(environmentId);
@@ -858,6 +867,15 @@ export function SilanTimeline({
                       void continueAfterCodingProviderReady(runId, card, readyProviders)
                     }
                     onOpenModelPicker={onOpenModelPicker}
+                    conversationRevision={conversation?.revision}
+                    canEditLastMessage={Boolean(
+                      canSave && canEditLastMessagePerm && conversation?.lifecycle === "active",
+                    )}
+                    isEditing={editingMessageId === message.id && isLatest && !runBusy}
+                    onStartEdit={() => onEditingMessageIdChange?.(message.id)}
+                    onCancelEdit={() => onEditingMessageIdChange?.(null)}
+                    onConflict={onConflict}
+                    onDenied={onDenied}
                     followEnd={followEnd}
                     refreshWorks={refreshWorks}
                     isWorkExpanded={isExpanded}

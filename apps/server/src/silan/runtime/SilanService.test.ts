@@ -5511,6 +5511,7 @@ const notesRpc = Effect.fn("SilanTest.notesRpc")(function* (caller: Authenticate
     mutate: client[WS_METHODS.silanMutateNotes],
     get: client[WS_METHODS.silanGetNote],
     list: client[WS_METHODS.silanListNotes],
+    findPages: client[WS_METHODS.silanFindNotePages],
     history: client[WS_METHODS.silanListNoteHistory],
     version: client[WS_METHODS.silanGetNoteHistory],
   };
@@ -12597,4 +12598,65 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect(
+  "exposes silanFindNotePages FTS5 search and listMemoryTransitions via SilanService RPC wiring",
+  () =>
+    Effect.gen(function* () {
+      yield* registerOwner();
+      const service = yield* SilanService.SilanService;
+      const rpc = yield* notesRpc(owner);
+
+      const pageId = SilanWorkObjectId.make("fts-rpc-note-1");
+      yield* service.createNotePage(owner, {
+        objectId: pageId,
+        title: "Architecture Handbook",
+        commandId: CommandId.make("fts-create-note"),
+      });
+      yield* service.importNoteMarkdown(owner, {
+        objectId: pageId,
+        expectedRevision: SilanRevision.make(1),
+        commandId: CommandId.make("fts-import-body"),
+        markdown: "Keep the quorum consensus lease strictly bounded.",
+      });
+
+      const found = yield* rpc.findPages({ query: "quorum", limit: 10 });
+      assert.equal(found.pages.length, 1);
+      assert.equal(found.pages[0]?.objectId, pageId);
+      assert.ok(found.pages[0]?.match?.blockId);
+      assert.include(found.pages[0]?.match?.snippet ?? "", "quorum");
+
+      const recorded = yield* service.mutateMemoryEntry(owner, {
+        commandId: CommandId.make("transition-record"),
+        change: {
+          action: "record",
+          scope: { kind: "global" },
+          kind: "preference",
+          body: "Prefer dark roast coffee in the morning.",
+        },
+      });
+      assert.ok(recorded.entry);
+
+      const revised = yield* service.mutateMemoryEntry(owner, {
+        commandId: CommandId.make("transition-revise"),
+        change: {
+          action: "revise",
+          memoryId: recorded.entry.id,
+          expectedRevision: recorded.entry.revision,
+          body: "Switched to oolong tea in the morning.",
+        },
+      });
+      assert.ok(revised.entry);
+
+      const transitions = yield* service.listMemoryTransitions(owner, {
+        lineageId: revised.entry.lineageId,
+      });
+      assert.equal(transitions.transitions.length, 1);
+      assert.equal(transitions.transitions[0]?.lineageId, revised.entry.lineageId);
+      assert.include(transitions.transitions[0]?.fromSummary ?? "", "dark roast");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(memoryLayer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+    ),
 );

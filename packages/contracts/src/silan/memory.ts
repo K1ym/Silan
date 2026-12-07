@@ -659,6 +659,16 @@ export const SilanListMemoryAccessLogResult = Schema.Struct({
 });
 export type SilanListMemoryAccessLogResult = typeof SilanListMemoryAccessLogResult.Type;
 
+export const SilanListMemoryTransitionsInput = Schema.Struct({
+  lineageId: Schema.optionalKey(SilanMemoryId),
+});
+export type SilanListMemoryTransitionsInput = typeof SilanListMemoryTransitionsInput.Type;
+
+export const SilanListMemoryTransitionsResult = Schema.Struct({
+  transitions: Schema.Array(SilanMemoryTransition),
+});
+export type SilanListMemoryTransitionsResult = typeof SilanListMemoryTransitionsResult.Type;
+
 export const SilanListMemoryGrantsInput = Schema.Struct({
   memoryId: Schema.optionalKey(SilanMemoryId),
   botId: Schema.optionalKey(SilanBotId),

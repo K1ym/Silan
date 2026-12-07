@@ -6,21 +6,7 @@ import { SilanCommandId } from "@t3tools/contracts/silan/protocol";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { decodeMsg, T, useGT, useLocale, useMessages } from "gt-react";
-import {
-  ArrowRightIcon,
-  BookIcon,
-  BotIcon,
-  ChevronRightIcon,
-  FileTextIcon,
-  InboxIcon,
-  MessageCircleIcon,
-  MessageSquareIcon,
-  PlusIcon,
-  SearchIcon,
-  SettingsIcon,
-  SquarePenIcon,
-  UsersIcon,
-} from "lucide-react";
+import { ArrowRightIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 import type { CommandPaletteOpenIntent } from "../../components/CommandPalette.logic";
@@ -30,17 +16,15 @@ import {
 } from "../../components/settings/settingsSearch";
 import { useAvailableSettingsSearchItems } from "../../components/settings/useAvailableSettingsSearchItems";
 import { toastManager } from "../../components/ui/toast";
-import { cn, randomUUID } from "../../lib/utils";
+import { randomUUID } from "../../lib/utils";
 import { silanTopicPanelRef, useRightPanelStore } from "../../rightPanelStore";
 import { useEnvironmentQuery } from "../../state/query";
 import { silan } from "../../state/silan";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSilanBotWorkspace } from "../bots/botOperations";
 import { openFeedbackDialog } from "../feedback/feedbackDialogStore";
-import { SilanBotAvatar } from "../bots/SilanBotAvatar";
 import { resolveMemoryEntrySpaceId } from "../her/silanHer.logic";
 import { silanMemoryEntriesQueryAtom } from "../her/silanHerQueries";
-import { GlideMenu } from "../settings/GlideMenu";
 import { parseActiveSilanSpaceId } from "../shell/silanCompanionNavigation";
 import {
   focusSilanComposer,
@@ -48,20 +32,23 @@ import {
   setSilanActivePanel,
   useSilanShellEnvironmentState,
 } from "../shell/silanShellState";
-import { SilanSpaceSeal } from "../spaces/SilanSpaceSeal";
 import { useSilanSpaces } from "../spaces/silanSpacesQuery";
 import {
   buildSilanPaletteMoveGroups,
   buildSilanPaletteSearchGroups,
   cycleSilanPaletteScope,
   SILAN_PALETTE_SCOPES,
-  splitSearchHighlightSegments,
   type SilanPaletteGroup,
   type SilanPaletteRow,
   type SilanPaletteScope,
   type SilanPaletteSettingsCandidate,
 } from "./silanPalette.logic";
 import { mutateSilanSpaceCommand, setSilanConversationSpaceCommand } from "./silanPaletteCommands";
+import {
+  SilanPaletteFooter,
+  SilanPaletteResultsList,
+  useSilanPaletteRemoteSearch,
+} from "./SilanPaletteSearchGroups";
 import "./silanPalette.css";
 import { openSilanNote } from "../shell/silanNavigation";
 import { silanEnvironmentSearch, silanHomeSearch } from "../shell/silanSearch";
@@ -74,27 +61,6 @@ const emptySilanConversationsStateAtom = Atom.make<{
 }>({
   conversations: [],
 });
-
-function HighlightedText({ text, query }: { readonly text: string; readonly query: string }) {
-  const segments = splitSearchHighlightSegments(text, query);
-  return (
-    <>
-      {segments.map((segment) =>
-        segment.matched ? (
-          <mark
-            key={`${segment.offset}:m`}
-            data-silan-palette-mark=""
-            className="bg-transparent font-medium text-primary"
-          >
-            {segment.text}
-          </mark>
-        ) : (
-          <span key={`${segment.offset}:t`}>{segment.text}</span>
-        ),
-      )}
-    </>
-  );
-}
 
 export function SilanCommandPaletteDialog(props: {
   readonly openIntent: CommandPaletteOpenIntent | null;
@@ -187,6 +153,28 @@ export function SilanCommandPaletteDialog(props: {
       : null,
   );
 
+  const browseMemoriesQuery = useEnvironmentQuery(
+    environmentId !== null && canViewMemory && scope === "memories" && query.trim().length === 0
+      ? silanMemoryEntriesQueryAtom({
+          environmentId,
+          input: {
+            environmentId,
+            filterKey: "palette:active-memories",
+            params: { statuses: ["active"], limit: 20 },
+          },
+        })
+      : null,
+  );
+
+  const remoteSearch = useSilanPaletteRemoteSearch({
+    environmentId,
+    active: submode === "search",
+    scope,
+    query,
+    notesSupported,
+    canViewMemory,
+  });
+
   const waitingBySpaceId = (() => {
     const counts = new Map<SilanSpaceId, number>();
     for (const work of shell.works) {
@@ -248,6 +236,11 @@ export function SilanCommandPaletteDialog(props: {
       spaces,
       conversations,
       notes,
+      ftsNotes: remoteSearch.ftsNotes,
+      memories:
+        query.trim().length > 0
+          ? remoteSearch.searchedMemories
+          : (browseMemoriesQuery.data?.entries ?? []),
       bots,
       botGroups,
       settings: settingsCandidates,
@@ -269,6 +262,8 @@ export function SilanCommandPaletteDialog(props: {
         return gt("Topics", { $context: "silan command palette scope chip" });
       case "notes":
         return gt("Notes", { $context: "silan command palette scope chip" });
+      case "memories":
+        return gt("Memories", { $context: "silan command palette scope chip" });
       case "bots":
         return gt("Bots", { $context: "silan command palette scope chip" });
       case "settings":
@@ -290,6 +285,8 @@ export function SilanCommandPaletteDialog(props: {
         return gt("Spaces");
       case "topics-notes":
         return gt("Topics & notes");
+      case "memories":
+        return gt("Memories");
       case "bots-settings":
         return gt("Bots & settings");
       case "existing-spaces":
@@ -487,6 +484,19 @@ export function SilanCommandPaletteDialog(props: {
           environmentId,
           explicitEnvironmentId: explicitEnvParam,
           pageId: row.noteId,
+          ...(row.blockId === undefined ? {} : { blockId: row.blockId }),
+        });
+        return;
+      }
+      case "memory": {
+        setSilanActivePanel(null);
+        props.setOpen(false);
+        await navigate({
+          to: "/her",
+          search: {
+            ...silanEnvironmentSearch(explicitEnvParam),
+            focus: `memory:${row.memoryId}`,
+          },
         });
         return;
       }
@@ -719,8 +729,6 @@ export function SilanCommandPaletteDialog(props: {
     return gt("Search…");
   })();
 
-  let runningRowIndex = -1;
-
   return (
     <div data-silan-palette="" data-submode={submode} className="flex min-h-0 flex-col">
       {/* Top Query Bar */}
@@ -832,468 +840,20 @@ export function SilanCommandPaletteDialog(props: {
         </div>
       ) : (
         /* Results List with Shared GlideMenu */
-        <GlideMenu
-          role="listbox"
-          aria-label={gt("Command palette results")}
-          itemSelector="[data-silan-palette-row]"
-          skipActiveSelector="[data-highlighted]"
-          className="min-h-0 flex-1 overflow-y-auto p-1.5 sm:px-2 sm:pt-2 sm:pb-2.5"
-        >
-          {groups.length === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-muted-foreground sm:text-sm">
-              <T>No matches</T>
-            </div>
-          ) : (
-            groups.map((group) => (
-              <div key={group.id} className="flex flex-col gap-0.5">
-                <div className="px-2.5 pt-2 pb-1 text-xs text-muted-foreground">
-                  {groupHeading(group.id)}
-                </div>
-                {group.rows.map((row) => {
-                  runningRowIndex += 1;
-                  const rowIndex = runningRowIndex;
-                  const isHighlighted = rowIndex === clampedActiveIndex;
-
-                  return (
-                    <button
-                      key={row.key}
-                      type="button"
-                      role="option"
-                      aria-selected={isHighlighted}
-                      data-silan-palette-row=""
-                      data-highlighted={isHighlighted ? "" : undefined}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onPointerEnter={() => setActiveIndex(rowIndex)}
-                      onClick={(event) => void executeRow(row, event.metaKey || event.ctrlKey)}
-                    >
-                      <PaletteRowContent
-                        row={row}
-                        query={query}
-                        isHighlighted={isHighlighted}
-                        isChineseLocale={locale.toLowerCase().startsWith("zh")}
-                        botStatusLabel={botStatusLabel}
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </GlideMenu>
+        <SilanPaletteResultsList
+          groups={groups}
+          query={query}
+          clampedActiveIndex={clampedActiveIndex}
+          isChineseLocale={locale.toLowerCase().startsWith("zh")}
+          groupHeading={groupHeading}
+          botStatusLabel={botStatusLabel}
+          onHoverIndex={setActiveIndex}
+          onExecuteRow={(row, openInRightPanel) => void executeRow(row, openInRightPanel)}
+        />
       )}
 
       {/* Desktop Footer */}
-      <div
-        data-silan-palette-footer=""
-        className="hidden items-center gap-4 px-4 text-xs text-muted-foreground sm:flex"
-      >
-        {submode === "search" ? (
-          <>
-            <span className="inline-flex items-center gap-1">
-              <kbd data-silan-palette-kbd="">↑↓</kbd>
-              <T>Select</T>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd data-silan-palette-kbd="">↵</kbd>
-              <T>Open</T>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd data-silan-palette-kbd="">⌘↵</kbd>
-              {gt("Open in side panel", { $context: "silan command palette footer" })}
-            </span>
-            <span className="ms-auto inline-flex items-center gap-1">
-              <kbd data-silan-palette-kbd="">Tab</kbd>
-              <T>Switch scope</T>
-            </span>
-          </>
-        ) : (
-          <>
-            <span className="inline-flex items-center gap-1">
-              <kbd data-silan-palette-kbd="">↵</kbd>
-              {submode === "move" ? <T>Move</T> : <T>Create</T>}
-            </span>
-            <button
-              type="button"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={handleBackToSearch}
-              className="ms-auto inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-            >
-              <kbd data-silan-palette-kbd="">⌫</kbd>
-              {gt("Back", { $context: "silan command palette footer" })}
-            </button>
-          </>
-        )}
-      </div>
+      <SilanPaletteFooter submode={submode} onBackToSearch={handleBackToSearch} />
     </div>
   );
-}
-
-function PaletteRowContent(input: {
-  readonly row: SilanPaletteRow;
-  readonly query: string;
-  readonly isHighlighted: boolean;
-  readonly isChineseLocale: boolean;
-  readonly botStatusLabel: (status: "idle" | "work" | "wait" | "err") => string;
-}) {
-  const gt = useGT();
-  const { row, query, isHighlighted, isChineseLocale, botStatusLabel } = input;
-  const rowIconClass = cn(
-    "size-4 shrink-0",
-    isHighlighted ? "text-primary" : "text-muted-foreground",
-  );
-
-  switch (row.kind) {
-    case "create-space":
-      return (
-        <>
-          <PlusIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="font-medium">
-            <T>New space…</T>
-          </span>
-          {row.prefillTitle ? (
-            <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
-              {gt('Name it "{title}"', { title: row.prefillTitle })}
-            </span>
-          ) : null}
-          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-            <kbd data-silan-palette-kbd="">↵</kbd>
-          </span>
-        </>
-      );
-
-    case "enter-move-space":
-      return (
-        <>
-          <ArrowRightIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="hidden sm:inline">
-            <T>Move current topic to space…</T>
-          </span>
-          <span className="sm:hidden">
-            <T>Move to space…</T>
-          </span>
-          <span className="ms-auto inline-flex items-center gap-1 text-xs text-muted-foreground">
-            <span className="hidden sm:inline">
-              <T>Choose space</T>
-            </span>
-            <ChevronRightIcon className="size-3" aria-hidden="true" />
-          </span>
-        </>
-      );
-
-    case "space":
-      return (
-        <>
-          <SilanSpaceSeal
-            space={{ id: row.spaceId, title: row.title }}
-            size="sm"
-            state={row.waitingCount > 0 ? "wait" : "idle"}
-          />
-          <span className="min-w-0 truncate">
-            <HighlightedText text={row.title} query={query} />
-          </span>
-          <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
-            {gt("{topicCount} topics · {noteCount} notes", {
-              topicCount: row.topicCount,
-              noteCount: row.noteCount,
-            })}
-          </span>
-          <span className="ms-auto inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="sm:hidden">
-              <T>Space</T>
-            </span>
-            {row.waitingCount > 0 ? (
-              <span data-silan-palette-ochre="" className="hidden font-medium sm:inline">
-                {gt("{count} waiting", { count: row.waitingCount })}
-              </span>
-            ) : null}
-          </span>
-        </>
-      );
-
-    case "topic": {
-      const topicTitle = row.title || gt("Untitled conversation");
-      return (
-        <>
-          <MessageCircleIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate">
-            <HighlightedText text={topicTitle} query={query} />
-          </span>
-          <span className="ms-auto inline-flex max-w-44 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="sm:hidden">
-              <T>Topic</T>
-            </span>
-            {row.spaceTitle ? (
-              <span className="hidden min-w-0 items-center gap-1.5 sm:inline-flex">
-                <SilanSpaceSeal space={{ id: row.spaceId, title: row.spaceTitle }} size="2xs" />
-                <span className="truncate">{row.spaceTitle}</span>
-              </span>
-            ) : (
-              <span className="hidden sm:inline">
-                <T>Other topics</T>
-              </span>
-            )}
-          </span>
-        </>
-      );
-    }
-
-    case "note": {
-      const noteTitle = row.title || gt("Untitled");
-      return (
-        <>
-          <FileTextIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate">
-            {isChineseLocale ? (
-              <>
-                {"《"}
-                <HighlightedText text={noteTitle} query={query} />
-                {"》"}
-              </>
-            ) : (
-              <HighlightedText text={noteTitle} query={query} />
-            )}
-          </span>
-          <span className="ms-auto inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="sm:hidden">
-              <T>Note</T>
-            </span>
-            <span className="hidden items-center gap-1.5 sm:inline-flex">
-              {row.spaceTitle ? (
-                <>
-                  <SilanSpaceSeal space={{ id: row.spaceId, title: row.spaceTitle }} size="2xs" />
-                  <span className="max-w-28 truncate">{row.spaceTitle}</span>
-                  <span>·</span>
-                </>
-              ) : null}
-              <kbd data-silan-palette-kbd="">⌘↵</kbd>
-              <T>Side panel</T>
-            </span>
-          </span>
-        </>
-      );
-    }
-
-    case "create-bot":
-      return (
-        <>
-          <PlusIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="font-medium">
-            <T>Create a Bot</T>
-          </span>
-          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-            <kbd data-silan-palette-kbd="">↵</kbd>
-          </span>
-        </>
-      );
-
-    case "draft-bot":
-      return (
-        <>
-          <BotIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate">
-            <T>Draft a Bot…</T>
-          </span>
-          <span className="ms-auto hidden shrink-0 text-xs text-muted-foreground sm:inline">
-            <T>In-chat draft</T>
-          </span>
-        </>
-      );
-
-    case "bot-template": {
-      const templateName = isChineseLocale ? row.nameZh : row.nameEn;
-      const templateSummary = isChineseLocale ? row.summaryZh : row.summaryEn;
-      return (
-        <>
-          <SilanBotAvatar seed={row.avatarSeed} size={21} />
-          <span className="shrink-0 font-medium">
-            <HighlightedText text={templateName} query={query} />
-          </span>
-          <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
-            <HighlightedText text={templateSummary} query={query} />
-          </span>
-          <span className="ms-auto shrink-0 rounded bg-silan-mist px-1.5 py-0.5 text-2xs text-muted-foreground">
-            <T>Template</T>
-          </span>
-        </>
-      );
-    }
-
-    case "bot":
-      return (
-        <>
-          <SilanBotAvatar
-            seed={row.avatarSeed}
-            state={
-              row.status === "wait"
-                ? "needsYou"
-                : row.status === "work"
-                  ? "working"
-                  : row.status === "err"
-                    ? "failed"
-                    : "idle"
-            }
-            size={21}
-          />
-          <span className="shrink-0">
-            <HighlightedText text={row.name} query={query} />
-          </span>
-          {row.summary ? (
-            <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
-              <HighlightedText text={row.summary} query={query} />
-            </span>
-          ) : null}
-          <span className="ms-auto shrink-0 text-xs text-muted-foreground">
-            <span className="sm:hidden">
-              <T>Bot</T>
-            </span>
-            <span className="hidden sm:inline">{botStatusLabel(row.status)}</span>
-          </span>
-        </>
-      );
-
-    case "group":
-      return (
-        <>
-          <UsersIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="shrink-0">
-            <HighlightedText text={row.title} query={query} />
-          </span>
-          {row.goal ? (
-            <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
-              <HighlightedText text={row.goal} query={query} />
-            </span>
-          ) : null}
-          <span className="ms-auto shrink-0 text-xs text-muted-foreground">
-            {gt("Group", { $context: "silan group breadcrumb" })}
-          </span>
-        </>
-      );
-
-    case "new-topic":
-      return (
-        <>
-          <SquarePenIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate font-medium">
-            <HighlightedText text={gt("New topic")} query={query} />
-          </span>
-          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-            <kbd data-silan-palette-kbd="">↵</kbd>
-          </span>
-        </>
-      );
-
-    case "open-inbox":
-      return (
-        <>
-          <InboxIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate">
-            <HighlightedText
-              text={gt("Pending", { $context: "silan sidebar header button" })}
-              query={query}
-            />
-          </span>
-          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-            <kbd data-silan-palette-kbd="">↵</kbd>
-          </span>
-        </>
-      );
-
-    case "open-her":
-      return (
-        <>
-          <BookIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate">
-            <HighlightedText
-              text={gt("Memory", { $context: "silan sidebar header button" })}
-              query={query}
-            />
-          </span>
-          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-            <kbd data-silan-palette-kbd="">↵</kbd>
-          </span>
-        </>
-      );
-
-    case "send-feedback":
-      return (
-        <>
-          <MessageSquareIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate font-medium">
-            <HighlightedText text={gt("Send feedback")} query={query} />
-          </span>
-          <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
-            <T>Report a bug or send a suggestion</T>
-          </span>
-          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-            <kbd data-silan-palette-kbd="">↵</kbd>
-          </span>
-        </>
-      );
-
-    case "setting":
-      return (
-        <>
-          <SettingsIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate">
-            <T>Settings</T>
-            {" · "}
-            <HighlightedText text={row.label} query={query} />
-          </span>
-          <span className="ms-auto shrink-0 text-xs text-muted-foreground">
-            <span className="sm:hidden">
-              <T>Settings</T>
-            </span>
-            <span className="hidden sm:inline">
-              <T>Open settings</T>
-            </span>
-          </span>
-        </>
-      );
-
-    case "move-target-space":
-      return (
-        <>
-          <SilanSpaceSeal space={{ id: row.spaceId, title: row.title }} size="sm" />
-          <span className={cn("min-w-0 truncate", isHighlighted && "font-medium")}>
-            <HighlightedText text={row.title} query={query} />
-          </span>
-          {row.goal ? (
-            <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
-              {row.goal}
-            </span>
-          ) : null}
-          <span className="ms-auto inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-            {row.isCurrent ? (
-              <T>Current space</T>
-            ) : isHighlighted ? (
-              <>
-                <T>Move here</T>
-                <kbd data-silan-palette-kbd="" className="hidden sm:inline-flex">
-                  ↵
-                </kbd>
-              </>
-            ) : (
-              <T>Move</T>
-            )}
-          </span>
-        </>
-      );
-
-    case "create-and-move-space":
-      return (
-        <>
-          <PlusIcon className={rowIconClass} strokeWidth={1.5} aria-hidden="true" />
-          <span className="min-w-0 truncate font-medium text-primary">
-            {row.prefillTitle ? (
-              gt('Create new space "{title}" and move this topic…', { title: row.prefillTitle })
-            ) : (
-              <T>Create new space and move this topic…</T>
-            )}
-          </span>
-          <span className="ms-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-            <kbd data-silan-palette-kbd="">⌘N</kbd>
-          </span>
-        </>
-      );
-  }
 }

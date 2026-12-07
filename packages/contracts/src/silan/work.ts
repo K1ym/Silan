@@ -2,6 +2,7 @@ import {
   SILAN_MAX_CREDENTIAL_BINDINGS,
   SilanCredentialApprovalDisclosure,
   SilanCredentialBindings,
+  SilanCredentialId,
 } from "./credentialSchemas.ts";
 import { SilanMcpOperation } from "./mcp.ts";
 import * as Effect from "effect/Effect";
@@ -763,6 +764,35 @@ export const SilanMergeWorkFastForwardResult = Schema.Struct({
   work: SilanWork,
 });
 export type SilanMergeWorkFastForwardResult = typeof SilanMergeWorkFastForwardResult.Type;
+
+export const SilanRunWorkGateInput = Schema.Struct({
+  workId: SilanWorkId,
+  headCommit: gitSha,
+  kind: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  scriptPath: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(512),
+    Schema.makeFilter(isWellFormedUnicode),
+  ),
+  targetPaths: Schema.Array(SilanWorkRelativePath).check(Schema.isMaxLength(64)),
+  credentialBindings: Schema.optionalKey(SilanCredentialBindings),
+  credentialIds: Schema.optionalKey(
+    Schema.Array(SilanCredentialId).check(
+      Schema.isMaxLength(SILAN_MAX_CREDENTIAL_BINDINGS),
+      Schema.makeFilter((ids) => new Set(ids).size === ids.length),
+    ),
+  ),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 900_000 })),
+  ),
+});
+export type SilanRunWorkGateInput = typeof SilanRunWorkGateInput.Type;
+
+export const SilanRunWorkGateResult = Schema.Struct({
+  receipt: SilanWorkGateReceipt,
+  durationMs: rowCount,
+  work: SilanWork,
+});
+export type SilanRunWorkGateResult = typeof SilanRunWorkGateResult.Type;
 
 export class SilanWorkError extends Schema.TaggedError<SilanWorkError>()("SilanWorkError", {
   reason: Schema.Literals([

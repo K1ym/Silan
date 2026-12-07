@@ -19,6 +19,7 @@ import {
   ThreadId,
   EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
+  SILAN_OWNER_CLIENT_SCOPES,
   ScheduledTaskId,
   WS_METHODS,
   type AuthSessionState,
@@ -658,4 +659,43 @@ it.effect("rejects protected unary and streamed RPCs outside a guarded command",
     expect(streamed._tag).toBe("EnvironmentAuthorizationError");
     expect(writes).toBe(0);
   }),
+);
+
+it.effect(
+  "requires owner client scopes for silan FTS notes, memory transitions, edit-resend, and work git/gate RPCs",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const methods = [
+        WS_METHODS.silanFindNotePages,
+        WS_METHODS.silanListMemoryTransitions,
+        WS_METHODS.silanEditAndResendLastMessage,
+        WS_METHODS.silanReadWorkDiff,
+        WS_METHODS.silanRebaseWork,
+        WS_METHODS.silanMergeWorkFastForward,
+        WS_METHODS.silanRunWorkGate,
+      ] as const;
+
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      for (const method of methods) {
+        const perm = createCommandPermissions(runtime, method);
+        expect(registry.get(perm.permissionAtom(env))).toBe(false);
+        const denied = yield* perm.authorize(registry, env).pipe(Effect.flip);
+        expect(denied._tag).toBe("EnvironmentAuthorizationError");
+      }
+
+      registry.set(
+        sessions(env),
+        AsyncResult.success({
+          ...grant(false),
+          scopes: [...SILAN_OWNER_CLIENT_SCOPES],
+          permissions: [...SILAN_OWNER_CLIENT_SCOPES],
+        }),
+      );
+      for (const method of methods) {
+        const perm = createCommandPermissions(runtime, method);
+        expect(registry.get(perm.permissionAtom(env))).toBe(true);
+        yield* perm.authorize(registry, env);
+      }
+    }),
 );

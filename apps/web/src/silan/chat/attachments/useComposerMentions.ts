@@ -1,5 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
 import { RegistryContext } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   SilanConversation as Conversation,
@@ -8,15 +9,16 @@ import type {
   SilanSpaceId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
-import type { SilanNotePage } from "@t3tools/contracts/silan/notes";
+import type { SilanFindNotePagesResult, SilanNotePage } from "@t3tools/contracts/silan/notes";
+import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
-import { useContext, useState, type RefObject } from "react";
+import { useContext, useEffect, useState, type RefObject } from "react";
 
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { navigateToSilanCompanion } from "../../shell/silanCompanionNavigation";
 import { silanEnvironmentSearch } from "../../shell/silanSearch";
 import { rememberSilanRouteSelection } from "../../shell/silanShellState";
-import { silanDrafts } from "../../../state/silan";
+import { silan, silanDrafts } from "../../../state/silan";
 import {
   clearAttachedNoteMention,
   detectSilanComposerTrigger,
@@ -80,6 +82,51 @@ export function useComposerMentions({
     : null;
   const activeTrigger =
     openPopover === null && rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
+
+  const findPagesCommand = silan.notes?.findPages;
+  const mentionQuery = activeTrigger?.mode === "mention" ? activeTrigger.query.trim() : "";
+  const ftsMentionKey =
+    findPagesCommand !== undefined && mentionQuery.length > 0
+      ? `${environmentId}\0${mentionQuery}`
+      : "";
+  const [ftsMentionState, setFtsMentionState] = useState<{
+    readonly key: string;
+    readonly pages: ReadonlyArray<SilanFindNotePagesResult["pages"][number]>;
+  }>({ key: "", pages: [] });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounces server FTS5 note search for @ mention completion beyond locally loaded pages.
+  useEffect(() => {
+    if (!ftsMentionKey || !findPagesCommand) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void runAtomCommand(
+        registry,
+        findPagesCommand,
+        {
+          environmentId,
+          input: { query: mentionQuery, limit: 12 },
+        },
+        { reportFailure: false },
+      )
+        .then((res) => {
+          if (cancelled) return;
+          setFtsMentionState({
+            key: ftsMentionKey,
+            pages: AsyncResult.isSuccess(res) ? res.value.pages : [],
+          });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setFtsMentionState({ key: ftsMentionKey, pages: [] });
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [environmentId, findPagesCommand, ftsMentionKey, mentionQuery, registry]);
+
+  const ftsMentionNotes = ftsMentionState.key === ftsMentionKey ? ftsMentionState.pages : [];
 
   const replaceTriggerToken = (replacement: string) => {
     if (!activeTrigger) return;
@@ -155,6 +202,7 @@ export function useComposerMentions({
     return buildComposerMentionMenuData({
       query: activeTrigger.query,
       notes,
+      ftsNotes: ftsMentionNotes,
       bots,
       memories,
       labels: {

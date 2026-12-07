@@ -86,6 +86,8 @@ import type {
   SilanListMemoryEntriesResult,
   SilanListMemoryGrantsInput,
   SilanListMemoryGrantsResult,
+  SilanListMemoryTransitionsInput,
+  SilanListMemoryTransitionsResult,
   SilanMemoryRestorationRecord,
   SilanMutateMemoryEntryInput,
   SilanMutateMemoryEntryResult,
@@ -192,9 +194,17 @@ import type {
   SilanDecideWorkInput,
   SilanDecideWorkResult,
   SilanListWorkInput,
+  SilanMergeWorkFastForwardInput,
+  SilanMergeWorkFastForwardResult,
+  SilanReadWorkDiffInput,
+  SilanReadWorkDiffResult,
   SilanReadWorkFile,
   SilanReadWorkFileResult,
+  SilanRebaseWorkInput,
+  SilanRebaseWorkResult,
   SilanRecordWorkJudgement,
+  SilanRunWorkGateInput,
+  SilanRunWorkGateResult,
   SilanStartWorkInput,
   SilanWork,
   SilanWorkAttemptInput,
@@ -287,6 +297,22 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanWorkAttemptInput,
     ) => Effect.Effect<SilanDecideWorkResult, SilanWorkRpcError>;
+    readonly readWorkDiff: (
+      caller: SilanStore.SilanCaller,
+      input: SilanReadWorkDiffInput,
+    ) => Effect.Effect<SilanReadWorkDiffResult, SilanWorkRpcError>;
+    readonly rebaseWork: (
+      caller: SilanStore.SilanCaller,
+      input: SilanRebaseWorkInput,
+    ) => Effect.Effect<SilanRebaseWorkResult, SilanWorkRpcError>;
+    readonly mergeWorkFastForward: (
+      caller: SilanStore.SilanCaller,
+      input: SilanMergeWorkFastForwardInput,
+    ) => Effect.Effect<SilanMergeWorkFastForwardResult, SilanWorkRpcError>;
+    readonly runWorkGate: (
+      caller: SilanStore.SilanCaller,
+      input: SilanRunWorkGateInput,
+    ) => Effect.Effect<SilanRunWorkGateResult, SilanWorkRpcError>;
     readonly getBotRoster: (
       caller: SilanStore.SilanCaller,
       input?: SilanGetBotRosterInput,
@@ -778,6 +804,10 @@ export class SilanService extends Context.Service<
       caller: SilanStore.SilanCaller,
       input: SilanListMemoryAccessLogInput,
     ) => Effect.Effect<SilanListMemoryAccessLogResult, SilanAccessDeniedError>;
+    readonly listMemoryTransitions: (
+      caller: SilanStore.SilanCaller,
+      input: SilanListMemoryTransitionsInput,
+    ) => Effect.Effect<SilanListMemoryTransitionsResult, SilanAccessDeniedError>;
     readonly listMemoryGrants: (
       caller: SilanStore.SilanCaller,
       input: SilanListMemoryGrantsInput,
