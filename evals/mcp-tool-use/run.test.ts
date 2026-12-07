@@ -728,6 +728,7 @@ it("offers only Notes tools for an owner Notes MCP fixture", () => {
     "t3_notes_import_markdown",
     "t3_notes_move_blocks",
     "t3_notes_move_page",
+    "t3_notes_replace_markdown",
     "t3_notes_set_page_lifecycle",
     "t3_notes_update_blocks",
     "t3_notes_update_page",
