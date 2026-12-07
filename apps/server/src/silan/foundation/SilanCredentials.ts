@@ -3,6 +3,8 @@ import {
   IsoDateTime,
   SecretProviderId,
   SecretReferencePath,
+  ThreadId,
+  TurnItemId,
   type SecretReference,
   type SecretRequestAnswerInput,
 } from "@t3tools/contracts";
@@ -38,7 +40,9 @@ import {
   type SilanUpdateCredentialScopeInput,
   type SilanUpdateCredentialScopeResult,
 } from "@t3tools/contracts/silan/credentials";
+import { SilanWorkId } from "@t3tools/contracts/silan/delegation";
 import {
+  SilanBotId,
   SilanConversationId,
   SilanPrincipalId,
   SilanRunId,
@@ -332,15 +336,69 @@ interface CredentialRequestRow {
   readonly url: string | null;
   readonly credentialId: string | null;
   readonly autoContinue: number;
+  readonly originKind: string | null;
+  readonly originThreadId: string | null;
+  readonly originTurnItemId: string | null;
+  readonly originBotId: string | null;
+  readonly originWorkId: string | null;
   readonly expiresAt: string | null;
   readonly createdAt: string;
   readonly resolvedAt: string | null;
 }
 
+function decodeRowOrigin(row: CredentialRequestRow): SilanCredentialRequestOrigin | undefined {
+  if (row.originKind === "silan") {
+    return { kind: "silan" };
+  }
+  if (
+    row.originKind === "botThread" &&
+    row.originThreadId !== null &&
+    row.originTurnItemId !== null
+  ) {
+    return {
+      kind: "botThread",
+      threadId: ThreadId.make(row.originThreadId),
+      turnItemId: TurnItemId.make(row.originTurnItemId),
+      ...(row.originBotId === null ? {} : { botId: SilanBotId.make(row.originBotId) }),
+      ...(row.originWorkId === null ? {} : { workId: SilanWorkId.make(row.originWorkId) }),
+    };
+  }
+  return undefined;
+}
+
+function serializeOriginColumns(origin: SilanCredentialRequestOrigin | undefined) {
+  if (origin === undefined) {
+    return {
+      originKind: null,
+      originThreadId: null,
+      originTurnItemId: null,
+      originBotId: null,
+      originWorkId: null,
+    };
+  }
+  if (origin.kind === "silan") {
+    return {
+      originKind: "silan",
+      originThreadId: null,
+      originTurnItemId: null,
+      originBotId: null,
+      originWorkId: null,
+    };
+  }
+  return {
+    originKind: "botThread",
+    originThreadId: origin.threadId,
+    originTurnItemId: origin.turnItemId,
+    originBotId: origin.botId ?? null,
+    originWorkId: origin.workId ?? null,
+  };
+}
+
 function rowToRequestRecord(
   row: CredentialRequestRow,
-  origin?: SilanCredentialRequestOrigin,
+  explicitOrigin?: SilanCredentialRequestOrigin,
 ): SilanCredentialRequestRecord {
+  const origin = explicitOrigin ?? decodeRowOrigin(row);
   return decodeRequestRecord({
     id: SilanCredentialRequestId.make(row.requestId),
     environmentId: EnvironmentId.make(row.environmentId),
@@ -385,21 +443,10 @@ const make = Effect.gen(function* () {
   const gate = yield* Semaphore.make(1);
   const purgeWakeup = yield* Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown);
   const signalPurgeSweep = () => Queue.offer(purgeWakeup, undefined).pipe(Effect.asVoid);
-  // In-memory origin map for bridged Bot secret_request records (no extra DB column needed).
-  const originByRequestKey = new Map<string, SilanCredentialRequestOrigin>();
-  const requestMapKey = (
-    owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
-    requestId: string,
-  ) => `${owner.environmentId}\0${owner.ownerScope}\0${requestId}`;
   const toRequestRecord = (
-    owner: Pick<SilanOwner, "environmentId" | "ownerScope">,
     row: CredentialRequestRow,
     explicitOrigin?: SilanCredentialRequestOrigin,
-  ) =>
-    rowToRequestRecord(
-      row,
-      explicitOrigin ?? originByRequestKey.get(requestMapKey(owner, row.requestId)),
-    );
+  ) => rowToRequestRecord(row, explicitOrigin);
   const plusTtlIso = (baseIso: IsoDateTime, ttlHours = CREDENTIAL_REQUEST_TTL_HOURS): IsoDateTime =>
     IsoDateTime.make(
       DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(baseIso), { hours: ttlHours })),
@@ -1228,6 +1275,11 @@ const make = Effect.gen(function* () {
     url,
     credential_id AS credentialId,
     auto_continue AS autoContinue,
+    origin_kind AS originKind,
+    origin_thread_id AS originThreadId,
+    origin_turn_item_id AS originTurnItemId,
+    origin_bot_id AS originBotId,
+    origin_work_id AS originWorkId,
     expires_at AS expiresAt,
     created_at AS createdAt,
     resolved_at AS resolvedAt
@@ -1251,6 +1303,7 @@ const make = Effect.gen(function* () {
         input.suggestedScope ?? (spaceId !== null ? "space" : "global");
       const saveMode: SilanCredentialRequestSaveMode = input.saveMode ?? "vault";
       const url = input.url?.slice(0, 2_048) ?? null;
+      const originCols = serializeOriginColumns(input.origin);
       const expiresAt = input.expiresAt ?? null;
       const resolvedAt = input.status === "pending" ? null : now;
 
@@ -1263,19 +1316,33 @@ const make = Effect.gen(function* () {
                 request_id, environment_id, owner_scope, conversation_id, run_id, space_id,
                 status, label, reason, service_kind, suggested_name, suggested_env_var,
                 suggested_scope, save_mode, url, credential_id, auto_continue,
+                origin_kind, origin_thread_id, origin_turn_item_id, origin_bot_id, origin_work_id,
                 expires_at, created_at, resolved_at
               ) VALUES (
                 ${input.requestId}, ${owner.environmentId}, ${owner.ownerScope},
                 ${conversationId}, ${runId}, ${spaceId},
                 ${input.status}, ${label}, ${reason}, ${serviceKind}, ${suggestedName},
                 ${suggestedEnvVar}, ${suggestedScope}, ${saveMode}, ${url}, NULL, 0,
+                ${originCols.originKind}, ${originCols.originThreadId}, ${originCols.originTurnItemId},
+                ${originCols.originBotId}, ${originCols.originWorkId},
                 ${expiresAt}, ${now}, ${resolvedAt}
               )
               ON CONFLICT (environment_id, owner_scope, request_id) DO UPDATE SET
+                conversation_id = CASE
+                  WHEN excluded.conversation_id <> '' THEN excluded.conversation_id
+                  ELSE silan_credential_requests.conversation_id
+                END,
+                run_id = COALESCE(excluded.run_id, silan_credential_requests.run_id),
+                space_id = COALESCE(excluded.space_id, silan_credential_requests.space_id),
                 status = excluded.status,
                 label = excluded.label,
                 reason = excluded.reason,
                 url = excluded.url,
+                origin_kind = COALESCE(excluded.origin_kind, silan_credential_requests.origin_kind),
+                origin_thread_id = COALESCE(excluded.origin_thread_id, silan_credential_requests.origin_thread_id),
+                origin_turn_item_id = COALESCE(excluded.origin_turn_item_id, silan_credential_requests.origin_turn_item_id),
+                origin_bot_id = COALESCE(excluded.origin_bot_id, silan_credential_requests.origin_bot_id),
+                origin_work_id = COALESCE(excluded.origin_work_id, silan_credential_requests.origin_work_id),
                 resolved_at = CASE
                   WHEN excluded.status = 'pending' THEN NULL
                   ELSE COALESCE(silan_credential_requests.resolved_at, excluded.resolved_at)
@@ -1294,10 +1361,7 @@ const make = Effect.gen(function* () {
         LIMIT 1
       `.pipe(Effect.orDie);
       if (!row) return yield* fail("storageFailed");
-      if (input.origin !== undefined) {
-        originByRequestKey.set(requestMapKey(owner, input.requestId), input.origin);
-      }
-      return toRequestRecord(owner, row, input.origin);
+      return toRequestRecord(row, input.origin);
     },
     gate.withPermit,
   );
@@ -1388,7 +1452,7 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.orDie);
     if (existingPending[0] !== undefined) {
       return {
-        request: toRequestRecord(owner, existingPending[0]),
+        request: toRequestRecord(existingPending[0]),
         deduplicated: true,
       };
     }
@@ -1422,12 +1486,14 @@ const make = Effect.gen(function* () {
               request_id, environment_id, owner_scope, conversation_id, run_id, space_id,
               status, label, reason, service_kind, suggested_name, suggested_env_var,
               suggested_scope, save_mode, url, credential_id, auto_continue,
+              origin_kind, origin_thread_id, origin_turn_item_id, origin_bot_id, origin_work_id,
               expires_at, created_at, resolved_at
             ) VALUES (
               ${requestId}, ${owner.environmentId}, ${owner.ownerScope},
               ${input.conversationId}, ${input.runId}, ${spaceId},
               'pending', ${label}, ${reason}, ${serviceKind}, ${suggestedName},
               ${suggestedEnvVar}, ${input.suggestedScope}, ${saveMode}, ${url}, NULL, ${autoContinue},
+              'silan', NULL, NULL, NULL, NULL,
               ${expiresAt}, ${now}, NULL
             )
             ON CONFLICT (environment_id, owner_scope, request_id) DO NOTHING
@@ -1438,9 +1504,8 @@ const make = Effect.gen(function* () {
 
     const row = yield* readRequestRow(owner, requestId);
     if (!row) return yield* fail("storageFailed");
-    originByRequestKey.set(requestMapKey(owner, requestId), { kind: "silan" });
     return {
-      request: toRequestRecord(owner, row, { kind: "silan" }),
+      request: toRequestRecord(row),
       deduplicated: false,
     };
   });
@@ -1487,7 +1552,7 @@ const make = Effect.gen(function* () {
     requestId: SilanCredentialRequestId,
   ): Effect.fn.Return<SilanCredentialRequestRecord | undefined, SilanCredentialError> {
     const row = yield* readRequestRow(owner, requestId);
-    return row ? toRequestRecord(owner, row) : undefined;
+    return row ? toRequestRecord(row) : undefined;
   });
 
   const expirePendingRequests = Effect.fn("SilanCredentials.expirePendingRequests")(function* (
@@ -1509,7 +1574,7 @@ const make = Effect.gen(function* () {
     if (expiredRows.length > 0) {
       yield* signalPurgeSweep();
     }
-    return expiredRows.map((row) => toRequestRecord(owner, row));
+    return expiredRows.map((row) => toRequestRecord(row));
   }, gate.withPermit);
 
   const expireAllPendingRequests = Effect.fn("SilanCredentials.expireAllPendingRequests")(
@@ -1529,15 +1594,7 @@ const make = Effect.gen(function* () {
       if (expiredRows.length > 0) {
         yield* signalPurgeSweep();
       }
-      return expiredRows.map((row) =>
-        toRequestRecord(
-          {
-            environmentId: EnvironmentId.make(row.environmentId),
-            ownerScope: SilanScopeId.make(row.ownerScope),
-          },
-          row,
-        ),
-      );
+      return expiredRows.map((row) => toRequestRecord(row));
     },
     gate.withPermit,
   );
@@ -1554,12 +1611,12 @@ const make = Effect.gen(function* () {
     ): Effect.fn.Return<SilanResolveCredentialRequestResult, SilanCredentialError> {
       const existing = yield* readRequestRow(owner, input.requestId);
       if (!existing) return yield* fail("requestNotFound");
-      const origin = originByRequestKey.get(requestMapKey(owner, existing.requestId));
+      const origin = decodeRowOrigin(existing);
       const now = yield* nowIso();
 
       if (existing.status === "expired") {
         return {
-          request: toRequestRecord(owner, existing, origin),
+          request: toRequestRecord(existing, origin),
           outcome: "expired",
           transitioned: false,
         };
@@ -1580,7 +1637,7 @@ const make = Effect.gen(function* () {
         if (!expiredRow) return yield* fail("storageFailed");
         yield* signalPurgeSweep();
         return {
-          request: toRequestRecord(owner, expiredRow, origin),
+          request: toRequestRecord(expiredRow, origin),
           outcome: "expired",
           transitioned: true,
         };
@@ -1610,7 +1667,7 @@ const make = Effect.gen(function* () {
         if (!updated) return yield* fail("storageFailed");
         yield* signalPurgeSweep();
         return {
-          request: toRequestRecord(owner, updated, origin),
+          request: toRequestRecord(updated, origin),
           outcome: "declined",
           transitioned: true,
         };
@@ -1655,7 +1712,7 @@ const make = Effect.gen(function* () {
         const updated = yield* readRequestRow(owner, input.requestId);
         if (!updated) return yield* fail("storageFailed");
         return {
-          request: toRequestRecord(owner, updated, origin),
+          request: toRequestRecord(updated, origin),
           outcome: "answered",
           credential: rowToSummary(credRow),
           transitioned: true,
@@ -1766,7 +1823,7 @@ const make = Effect.gen(function* () {
         yield* signalPurgeSweep();
       }
       return {
-        request: toRequestRecord(owner, updated, origin),
+        request: toRequestRecord(updated, origin),
         outcome: "answered",
         ...(createdCredential === undefined ? {} : { credential: createdCredential }),
         transitioned: true,
@@ -1793,7 +1850,7 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.orDie);
     const results: SilanPendingCredentialContinuation[] = [];
     for (const row of rows) {
-      const request = toRequestRecord(owner, row);
+      const request = toRequestRecord(row);
       const outcome: SilanAnswerCredentialRequestOutcome =
         row.status === "saved" ? "answered" : row.status === "expired" ? "expired" : "declined";
       const credRow =
@@ -1849,7 +1906,7 @@ const make = Effect.gen(function* () {
       ORDER BY created_at DESC, request_id DESC
       LIMIT ${limit}
     `.pipe(Effect.orDie);
-    return rows.map((row) => toRequestRecord(owner, row));
+    return rows.map((row) => toRequestRecord(row));
   });
 
   const purgeExpiredRequests = Effect.fn("SilanCredentials.purgeExpiredRequests")(function* (
@@ -1896,24 +1953,63 @@ const make = Effect.gen(function* () {
           AND credential_id IN ${sql.in(ids)}
       `.pipe(Effect.mapError(() => fail("storageFailed")));
     }
-    for (const { requestId } of deleted) {
-      originByRequestKey.delete(requestMapKey(owner, requestId));
-    }
     return deleted.length;
   }, gate.withPermit);
 
-  // Automatic sweep purges expired resolved/oneTime/cancelled/expired rows across all owners while
-  // leaving 'pending' rows intact so explicit expiry/late-answer paths can resume waiting runs.
-  const hasCredentialRequestsTable = Effect.fnUntraced(function* () {
+  const hasSqliteTable = Effect.fnUntraced(function* (tableName: string) {
     const [row] = yield* sql<{ readonly present: number }>`
       SELECT 1 AS present
       FROM sqlite_master
-      WHERE type = 'table' AND name = 'silan_credential_requests'
+      WHERE type = 'table' AND name = ${tableName}
       LIMIT 1
     `.pipe(Effect.orDie);
     return row !== undefined;
   });
 
+  const hasCredentialRequestsTable = () => hasSqliteTable("silan_credential_requests");
+
+  // Reconcile downtime-expired and terminal-work orphaned pending requests on startup so
+  // inbox and conversation timelines never show ghost pending prompts after a restart.
+  const reconcilePendingRequestsOnStartup = Effect.fn(
+    "SilanCredentials.reconcilePendingRequestsOnStartup",
+  )(function* () {
+    if (!(yield* hasCredentialRequestsTable())) return 0;
+    const now = yield* nowIso();
+    const expired = yield* sql<{ readonly requestId: string }>`
+      UPDATE silan_credential_requests
+      SET status = 'expired',
+          resolved_at = COALESCE(resolved_at, ${now})
+      WHERE status = 'pending'
+        AND expires_at IS NOT NULL
+        AND expires_at <= ${now}
+      RETURNING request_id AS requestId
+    `.pipe(Effect.mapError(() => fail("storageFailed")));
+
+    let orphanedCount = 0;
+    if (yield* hasSqliteTable("silan_work")) {
+      const orphaned = yield* sql<{ readonly requestId: string }>`
+        UPDATE silan_credential_requests
+        SET status = 'expired',
+            resolved_at = COALESCE(resolved_at, ${now})
+        WHERE status = 'pending'
+          AND origin_work_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM silan_work w
+            WHERE w.environment_id = silan_credential_requests.environment_id
+              AND w.owner_scope = silan_credential_requests.owner_scope
+              AND w.id = silan_credential_requests.origin_work_id
+              AND w.status IN ('revoked', 'completed')
+          )
+        RETURNING request_id AS requestId
+      `.pipe(Effect.mapError(() => fail("storageFailed")));
+      orphanedCount = orphaned.length;
+    }
+    return expired.length + orphanedCount;
+  }, gate.withPermit);
+
+  // Automatic sweep purges expired saved (oneTime) and cancelled rows across all owners while
+  // preserving 'pending' and reconciled 'expired' rows for UI and continuation visibility.
   const purgeAllExpiredRequests = Effect.fn("SilanCredentials.purgeAllExpiredRequests")(
     function* () {
       if (!(yield* hasCredentialRequestsTable())) return 0;
@@ -1928,7 +2024,7 @@ const make = Effect.gen(function* () {
         owner_scope AS ownerScope,
         credential_id AS credentialId
       FROM silan_credential_requests
-      WHERE status != 'pending'
+      WHERE status IN ('saved', 'cancelled')
         AND save_mode = 'oneTime'
         AND credential_id IS NOT NULL
         AND expires_at IS NOT NULL
@@ -1950,7 +2046,7 @@ const make = Effect.gen(function* () {
         readonly requestId: string;
       }>`
       DELETE FROM silan_credential_requests
-      WHERE status != 'pending'
+      WHERE status IN ('saved', 'cancelled')
         AND expires_at IS NOT NULL
         AND expires_at <= ${now}
       RETURNING
@@ -1972,17 +2068,6 @@ const make = Effect.gen(function* () {
           AND credential_id = ${entry.credentialId}
       `.pipe(Effect.mapError(() => fail("storageFailed")));
       }
-      for (const entry of deleted) {
-        originByRequestKey.delete(
-          requestMapKey(
-            {
-              environmentId: EnvironmentId.make(entry.environmentId),
-              ownerScope: SilanScopeId.make(entry.ownerScope),
-            },
-            entry.requestId,
-          ),
-        );
-      }
       return deleted.length;
     },
     gate.withPermit,
@@ -1993,7 +2078,7 @@ const make = Effect.gen(function* () {
     const [row] = yield* sql<{ readonly nextExpiresAt: string | null }>`
       SELECT MIN(expires_at) AS nextExpiresAt
       FROM silan_credential_requests
-      WHERE status != 'pending'
+      WHERE status IN ('saved', 'cancelled')
         AND expires_at IS NOT NULL
     `.pipe(Effect.orDie);
     if (!row?.nextExpiresAt) return null;
@@ -2009,6 +2094,13 @@ const make = Effect.gen(function* () {
       Effect.logWarning("Failed to purge expired Silan credential requests", { cause }).pipe(
         Effect.as(false),
       ),
+    ),
+  );
+  yield* reconcilePendingRequestsOnStartup().pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("Failed to reconcile pending Silan credential requests on startup", {
+        cause,
+      }),
     ),
   );
   yield* sweepExpiredRequests;

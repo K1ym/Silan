@@ -124,6 +124,7 @@ describe("V2 preview upgrade", () => {
         [136, "SilanMemorySourceBlockId"],
         [137, "SilanNoteBacklinks"],
         [138, "SilanLightBotsAndConversationActors"],
+        [139, "SilanCredentialRequestPersistence"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -302,6 +303,7 @@ describe("V2 preview upgrade", () => {
         [136, "SilanMemorySourceBlockId"],
         [137, "SilanNoteBacklinks"],
         [138, "SilanLightBotsAndConversationActors"],
+        [139, "SilanCredentialRequestPersistence"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -431,6 +433,7 @@ it.effect(
         [136, "SilanMemorySourceBlockId"],
         [137, "SilanNoteBacklinks"],
         [138, "SilanLightBotsAndConversationActors"],
+        [139, "SilanCredentialRequestPersistence"],
       ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_master WHERE name IN ('silan_matters', 'silan_matter_fts')`,
@@ -491,6 +494,7 @@ it.effect(
         [136, "SilanMemorySourceBlockId"],
         [137, "SilanNoteBacklinks"],
         [138, "SilanLightBotsAndConversationActors"],
+        [139, "SilanCredentialRequestPersistence"],
       ]);
 
       assert.deepEqual(
@@ -563,6 +567,7 @@ it.effect(
         [136, "SilanMemorySourceBlockId"],
         [137, "SilanNoteBacklinks"],
         [138, "SilanLightBotsAndConversationActors"],
+        [139, "SilanCredentialRequestPersistence"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -667,6 +672,7 @@ it.effect(
         [136, "SilanMemorySourceBlockId"],
         [137, "SilanNoteBacklinks"],
         [138, "SilanLightBotsAndConversationActors"],
+        [139, "SilanCredentialRequestPersistence"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -1129,6 +1135,7 @@ it.effect(
         [136, "SilanMemorySourceBlockId"],
         [137, "SilanNoteBacklinks"],
         [138, "SilanLightBotsAndConversationActors"],
+        [139, "SilanCredentialRequestPersistence"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -1279,6 +1286,7 @@ it.effect(
         [136, "SilanMemorySourceBlockId"],
         [137, "SilanNoteBacklinks"],
         [138, "SilanLightBotsAndConversationActors"],
+        [139, "SilanCredentialRequestPersistence"],
       ]);
       assert.deepEqual(yield* runMigrations(), []);
 
@@ -1409,5 +1417,102 @@ it.effect(
         WHERE silan_note_block_fts MATCH '"500"'
       `;
       assert.deepEqual(tableHits, [{ object_id: "note-active", block_id: "b-table" }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "upgrades from migration 138 to 139 preserving existing credential requests and adding origin columns and indexes",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ silanToMigrationInclusive: 138 });
+      const ts = "2026-12-06T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO silan_scope_states VALUES ('env', 'owner', 'owner', 1, 0, ${ts}, ${ts})
+      `;
+      yield* sql`
+        INSERT INTO silan_credential_requests (
+          request_id, environment_id, owner_scope, conversation_id, run_id, space_id,
+          status, label, reason, service_kind, suggested_name, suggested_env_var,
+          suggested_scope, save_mode, url, credential_id, auto_continue,
+          expires_at, created_at, resolved_at
+        ) VALUES
+          ('req-legacy-conv', 'env', 'owner', 'conv-1', 'run-1', 'space-1',
+           'pending', 'GitHub Token', 'Need access', 'github', 'GitHub Token', 'GITHUB_TOKEN',
+           'space', 'vault', NULL, NULL, 1, '2026-12-07T00:00:00.000Z', ${ts}, NULL),
+          ('req-legacy-bridged', 'env', 'owner', '', NULL, NULL,
+           'pending', 'API Key', 'Bot needs key', NULL, 'API Key', NULL,
+           'global', 'vault', NULL, NULL, 0, NULL, ${ts}, NULL)
+      `;
+
+      assert.deepEqual(yield* runMigrations(), [[139, "SilanCredentialRequestPersistence"]]);
+      assert.deepEqual(yield* runMigrations(), []);
+
+      const rows = yield* sql<{
+        readonly request_id: string;
+        readonly label: string;
+        readonly origin_kind: string | null;
+        readonly origin_thread_id: string | null;
+        readonly origin_turn_item_id: string | null;
+        readonly origin_bot_id: string | null;
+        readonly origin_work_id: string | null;
+      }>`
+        SELECT request_id, label, origin_kind, origin_thread_id, origin_turn_item_id, origin_bot_id, origin_work_id
+        FROM silan_credential_requests
+        ORDER BY request_id ASC
+      `;
+      assert.deepEqual(rows, [
+        {
+          request_id: "req-legacy-bridged",
+          label: "API Key",
+          origin_kind: null,
+          origin_thread_id: null,
+          origin_turn_item_id: null,
+          origin_bot_id: null,
+          origin_work_id: null,
+        },
+        {
+          request_id: "req-legacy-conv",
+          label: "GitHub Token",
+          origin_kind: "silan",
+          origin_thread_id: null,
+          origin_turn_item_id: null,
+          origin_bot_id: null,
+          origin_work_id: null,
+        },
+      ]);
+
+      const indexes = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master
+        WHERE type = 'index' AND name IN (
+          'silan_credential_requests_origin_work_idx',
+          'silan_credential_requests_origin_thread_idx',
+          'silan_credential_requests_space_status_idx'
+        )
+        ORDER BY name ASC
+      `;
+      assert.deepEqual(
+        indexes.map((idx) => idx.name),
+        [
+          "silan_credential_requests_origin_thread_idx",
+          "silan_credential_requests_origin_work_idx",
+          "silan_credential_requests_space_status_idx",
+        ],
+      );
+
+      const invalidOrigin = yield* Effect.exit(
+        sql`
+          INSERT INTO silan_credential_requests (
+            request_id, environment_id, owner_scope, conversation_id, run_id, space_id,
+            status, label, reason, suggested_scope, save_mode, auto_continue, created_at,
+            origin_kind
+          ) VALUES (
+            'req-bad-origin', 'env', 'owner', '', NULL, NULL,
+            'pending', 'Bad', 'Bad', 'global', 'vault', 0, ${ts},
+            'unknownOrigin'
+          )
+        `,
+      );
+      assert.isTrue(Exit.isFailure(invalidOrigin));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

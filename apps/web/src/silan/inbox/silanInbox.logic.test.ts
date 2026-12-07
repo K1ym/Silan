@@ -1,4 +1,15 @@
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import {
+  SilanCredentialRequestId,
+  type SilanCredentialRequestRecord,
+} from "@t3tools/contracts/silan/credentials";
 import {
   SilanBotDecisionId,
   SilanBotId,
@@ -786,5 +797,86 @@ describe("silanInbox.logic", () => {
         mutation: { kind: "openBot", botId: botHelper.id },
       },
     ]);
+  });
+
+  it("projects pending credential requests as urgent inbox cards, skips expired/resolved rows, and filters by space", () => {
+    const now = new Date("2026-12-06T12:00:00.000Z");
+    const spaces = [makeSpace(SPACE_SILAN, "Silan 1 公开发布", PROJ_SILAN)];
+    const botEng = makeBot({
+      id: SilanBotId.make("bot-eng"),
+      name: "工程师",
+      avatar: { seed: "eng" },
+    });
+    const baseReq = {
+      environmentId: ENV_ID,
+      ownerScope: OWNER_SCOPE,
+      conversationId: CONV_MIG,
+      runId: SilanRunId.make("a8".repeat(16)),
+      spaceId: SPACE_SILAN,
+      serviceKind: "github" as const,
+      suggestedName: "GitHub Deploy Token",
+      suggestedEnvVar: "GITHUB_TOKEN",
+      suggestedScope: "space" as const,
+      saveMode: "vault" as const,
+      url: null,
+      credentialId: null,
+      autoContinue: true,
+      createdAt: IsoDateTime.make("2026-12-06T11:55:00.000Z"),
+      resolvedAt: null,
+    };
+    const requests: ReadonlyArray<SilanCredentialRequestRecord> = [
+      {
+        ...baseReq,
+        id: SilanCredentialRequestId.make("req_pending_active"),
+        status: "pending",
+        label: "GitHub Deploy Token",
+        reason: "Need token to push release tag",
+        origin: {
+          kind: "botThread",
+          threadId: ThreadId.make("th-cred"),
+          turnItemId: TurnItemId.make("item-cred"),
+          botId: botEng.id,
+        },
+        expiresAt: IsoDateTime.make("2026-12-07T11:55:00.000Z"),
+      },
+      {
+        ...baseReq,
+        id: SilanCredentialRequestId.make("req_pending_expired"),
+        status: "pending",
+        label: "Stale Token",
+        reason: "Already expired",
+        expiresAt: IsoDateTime.make("2026-12-06T10:00:00.000Z"),
+      },
+      {
+        ...baseReq,
+        id: SilanCredentialRequestId.make("req_already_saved"),
+        status: "saved",
+        label: "Saved Token",
+        reason: "Done",
+        expiresAt: null,
+        resolvedAt: IsoDateTime.make("2026-12-06T11:56:00.000Z"),
+      },
+    ];
+
+    const view = projectSilanInboxView({
+      now,
+      bots: [botEng],
+      spaces,
+      credentialRequests: requests,
+      conversations: [{ id: CONV_MIG, title: "发布流水线", spaceId: SPACE_SILAN }],
+      spaceFilter: { kind: "space", spaceId: SPACE_SILAN },
+    });
+
+    expect(view.stats.urgentApprovalCount).toBe(1);
+    expect(view.visibleCards).toHaveLength(1);
+    expect(view.visibleCards[0]).toMatchObject({
+      key: "credential-request:req_pending_active",
+      category: "credential",
+      urgent: true,
+      title: "GitHub Deploy Token",
+      actor: { kind: "bot", botId: botEng.id, name: "工程师" },
+      space: { spaceId: SPACE_SILAN, title: "Silan 1 公开发布", sealState: "wait" },
+    });
+    expect(view.visibleCards[0]?.credentialRequest?.id).toBe("req_pending_active");
   });
 });

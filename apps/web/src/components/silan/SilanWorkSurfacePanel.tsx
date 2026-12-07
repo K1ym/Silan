@@ -4,6 +4,7 @@ import type { SilanCompanionAvatarInput } from "@t3tools/client-runtime/state/si
 import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
+  CommandId,
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
@@ -30,7 +31,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import type { DraftId } from "../../composerDraftStore";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { focusTerminal } from "../../lib/terminalFocus";
-import { cn, newMessageId } from "../../lib/utils";
+import { cn, newMessageId, randomUUID } from "../../lib/utils";
 import {
   parseSilanPanelRef,
   type SilanWorkSubtab,
@@ -48,6 +49,7 @@ import { useProject, useQuietThreadShell, useThreadVisibleTurnItems } from "../.
 import { useEnvironmentScope } from "../../state/session";
 import { silan } from "../../state/silan";
 import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
@@ -61,6 +63,8 @@ import {
   splitWorkStepCommand,
   type WorkAvatarState,
 } from "../../silan/chat/thinking/WorkApproval.logic";
+import { SilanWorkGitHandoffPanel } from "./SilanWorkGitHandoffPanel";
+import { isWorkResultReviewable } from "./SilanWorkGitHandoffPanel.logic";
 
 const DiffPanel = lazy(() => import("../DiffPanel"));
 
@@ -145,6 +149,9 @@ export default function SilanWorkSurfacePanel({
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
+  const acceptWork = useAtomCommand(silan.acceptWork, { reportFailure: false });
+  const rejectWork = useAtomCommand(silan.rejectWork, { reportFailure: false });
+  const [workDecisionBusy, setWorkDecisionBusy] = useState(false);
 
   const [followUpText, setFollowUpText] = useState("");
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
@@ -188,8 +195,31 @@ export default function SilanWorkSurfacePanel({
         threadShell.latestRun.status === "running"),
     );
 
+  const hasGitHandoff = Boolean(work?.delegation?.result?.gitHandoff);
+  const workReviewState = work
+    ? isWorkResultReviewable(work)
+    : { canAccept: false, canReject: false };
+
+  const handleFallbackWorkDecision = async (action: "accept" | "reject") => {
+    if (!work || !work.delegation || workDecisionBusy) return;
+    setWorkDecisionBusy(true);
+    const input = {
+      conversationId: work.conversationId,
+      workId: work.id,
+      expectedRevision: work.revision,
+      commandId: CommandId.make(randomUUID()),
+      attempt: work.delegation.attempt,
+    };
+    if (action === "accept") {
+      await acceptWork({ environmentId, input });
+    } else {
+      await rejectWork({ environmentId, input });
+    }
+    setWorkDecisionBusy(false);
+  };
+
   const activeSubtab: SilanWorkSubtab =
-    surface.subtab ?? (fileCount > 0 && !running ? "diff" : "steps");
+    surface.subtab ?? ((fileCount > 0 || hasGitHandoff) && !running ? "diff" : "steps");
 
   const selectSubtab = (subtab: SilanWorkSubtab) => {
     useRightPanelStore.getState().setSilanWorkSubtab(hostRef, surface.id, subtab);
@@ -552,45 +582,62 @@ export default function SilanWorkSurfacePanel({
             </div>
           </ScrollArea>
         ) : activeSubtab === "diff" ? (
-          workThreadRef ? (
-            <Suspense fallback={null}>
-              <DiffPanel
-                key={`${environmentId}:${workThreadRef.threadId}`}
-                mode="embedded"
-                threadRef={workThreadRef}
-                composerDraftTarget={composerDraftTarget}
-                workspaceMutationId={workspaceMutationId}
-                visible={visible}
-              />
-            </Suspense>
-          ) : (
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="flex flex-col gap-2 p-4 text-xs">
-                {changedFiles.length > 0 ? (
-                  <>
-                    <p className="text-muted-foreground">
-                      <T>Recorded workspace files for this task:</T>
-                    </p>
-                    <ul className="flex flex-col gap-1">
-                      {changedFiles.map((filePath) => (
-                        <li
-                          key={filePath}
-                          data-silan-mono=""
-                          className="rounded-md bg-silan-mist px-2.5 py-1.5 text-foreground wrap-anywhere"
-                        >
-                          {filePath}
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                ) : (
-                  <p className="text-muted-foreground">
-                    <T>No file changes recorded yet.</T>
-                  </p>
-                )}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {work && hasGitHandoff ? (
+              <div className="max-h-[60%] shrink-0 overflow-y-auto border-b border-border/70 p-3.5">
+                <SilanWorkGitHandoffPanel
+                  environmentId={environmentId}
+                  work={work}
+                  canAcceptWithoutMerge={workReviewState.canAccept}
+                  onAcceptWithoutMerge={() => void handleFallbackWorkDecision("accept")}
+                  canReturnForChanges={workReviewState.canReject}
+                  onReturnForChanges={() => void handleFallbackWorkDecision("reject")}
+                  externalBusy={workDecisionBusy}
+                />
               </div>
-            </ScrollArea>
-          )
+            ) : null}
+            {workThreadRef ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <Suspense fallback={null}>
+                  <DiffPanel
+                    key={`${environmentId}:${workThreadRef.threadId}`}
+                    mode="embedded"
+                    threadRef={workThreadRef}
+                    composerDraftTarget={composerDraftTarget}
+                    workspaceMutationId={workspaceMutationId}
+                    visible={visible}
+                  />
+                </Suspense>
+              </div>
+            ) : !hasGitHandoff ? (
+              <ScrollArea className="min-h-0 flex-1">
+                <div className="flex flex-col gap-2 p-4 text-xs">
+                  {changedFiles.length > 0 ? (
+                    <>
+                      <p className="text-muted-foreground">
+                        <T>Recorded workspace files for this task:</T>
+                      </p>
+                      <ul className="flex flex-col gap-1">
+                        {changedFiles.map((filePath) => (
+                          <li
+                            key={filePath}
+                            data-silan-mono=""
+                            className="rounded-md bg-silan-mist px-2.5 py-1.5 text-foreground wrap-anywhere"
+                          >
+                            {filePath}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : (
+                    <p className="text-muted-foreground">
+                      <T>No file changes recorded yet.</T>
+                    </p>
+                  )}
+                </div>
+              </ScrollArea>
+            ) : null}
+          </div>
         ) : (
           <ScrollArea className="min-h-0 flex-1">
             <div className="flex flex-col gap-3 p-4">

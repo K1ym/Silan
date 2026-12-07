@@ -43,6 +43,7 @@ import Migration0135 from "./Migrations/135_SilanNotesFullText.ts";
 import Migration0136 from "./Migrations/136_SilanMemorySourceBlockId.ts";
 import Migration0137 from "./Migrations/137_SilanNoteBacklinks.ts";
 import Migration0138 from "./Migrations/138_SilanLightBotsAndConversationActors.ts";
+import Migration0139 from "./Migrations/139_SilanCredentialRequestPersistence.ts";
 
 export const SILAN_MIGRATIONS_TABLE = "silan_migrations";
 
@@ -90,6 +91,7 @@ const silanMigrationEntries = [
   [136, "SilanMemorySourceBlockId", Migration0136],
   [137, "SilanNoteBacklinks", Migration0137],
   [138, "SilanLightBotsAndConversationActors", Migration0138],
+  [139, "SilanCredentialRequestPersistence", Migration0139],
 ] as const;
 
 export const silanMigrationManifest = silanMigrationEntries.map(

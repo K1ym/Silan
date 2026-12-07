@@ -7,6 +7,8 @@ export function formatInboxKindLabel(
   gt: ReturnType<typeof useGT>,
 ): string {
   switch (category) {
+    case "credential":
+      return gt("Credential request");
     case "approve":
       return gt("Delegation approval");
     case "propose":

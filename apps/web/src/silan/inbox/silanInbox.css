@@ -137,6 +137,7 @@
   flex-shrink: 0;
 }
 
+[data-silan-inb-kind="credential"],
 [data-silan-inb-kind="approve"] {
   background: color-mix(in srgb, var(--color-silan-ochre) 20%, transparent);
   color: var(--color-silan-ochre-foreground);

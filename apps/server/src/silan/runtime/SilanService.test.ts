@@ -1168,8 +1168,8 @@ it.effect(
         assert.equal(recalled[0]?.id, remembered.entry!.id);
       }).pipe(Effect.provide(fromDisk()));
       assert.deepStrictEqual(recordedSilanMigrations(db)?.at(-1), {
-        id: 138,
-        name: "SilanLightBotsAndConversationActors",
+        id: 139,
+        name: "SilanCredentialRequestPersistence",
       });
     }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -24,9 +24,16 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { SilanPrincipalId, SilanScopeId } from "@t3tools/contracts/silan/domain";
+import {
+  SilanBotId,
+  SilanConversationId,
+  SilanPrincipalId,
+  SilanRunId,
+  SilanScopeId,
+} from "@t3tools/contracts/silan/domain";
+import { SilanCredentialRequestId } from "@t3tools/contracts/silan/credentials";
 import { SilanModelError, type SilanStreamEvent } from "@t3tools/contracts/silan/protocol";
-import type { SilanWork } from "@t3tools/contracts/silan/work";
+import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
 import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -44,6 +51,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -1793,5 +1801,200 @@ describe("Slice 3: Runtime credential injection, approval gate, redaction, and B
           assertContainsNoSecretVariants(JSON.stringify(streamEvents), "Bot stream events");
         }).pipe(Effect.provide(fullLayer));
       }),
+  );
+
+  it.effect(
+    "persists credential request origin context across restarts and reconciles expired and orphaned pending requests on startup",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "silan-cred-restart-" });
+        const dbPath = path.join(dir, "state.sqlite");
+        const configLayer = ServerConfig.layerTest(process.cwd(), {
+          prefix: "silan-cred-restart-cfg-",
+        });
+        const secretStoreLayer = ServerSecretStore.layer.pipe(
+          Layer.provide(configLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const makeBootLayer = () =>
+          SilanCredentials.layer.pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(
+                SqlitePersistence.layerFromPath(dbPath),
+                secretStoreLayer,
+                RuntimeCredentialLease.layer,
+                NodeCrypto.layer,
+              ),
+            ),
+            Layer.provide(NodeServices.layer),
+          );
+
+        const t0 = Date.parse("2026-12-06T00:00:00.000Z");
+        yield* TestClock.setTime(t0);
+
+        const convId = SilanConversationId.make("conv-restart-reconcile");
+        const runId = SilanRunId.make("run-restart-reconcile");
+        const botThreadId = ThreadId.make("silan-bot:restart-thread");
+        const botTurnItemId = TurnItemId.make("item-restart-secret");
+        const botId = SilanBotId.make("bot-restart-1");
+        const activeWorkId = SilanWorkId.make("aa".repeat(16));
+        const completedWorkId = SilanWorkId.make("bb".repeat(16));
+        const bridgedReqId = SilanCredentialRequestId.make("req_restart_bridged");
+        const orphanedReqId = SilanCredentialRequestId.make("req_restart_orphaned");
+
+        // Boot #1: create an expiring Silan request, an active bridged Bot request, and a request for a completed Work.
+        const expiredReqId = yield* Effect.gen(function* () {
+          const creds = yield* SilanCredentials.SilanCredentials;
+          const sql = yield* SqlClient.SqlClient;
+          const created = yield* creds.createCredentialRequest(owner, {
+            conversationId: convId,
+            runId,
+            spaceId: null,
+            label: "Expiring Deploy Key",
+            reason: "Expires during server downtime",
+            serviceKind: "github",
+            suggestedScope: "global",
+            expiresAt: IsoDateTime.make("2026-12-06T02:00:00.000Z"),
+          });
+          yield* creds.upsertBridgedSecretRequest(owner, {
+            requestId: bridgedReqId,
+            conversationId: convId,
+            runId,
+            spaceId: null,
+            status: "pending",
+            label: "Bot Live Secret",
+            reason: "Bot paused waiting for user input across restart",
+            origin: {
+              kind: "botThread",
+              threadId: botThreadId,
+              turnItemId: botTurnItemId,
+              botId,
+              workId: activeWorkId,
+            },
+          });
+          yield* creds.upsertBridgedSecretRequest(owner, {
+            requestId: orphanedReqId,
+            conversationId: convId,
+            runId,
+            spaceId: null,
+            status: "pending",
+            label: "Orphaned Completed Work Secret",
+            reason: "Work already completed before restart",
+            origin: {
+              kind: "botThread",
+              threadId: ThreadId.make("silan-bot:completed-work"),
+              turnItemId: TurnItemId.make("item-completed-work"),
+              botId,
+              workId: completedWorkId,
+            },
+          });
+          yield* sql`
+            INSERT INTO silan_conversations (
+              environment_id, conversation_id, owner_scope, created_by_principal_id,
+              lifecycle, revision, message_count, created_sequence, created_at, updated_at
+            ) VALUES (
+              ${owner.environmentId}, ${convId}, ${owner.ownerScope}, ${owner.principalId},
+              'active', 1, 0, 1, '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z'
+            )
+          `;
+          yield* sql`
+            INSERT INTO silan_conversation_messages (
+              environment_id, owner_scope, conversation_id, message_id, author_principal_id,
+              kind, ordinal, sequence, content, lifecycle, revision, created_at, updated_at
+            ) VALUES (
+              ${owner.environmentId}, ${owner.ownerScope}, ${convId}, 'msg-restart-1', ${owner.principalId},
+              'user', 1, 1, 'Restart test', 'active', 1, '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z'
+            )
+          `;
+          yield* sql`
+            INSERT INTO silan_runs (
+              run_id, environment_id, owner_scope, conversation_id, input_message_id,
+              session_id, scope_context_epoch, materials_json, material_names_json,
+              status, created_at
+            ) VALUES (
+              ${runId}, ${owner.environmentId}, ${owner.ownerScope}, ${convId}, 'msg-restart-1',
+              'sess-restart-1', 0, '[]', '[]',
+              'completed', '2026-12-06T00:00:00.000Z'
+            )
+          `;
+          yield* sql`
+            INSERT INTO silan_work (
+              id, environment_id, owner_scope, principal_id, conversation_id, source_run_id,
+              expires_at_ms, status, work_json
+            ) VALUES (
+              ${completedWorkId}, ${owner.environmentId}, ${owner.ownerScope}, ${owner.principalId},
+              ${convId}, ${runId}, ${Date.parse("2026-12-07T00:00:00.000Z")},
+              'completed', '{}'
+            )
+          `;
+          return created.request.id;
+        }).pipe(Effect.provide(makeBootLayer()));
+
+        // Advance time 3 hours while server is "stopped", then boot fresh SilanCredentials layer.
+        yield* TestClock.adjust("3 hours");
+
+        yield* Effect.gen(function* () {
+          const creds = yield* SilanCredentials.SilanCredentials;
+
+          const reconciledExpired = yield* creds.getCredentialRequest(owner, expiredReqId);
+          assert.isDefined(reconciledExpired);
+          assert.strictEqual(reconciledExpired?.status, "expired");
+          assert.isNotNull(reconciledExpired?.resolvedAt);
+          assert.deepStrictEqual(reconciledExpired?.origin, { kind: "silan" });
+
+          const reconciledOrphaned = yield* creds.getCredentialRequest(owner, orphanedReqId);
+          assert.isDefined(reconciledOrphaned);
+          assert.strictEqual(reconciledOrphaned?.status, "expired");
+          assert.isNotNull(reconciledOrphaned?.resolvedAt);
+
+          const pendingAfterRestart = yield* creds.listCredentialRequests(owner, {
+            status: "pending",
+          });
+          assert.deepStrictEqual(
+            pendingAfterRestart.map((req) => req.id),
+            [bridgedReqId],
+          );
+          assert.deepStrictEqual(pendingAfterRestart[0]?.origin, {
+            kind: "botThread",
+            threadId: botThreadId,
+            turnItemId: botTurnItemId,
+            botId,
+            workId: activeWorkId,
+          });
+
+          // Answering the bridged Bot request after restart still dispatches to the persisted Bot thread origin.
+          const botAnswers: Array<unknown> = [];
+          const answered = yield* creds.resolveCredentialRequest(
+            owner,
+            {
+              commandId: CommandId.make("cmd-restart-answer-bot"),
+              requestId: bridgedReqId,
+              reply: {
+                action: "saveNew",
+                secret: SECRET_RAW,
+                name: "Recovered Bot Token",
+                scope: "global",
+                saveMode: "vault",
+              },
+            },
+            {
+              answerBotSecret: (payload) =>
+                Effect.sync(() => {
+                  botAnswers.push(payload);
+                }),
+            },
+          );
+          assert.strictEqual(answered.outcome, "answered");
+          assert.deepStrictEqual(botAnswers, [
+            {
+              threadId: botThreadId,
+              turnItemId: botTurnItemId,
+              answer: { type: "save", secret: SECRET_RAW },
+            },
+          ]);
+        }).pipe(Effect.provide(makeBootLayer()));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

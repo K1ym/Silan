@@ -1,4 +1,11 @@
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import {
   SilanBotDecisionId,
   SilanBotId,
@@ -6,6 +13,11 @@ import {
   type SilanBotRosterEntry,
   type SilanBotThreadAssignment,
 } from "@t3tools/contracts/silan/bots";
+import {
+  SilanCredentialRequestId,
+  type SilanCredentialRequestRecord,
+  type SilanCredentialSummary,
+} from "@t3tools/contracts/silan/credentials";
 import {
   SilanConversationId,
   SilanExperienceId,
@@ -18,7 +30,7 @@ import {
 import type { SilanMemoryEntry } from "@t3tools/contracts/silan/memory";
 import type { SilanSpaceEntry } from "@t3tools/contracts/silan/spaces";
 import { SilanWorkId, type SilanWork } from "@t3tools/contracts/silan/work";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -40,7 +52,14 @@ const { ENV_ID, VPS_ID, CONV_ID, SPACE_RELEASE, SPACE_ESP, commandCalls, mockDat
       works: [] as SilanWork[],
       spaces: [] as SilanSpaceEntry[],
       memoryEntries: [] as Array<Pick<SilanMemoryEntry, "status">>,
-      threads: [] as Array<Record<string, unknown>>,
+      pendingCredentialRequests: [] as SilanCredentialRequestRecord[],
+      remoteCredentialRequests: [] as SilanCredentialRequestRecord[],
+      credentials: [] as SilanCredentialSummary[],
+      localPendingCredsAtom: null as Atom.Atom<ReadonlyArray<SilanCredentialRequestRecord>> | null,
+      vpsPendingCredsAtom: null as Atom.Atom<ReadonlyArray<SilanCredentialRequestRecord>> | null,
+      credentialsAtom: null as Atom.Atom<
+        AsyncResult.AsyncResult<{ readonly credentials: ReadonlyArray<SilanCredentialSummary> }>
+      > | null,
       showMockRightPaper: false,
     },
   }),
@@ -100,10 +119,15 @@ function setup(overrides: Partial<typeof mockData> = {}) {
       },
     ],
     memoryEntries: [],
-    threads: [],
+    pendingCredentialRequests: [],
+    remoteCredentialRequests: [],
+    credentials: [],
     showMockRightPaper: false,
     ...overrides,
   });
+  mockData.localPendingCredsAtom = Atom.make(mockData.pendingCredentialRequests);
+  mockData.vpsPendingCredsAtom = Atom.make(mockData.remoteCredentialRequests);
+  mockData.credentialsAtom = Atom.make(AsyncResult.success({ credentials: mockData.credentials }));
 }
 
 vi.mock(import("../../components/silan/SilanRightPanelHost"), () => ({
@@ -143,19 +167,14 @@ vi.mock(import("../../state/environments"), async (original) => {
   };
 });
 
-vi.mock(import("../../state/entities"), async (original) => {
-  const actual = await original();
-  return {
-    ...actual,
-    useProjects: () => [],
-    useVisibleThreadShells: () => mockData.threads as never,
-    useDelegatedUnderParent: () => new Set<string>(),
-  };
-});
-
 vi.mock(import("../../state/silan"), () => {
   const trueAtom = Atom.make(true);
   const emptyWorksAtom = Atom.make([] as ReadonlyArray<SilanWork>);
+  const emptyRosterAtom = Atom.make(AsyncResult.initial());
+  const emptyPendingCredsAtom = Atom.make<ReadonlyArray<SilanCredentialRequestRecord>>([]);
+  const emptyCredentialsAtom = Atom.make(
+    AsyncResult.success({ credentials: [] as ReadonlyArray<SilanCredentialSummary> }),
+  );
   const stateAtom = Atom.make({
     conversations: [{ id: CONV_ID, title: "Migration 119 Crash", spaceId: SPACE_RELEASE }],
     understandingSequence: 1,
@@ -171,9 +190,17 @@ vi.mock(import("../../state/silan"), () => {
       memoryCapability: () => trueAtom,
       understandingCapability: () => trueAtom,
       notesCapability: () => trueAtom,
+      spacesCapability: () => trueAtom,
       stateAtom: () => stateAtom,
       listAtom: () => ({ tag: "list" }),
+      mountableProjectsAtom: () => ({ tag: "mountable-projects" }),
       environmentWorksAtom: () => emptyWorksAtom,
+      botRosterAtom: () => emptyRosterAtom,
+      pendingCredentialRequestsAtom: (environmentId: EnvironmentId) =>
+        (environmentId === VPS_ID
+          ? mockData.vpsPendingCredsAtom
+          : mockData.localPendingCredsAtom) ?? emptyPendingCredsAtom,
+      credentialsAtom: () => mockData.credentialsAtom ?? emptyCredentialsAtom,
       notes: {
         list: () => ({ tag: "notes" }),
       },
@@ -181,6 +208,12 @@ vi.mock(import("../../state/silan"), () => {
       revokeWork: makeCmd("revokeWork"),
       acceptWork: makeCmd("acceptWork"),
       rejectWork: makeCmd("rejectWork"),
+      readWorkDiff: makeCmd("readWorkDiff"),
+      runWorkGate: makeCmd("runWorkGate"),
+      rebaseWork: makeCmd("rebaseWork"),
+      mergeWorkFastForward: makeCmd("mergeWorkFastForward"),
+      answerCredentialRequest: makeCmd("answerCredentialRequest"),
+      reissueCredentialRequest: makeCmd("reissueCredentialRequest"),
     } as never,
     silanDrafts: {} as never,
   };
@@ -460,33 +493,29 @@ function setupFourCategoryInbox() {
       },
     ],
     memoryEntries: [{ status: "candidate" }],
-    threads: [
+    remoteCredentialRequests: [
       {
-        id: ThreadId.make("vps-thread"),
+        id: SilanCredentialRequestId.make("req_vps_pending"),
         environmentId: VPS_ID,
-        deletedAt: null,
-        archivedAt: null,
-        settledAt: null,
-        settledOverride: null,
-        snoozedAt: null,
-        snoozedUntil: null,
-        lastVisitedAt: null,
-        lineage: {
-          parentThreadId: null,
-          relationshipToParent: null,
-          rootThreadId: ThreadId.make("vps-thread"),
-          depth: 0,
-        },
-        interactionMode: "default",
-        hasActionableProposedPlan: false,
-        hasPendingApprovals: true,
-        hasPendingUserInput: false,
-        pendingUserInputAt: null,
-        pendingSubagentRequest: null,
-        pendingGuestMessageCount: 0,
-        latestUserMessageAt: null,
-        latestRun: null,
-        runtime: null,
+        ownerScope: OWNER_SCOPE,
+        conversationId: CONV_ID,
+        runId: SilanRunId.make("a9".repeat(16)),
+        spaceId: null,
+        label: "VPS Deploy Key",
+        reason: "Need deploy key on VPS",
+        serviceKind: "generic",
+        suggestedName: "vps_deploy_key",
+        suggestedEnvVar: "VPS_DEPLOY_KEY",
+        suggestedScope: "global",
+        url: null,
+        saveMode: "vault",
+        status: "pending",
+        credentialId: null,
+        autoContinue: true,
+        origin: { kind: "silan" },
+        createdAt: IsoDateTime.make("2026-11-25T14:00:00.000Z"),
+        resolvedAt: null,
+        expiresAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
       },
     ],
   });
@@ -784,5 +813,210 @@ describe("SilanInboxPage", () => {
     await userEvent.keyboard("d{Backspace}jk");
     expect(commandCalls).toHaveLength(0);
     await waitForSelectedCard(screen.container, 0);
+  });
+
+  it("surfaces pending credential request cards in inbox and dispatches answerCredentialRequest", async () => {
+    const botEngId = SilanBotId.make("bot-eng");
+    const botDraftId = SilanBotId.make("bot-draft");
+    const reqId = SilanCredentialRequestId.make("req_inbox_token");
+
+    setup({
+      bots: makeStandardBots(botEngId, botDraftId),
+      pendingCredentialRequests: [
+        {
+          id: reqId,
+          environmentId: ENV_ID,
+          ownerScope: OWNER_SCOPE,
+          conversationId: CONV_ID,
+          runId: SilanRunId.make("a8".repeat(16)),
+          spaceId: SPACE_RELEASE,
+          label: "NPM Publish Token",
+          reason: "Publish release package from CI gate",
+          serviceKind: "npm",
+          suggestedName: "npm_publish_token",
+          suggestedEnvVar: "NPM_TOKEN",
+          suggestedScope: "space",
+          url: null,
+          saveMode: "vault",
+          status: "pending",
+          credentialId: null,
+          autoContinue: true,
+          origin: {
+            kind: "botThread",
+            threadId: ThreadId.make("th-cred-1"),
+            turnItemId: TurnItemId.make("item-cred-1"),
+            botId: botEngId,
+          },
+          createdAt: IsoDateTime.make("2026-11-25T14:05:00.000Z"),
+          resolvedAt: null,
+          expiresAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanInboxPage search={{}} />
+      </SidebarProvider>,
+      { router: "/inbox" },
+    );
+
+    await expect.element(screen.getByText("NPM Publish Token").first()).toBeVisible();
+    const declineButton = screen.getByRole("button", { name: "Not now" });
+    await userEvent.click(declineButton);
+
+    await vi.waitFor(() => {
+      expect(commandCalls.some((c) => c.label === "answerCredentialRequest")).toBe(true);
+      expect(commandCalls.find((c) => c.label === "answerCredentialRequest")).toMatchObject({
+        label: "answerCredentialRequest",
+        payload: {
+          environmentId: ENV_ID,
+          input: {
+            requestId: reqId,
+            reply: { action: "decline" },
+          },
+        },
+      });
+    });
+  });
+
+  it("gates fast-forward merge behind explicit high-risk path checkboxes in inbox Git Handoff cards", async () => {
+    const botEngId = SilanBotId.make("bot-eng");
+    const botDraftId = SilanBotId.make("bot-draft");
+    const workId = SilanWorkId.make("77".repeat(16));
+    const headCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const baseCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    setup({
+      bots: makeStandardBots(botEngId, botDraftId).slice(0, 1),
+      works: [
+        {
+          id: workId,
+          conversationId: CONV_ID,
+          environmentId: ENV_ID,
+          principalId: PRINCIPAL_ID,
+          ownerScope: OWNER_SCOPE,
+          title: "Relay auth hardening",
+          goal: "Harden tunnel relay handshake",
+          categories: ["write"],
+          budget: 5,
+          botId: botEngId,
+          spaceId: SPACE_RELEASE,
+          inputs: [],
+          executor: { kind: "t3Provider" },
+          resource: {
+            kind: "projectWorktree",
+            projectId: PROJ_ID,
+            spaceId: SPACE_RELEASE,
+            directory: "/tmp/wt-relay",
+            branch: "silan/relay-auth",
+            baseCommit,
+          },
+          expiresAt: "2026-11-26T00:00:00.000Z",
+          status: "approved",
+          revision: SilanRevision.make(4),
+          acceptance: [{ description: "Host gate passes" }],
+          delegation: {
+            attempt: 1,
+            threadId: ThreadId.make("th-work-handoff"),
+            sourceRunId: SilanRunId.make("a9".repeat(16)),
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.5",
+            status: "executed",
+            requestedAt: "2026-11-25T13:00:00.000Z",
+            finishedAt: "2026-11-25T13:30:00.000Z",
+            events: [],
+            result: {
+              status: "verified",
+              files: [
+                {
+                  path: "infra/relay/src/index.ts",
+                  sizeBytes: 1024,
+                  sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                },
+              ],
+              filesTruncated: false,
+              finalMessage: "Hardened relay auth.",
+              checkpoint: null,
+              experience: {
+                experienceId: SilanExperienceId.make("e8".repeat(16)),
+                experienceRevision: SilanRevision.make(1),
+              },
+              gitHandoff: {
+                branch: "silan/relay-auth",
+                baseCommit,
+                headCommit,
+                collectionStatus: "complete",
+                dirtyWorktree: false,
+                uncommittedCount: 0,
+                aheadCount: 1,
+                diffStat: { filesChanged: 1, insertions: 24, deletions: 6 },
+                changedEntries: [{ path: "infra/relay/src/index.ts", status: "modified" }],
+                highRiskPaths: ["infra/relay/src/index.ts"],
+              },
+              verification: {
+                status: "verified",
+                criteria: [],
+                at: IsoDateTime.make("2026-11-25T13:29:00.000Z"),
+                experience: {
+                  experienceId: SilanExperienceId.make("e8".repeat(16)),
+                  experienceRevision: SilanRevision.make(1),
+                },
+                gateReceipts: [
+                  {
+                    headCommit,
+                    kind: "hostGate",
+                    targetPaths: ["infra/relay/src/index.test.ts"],
+                    exitCode: 0,
+                    allPassed: true,
+                    summary: "[gate] ALL PASSED",
+                    at: IsoDateTime.make("2026-11-25T13:29:00.000Z"),
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SilanInboxPage search={{}} />
+      </SidebarProvider>,
+      { router: "/inbox" },
+    );
+
+    const mergeButton = screen.container.querySelector(
+      "[data-silan-merge-ff-btn]",
+    ) as HTMLButtonElement | null;
+    expect(mergeButton).not.toBeNull();
+    expect(mergeButton?.disabled).toBe(true);
+
+    const riskCheckbox = screen.container.querySelector(
+      '[data-silan-high-risk-checkbox="infra/relay/src/index.ts"]',
+    ) as HTMLInputElement | null;
+    expect(riskCheckbox).not.toBeNull();
+    await userEvent.click(riskCheckbox!);
+
+    await vi.waitFor(() => {
+      expect(mergeButton?.disabled).toBe(false);
+    });
+
+    await userEvent.click(mergeButton!);
+    await vi.waitFor(() => {
+      const mergeCall = commandCalls.find((c) => c.label === "mergeWorkFastForward");
+      expect(mergeCall).toMatchObject({
+        label: "mergeWorkFastForward",
+        payload: {
+          environmentId: ENV_ID,
+          input: {
+            workId,
+            expectedHeadCommit: headCommit,
+            acknowledgeHighRiskPaths: true,
+          },
+        },
+      });
+    });
   });
 });

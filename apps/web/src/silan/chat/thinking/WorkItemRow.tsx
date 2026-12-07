@@ -9,11 +9,17 @@ import {
   ChevronRightIcon,
   CircleIcon,
   FileTextIcon,
+  GitBranchIcon,
   PanelRightIcon,
   SquareIcon,
 } from "lucide-react";
 
 import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
+import { PullRequestGlyph } from "../../../components/pullRequest/pullRequestIcons";
+import {
+  resolveWorkGateStatus,
+  shortGitSha,
+} from "../../../components/silan/SilanWorkGitHandoffPanel.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { useNowSecond } from "../../../hooks/useNowSecond";
 import { cn } from "../../../lib/utils";
@@ -155,12 +161,50 @@ export function WorkItemRow({
   const criteria = delegation?.result?.verification?.criteria;
   const passedCriteria = criteria?.filter(({ status }) => status === "pass").length ?? 0;
   const tests = progress?.tests;
+  const gitHandoff = delegation?.result?.gitHandoff;
+  const mergeReceipt = delegation?.result?.mergeReceipt;
+  const gateStatus = gitHandoff
+    ? resolveWorkGateStatus(gitHandoff, delegation?.result?.verification?.gateReceipts)
+    : null;
   const runnerName = delegation ? formatWorkRunnerName(delegation.instanceId) : null;
   const driverKind = delegation ? resolveWorkProviderDriverKind(delegation.instanceId) : null;
+
+  const gitBadgeNode = mergeReceipt ? (
+    <span
+      data-silan-mono=""
+      data-silan-work-git-badge="merged"
+      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-silan-mist px-1.5 py-0.5 text-2xs text-silan-ok-foreground"
+    >
+      <PullRequestGlyph.merged aria-hidden="true" className="size-3 shrink-0" />
+      <span>{shortGitSha(mergeReceipt.mergedCommit)}</span>
+    </span>
+  ) : gitHandoff ? (
+    <span
+      data-silan-mono=""
+      data-silan-work-git-badge={gateStatus?.kind ?? "handoff"}
+      className={cn(
+        "inline-flex max-w-44 shrink-0 items-center gap-1 rounded-md bg-silan-mist px-1.5 py-0.5 text-2xs",
+        gateStatus?.kind === "passed"
+          ? "text-silan-ok-foreground"
+          : gateStatus?.kind === "failed"
+            ? "text-destructive-foreground"
+            : gateStatus?.kind === "stale"
+              ? "text-silan-ochre-foreground"
+              : "text-muted-foreground",
+      )}
+    >
+      <GitBranchIcon aria-hidden="true" className="size-3 shrink-0" />
+      <span className="truncate">{gitHandoff.branch ?? shortGitSha(gitHandoff.headCommit)}</span>
+      {gitHandoff.branch ? (
+        <span className="shrink-0 opacity-80">· {shortGitSha(gitHandoff.headCommit)}</span>
+      ) : null}
+    </span>
+  ) : null;
 
   const hasExpandableDetails = Boolean(
     progress?.steps?.length ||
     changedFiles.length > 0 ||
+    gitHandoff ||
     work.acceptance?.length ||
     delegation?.threadId ||
     canStop ||
@@ -228,6 +272,7 @@ export function WorkItemRow({
               +{remainingFiles}
             </span>
           ) : null}
+          {gitBadgeNode}
           {tone === "done" && tests && tests.total > 0 ? (
             <span
               data-silan-mono=""
@@ -297,17 +342,22 @@ export function WorkItemRow({
             {durationNode ? <span data-silan-mono="">{durationNode}</span> : null}
           </span>
         ) : null}
+        {gitBadgeNode}
         <div className="ms-auto inline-flex items-center gap-1.5">
           {onOpenWorkInPanel ? (
             <button
               type="button"
               data-silan-pill-btn=""
-              onClick={() => onOpenWorkInPanel(work, changedFiles.length > 0 ? "diff" : "steps")}
+              onClick={() =>
+                onOpenWorkInPanel(work, changedFiles.length > 0 || gitHandoff ? "diff" : "steps")
+              }
               className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none"
             >
               <PanelRightIcon aria-hidden="true" className="size-3" />
               <span>
-                {changedFiles.length > 0 ? gt("View diff in panel") : gt("Open in panel")}
+                {changedFiles.length > 0 || gitHandoff
+                  ? gt("View diff in panel")
+                  : gt("Open in panel")}
               </span>
             </button>
           ) : null}
