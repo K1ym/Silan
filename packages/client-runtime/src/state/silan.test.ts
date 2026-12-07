@@ -1308,6 +1308,84 @@ it("tracks transient live reasoning and active tools without advancing afterSequ
     conversationId,
   );
   expect(stale).toBe(state);
+
+  // Interleaved round 2 locks its initial textOffset across reasoningDelta chunks and preserves toolStarted textOffset.
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 5,
+      type: "textDelta",
+      runId,
+      text: "First paragraph.",
+    },
+    environmentId,
+    conversationId,
+  );
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 5,
+      type: "reasoningDelta",
+      runId,
+      round: 2,
+      text: "Second ",
+      textOffset: 16,
+    },
+    environmentId,
+    conversationId,
+  );
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 5,
+      type: "reasoningDelta",
+      runId,
+      round: 2,
+      text: "thought.",
+      textOffset: 99,
+    },
+    environmentId,
+    conversationId,
+  );
+  expect(state.liveReasoning.get(runId)).toEqual({
+    round: 2,
+    text: "Second thought.",
+    textOffset: 16,
+  });
+  state = applySilanRunEvent(
+    state,
+    {
+      environmentId,
+      ownerScope,
+      conversationId,
+      sequence: 5,
+      type: "toolStarted",
+      runId,
+      toolCallId: "call-2",
+      tool: "webSearch",
+      target: "weather",
+      textOffset: 16,
+    },
+    environmentId,
+    conversationId,
+  );
+  expect(state.activeTools.get(runId)).toEqual([
+    {
+      toolCallId: "call-2",
+      tool: "webSearch",
+      target: "weather",
+      textOffset: 16,
+    },
+  ]);
 });
 
 it("tracks spacesChanged sequence without resetting conversations and forwards spaceId on create", () => {

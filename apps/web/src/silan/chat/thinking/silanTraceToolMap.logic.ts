@@ -311,6 +311,7 @@ export function mapToolNameToStep(tool: string): {
       return { verb: "searchedTopics", preSpeechVerb: "searchingTopics", bucket: "search" };
     case "listMatters":
     case "recallToolResult":
+    case "webSearch":
       return { verb: "searchedRecords", preSpeechVerb: "searchingRecords", bucket: "search" };
     case "proposeBot":
       return { verb: "draftedBot", preSpeechVerb: "draftingBot", bucket: "dispatch" };

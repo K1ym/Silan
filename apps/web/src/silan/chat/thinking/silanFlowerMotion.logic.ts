@@ -36,6 +36,9 @@ export function extractLatestSilanThoughtHeading(text: string, maxChars = 56): s
   return `${glyphs.slice(0, maxChars).join("").trimEnd()}…`;
 }
 
+/** Constant petal rotation step (1.3s/petal = 6.5s per full 5-petal revolution). */
+const SILAN_FLOWER_PETAL_CYCLE_MS = 1300;
+
 export function computeSilanFlowerSettleAngles(input: {
   readonly previousStage: "thinking" | "streaming";
   readonly elapsedMs: number;
@@ -44,7 +47,7 @@ export function computeSilanFlowerSettleAngles(input: {
   readonly ochreFromDeg: number;
   readonly targetDeg: 0 | 72;
 } {
-  const cycleMs = input.previousStage === "thinking" ? 900 : 1300;
+  const cycleMs = SILAN_FLOWER_PETAL_CYCLE_MS;
   const lagMs = 200;
   const elapsed = Math.max(0, input.elapsedMs);
   const primaryFromDeg = Number((((elapsed % cycleMs) / cycleMs) * 72).toFixed(2));

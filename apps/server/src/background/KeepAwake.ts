@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -10,6 +11,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -19,6 +21,108 @@ import * as Settings from "../serverSettings.ts";
 
 // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
 const RELEASE_GRACE = Duration.seconds(60);
+
+// Process-local signal emitted when Silan foreground/light-partner runs change state.
+const silanRunListeners = new Set<() => void>();
+
+export function notifySilanRunChanged(): void {
+  for (const listener of silanRunListeners) {
+    try {
+      listener();
+    } catch {
+      // Keep run control isolated from listener failures.
+    }
+  }
+}
+
+export const silanRunChangeStream: Stream.Stream<void> = Stream.unwrap(
+  Effect.gen(function* () {
+    const queue = yield* Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown);
+    const notify = () => {
+      Queue.offerUnsafe(queue, undefined);
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        silanRunListeners.add(notify);
+      }),
+      () =>
+        Effect.sync(() => {
+          silanRunListeners.delete(notify);
+        }),
+    );
+    return Stream.fromQueue(queue);
+  }),
+);
+
+/**
+ * Checks whether any orchestration run or Silan run is currently active.
+ * Tolerates minimal test databases where either table has not been migrated yet.
+ */
+export function makeHasActiveRunChecker(
+  sql: SqlClient.SqlClient,
+): Effect.Effect<boolean, SqlError.SqlError> {
+  let hasBothTables = false;
+  return Effect.gen(function* () {
+    if (hasBothTables) {
+      const rows = yield* sql<{ readonly active: number }>`
+        SELECT (
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE status IN ('preparing', 'starting', 'running')
+          )
+          OR EXISTS (
+            SELECT 1 FROM silan_runs
+            WHERE status IN ('queued', 'running')
+          )
+        ) AS active
+      `;
+      return rows[0]?.active === 1;
+    }
+    const tables = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table'
+        AND name IN ('orchestration_v2_projection_runs', 'silan_runs')
+    `;
+    const names = new Set(tables.map((row) => row.name));
+    const hasOrch = names.has("orchestration_v2_projection_runs");
+    const hasSilan = names.has("silan_runs");
+    if (hasOrch && hasSilan) {
+      hasBothTables = true;
+      const rows = yield* sql<{ readonly active: number }>`
+        SELECT (
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE status IN ('preparing', 'starting', 'running')
+          )
+          OR EXISTS (
+            SELECT 1 FROM silan_runs
+            WHERE status IN ('queued', 'running')
+          )
+        ) AS active
+      `;
+      return rows[0]?.active === 1;
+    }
+    if (hasOrch) {
+      const rows = yield* sql<{ readonly active: number }>`
+        SELECT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs
+          WHERE status IN ('preparing', 'starting', 'running')
+        ) AS active
+      `;
+      return rows[0]?.active === 1;
+    }
+    if (hasSilan) {
+      const rows = yield* sql<{ readonly active: number }>`
+        SELECT EXISTS (
+          SELECT 1 FROM silan_runs
+          WHERE status IN ('queued', 'running')
+        ) AS active
+      `;
+      return rows[0]?.active === 1;
+    }
+    return false;
+  });
+}
 
 // ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by the calling thread until the script ends.
 const WINDOWS_HOLD_SCRIPT = `$t = Add-Type -Name Power -Namespace T3 -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'; [void]$t::SetThreadExecutionState([uint32]2147483649); [Console]::Out.WriteLine()`;
@@ -152,33 +256,27 @@ export const layer = Layer.effectDiscard(
     const sql = yield* SqlClient.SqlClient;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-    const hasActiveRun = sql<{ readonly active: number }>`
-      SELECT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs
-        WHERE status IN ('preparing', 'starting', 'running')
-      ) AS active
-    `.pipe(
-      Effect.map((rows) => rows[0]?.active === 1),
+    const hasActiveRun = makeHasActiveRunChecker(sql).pipe(
       retryWithBackoff("keep-awake could not read active runs"),
     );
     // Read the cursor before the snapshot so a run changing in between is replayed, not missed.
     const active = Stream.unwrap(
       events.latestApplicationSequence.pipe(
         retryWithBackoff("keep-awake could not read the event cursor"),
-        Effect.map((afterSequence) =>
-          Stream.concat(
+        Effect.map((afterSequence) => {
+          const orchestrationTriggers = events.streamApplicationEvents({ afterSequence }).pipe(
+            Stream.filter(
+              (stored) =>
+                "event" in stored &&
+                (stored.event.type === "run.created" || stored.event.type === "run.updated"),
+            ),
+            Stream.as(undefined),
+          );
+          return Stream.concat(
             Stream.succeed(undefined),
-            events
-              .streamApplicationEvents({ afterSequence })
-              .pipe(
-                Stream.filter(
-                  (stored) =>
-                    "event" in stored &&
-                    (stored.event.type === "run.created" || stored.event.type === "run.updated"),
-                ),
-              ),
-          ),
-        ),
+            Stream.merge(orchestrationTriggers, silanRunChangeStream),
+          );
+        }),
       ),
     ).pipe(
       Stream.mapEffect(() => hasActiveRun),

@@ -18,6 +18,7 @@ import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 import type * as SqlError from "effect/sql/SqlError";
 
+import { notifySilanRunChanged } from "../../background/KeepAwake.ts";
 import * as SilanActionGate from "../execution/SilanActionGate.ts";
 import * as SilanOutbox from "../foundation/SilanOutbox.ts";
 import * as SilanRunStore from "../foundation/SilanRunStore.ts";
@@ -39,6 +40,7 @@ interface ActiveTool {
   readonly toolCallId: string;
   readonly tool: string;
   readonly target?: string;
+  readonly textOffset?: number;
 }
 
 interface RunText {
@@ -50,6 +52,7 @@ interface RunText {
   pendingBytes: number;
   deadline: number;
   reasoningRound: number | undefined;
+  reasoningTextOffset: number | undefined;
   reasoningPending: string;
   reasoningPendingBytes: number;
   reasoningDeadline: number;
@@ -194,6 +197,7 @@ const make = Effect.gen(function* () {
       pendingBytes: 0,
       deadline: 0,
       reasoningRound: undefined,
+      reasoningTextOffset: undefined,
       reasoningPending: "",
       reasoningPendingBytes: 0,
       reasoningDeadline: 0,
@@ -202,6 +206,7 @@ const make = Effect.gen(function* () {
       transientEvents: [],
     };
     textByConversation.set(run.conversationId, text);
+    notifySilanRunChanged();
     return text;
   });
 
@@ -212,6 +217,7 @@ const make = Effect.gen(function* () {
 
   function clearLiveReasoningUnsafe(text: RunText) {
     text.reasoningRound = undefined;
+    text.reasoningTextOffset = undefined;
     text.reasoningPending = "";
     text.reasoningPendingBytes = 0;
     text.reasoningDeadline = 0;
@@ -230,6 +236,7 @@ const make = Effect.gen(function* () {
       text.activeTools.clear();
       text.transientEvents.length = 0;
       textByConversation.delete(text.run.conversationId);
+      notifySilanRunChanged();
     }
   }
 
@@ -246,6 +253,7 @@ const make = Effect.gen(function* () {
     if (!text.reasoningPending || text.reasoningRound === undefined) return;
     const chunk = text.reasoningPending;
     const round = text.reasoningRound;
+    const textOffset = text.reasoningTextOffset;
     text.reasoningPending = "";
     text.reasoningPendingBytes = 0;
     text.reasoningDeadline = 0;
@@ -260,11 +268,18 @@ const make = Effect.gen(function* () {
       sequence: text.sequence,
       round,
       text: chunk,
+      ...(textOffset === undefined ? {} : { textOffset }),
     });
   }
 
   const pushReasoning = Effect.fnUntraced(
-    function* (text: RunText, round: number, delta: string, byteLength: number) {
+    function* (
+      text: RunText,
+      round: number,
+      delta: string,
+      byteLength: number,
+      textOffset?: number,
+    ) {
       if (!delta) return;
       if (textByConversation.get(text.run.conversationId) !== text) {
         return yield* Effect.fail("accessChanged" as const);
@@ -272,6 +287,9 @@ const make = Effect.gen(function* () {
       if (text.reasoningRound !== round) {
         clearLiveReasoningUnsafe(text);
         text.reasoningRound = round;
+        text.reasoningTextOffset = textOffset;
+      } else if (text.reasoningTextOffset === undefined && textOffset !== undefined) {
+        text.reasoningTextOffset = textOffset;
       }
       if (text.reasoningPendingBytes === 0) {
         text.reasoningDeadline = (yield* Clock.currentTimeMillis) + REASONING_FLUSH_MILLIS;
@@ -313,6 +331,7 @@ const make = Effect.gen(function* () {
         toolCallId: tool.toolCallId,
         tool: tool.tool,
         ...(tool.target === undefined ? {} : { target: tool.target }),
+        ...(tool.textOffset === undefined ? {} : { textOffset: tool.textOffset }),
       });
     },
     (effect) => textGate.withPermit(Effect.uninterruptible(effect)),
@@ -468,6 +487,7 @@ const make = Effect.gen(function* () {
         sequence,
         round: text.reasoningRound,
         text: text.reasoningPublished,
+        ...(text.reasoningTextOffset === undefined ? {} : { textOffset: text.reasoningTextOffset }),
       });
     }
     for (const tool of text.activeTools.values()) {
@@ -481,6 +501,7 @@ const make = Effect.gen(function* () {
         toolCallId: tool.toolCallId,
         tool: tool.tool,
         ...(tool.target === undefined ? {} : { target: tool.target }),
+        ...(tool.textOffset === undefined ? {} : { textOffset: tool.textOffset }),
       });
     }
     return { version: nextTransientVersion, events };
@@ -603,6 +624,7 @@ const make = Effect.gen(function* () {
         if (result.run.status === "interrupted") {
           for (const controller of active.get(input.runId) ?? []) controller.abort();
         }
+        notifySilanRunChanged();
       }
       yield* runs.publish(input.conversationId);
       return result;

@@ -45,6 +45,12 @@ import {
   workFollowUpTools,
 } from "./tools/workAndBotToolDefs.ts";
 import { executeWorkAndBotTool, type WorkAndBotToolActions } from "./tools/workAndBotTools.ts";
+import {
+  executeWebSearchTool,
+  webSearchTool,
+  webSearchToolEntry,
+  type WebSearchToolActions,
+} from "./tools/webSearchTool.ts";
 
 export {
   materialMetadata,
@@ -74,9 +80,10 @@ export const SILAN_TOOLS: ReadonlyArray<SilanModelToolDefinition> = toolInventor
   ({ access: _access, ...definition }) => definition,
 );
 
-const toolAccess = new Map<string, SilanToolAccess>(
-  toolInventory.map(({ name, access }): readonly [string, SilanToolAccess] => [name, access]),
-);
+const toolAccess = new Map<string, SilanToolAccess>([
+  ...toolInventory.map(({ name, access }): readonly [string, SilanToolAccess] => [name, access]),
+  [webSearchToolEntry.name, webSearchToolEntry.access],
+]);
 
 export interface SilanToolActorRole {
   readonly kind: "bot";
@@ -119,21 +126,37 @@ export interface SilanToolVisibilityState {
   readonly hasConversationWork: boolean;
   readonly hasEditableNote: boolean;
   readonly hasVisibleCredentials?: boolean | undefined;
+  readonly hasWorkCapability?: boolean | undefined;
+  readonly hasWebSearchCredential?: boolean | undefined;
   readonly actorRole?: SilanToolActorRole | undefined;
 }
 
 export function selectSilanTools(
   state: SilanToolVisibilityState,
 ): ReadonlyArray<SilanModelToolDefinition> {
-  return SILAN_TOOLS.filter((tool) => {
+  const baseTools = SILAN_TOOLS.filter((tool) => {
     if (!isToolAllowedForActor(tool.name, state.actorRole)) return false;
     if (tool.name === "recallToolResult" && !state.hasCompactedResults) return false;
     if (tool.name === "inspectMaterial" && !state.hasMaterials) return false;
     if (tool.name === "listCredentials" && state.hasVisibleCredentials !== true) return false;
     if (!state.hasConversationWork && workFollowUpTools.has(tool.name)) return false;
+    if (
+      state.hasWorkCapability === false &&
+      !state.hasConversationWork &&
+      tool.name === "proposeWork"
+    ) {
+      return false;
+    }
     if (!state.hasEditableNote && noteWriteTools.has(tool.name)) return false;
     return true;
   });
+  if (
+    state.hasWebSearchCredential === true &&
+    isToolAllowedForActor(webSearchTool.name, state.actorRole)
+  ) {
+    return [...baseTools, webSearchTool];
+  }
+  return baseTools;
 }
 
 export function isReadOnlySilanTool(call: SilanModelToolCall) {
@@ -145,7 +168,11 @@ export function isWriteSilanTool(call: SilanModelToolCall) {
 }
 
 export interface SilanToolActions
-  extends MaterialAndCredentialToolActions, WorkAndBotToolActions, MemoryToolActions {
+  extends
+    MaterialAndCredentialToolActions,
+    WorkAndBotToolActions,
+    MemoryToolActions,
+    WebSearchToolActions {
   readonly repeated: boolean;
   readonly notes: NoteActions;
 }
@@ -179,5 +206,7 @@ export const executeSilanTool = Effect.fn("SilanTools.execute")(function* (
   if (fromNote !== undefined) return fromNote;
   const fromMemory = yield* executeMemoryTool(call, actions, respond, privateSave);
   if (fromMemory !== undefined) return fromMemory;
+  const fromWebSearch = yield* executeWebSearchTool(call, actions, respond);
+  if (fromWebSearch !== undefined) return fromWebSearch;
   return respond({ error: "unknownTool" });
 });

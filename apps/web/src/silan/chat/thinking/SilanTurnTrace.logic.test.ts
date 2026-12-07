@@ -78,26 +78,31 @@ describe("SilanTurnTrace.logic", () => {
     ).toBe("settled");
   });
 
-  it("computes forward-gliding 72deg petal settle angles with trailing ochre alignment", () => {
-    const midCycle = computeSilanFlowerSettleAngles({
+  it("computes forward-gliding 72deg petal settle angles at constant 1.3s/petal speed across thinking and streaming", () => {
+    const midCycleStreaming = computeSilanFlowerSettleAngles({
       previousStage: "streaming",
       elapsedMs: 325,
     });
-    expect(midCycle.targetDeg).toBe(72);
-    expect(midCycle.primaryFromDeg).toBe(18);
-    expect(midCycle.ochreFromDeg).toBeLessThan(midCycle.primaryFromDeg);
+    const midCycleThinking = computeSilanFlowerSettleAngles({
+      previousStage: "thinking",
+      elapsedMs: 325,
+    });
+    expect(midCycleThinking).toEqual(midCycleStreaming);
+    expect(midCycleStreaming.targetDeg).toBe(72);
+    expect(midCycleStreaming.primaryFromDeg).toBe(18);
+    expect(midCycleStreaming.ochreFromDeg).toBeLessThan(midCycleStreaming.primaryFromDeg);
 
     const wrappedLag = computeSilanFlowerSettleAngles({
       previousStage: "thinking",
-      elapsedMs: 950,
+      elapsedMs: 1350,
     });
     expect(wrappedLag.targetDeg).toBe(72);
-    expect(wrappedLag.primaryFromDeg).toBeCloseTo(4, 1);
+    expect(wrappedLag.primaryFromDeg).toBeCloseTo(2.77, 1);
     expect(wrappedLag.ochreFromDeg).toBeLessThan(0);
 
     const nearRest = computeSilanFlowerSettleAngles({
       previousStage: "thinking",
-      elapsedMs: 905,
+      elapsedMs: 1305,
     });
     expect(nearRest.targetDeg).toBe(0);
   });
@@ -680,5 +685,43 @@ describe("SilanTurnTrace.logic", () => {
       reasoningText: "Just thinking with **inline bold** mid-sentence.",
     });
     expect(plainFallback.preSpeechHint).toBeNull();
+  });
+
+  it("maps webSearch tool steps into existing search disclosure bucket without new i18n verbs", () => {
+    const trace = projectSilanTurnTrace({
+      run: {
+        status: "completed",
+        failure: null,
+        materialNames: [],
+        activity: [
+          {
+            kind: "tool",
+            tool: "webSearch",
+            target: "Silan release notes",
+            durationMs: 340,
+            textOffset: 12,
+          },
+        ],
+      },
+      hasVisibleText: true,
+      bufferDraining: false,
+    });
+    expect(trace.metrics.searchCount).toBe(1);
+    expect(trace.items).toEqual([
+      {
+        kind: "step",
+        key: "tool-0-webSearch",
+        status: "done",
+        verb: "searchedRecords",
+        pill: {
+          kind: "inline",
+          drawerKey: "tool-0",
+          label: "Silan release notes",
+          detailKind: "tool",
+          toolName: "webSearch",
+        },
+        durationSeconds: "0.3",
+      },
+    ]);
   });
 });

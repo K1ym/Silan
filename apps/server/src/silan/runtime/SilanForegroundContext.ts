@@ -32,6 +32,7 @@ import type * as SilanRunControl from "./SilanRunControl.ts";
 import type * as SilanService from "./SilanService.ts";
 import type { RunExchange } from "./SilanStreamRound.ts";
 import { materialMetadata } from "./SilanTools.ts";
+import { selectWebSearchCredential } from "./tools/webSearchTool.ts";
 
 export type RuntimeRun = NonNullable<Effect.Success<ReturnType<SilanRunStore["Service"]["get"]>>>;
 export type RuntimeRunText = Effect.Success<
@@ -349,6 +350,24 @@ export interface ForegroundContextLoaderDeps {
   ) => Effect.Effect<SilanOwner, "accessChanged" | SqlError.SqlError>;
 }
 
+const RECENT_NOTE_ACTIVITY_SCAN_LIMIT = 32;
+
+function activityJsonMatches(
+  raw: string,
+  predicate: (entry: Record<string, unknown>) => boolean,
+): boolean {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return false;
+    return parsed.some(
+      (item): item is Record<string, unknown> =>
+        typeof item === "object" && item !== null && predicate(item as Record<string, unknown>),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps) {
   const {
     sql,
@@ -531,8 +550,7 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
         }
         const [toolFlags] = yield* sql<{
           readonly hasWork: number;
-          readonly hasNote: number;
-          readonly hasFound: number;
+          readonly hasNoteFromMessages: number;
         }>`
           SELECT
             EXISTS (
@@ -548,26 +566,49 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
                 AND conversation_id = ${initial.conversationId}
                 AND lifecycle = 'active'
                 AND json_extract(client_metadata_json, '$.noteReference.objectId') IS NOT NULL
-            ) OR EXISTS (
-              SELECT 1 FROM silan_runs r, json_each(r.activity_json)
-              WHERE r.environment_id = ${owner.environmentId}
-                AND r.owner_scope = ${owner.ownerScope}
-                AND r.conversation_id = ${initial.conversationId}
-                AND json_extract(value, '$.kind') = 'note'
-                AND json_extract(value, '$.tool') = 'createNote'
-            ) AS hasNote,
-            ${
-              hasFoundMaterials
-                ? sql`1`
-                : sql`EXISTS (
-                    SELECT 1 FROM silan_runs r, json_each(r.activity_json)
-                    WHERE r.environment_id = ${owner.environmentId}
-                      AND r.owner_scope = ${owner.ownerScope}
-                      AND r.run_id = ${initial.id}
-                      AND json_extract(value, '$.kind') = 'found'
-                  )`
-            } AS hasFound
+            ) AS hasNoteFromMessages
         `.pipe(Effect.orDie);
+        let hasConversationNote = (toolFlags?.hasNoteFromMessages ?? 0) === 1;
+        if (!hasConversationNote) {
+          const recentNoteRuns = yield* sql<{ readonly activityJson: string }>`
+            SELECT activity_json AS activityJson
+            FROM (
+              SELECT activity_json
+              FROM silan_runs
+              WHERE environment_id = ${owner.environmentId}
+                AND owner_scope = ${owner.ownerScope}
+                AND conversation_id = ${initial.conversationId}
+              ORDER BY rowid DESC
+              LIMIT ${RECENT_NOTE_ACTIVITY_SCAN_LIMIT}
+            )
+            WHERE instr(activity_json, '"createNote"') > 0
+            LIMIT 4
+          `.pipe(Effect.orDie);
+          hasConversationNote = recentNoteRuns.some(({ activityJson }) =>
+            activityJsonMatches(
+              activityJson,
+              (entry) => entry.kind === "note" && entry.tool === "createNote",
+            ),
+          );
+        }
+        let hasPersistedFoundMaterials = hasFoundMaterials;
+        if (!hasPersistedFoundMaterials) {
+          const [currentRunActivity] = yield* sql<{ readonly activityJson: string }>`
+            SELECT activity_json AS activityJson
+            FROM silan_runs
+            WHERE environment_id = ${owner.environmentId}
+              AND owner_scope = ${owner.ownerScope}
+              AND run_id = ${initial.id}
+            LIMIT 1
+          `.pipe(Effect.orDie);
+          if (
+            currentRunActivity &&
+            currentRunActivity.activityJson.includes('"found"') &&
+            activityJsonMatches(currentRunActivity.activityJson, (entry) => entry.kind === "found")
+          ) {
+            hasPersistedFoundMaterials = true;
+          }
+        }
         return {
           contextBasis,
           conversation,
@@ -577,8 +618,8 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
           upcomingItems,
           workingDefaults: disclosure.workingDefaults,
           hasConversationWork: (toolFlags?.hasWork ?? 0) === 1,
-          hasConversationNote: (toolFlags?.hasNote ?? 0) === 1,
-          hasPersistedFoundMaterials: (toolFlags?.hasFound ?? 0) === 1,
+          hasConversationNote,
+          hasPersistedFoundMaterials,
         };
       }),
     );
@@ -591,15 +632,28 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
     finalizing: boolean,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
+    const listContextCredentials: Effect.Effect<
+      ReadonlyArray<SilanCredentialSummary>,
+      SilanAccessDeniedError
+    > = service
+      .listRunCredentials(job, run, conversation.spaceId ?? null)
+      .pipe(Effect.catchTags({ SilanCredentialError: () => Effect.succeed([]) }));
     if (run.actorBot) {
-      const currentSpace =
-        !finalizing && conversation.spaceId
-          ? yield* service.getRunSpace(job, run, conversation.spaceId).pipe(
-              Effect.catchTags({
-                SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
-              }),
-            )
-          : undefined;
+      const [currentSpace, botCredentialRows] = finalizing
+        ? [undefined, [] as ReadonlyArray<SilanCredentialSummary>]
+        : yield* Effect.all(
+            [
+              conversation.spaceId
+                ? service.getRunSpace(job, run, conversation.spaceId)
+                : Effect.undefined,
+              listContextCredentials,
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(
+            Effect.catchTags({
+              SilanAccessDeniedError: () => Effect.fail("accessChanged" as const),
+            }),
+          );
       return {
         nowMs,
         externalTools: [],
@@ -610,26 +664,24 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
         nowSurface: undefined,
         currentSpace,
         availableCredentials: [],
+        hasAvailableExecutors: false,
+        webSearchCredential: selectWebSearchCredential(botCredentialRows, "bot"),
       };
     }
-    const listContextCredentials: Effect.Effect<
-      ReadonlyArray<SilanCredentialSummary>,
-      SilanAccessDeniedError
-    > = service
-      .listRunCredentials(job, run, conversation.spaceId ?? null)
-      .pipe(Effect.catchTags({ SilanCredentialError: () => Effect.succeed([]) }));
     const [
       { tools: externalTools, proposableWrites, canProposeWrite },
       { availableBots, currentGroup },
       nowSurface,
       currentSpace,
       availableCredentialRows,
+      availableExecutors,
     ] = finalizing
       ? [
           { tools: [], proposableWrites: [], canProposeWrite: false },
           { availableBots: [], currentGroup: undefined },
           undefined,
           undefined,
+          [],
           [],
         ]
       : yield* Effect.all(
@@ -648,6 +700,7 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
               ? service.getRunSpace(job, run, conversation.spaceId)
               : Effect.undefined,
             listContextCredentials,
+            service.listAvailableWorkExecutors(),
           ],
           { concurrency: "unbounded" },
         ).pipe(
@@ -665,6 +718,8 @@ export function createForegroundContextLoader(deps: ForegroundContextLoaderDeps)
       nowSurface,
       currentSpace,
       availableCredentials: sortAvailableCredentials(availableCredentialRows),
+      hasAvailableExecutors: availableExecutors.length > 0,
+      webSearchCredential: selectWebSearchCredential(availableCredentialRows, "silanMcp"),
     };
   });
 
@@ -692,6 +747,7 @@ export function createRoundReasoningRecorder(options: {
   readonly text: RuntimeRunText;
   readonly round: number;
   readonly roundStartedAt: number;
+  readonly getVisibleTextLength: () => number;
   readonly getTotalReasoningBytes: () => number;
   readonly addTotalReasoningBytes: (delta: number) => void;
 }) {
@@ -704,6 +760,7 @@ export function createRoundReasoningRecorder(options: {
     text,
     round,
     roundStartedAt,
+    getVisibleTextLength,
     getTotalReasoningBytes,
     addTotalReasoningBytes,
   } = options;
@@ -711,12 +768,14 @@ export function createRoundReasoningRecorder(options: {
   let roundReasoningBytes = 0;
   let roundReasoningTruncated = false;
   let roundReasoningStartedAt: number | undefined;
+  let roundReasoningTextOffset: number | undefined;
   let roundReasoningPersisted = false;
 
   const pushReasoning = Effect.fnUntraced(function* (delta: string) {
     if (!delta) return;
     if (roundReasoningStartedAt === undefined) {
       roundReasoningStartedAt = yield* Clock.currentTimeMillis;
+      roundReasoningTextOffset = getVisibleTextLength();
     }
     const remainingRound = SILAN_REASONING_MAX_BYTES_PER_ROUND - roundReasoningBytes;
     const remainingRun = SILAN_REASONING_MAX_BYTES_PER_RUN - getTotalReasoningBytes();
@@ -735,16 +794,18 @@ export function createRoundReasoningRecorder(options: {
     roundReasoning += clipped;
     roundReasoningBytes += clippedBytes;
     addTotalReasoningBytes(clippedBytes);
-    yield* control.pushReasoning(text, round, clipped, clippedBytes);
+    yield* control.pushReasoning(text, round, clipped, clippedBytes, roundReasoningTextOffset);
   });
 
   const flushRoundReasoning = Effect.fn("SilanRuntime.flushRoundReasoning")(function* () {
     const textToPersist = roundReasoning;
     const truncated = roundReasoningTruncated;
     const segmentStartedAt = roundReasoningStartedAt;
+    const segmentTextOffset = roundReasoningTextOffset;
     roundReasoning = "";
     roundReasoningTruncated = false;
     roundReasoningStartedAt = undefined;
+    roundReasoningTextOffset = undefined;
     if (!textToPersist.trim()) {
       yield* control.clearLiveReasoning(text);
       return;
@@ -761,6 +822,9 @@ export function createRoundReasoningRecorder(options: {
       text: textToPersist,
       ...(truncated ? { truncated: true as const } : {}),
       ...(durationMs === undefined ? {} : { durationMs }),
+      ...(segmentTextOffset !== undefined && segmentTextOffset > 0
+        ? { textOffset: segmentTextOffset }
+        : {}),
     };
     yield* control.flushText(text).pipe(Effect.ignore);
     yield* control

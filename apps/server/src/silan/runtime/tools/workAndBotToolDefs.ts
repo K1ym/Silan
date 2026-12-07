@@ -165,10 +165,6 @@ export const workAndBotToolEntries = [
           type: "string",
           description: "Active Bot ID from availableBots when delegating to a specific Bot.",
         },
-        projectId: {
-          type: "string",
-          description: "Target repository mount ID (挂载 inside a Space / 空间).",
-        },
         materialIds: {
           type: "array",
           items: { type: "string", minLength: 1, maxLength: 128 },
@@ -297,23 +293,6 @@ export const workAndBotToolEntries = [
         tenancy: {
           enum: ["permanent", "temporary"],
           description: "permanent = 常驻 Bot; temporary = 临时协作者.",
-        },
-        suggestedProjects: {
-          type: "array",
-          maxItems: 8,
-          description: "Suggested repository mounts (挂载) and roles.",
-          items: {
-            type: "object",
-            properties: {
-              projectId: { type: "string" },
-              role: {
-                enum: ["lead", "member", "reviewer"],
-                description: "lead = 主责; member = 成员; reviewer = 审查.",
-              },
-            },
-            required: ["projectId", "role"],
-            additionalProperties: false,
-          },
         },
         suggestedSpaces: {
           type: "array",

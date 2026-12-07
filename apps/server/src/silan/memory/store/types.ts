@@ -59,6 +59,7 @@ const sourcesJsonSchema = Schema.fromJsonString(
       kind: Schema.Literals(["userMessage", "workResult", "workVerification", "note"]),
       id: Schema.String,
       revision: SilanRevision,
+      blockId: Schema.optionalKey(SilanNoteBlockId),
     }),
   ),
 );

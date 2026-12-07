@@ -196,19 +196,38 @@ export const SilanRunActivity = Schema.Union([
     status: Schema.Literals(["completed", "failed"]),
     target: Schema.optionalKey(Schema.String),
     durationMs: Schema.optionalKey(NonNegativeInt),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
-  Schema.Struct({ kind: Schema.Literal("plan"), steps: SilanRunPlan }),
-  Schema.Struct({ kind: Schema.Literal("recovery"), recovered: SilanRunRecovery }),
-  Schema.Struct({ kind: Schema.Literal("budget"), limit: SilanRunBudget }),
-  Schema.Struct({ kind: Schema.Literal("title"), title: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("plan"),
+    steps: SilanRunPlan,
+    textOffset: Schema.optionalKey(NonNegativeInt),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("recovery"),
+    recovered: SilanRunRecovery,
+    textOffset: Schema.optionalKey(NonNegativeInt),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("budget"),
+    limit: SilanRunBudget,
+    textOffset: Schema.optionalKey(NonNegativeInt),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("title"),
+    title: Schema.String,
+    textOffset: Schema.optionalKey(NonNegativeInt),
+  }),
   Schema.Struct({
     kind: Schema.Literal("understanding"),
     action: Schema.Literals(["record", "revise", "retract", "proposeRule", "block", "unblock"]),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("memory"),
     action: Schema.Literals(["record", "revise"]),
     memoryKind: SilanMemoryKind,
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("space"),
@@ -223,6 +242,7 @@ export const SilanRunActivity = Schema.Union([
     ]),
     title: Schema.String,
     status: SilanSpaceStatus,
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("matter"),
@@ -237,12 +257,14 @@ export const SilanRunActivity = Schema.Union([
     ]),
     title: Schema.String,
     status: SilanMatter.fields.status,
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("inspection"),
     name: Schema.String,
     range: Schema.optionalKey(Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt })),
     durationMs: Schema.optionalKey(NonNegativeInt),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("note"),
@@ -251,6 +273,7 @@ export const SilanRunActivity = Schema.Union([
     revision: SilanRevision,
     title: Schema.optionalKey(Schema.String),
     durationMs: Schema.optionalKey(NonNegativeInt),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("bot"),
@@ -259,12 +282,14 @@ export const SilanRunActivity = Schema.Union([
     name: Schema.String,
     draft: Schema.optionalKey(SilanBotProposalDraft),
     durationMs: Schema.optionalKey(NonNegativeInt),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("providerSetup"),
     reason: Schema.Literal("needsCodingProvider"),
     card: SilanCodingProviderSetupCard,
     durationMs: Schema.optionalKey(NonNegativeInt),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("credentialRequest"),
@@ -272,6 +297,7 @@ export const SilanRunActivity = Schema.Union([
     label: Schema.String,
     serviceKind: Schema.optionalKey(SilanCredentialServiceKind),
     durationMs: Schema.optionalKey(NonNegativeInt),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("reasoning"),
@@ -279,6 +305,7 @@ export const SilanRunActivity = Schema.Union([
     text: Schema.String,
     truncated: Schema.optionalKey(Schema.Literal(true)),
     durationMs: Schema.optionalKey(NonNegativeInt),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("tool"),
@@ -287,6 +314,7 @@ export const SilanRunActivity = Schema.Union([
     durationMs: Schema.optionalKey(NonNegativeInt),
     mutating: Schema.optionalKey(Schema.Literal(true)),
     error: Schema.optionalKey(Schema.String),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
 ]);
 export type SilanRunActivity = typeof SilanRunActivity.Type;
@@ -401,6 +429,7 @@ const silanRunEventMembers = [
     runId: SilanRunId,
     round: PositiveInt,
     text: Schema.String,
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     ...runPosition,
@@ -409,6 +438,7 @@ const silanRunEventMembers = [
     toolCallId: Schema.String,
     tool: Schema.String,
     target: Schema.optionalKey(Schema.String),
+    textOffset: Schema.optionalKey(NonNegativeInt),
   }),
   Schema.Struct({
     ...runPosition,

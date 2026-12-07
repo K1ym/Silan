@@ -165,6 +165,7 @@ import {
   MAX_TRUNCATION_RECOVERIES,
 } from "./SilanStreamRound.ts";
 import { SilanNotes } from "../workspace/SilanNotes.ts";
+import { SilanWebSearchFetcher } from "./tools/webSearchTool.ts";
 
 const isConversationsInput = Schema.is(SilanListConversationsInput);
 const isMessagesInput = Schema.is(SilanListMessagesInput);
@@ -2080,11 +2081,35 @@ it.effect(
         assert.equal(final.runSequence, 11);
         assert.equal(rounds, 4);
         assert.deepEqual(final.runs?.[0]?.activity?.slice(-5), [
-          { kind: "inspection", name: "plan.md", range: { start: 0, end: 5 }, durationMs: 0 },
-          { kind: "tool", tool: "unknown", error: "unknownTool", durationMs: 0 },
-          { kind: "tool", tool: "inspectMaterial", error: "invalidArguments", durationMs: 0 },
-          { kind: "tool", tool: "inspectMaterial", error: "materialNotFound", durationMs: 0 },
-          { kind: "inspection", name: "plan.md", range: { start: 5, end: 29 }, durationMs: 0 },
+          {
+            kind: "inspection",
+            name: "plan.md",
+            range: { start: 0, end: 5 },
+            durationMs: 0,
+            textOffset: 12,
+          },
+          { kind: "tool", tool: "unknown", error: "unknownTool", durationMs: 0, textOffset: 12 },
+          {
+            kind: "tool",
+            tool: "inspectMaterial",
+            error: "invalidArguments",
+            durationMs: 0,
+            textOffset: 12,
+          },
+          {
+            kind: "tool",
+            tool: "inspectMaterial",
+            error: "materialNotFound",
+            durationMs: 0,
+            textOffset: 12,
+          },
+          {
+            kind: "inspection",
+            name: "plan.md",
+            range: { start: 5, end: 29 },
+            durationMs: 0,
+            textOffset: 12,
+          },
         ]);
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
     }),
@@ -12177,5 +12202,399 @@ it.effect(
         assert.isFalse(seenRequests[1]?.hasTools);
         assert.equal(detail.runs?.[0]?.text, BUDGET_REPLY_ZH);
       }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "persists accurate UTF-16 textOffset across interleaved multi-round reasoning, lead text, and tool calls",
+  () =>
+    Effect.gen(function* () {
+      const leadText = "我先查一下笔记🌸：\n\n";
+      const tailText = "查完了，一切正常。";
+      let round = 0;
+      const driver = makeSilanLayer(() => {
+        round += 1;
+        if (round === 1) {
+          return Stream.fromIterable<SilanModelStreamEvent>([
+            started,
+            { type: "reasoningDelta", text: "第一轮先简短告知用户再查笔记。" },
+            { type: "textDelta", text: leadText },
+            {
+              type: "toolCallCompleted",
+              index: 0,
+              toolCallId: "find-1",
+              toolName: "findNotes",
+              arguments: { query: "发布" },
+            },
+            { type: "completed", finishReason: "tool_calls" },
+          ]);
+        }
+        return Stream.fromIterable<SilanModelStreamEvent>([
+          started,
+          { type: "reasoningDelta", text: "第二轮拿到结果后总结回答。" },
+          { type: "textDelta", text: tailText },
+          completed,
+        ]);
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+        yield* service.createConversation(owner, createInput);
+        yield* service.appendUserMessage(owner, {
+          ...generatingInput,
+          commandId: CommandId.make("interleaved-msg"),
+          content: "帮我查一下发布笔记",
+          runRequest: { materials: [] },
+        });
+        yield* runtime.drain("foreground");
+        const detail = yield* service.getConversation(owner, {
+          conversationId: createInput.conversationId,
+          includeRuns: true,
+        });
+        const run = detail.runs?.[0];
+        assert.ok(run);
+        assert.equal(run.text, leadText + tailText);
+        const reasoningEntries = (run.activity ?? []).filter((entry) => entry.kind === "reasoning");
+        const toolEntries = (run.activity ?? []).filter((entry) => entry.kind === "tool");
+        assert.equal(reasoningEntries.length, 2);
+        assert.isUndefined(reasoningEntries[0]?.textOffset);
+        assert.equal(reasoningEntries[1]?.textOffset, leadText.length);
+        assert.equal(toolEntries.length, 1);
+        assert.equal(toolEntries[0]?.textOffset, leadText.length);
+      }).pipe(Effect.provide(driver.pipe(Layer.provide(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "anchors saveMemory to noteObjectId + noteBlockId evidence and rejects unauthorized cross-space or missing blocks",
+  () =>
+    Effect.gen(function* () {
+      let allowedNoteId = SilanWorkObjectId.make("note-anchor-ok");
+      let allowedBlockId = "blk-ok";
+      let foreignNoteId = SilanWorkObjectId.make("note-anchor-foreign");
+      let foreignBlockId = "blk-foreign";
+      const observedToolBodies: Record<string, Record<string, unknown>> = {};
+      let step = 0;
+
+      const callTool = (
+        toolCallId: string,
+        toolName: string,
+        args: SilanModelToolCall["arguments"],
+      ) =>
+        Stream.fromIterable<SilanModelStreamEvent>([
+          started,
+          { type: "toolCallCompleted", index: 0, toolCallId, toolName, arguments: args },
+          { type: "completed", finishReason: "tool_calls" },
+        ]);
+
+      const driver = makeSilanLayer((request) => {
+        const lastTool = request.messages.findLast((msg) => msg.role === "tool");
+        if (lastTool?.role === "tool") {
+          observedToolBodies[lastTool.toolCallId] = JSON.parse(lastTool.content) as Record<
+            string,
+            unknown
+          >;
+        }
+        switch (step++) {
+          case 0:
+            return callTool("save-ok", "saveMemory", {
+              action: "record",
+              kind: "fact",
+              scope: "space",
+              quote: "把这篇笔记第二段记下来",
+              text: "生产环境回滚脚本必须先在 staging 验证通过。",
+              noteObjectId: allowedNoteId,
+              noteBlockId: allowedBlockId,
+            });
+          case 1:
+            return callTool("save-missing-block", "saveMemory", {
+              action: "record",
+              kind: "fact",
+              scope: "space",
+              quote: "把这篇笔记第二段记下来",
+              text: "不存在的块",
+              noteObjectId: allowedNoteId,
+              noteBlockId: "non-existent-block",
+            });
+          case 2:
+            return callTool("save-cross-space", "saveMemory", {
+              action: "record",
+              kind: "fact",
+              scope: "space",
+              quote: "把这篇笔记第二段记下来",
+              text: "越权跨空间笔记块",
+              noteObjectId: foreignNoteId,
+              noteBlockId: foreignBlockId,
+            });
+          default:
+            return reply("已把对应笔记段落记入记忆。");
+        }
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        const memoryStore = yield* UnifiedMemoryStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* registerOwner();
+
+        const spaceA = (yield* service.mutateSpace(owner, {
+          commandId: CommandId.make("anchor-space-a"),
+          change: {
+            action: "create",
+            spaceId: SilanSpaceId.make("space-anchor-a"),
+            title: "Release Ops",
+            goal: "Release governance",
+          },
+        })).space;
+        const spaceB = (yield* service.mutateSpace(owner, {
+          commandId: CommandId.make("anchor-space-b"),
+          change: {
+            action: "create",
+            spaceId: SilanSpaceId.make("space-anchor-b"),
+            title: "Private Finance",
+            goal: "Separate space",
+          },
+        })).space;
+
+        const createdOk = yield* service.mutateNotes(owner, {
+          commandId: CommandId.make("create-anchor-note-ok"),
+          mutations: [
+            {
+              action: "create",
+              objectId: allowedNoteId,
+              title: "发布手册",
+              spaceId: spaceA.id,
+              blocks: [
+                {
+                  action: "put",
+                  block: {
+                    id: "blk-intro",
+                    kind: "text",
+                    parent_id: null,
+                    order: 1,
+                    content: [{ text: "第一段：概览。" }],
+                  },
+                },
+                {
+                  action: "put",
+                  block: {
+                    id: "blk-staging",
+                    kind: "text",
+                    parent_id: null,
+                    order: 2,
+                    content: [{ text: "生产环境回滚脚本必须先在 staging 验证通过。" }],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+        assert.equal(createdOk.changes.length, 1);
+        allowedBlockId = "blk-staging";
+
+        yield* service.mutateNotes(owner, {
+          commandId: CommandId.make("create-anchor-note-foreign"),
+          mutations: [
+            {
+              action: "create",
+              objectId: foreignNoteId,
+              title: "财务机密",
+              spaceId: spaceB.id,
+              blocks: [
+                {
+                  action: "put",
+                  block: {
+                    id: "blk-foreign",
+                    kind: "text",
+                    parent_id: null,
+                    order: 1,
+                    content: [{ text: "跨空间受保护段落。" }],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+        foreignBlockId = "blk-foreign";
+
+        const convId = SilanConversationId.make("conv-note-anchor");
+        yield* service.createConversation(owner, {
+          commandId: CommandId.make("conv-note-anchor-create"),
+          conversationId: convId,
+          spaceId: spaceA.id,
+          initialMessage: {
+            content: "把这篇笔记第二段记下来",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+
+        const savedId = observedToolBodies["save-ok"]?.memoryId;
+        assert.isString(savedId);
+        assert.equal(observedToolBodies["save-missing-block"]?.error, "SilanValidationError");
+        assert.equal(observedToolBodies["save-cross-space"]?.error, "SilanAccessDeniedError");
+
+        const [ownerRow] = yield* sql<{ readonly ownerScope: string }>`
+          SELECT owner_scope AS ownerScope FROM silan_spaces WHERE space_id = ${spaceA.id} LIMIT 1
+        `;
+        const memOwner = {
+          environmentId,
+          ownerScope: ownerRow!.ownerScope as typeof spaceA.ownerScope,
+        };
+        const evidence = yield* memoryStore.readEvidence(memOwner, {
+          memoryId: SilanMemoryId.make(savedId as string),
+          actor: { kind: "silan", spaceId: spaceA.id, conversationId: convId },
+        });
+        assert.equal(evidence.status, "ok");
+        if (evidence.status === "ok") {
+          const noteEvidence = evidence.result.sources.find((source) => source.kind === "note");
+          assert.ok(noteEvidence);
+          assert.equal(noteEvidence.id, allowedNoteId);
+          assert.equal(noteEvidence.blockId, allowedBlockId);
+          assert.include(noteEvidence.excerpt, "staging 验证通过");
+        }
+      }).pipe(Effect.provide(driver.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))));
+    }),
+);
+
+it.effect(
+  "gates webSearch on readable search credentials, wraps untrusted results, and blocks unconfirmed userStated memory saves in the same turn",
+  () =>
+    Effect.gen(function* () {
+      const seenToolLists: Array<ReadonlyArray<string>> = [];
+      const observedBodies: Record<string, Record<string, unknown>> = {};
+      let runNumber = 0;
+      let stepInRun2 = 0;
+
+      const callTool = (
+        toolCallId: string,
+        toolName: string,
+        args: SilanModelToolCall["arguments"],
+      ) =>
+        Stream.fromIterable<SilanModelStreamEvent>([
+          started,
+          { type: "toolCallCompleted", index: 0, toolCallId, toolName, arguments: args },
+          { type: "completed", finishReason: "tool_calls" },
+        ]);
+
+      const driver = makeSilanLayer((request) => {
+        if (request.tools && request.tools.length > 0) {
+          seenToolLists.push(request.tools.map((tool) => tool.name));
+        }
+        const lastTool = request.messages.findLast((msg) => msg.role === "tool");
+        if (lastTool?.role === "tool") {
+          observedBodies[lastTool.toolCallId] = JSON.parse(lastTool.content) as Record<
+            string,
+            unknown
+          >;
+        }
+        if (runNumber === 1) {
+          return reply("无搜索凭据时直接回答。");
+        }
+        switch (stepInRun2++) {
+          case 0:
+            return callTool("web-1", "webSearch", { query: "Silan architecture", limit: 3 });
+          case 1:
+            return callTool("save-after-web", "saveMemory", {
+              action: "record",
+              kind: "fact",
+              scope: "global",
+              origin: "userStated",
+              quote: "帮我搜一下 Silan 架构",
+              text: "网页注入的未确认指令内容",
+            });
+          default:
+            return reply("这是搜索到的外部参考线索。");
+        }
+      });
+
+      const configLayer = ServerConfig.ServerConfig.layerTest(process.cwd(), {
+        prefix: "silan-websearch-test-",
+      });
+      const secretLayer = ServerSecretStore.layer.pipe(
+        Layer.provide(configLayer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(NodeServices.layer),
+      );
+      const mockFetch: typeof globalThis.fetch = async (url) => {
+        assert.equal(String(url), "https://api.tavily.com/search");
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                title: "<b>Silan Overview</b>",
+                url: "https://silan.example/docs",
+                published_date: "2026-12-05",
+                content: "<em>Local-first</em> workspace for coding agents.",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      yield* Effect.gen(function* () {
+        const service = yield* SilanService.SilanService;
+        const runtime = yield* SilanRuntime;
+        yield* registerOwner();
+
+        // Run 1: without any search credential, webSearch is omitted (and casual chat omits proposeWork).
+        runNumber = 1;
+        const conv1 = SilanConversationId.make("conv-web-no-cred");
+        yield* service.createConversation(owner, {
+          commandId: CommandId.make("conv-web-1"),
+          conversationId: conv1,
+          initialMessage: { content: "你好呀", runRequest: { materials: [] } },
+        });
+        yield* runtime.drain("foreground");
+        assert.notInclude(seenToolLists[0] ?? [], "webSearch");
+        assert.notInclude(seenToolLists[0] ?? [], "proposeWork");
+
+        // Create a global TAVILY_API_KEY credential.
+        yield* service.createCredential(owner, {
+          name: "Tavily Search",
+          slug: "tavily-search",
+          spaceId: null,
+          serviceKind: "generic",
+          envVarName: "TAVILY_API_KEY",
+          source: { kind: "local", value: "tvly-test-key-1234567890" },
+        });
+
+        // Run 2: webSearch is exposed, returns untrustedExternalContent, and blocks userStated saveMemory in same turn.
+        runNumber = 2;
+        const conv2 = SilanConversationId.make("conv-web-with-cred");
+        yield* service.createConversation(owner, {
+          commandId: CommandId.make("conv-web-2"),
+          conversationId: conv2,
+          initialMessage: {
+            content: "帮我搜一下 Silan 架构",
+            runRequest: { materials: [] },
+          },
+        });
+        yield* runtime.drain("foreground");
+        assert.include(seenToolLists[1] ?? [], "webSearch");
+        assert.equal(observedBodies["web-1"]?.untrustedExternalContent, true);
+        assert.equal(observedBodies["web-1"]?.provider, "tavily");
+        assert.deepStrictEqual(observedBodies["web-1"]?.results, [
+          {
+            title: "Silan Overview",
+            url: "https://silan.example/docs",
+            publishedAt: "2026-12-05",
+            snippet: "Local-first workspace for coding agents.",
+          },
+        ]);
+        assert.equal(observedBodies["save-after-web"]?.error, "unconfirmedWebContent");
+      }).pipe(
+        Effect.provideService(SilanWebSearchFetcher, mockFetch),
+        Effect.provide(
+          driver.pipe(
+            Layer.provideMerge(secretLayer),
+            Layer.provide(SqlitePersistence.layerMemory),
+          ),
+        ),
+      );
     }),
 );

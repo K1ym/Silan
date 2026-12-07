@@ -1,15 +1,22 @@
 import type { CommandId } from "@t3tools/contracts";
 import {
   SilanMemoryId,
+  SilanRevision,
+  type SilanNoteBlockId,
   type SilanSpaceId,
   type SilanWorkObjectId,
 } from "@t3tools/contracts/silan/domain";
 import type { SilanMemoryScope } from "@t3tools/contracts/silan/memory";
-import { SilanAccessDeniedError, type SilanModelToolCall } from "@t3tools/contracts/silan/protocol";
+import {
+  SilanAccessDeniedError,
+  SilanValidationError,
+  type SilanModelToolCall,
+} from "@t3tools/contracts/silan/protocol";
 import { SilanWorkError } from "@t3tools/contracts/silan/work";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
@@ -18,6 +25,7 @@ import type { SilanExperiences } from "../memory/SilanExperiences.ts";
 import { verifyUserRetractGuard } from "../memory/SilanMemoryGuard.ts";
 import * as UnifiedMemoryStore from "../memory/SilanMemoryStore.ts";
 import type { SilanMemoryTemporal } from "../memory/SilanMemoryTemporal.ts";
+import { SilanCredentials } from "../foundation/SilanCredentials.ts";
 import { SilanJournalCommand, type SilanJob, type SilanOutbox } from "../foundation/SilanOutbox.ts";
 import type { SilanRunStore } from "../foundation/SilanRunStore.ts";
 import type { SilanOwner, SilanStore } from "../foundation/SilanStore.ts";
@@ -33,6 +41,10 @@ import {
   type SilanSaveMemoryActionResult,
 } from "./SilanTools.ts";
 import { toTemporalInput } from "./silanTemporalTools.ts";
+import {
+  executeWebSearchRequest,
+  type SelectedWebSearchCredential,
+} from "./tools/webSearchTool.ts";
 
 type RuntimeRun = NonNullable<Effect.Success<ReturnType<SilanRunStore["Service"]["get"]>>>;
 type DisclosureContext = Effect.Success<
@@ -66,7 +78,8 @@ export function resolveToolStartTarget(
   if (
     call.toolName === "findNotes" ||
     call.toolName === "findConversations" ||
-    call.toolName === "searchMemory"
+    call.toolName === "searchMemory" ||
+    call.toolName === "webSearch"
   ) {
     return summarizeSilanToolTarget(call.arguments.query);
   }
@@ -133,6 +146,9 @@ export interface ForegroundToolActionsDeps {
   readonly actorBotProfile?: RunActorBotProfile | undefined;
   readonly botMemoryActor?: BotMemoryActor | undefined;
   readonly currentSpace: CurrentSpace | undefined;
+  readonly webSearchCredential?: SelectedWebSearchCredential | undefined;
+  readonly hasUsedWebSearch: boolean;
+  readonly markHasUsedWebSearch: () => void;
   readonly disclosure: DisclosureContext;
   readonly contextBasisInput: string;
   readonly contextBasisTimeZone: string | undefined;
@@ -179,6 +195,9 @@ export function buildForegroundToolActions(
     actorBotProfile,
     botMemoryActor,
     currentSpace,
+    webSearchCredential,
+    hasUsedWebSearch,
+    markHasUsedWebSearch,
     disclosure,
     contextBasisInput,
     contextBasisTimeZone,
@@ -239,6 +258,40 @@ export function buildForegroundToolActions(
         ),
       ),
     currentSpace,
+    hasUsedWebSearch,
+    ...(webSearchCredential
+      ? {
+          webSearch: Effect.fn("SilanRuntime.webSearch")(function* (input: {
+            readonly query: string;
+            readonly limit: number;
+          }) {
+            const owner = yield* control
+              .fenceRunning(job, run)
+              .pipe(Effect.mapError(() => "webSearchUnavailable" as const));
+            const credentials = yield* Effect.serviceOption(SilanCredentials);
+            if (Option.isNone(credentials)) {
+              return yield* Effect.fail("webSearchUnavailable" as const);
+            }
+            const resolved = yield* credentials.value
+              .resolveForExecution(owner, {
+                credentialId: webSearchCredential.credentialId,
+                spaceId: conversation.spaceId ?? null,
+                target: actorBotProfile ? "bot" : "silanMcp",
+                actorKind: actorBotProfile ? "bot" : "silanMcp",
+                actorRef: actorBotProfile ? actorBotProfile.bot.id : run.id,
+              })
+              .pipe(Effect.mapError(() => "webSearchUnavailable" as const));
+            const response = yield* executeWebSearchRequest({
+              provider: webSearchCredential.provider,
+              apiKey: resolved.value,
+              query: input.query,
+              limit: input.limit,
+            });
+            markHasUsedWebSearch();
+            return response;
+          }),
+        }
+      : {}),
     listMountableProjects: () => service.listRunMountableProjects(job, run),
     listBotTemplates: () => service.listRunBotTemplates(job, run),
     createBotFromTemplate: (input) => service.createRunBotFromTemplate(job, run, commandId, input),
@@ -591,6 +644,58 @@ export function buildForegroundToolActions(
                   ),
               }),
             );
+            // Runs inside the saveMemory tool span; untraced avoids duplicate per-call child spans.
+            const resolveNoteAnchor = Effect.fnUntraced(function* (
+              noteObjectId: SilanWorkObjectId | undefined,
+              noteBlockId: SilanNoteBlockId | undefined,
+            ) {
+              if (noteObjectId === undefined) return undefined;
+              const [noteRow] = yield* sql<{
+                readonly revision: number;
+                readonly spaceId: string | null;
+              }>`
+                SELECT o.revision, o.space_id AS spaceId
+                FROM silan_work_objects AS o
+                JOIN silan_note_pages AS p
+                  ON p.environment_id = o.environment_id
+                 AND p.owner_scope = o.owner_scope
+                 AND p.object_id = o.object_id
+                WHERE o.environment_id = ${owner.environmentId}
+                  AND o.owner_scope = ${owner.ownerScope}
+                  AND o.object_id = ${noteObjectId}
+                  AND o.kind = 'note'
+                  AND o.lifecycle <> 'deleted'
+                LIMIT 1
+              `.pipe(Effect.orDie);
+              if (!noteRow) {
+                return yield* new SilanValidationError({ reason: "invalidNoteReference" });
+              }
+              const activeSpaceId = conversation.spaceId ?? null;
+              if (noteRow.spaceId !== null && noteRow.spaceId !== activeSpaceId) {
+                return yield* new SilanAccessDeniedError({});
+              }
+              if (noteBlockId !== undefined) {
+                const [blockRow] = yield* sql<{ readonly present: number }>`
+                  SELECT 1 AS present
+                  FROM silan_note_blocks
+                  WHERE environment_id = ${owner.environmentId}
+                    AND owner_scope = ${owner.ownerScope}
+                    AND object_id = ${noteObjectId}
+                    AND block_id = ${noteBlockId}
+                    AND block_json IS NOT NULL
+                  LIMIT 1
+                `.pipe(Effect.orDie);
+                if (!blockRow) {
+                  return yield* new SilanValidationError({ reason: "invalidNoteReference" });
+                }
+              }
+              return {
+                kind: "note" as const,
+                id: noteObjectId,
+                revision: SilanRevision.make(noteRow.revision),
+                ...(noteBlockId !== undefined ? { blockId: noteBlockId } : {}),
+              };
+            });
             const bumpEpoch = Effect.gen(function* () {
               const next = yield* store.advanceEpoch(owner, now);
               if (!(yield* runs.advanceContextEpoch(run, job.lease, next))) {
@@ -613,7 +718,8 @@ export function buildForegroundToolActions(
 
             let result: SilanSaveMemoryActionResult;
             if (input.action === "record") {
-              const source = yield* captureSource;
+              const userMessageSource = yield* captureSource;
+              const noteAnchor = yield* resolveNoteAnchor(input.noteObjectId, input.noteBlockId);
               const resolvedScope = yield* resolveSaveScope(input.scope, input.spaceId);
               const entry = yield* unifiedMemory.record(owner, {
                 id: deterministicId,
@@ -630,7 +736,10 @@ export function buildForegroundToolActions(
                 ...(input.inferenceCategory !== undefined
                   ? { inferenceCategory: input.inferenceCategory }
                   : {}),
-                source,
+                source: noteAnchor ?? userMessageSource,
+                ...(noteAnchor !== undefined
+                  ? { supportingSources: [userMessageSource], reference: noteAnchor }
+                  : {}),
                 evidenceQuote: input.quote,
                 ...(input.replacesMemoryId !== undefined && !actorBotProfile
                   ? {
@@ -692,7 +801,8 @@ export function buildForegroundToolActions(
                   });
                 }
               }
-              const source = yield* captureSource;
+              const userMessageSource = yield* captureSource;
+              const noteAnchor = yield* resolveNoteAnchor(input.noteObjectId, input.noteBlockId);
               const revisedScope =
                 input.scope !== undefined
                   ? yield* resolveSaveScope(input.scope, input.spaceId)
@@ -714,7 +824,10 @@ export function buildForegroundToolActions(
                 ...(input.inferenceCategory !== undefined
                   ? { inferenceCategory: input.inferenceCategory }
                   : {}),
-                source,
+                source: noteAnchor ?? userMessageSource,
+                ...(noteAnchor !== undefined
+                  ? { supportingSources: [userMessageSource], reference: noteAnchor }
+                  : {}),
                 evidenceQuote: input.quote,
                 transitionUserSaid: currentTurnUserText,
                 now,

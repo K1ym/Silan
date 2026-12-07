@@ -201,8 +201,12 @@ export function summarizeCompactedToolCall(call: SilanModelToolCall): string | u
 export function attachActivityDuration(
   activity: SilanRunActivity | undefined,
   durationMs: number,
+  textOffset?: number,
 ): SilanRunActivity | undefined {
   if (!activity) return undefined;
+  const shouldAttachOffset =
+    textOffset !== undefined && textOffset > 0 && activity.textOffset === undefined;
+  const offsetProp = shouldAttachOffset ? { textOffset } : {};
   switch (activity.kind) {
     case "tool":
     case "inspection":
@@ -210,9 +214,9 @@ export function attachActivityDuration(
     case "bot":
     case "providerSetup":
     case "credentialRequest":
-      return { ...activity, durationMs };
+      return { ...activity, durationMs, ...offsetProp };
     default:
-      return activity;
+      return shouldAttachOffset ? { ...activity, textOffset } : activity;
   }
 }
 

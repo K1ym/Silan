@@ -595,12 +595,14 @@ interface RunText {
 export interface SilanLiveReasoning {
   readonly round: number;
   readonly text: string;
+  readonly textOffset?: number;
 }
 
 export interface SilanActiveTool {
   readonly toolCallId: string;
   readonly tool: string;
   readonly target?: string;
+  readonly textOffset?: number;
 }
 
 export interface SilanRunsState {
@@ -740,9 +742,12 @@ export function applySilanRunEvent(
   if (event.type === "reasoningDelta") {
     if (backward || event.text.length === 0) return state;
     const existing = state.liveReasoning.get(event.runId);
+    const sameRound = existing?.round === event.round;
+    const textOffset = sameRound ? (existing.textOffset ?? event.textOffset) : event.textOffset;
     const nextReasoning: SilanLiveReasoning = {
       round: event.round,
-      text: existing?.round === event.round ? existing.text + event.text : event.text,
+      text: sameRound ? existing.text + event.text : event.text,
+      ...(textOffset === undefined ? {} : { textOffset }),
     };
     const activeTools = state.activeTools.has(event.runId)
       ? (() => {
@@ -765,6 +770,7 @@ export function applySilanRunEvent(
       toolCallId: event.toolCallId,
       tool: event.tool,
       ...(event.target === undefined ? {} : { target: event.target }),
+      ...(event.textOffset === undefined ? {} : { textOffset: event.textOffset }),
     };
     return {
       ...state,

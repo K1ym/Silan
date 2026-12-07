@@ -1,8 +1,10 @@
 import {
   SilanBotId,
   SilanMemoryId,
+  SilanNoteBlockId,
   SilanRevision,
   SilanSpaceId,
+  SilanWorkObjectId,
   silanInferenceCategories,
   silanWorkingRuleKeys,
   silanWorkingRuleValues,
@@ -168,6 +170,14 @@ export const coreMemoryToolEntries = [
         replacesMemoryId: idProperty,
         memoryId: idProperty,
         expectedRevision: revisionProperty,
+        noteObjectId: {
+          ...idProperty,
+          description: "Optional Notes page ID to anchor as structured block evidence.",
+        },
+        noteBlockId: {
+          ...idProperty,
+          description: "Optional block ID within noteObjectId (requires noteObjectId).",
+        },
       },
       required: ["action", "quote"],
       additionalProperties: false,
@@ -263,6 +273,8 @@ const SaveMemoryArguments = Schema.Struct({
   replacesMemoryId: Schema.optionalKey(SilanMemoryId),
   memoryId: Schema.optionalKey(SilanMemoryId),
   expectedRevision: Schema.optionalKey(SilanRevision),
+  noteObjectId: Schema.optionalKey(SilanWorkObjectId),
+  noteBlockId: Schema.optionalKey(SilanNoteBlockId),
 });
 const decodeSaveMemory = Schema.decodeUnknownResult(SaveMemoryArguments, noteArgs);
 
@@ -280,6 +292,8 @@ export type SilanSaveMemoryActionInput =
       readonly tags?: ReadonlyArray<string> | undefined;
       readonly temporal?: Exclude<SaveMemoryTemporalArg, null> | undefined;
       readonly replacesMemoryId?: SilanMemoryId | undefined;
+      readonly noteObjectId?: SilanWorkObjectId | undefined;
+      readonly noteBlockId?: SilanNoteBlockId | undefined;
     }
   | {
       readonly action: "revise";
@@ -295,6 +309,8 @@ export type SilanSaveMemoryActionInput =
       readonly inferenceCategory?: SilanInferenceCategory | undefined;
       readonly tags?: ReadonlyArray<string> | undefined;
       readonly temporal?: SaveMemoryTemporalArg | undefined;
+      readonly noteObjectId?: SilanWorkObjectId | undefined;
+      readonly noteBlockId?: SilanNoteBlockId | undefined;
     }
   | {
       readonly action: "retract";
@@ -319,6 +335,7 @@ export type SilanSaveMemoryActionResult =
 
 export interface MemoryToolActions {
   readonly currentSpace?: CurrentSpaceContext | undefined;
+  readonly hasUsedWebSearch?: boolean | undefined;
   readonly userEvidence: { readonly id: SilanMessageId; readonly text: string };
   readonly proposeWorkingRule: (
     proposal: SilanWorkingRuleProposal,
@@ -577,6 +594,16 @@ export const executeMemoryTool = Effect.fnUntraced(function* (
         "quote must be an exact excerpt of 1 to 240 characters from the current user message.",
       );
     }
+    if (args.noteBlockId !== undefined && args.noteObjectId === undefined) {
+      return invalid("noteBlockId requires noteObjectId.");
+    }
+    if (
+      (args.noteObjectId !== undefined || args.noteBlockId !== undefined) &&
+      args.action !== "record" &&
+      args.action !== "revise"
+    ) {
+      return invalid("noteObjectId and noteBlockId are only valid for record or revise.");
+    }
     const activeSpaceId = actions.currentSpace?.spaceId;
     let actionInput: SilanSaveMemoryActionInput;
     if (args.action === "record") {
@@ -587,6 +614,21 @@ export const executeMemoryTool = Effect.fnUntraced(function* (
       const origin = args.origin ?? (args.inferenceCategory ? "silanInferred" : "userStated");
       if (args.inferenceCategory !== undefined && origin !== "silanInferred") {
         return invalid("inferenceCategory is only valid when origin is silanInferred.");
+      }
+      if (
+        actions.hasUsedWebSearch === true &&
+        origin === "userStated" &&
+        args.noteObjectId === undefined
+      ) {
+        return respond(
+          {
+            error: "unconfirmedWebContent",
+            message:
+              "Unconfirmed web search results cannot be saved as userStated long-term memory in the same turn; confirm with the user first or save as silanInferred candidate.",
+          },
+          undefined,
+          privateSave,
+        );
       }
       if (args.spaceId !== undefined) {
         if (args.scope !== undefined && args.scope !== "space") {
@@ -635,6 +677,8 @@ export const executeMemoryTool = Effect.fnUntraced(function* (
           ? { temporal: args.temporal }
           : {}),
         ...(args.replacesMemoryId !== undefined ? { replacesMemoryId: args.replacesMemoryId } : {}),
+        ...(args.noteObjectId !== undefined ? { noteObjectId: args.noteObjectId } : {}),
+        ...(args.noteBlockId !== undefined ? { noteBlockId: args.noteBlockId } : {}),
       };
     } else if (args.action === "revise") {
       const text = args.text?.trim();
@@ -643,6 +687,21 @@ export const executeMemoryTool = Effect.fnUntraced(function* (
       }
       if (args.inferenceCategory !== undefined && args.origin && args.origin !== "silanInferred") {
         return invalid("inferenceCategory is only valid when origin is silanInferred.");
+      }
+      if (
+        actions.hasUsedWebSearch === true &&
+        (args.origin ?? "userStated") === "userStated" &&
+        args.noteObjectId === undefined
+      ) {
+        return respond(
+          {
+            error: "unconfirmedWebContent",
+            message:
+              "Unconfirmed web search results cannot be saved as userStated long-term memory in the same turn; confirm with the user first or save as silanInferred candidate.",
+          },
+          undefined,
+          privateSave,
+        );
       }
       if (args.spaceId !== undefined) {
         if (args.scope !== undefined && args.scope !== "space") {
@@ -682,6 +741,8 @@ export const executeMemoryTool = Effect.fnUntraced(function* (
           : {}),
         ...(args.tags ? { tags: args.tags.map((tag) => tag.trim()).filter(Boolean) } : {}),
         ...(args.temporal !== undefined ? { temporal: args.temporal } : {}),
+        ...(args.noteObjectId !== undefined ? { noteObjectId: args.noteObjectId } : {}),
+        ...(args.noteBlockId !== undefined ? { noteBlockId: args.noteBlockId } : {}),
       };
     } else if (args.action === "retract") {
       if (!args.memoryId || args.expectedRevision === undefined) {

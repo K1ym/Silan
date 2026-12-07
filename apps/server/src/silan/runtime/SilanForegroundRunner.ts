@@ -236,6 +236,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
     let hasFoundMaterials = false;
     let hasRunProposedWork = false;
     let hasCreatedNote = false;
+    let hasUsedWebSearch = false;
     const seeded = seedCredentialContinuationExchange(initial, partialReply, visibleText);
     let exchange = seeded.exchange;
     const hasSeededCredentialContinuation = seeded.hasSeededCredentialContinuation;
@@ -377,6 +378,8 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         nowSurface,
         currentSpace,
         availableCredentials,
+        hasAvailableExecutors,
+        webSearchCredential,
       } = yield* loadRoundSurfaces(job, run, conversation, contextBasis, finalizing);
       const externalByName = new Map(externalTools.map((tool) => [tool.name, tool]));
       const externalToolDefs = externalTools.map(({ name, parameters }) => ({ name, parameters }));
@@ -396,14 +399,19 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
           noteReference ? [{ inputMessageId, ...noteReference }] : [],
         );
         const steeringMaterials = steer.flatMap(({ materials }) => materials.map(materialMetadata));
+        const hasRoundMaterials =
+          contextBasis.materials.length > 0 || steeringMaterials.length > 0 || hasFoundMaterials;
+        const hasWorkCapability =
+          hasConversationWork ||
+          hasRunProposedWork ||
+          hasAvailableExecutors ||
+          hasRoundMaterials ||
+          currentSpace !== undefined;
         const roundTools: ReadonlyArray<SilanModelToolDefinition> = finalizing
           ? []
           : [
               ...selectSilanTools({
-                hasMaterials:
-                  contextBasis.materials.length > 0 ||
-                  steeringMaterials.length > 0 ||
-                  hasFoundMaterials,
+                hasMaterials: hasRoundMaterials,
                 hasCompactedResults: compacted.length > 0,
                 hasConversationWork: hasConversationWork || hasRunProposedWork,
                 hasEditableNote:
@@ -413,6 +421,8 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
                   contextBasis.noteReference !== undefined ||
                   steeringNotes.length > 0,
                 hasVisibleCredentials: availableCredentials.length > 0,
+                hasWorkCapability,
+                hasWebSearchCredential: webSearchCredential !== undefined,
                 ...(actorRole ? { actorRole } : {}),
               }),
               ...(canProposeWrite ? [proposeMcpWriteTool] : []),
@@ -574,6 +584,7 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         text,
         round: iteration + 1,
         roundStartedAt,
+        getVisibleTextLength: () => visibleText.length,
         getTotalReasoningBytes: () => totalReasoningBytes,
         addTotalReasoningBytes: (delta) => {
           totalReasoningBytes += delta;
@@ -749,6 +760,12 @@ export function createForegroundRunner(deps: ForegroundRunnerDeps) {
         ...(actorBotProfile ? { actorBotProfile } : {}),
         ...(botMemoryActor ? { botMemoryActor } : {}),
         currentSpace,
+        webSearchCredential,
+        hasUsedWebSearch,
+        markHasUsedWebSearch: () => {
+          hasUsedWebSearch = true;
+        },
+        getVisibleTextLength: () => visibleText.length,
         disclosure,
         contextBasisInput: contextBasis.input,
         contextBasisTimeZone: contextBasis.timeZone,

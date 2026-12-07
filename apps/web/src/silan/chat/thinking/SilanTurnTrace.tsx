@@ -63,6 +63,7 @@ export function SilanTurnTrace({
   reasoningSegments,
   thinkingDurationMs,
   liveTools,
+  forceSettled,
 }: {
   readonly hostRef: ScopedThreadRef;
   readonly explicitEnvironmentId?: EnvironmentId | undefined;
@@ -105,6 +106,7 @@ export function SilanTurnTrace({
   readonly reasoningSegments?: ReadonlyArray<SilanReasoningSegmentInput> | undefined;
   readonly thinkingDurationMs?: number | undefined;
   readonly liveTools?: ReadonlyArray<SilanLiveToolInput> | undefined;
+  readonly forceSettled?: boolean | undefined;
 }) {
   const gt = useGT();
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY);
@@ -113,10 +115,11 @@ export function SilanTurnTrace({
     (project) => project.environmentId === hostRef.environmentId,
   );
 
+  const effectiveRun = forceSettled ? { ...run, status: "completed" as const } : run;
   const trace = projectSilanTurnTrace({
-    run,
-    hasVisibleText,
-    bufferDraining,
+    run: effectiveRun,
+    hasVisibleText: forceSettled ? true : hasVisibleText,
+    bufferDraining: forceSettled ? false : bufferDraining,
     ...(hideBudgetOutcome ? { hideBudgetOutcome: true } : {}),
     conversationId,
     messageCreatedAt,
@@ -187,7 +190,12 @@ export function SilanTurnTrace({
   useLayoutEffect(() => {
     const prev = stageTimingRef.current;
     const nowMs = performance.now();
-    stageTimingRef.current = { stage: trace.stage, startedAtMs: nowMs };
+    const prevActive = prev.stage === "thinking" || prev.stage === "streaming";
+    const nextActive = trace.stage === "thinking" || trace.stage === "streaming";
+    // Both active stages share the same continuous 1.3s/petal CSS rotation; keep startedAtMs across thinking <-> streaming so settle phase stays exact.
+    const nextStartedAtMs =
+      prevActive && nextActive && prev.startedAtMs > 0 ? prev.startedAtMs : nowMs;
+    stageTimingRef.current = { stage: trace.stage, startedAtMs: nextStartedAtMs };
 
     if (
       reducedMotion ||

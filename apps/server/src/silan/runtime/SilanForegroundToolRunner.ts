@@ -60,6 +60,7 @@ import {
   writeCallTarget,
   type SilanToolActorRole,
 } from "./SilanTools.ts";
+import type { SelectedWebSearchCredential } from "./tools/webSearchTool.ts";
 
 const decodeMcpProposal = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -110,6 +111,10 @@ export interface RoundToolExecutorDeps {
   readonly actorBotProfile?: RunActorBotProfile | undefined;
   readonly botMemoryActor?: BotMemoryActor | undefined;
   readonly currentSpace: CurrentSpace | undefined;
+  readonly webSearchCredential?: SelectedWebSearchCredential | undefined;
+  readonly hasUsedWebSearch: boolean;
+  readonly markHasUsedWebSearch: () => void;
+  readonly getVisibleTextLength: () => number;
   readonly disclosure: DisclosureContext;
   readonly contextBasisInput: string;
   readonly contextBasisTimeZone: string | undefined;
@@ -165,6 +170,10 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
     actorBotProfile,
     botMemoryActor,
     currentSpace,
+    webSearchCredential,
+    hasUsedWebSearch,
+    markHasUsedWebSearch,
+    getVisibleTextLength,
     disclosure,
     contextBasisInput,
     contextBasisTimeZone,
@@ -304,6 +313,7 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
     }
     yield* hooks.emit({ phase: "preTool", runId: run.id, tool: call.toolName });
     const toolStartedAt = yield* Clock.currentTimeMillis;
+    const toolTextOffset = getVisibleTextLength();
     const externalTarget = summarizeSilanToolTarget(external?.label);
     const toolStartTarget = resolveToolStartTarget(
       call,
@@ -317,6 +327,7 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
         toolCallId: call.toolCallId,
         tool: call.toolName,
         ...(toolStartTarget === undefined ? {} : { target: toolStartTarget }),
+        textOffset: toolTextOffset,
       });
     }
     let dispatched = false;
@@ -406,6 +417,9 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
         ...(actorBotProfile ? { actorBotProfile } : {}),
         ...(botMemoryActor ? { botMemoryActor } : {}),
         currentSpace,
+        webSearchCredential,
+        hasUsedWebSearch,
+        markHasUsedWebSearch,
         disclosure,
         contextBasisInput,
         contextBasisTimeZone,
@@ -457,7 +471,7 @@ export function createRoundToolExecutor(deps: RoundToolExecutorDeps) {
     const toolDurationMs = Math.max(0, (yield* Clock.currentTimeMillis) - toolStartedAt);
     const outcome = {
       ...rawOutcome,
-      activity: attachActivityDuration(rawOutcome.activity, toolDurationMs),
+      activity: attachActivityDuration(rawOutcome.activity, toolDurationMs, toolTextOffset),
     };
     const activityHasError =
       outcome.activity?.kind === "tool" && outcome.activity.error !== undefined;
