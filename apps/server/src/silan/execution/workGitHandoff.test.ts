@@ -507,8 +507,8 @@ describe("Silan v1.2 Wave 1-C: options passthrough, named worktree, git handoff,
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const baseTemp = yield* fs.makeTempDirectoryScoped({ prefix: "silan-git-handoff-" });
-        const publicRepoDir = path.join(baseTemp, "silan-public");
-        const hqRepoDir = path.join(baseTemp, "silan-hq");
+        const publicRepoDir = path.join(baseTemp, "acme-app");
+        const hqRepoDir = path.join(baseTemp, "acme-docs");
 
         // Bootstrap git repositories using a real GitVcsDriver.
         const bootstrapGitLayer = GitVcsDriver.layer.pipe(
@@ -553,7 +553,7 @@ describe("Silan v1.2 Wave 1-C: options passthrough, named worktree, git handoff,
           },
           {
             id: hqProjectId,
-            title: "silan-hq",
+            title: "acme-docs",
             workspaceRoot: hqRepoDir,
             repositoryIdentity: null,
             faviconPath: null,
@@ -627,7 +627,7 @@ describe("Silan v1.2 Wave 1-C: options passthrough, named worktree, git handoff,
           });
           assert.strictEqual(failedHandoff.collectionStatus, "failed");
 
-          // 4. Create dual-mounted Space ("silan" + "silan-hq") and propose two correlated Works.
+          // 4. Create dual-mounted Space ("silan" + "acme-docs") and propose two correlated Works.
           const createdSpace = yield* spaces.mutate(
             Effect.succeed(owner),
             {
