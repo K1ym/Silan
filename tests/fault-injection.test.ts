@@ -5,9 +5,10 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import type { CapToken } from "../packages/kernel/src/index.ts";
-import { Microkernel, sha256Hex } from "../packages/kernel/src/index.ts";
+import type { CapToken, ClockSource } from "../packages/kernel/src/index.ts";
+import { KERNEL_SCHEMA_VERSION, Microkernel, sha256Hex } from "../packages/kernel/src/index.ts";
 import { runSandboxedScript } from "../packages/sandbox/src/index.ts";
 
 const WORKER_SCRIPT = path.join(path.dirname(new URL(import.meta.url).pathname), "worker-crash.ts");
@@ -719,6 +720,1012 @@ test("T12: Revocation epoch blocks pre-dispatch (0 sink writes) and honestly fla
       });
       assert.equal(postRes.state, "Confirmed");
       assert.equal(postRes.outcomeDetail, "RevokedPostDispatch:CompensationRequired");
+    } finally {
+      k.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// T13–T15: Ring-0 v0.1.1 Security Seam Closure (C1 Payload Hash, C2 Lease, C3 Auth CAS)
+// ============================================================================
+
+class ControllableTestClock implements ClockSource {
+  wallMs: number;
+  bootMs: number;
+  monoMs: number;
+  constructor(wallMs = 1_800_000_000_000, bootMs = 100_000, monoMs = 100_000) {
+    this.wallMs = wallMs;
+    this.bootMs = bootMs;
+    this.monoMs = monoMs;
+  }
+  wallNowMs(): number {
+    return this.wallMs;
+  }
+  bootNowMs(): number {
+    return this.bootMs;
+  }
+  monoNowMs(): number {
+    return this.monoMs;
+  }
+}
+
+function makeFileCap(k: Microkernel, target: string, execExpiresBootMs?: number): CapToken {
+  const exp = execExpiresBootMs ?? k.clock.bootNowMs() + 60_000;
+  return {
+    id: `cap-file-${crypto.randomBytes(3).toString("hex")}`,
+    issuer: "human",
+    subject: "agent",
+    compartment: "main",
+    allowedActions: [{ right: "Commit", target, purpose: "file_write", worldScope: "real" }],
+    issuedEpoch: k.getAuthorityEpoch(),
+    execExpiresBootMs: exp,
+    kekExpiresBootMs: exp,
+    worldScope: "real",
+    maxDisclosureBits: 0,
+  };
+}
+
+test("T13: dispatchFileEffect rejects tampered payload (PayloadHashMismatch), snapshots bytes, and blocks cross-dispatch", async () => {
+  const dir = makeTempDir("t13");
+  try {
+    const target = path.join(dir, "doc.txt");
+    fs.writeFileSync(target, "ORIGINAL_T13\n", "utf8");
+
+    let onFsUuidCheck: (() => void) | undefined;
+    const clock = new ControllableTestClock(1_800_000_000_000, 100_000, 100_000);
+    const k = new Microkernel({
+      dir,
+      clock,
+      resourceLimits: { money: 500, disk: 1024 * 1024 },
+      fsUuidResolver: () => {
+        onFsUuidCheck?.();
+        return "dev:t13";
+      },
+    });
+    registerStandardPorts(k);
+    try {
+      const prep = k.prepareFileEffect({
+        effectId: "eff-t13-a",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: target,
+        newContent: Buffer.from("A"),
+        mutexTuple: `file:${target}`,
+        cap: makeFileCap(k, target),
+      });
+      assert.equal(prep.state, "Prepared");
+      k.authorizeEffect(prep.effectId, "human");
+      assert.equal(k.getEffect(prep.effectId)?.state, "Authorized");
+
+      // Cross-dispatch guard: file effect ID cannot be executed via dispatchExternalEffect
+      let extCalls = 0;
+      await assert.rejects(
+        () =>
+          k.dispatchExternalEffect(prep.effectId, async () => {
+            extCalls += 1;
+            return { ok: true };
+          }),
+        /InvalidEffectKind/,
+      );
+      assert.equal(extCalls, 0);
+      assert.equal(k.getEffect(prep.effectId)?.state, "Authorized");
+
+      // Tampered payload B must be rejected BEFORE creating temp or touching target
+      assert.throws(() => k.dispatchFileEffect(prep.effectId, Buffer.from("B")), /PayloadHashMismatch/);
+      assert.equal(fs.readFileSync(target, "utf8"), "ORIGINAL_T13\n");
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-tmp-")).length, 0);
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-conflict-")).length, 0);
+      assert.equal(k.getEffect(prep.effectId)?.state, "Authorized");
+      assert.equal(k.getResourceSnapshot().spent.disk, 0);
+
+      // Post-hash caller Buffer mutation during dispatch must NOT corrupt written file bytes
+      const mutBuf = Buffer.from("A");
+      onFsUuidCheck = () => {
+        mutBuf.write("Z");
+      };
+      const okRes = k.dispatchFileEffect(prep.effectId, mutBuf);
+      onFsUuidCheck = undefined;
+      assert.equal(okRes.state, "Confirmed");
+      assert.equal(fs.readFileSync(target, "utf8"), "A");
+
+      // Even if target changed externally, tampered payload must throw PayloadHashMismatch (never write ConflictDraft!)
+      const prepConflict = k.prepareFileEffect({
+        effectId: "eff-t13-conflict",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: target,
+        newContent: Buffer.from("APPROVED_A"),
+        mutexTuple: `file:${target}`,
+        cap: makeFileCap(k, target, clock.bootNowMs() + 1_000),
+      });
+      k.authorizeEffect(prepConflict.effectId, "human");
+      fs.writeFileSync(target, "EXTERNAL_DIRTY_EDIT", "utf8");
+      assert.throws(() => k.dispatchFileEffect(prepConflict.effectId, Buffer.from("TAMPERED_B")), /PayloadHashMismatch/);
+      assert.equal(fs.readFileSync(target, "utf8"), "EXTERNAL_DIRTY_EDIT");
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-conflict-")).length, 0);
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-tmp-")).length, 0);
+      assert.equal(k.getEffect(prepConflict.effectId)?.state, "Authorized");
+
+      // Combined expired lease + mismatched payload must still throw PayloadHashMismatch without releasing reservation!
+      clock.bootMs += 2_000;
+      clock.wallMs += 2_000;
+      assert.throws(() => k.dispatchFileEffect(prepConflict.effectId, Buffer.from("WRONG_EXPIRED")), /PayloadHashMismatch/);
+      assert.equal(k.getEffect(prepConflict.effectId)?.state, "Authorized");
+      assert.equal(k.getResourceSnapshot().liveReserved.disk, Buffer.byteLength("APPROVED_A"));
+
+      // Cross-dispatch guard: external effect ID cannot be executed via dispatchFileEffect
+      const extPrep = k.prepareExternalEffect({
+        effectId: "eff-t13-ext",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t13:kind",
+        sinkId: "sink-t13",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: {},
+        cap: makeCap(k, "sink-t13", "Export"),
+        cost: { money: 10 },
+        authorizedByHuman: true,
+      });
+      assert.throws(() => k.dispatchFileEffect(extPrep.effectId, Buffer.from("X")), /InvalidEffectKind/);
+      assert.equal(k.getEffect(extPrep.effectId)?.state, "Authorized");
+
+      // Reserved sinkId 'local_fs' rejected at prepareExternalEffect with zero reservation
+      const moneyBeforeReserved = k.getResourceSnapshot().liveReserved.money;
+      assert.throws(
+        () =>
+          k.prepareExternalEffect({
+            effectId: "eff-t13-reserved-sink",
+            portId: "bank-http",
+            declaredClass: "irreversible",
+            mutexTuple: "ext:t13:reserved",
+            sinkId: "local_fs",
+            idempotent: false,
+            probeMode: "monotonic_cursor",
+            preWatermark: "0",
+            payload: {},
+            cap: makeCap(k, "local_fs", "Export"),
+            cost: { money: 15 },
+            authorizedByHuman: true,
+          }),
+        /InvalidEffectKind/,
+      );
+      assert.equal(k.getResourceSnapshot().liveReserved.money, moneyBeforeReserved);
+
+      // Staged temp file tampered in-place during afterTmpFsync must throw PayloadHashMismatch and leave target untouched
+      const stagedTarget = path.join(dir, "staged.txt");
+      fs.writeFileSync(stagedTarget, "STAGED_ORIG\n", "utf8");
+      const prepStaged = k.prepareFileEffect({
+        effectId: "eff-t13-staged-tamper",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: stagedTarget,
+        newContent: Buffer.from("GOOD_STAGED"),
+        mutexTuple: `file:${stagedTarget}`,
+        cap: makeFileCap(k, stagedTarget),
+      });
+      k.authorizeEffect(prepStaged.effectId, "human");
+      assert.throws(
+        () =>
+          k.dispatchFileEffect(prepStaged.effectId, Buffer.from("GOOD_STAGED"), {
+            afterTmpFsync: () => {
+              fs.writeFileSync(prepStaged.tmpPath, "EVIL_STAGED");
+            },
+          }),
+        /PayloadHashMismatch/,
+      );
+      assert.equal(fs.readFileSync(stagedTarget, "utf8"), "STAGED_ORIG\n");
+      assert.equal(k.getEffect(prepStaged.effectId)?.state, "Authorized");
+
+      // Staged temp file swapped for symlink to unrelated victim file must throw PayloadHashMismatch WITHOUT truncating victim
+      const victimPath = path.join(dir, "victim.txt");
+      fs.writeFileSync(victimPath, "UNRELATED_VICTIM_DATA", "utf8");
+      const prepSymlink = k.prepareFileEffect({
+        effectId: "eff-t13-symlink-swap",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: path.join(dir, "staged2.txt"),
+        newContent: Buffer.from("GOOD_2"),
+        mutexTuple: `file:${path.join(dir, "staged2.txt")}`,
+        cap: makeFileCap(k, path.join(dir, "staged2.txt")),
+      });
+      k.authorizeEffect(prepSymlink.effectId, "human");
+      assert.throws(
+        () =>
+          k.dispatchFileEffect(prepSymlink.effectId, Buffer.from("GOOD_2"), {
+            afterTmpFsync: () => {
+              fs.unlinkSync(prepSymlink.tmpPath);
+              fs.symlinkSync(victimPath, prepSymlink.tmpPath);
+            },
+          }),
+        /PayloadHashMismatch/,
+      );
+      assert.equal(fs.readFileSync(victimPath, "utf8"), "UNRELATED_VICTIM_DATA");
+      assert.equal(k.getEffect(prepSymlink.effectId)?.state, "Authorized");
+
+      // Extending through reconcileFileEffects() must ALSO leave symlinked victim file 100% intact (0 truncation!)
+      k.reconcileFileEffects();
+      assert.equal(fs.readFileSync(victimPath, "utf8"), "UNRELATED_VICTIM_DATA");
+      // Remove the attacker-planted symlink manually so subsequent temp assertions stay clean
+      fs.unlinkSync(prepSymlink.tmpPath);
+
+      // Cancellation during afterTmpFsync must throw EffectNotAuthorized AND clean up staged temp file
+      const cancelTarget = path.join(dir, "cancel-tmp.txt");
+      fs.writeFileSync(cancelTarget, "CANCEL_ORIG\n", "utf8");
+      const prepCancelTmp = k.prepareFileEffect({
+        effectId: "eff-t13-cancel-tmp",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: cancelTarget,
+        newContent: Buffer.from("CANCEL_NEW"),
+        mutexTuple: `file:${cancelTarget}`,
+        cap: makeFileCap(k, cancelTarget),
+      });
+      k.authorizeEffect(prepCancelTmp.effectId, "human");
+      assert.throws(
+        () =>
+          k.dispatchFileEffect(prepCancelTmp.effectId, Buffer.from("CANCEL_NEW"), {
+            afterTmpFsync: () => {
+              k.cancelEffect(prepCancelTmp.effectId);
+            },
+          }),
+        /EffectNotAuthorized/,
+      );
+      assert.equal(fs.existsSync(prepCancelTmp.tmpPath), false);
+      assert.equal(fs.readFileSync(cancelTarget, "utf8"), "CANCEL_ORIG\n");
+    } finally {
+      k.close();
+    }
+
+    // Staged file tampered during final clock callback (both final rename & conflict rename) must NEVER publish or Confirm
+    const dirCb = makeTempDir("t13-cb");
+    try {
+      let onClockRead: (() => void) | undefined;
+      const cbClock: ClockSource = {
+        wallNowMs: () => {
+          onClockRead?.();
+          return 1_800_000_000_000;
+        },
+        bootNowMs: () => 100_000,
+        monoNowMs: () => 100_000,
+      };
+      const kCb = new Microkernel({ dir: dirCb, clock: cbClock });
+      registerStandardPorts(kCb);
+      try {
+        // Branch A: Final rename path
+        const cbTargetA = path.join(dirCb, "cb-final.txt");
+        fs.writeFileSync(cbTargetA, "ORIG", "utf8");
+        const prepA = kCb.prepareFileEffect({
+          effectId: "eff-t13-cb-final",
+          portId: "det-sys",
+          declaredClass: "irreversible",
+          targetPath: cbTargetA,
+          newContent: Buffer.from("GOOD"),
+          mutexTuple: `file:${cbTargetA}`,
+          cap: makeFileCap(kCb, cbTargetA),
+        });
+        kCb.authorizeEffect(prepA.effectId, "human");
+        assert.throws(
+          () =>
+            kCb.dispatchFileEffect(prepA.effectId, Buffer.from("GOOD"), {
+              afterTmpFsync: () => {
+                onClockRead = () => {
+                  onClockRead = undefined;
+                  fs.writeFileSync(prepA.tmpPath, "DIFF");
+                };
+              },
+            }),
+          /PayloadHashMismatch/,
+        );
+        onClockRead = undefined;
+        assert.equal(fs.readFileSync(cbTargetA, "utf8"), "ORIG");
+        assert.notEqual(kCb.getEffect(prepA.effectId)?.state, "Confirmed");
+
+        // Branch B: Conflict rename path
+        const cbTargetB = path.join(dirCb, "cb-conflict.txt");
+        fs.writeFileSync(cbTargetB, "ORIG", "utf8");
+        const prepB = kCb.prepareFileEffect({
+          effectId: "eff-t13-cb-conflict",
+          portId: "det-sys",
+          declaredClass: "irreversible",
+          targetPath: cbTargetB,
+          newContent: Buffer.from("GOOD"),
+          mutexTuple: `file:${cbTargetB}`,
+          cap: makeFileCap(kCb, cbTargetB),
+        });
+        kCb.authorizeEffect(prepB.effectId, "human");
+        assert.throws(
+          () =>
+            kCb.dispatchFileEffect(prepB.effectId, Buffer.from("GOOD"), {
+              afterTmpFsync: () => {
+                fs.writeFileSync(cbTargetB, "EXT!");
+                onClockRead = () => {
+                  onClockRead = undefined;
+                  fs.writeFileSync(prepB.tmpPath, "DIFF");
+                };
+              },
+            }),
+          /PayloadHashMismatch/,
+        );
+        onClockRead = undefined;
+        assert.equal(fs.readdirSync(dirCb).filter((f) => f.startsWith(".silan-conflict-")).length, 0);
+        assert.equal(fs.readFileSync(cbTargetB, "utf8"), "EXT!");
+
+        // Branch C: External edit to target during final clock callback -> ConflictDraft (never overwrites!)
+        const cbTargetC = path.join(dirCb, "cb-target-dirty.txt");
+        fs.writeFileSync(cbTargetC, "ORIG", "utf8");
+        const prepC = kCb.prepareFileEffect({
+          effectId: "eff-t13-cb-target-dirty",
+          portId: "det-sys",
+          declaredClass: "irreversible",
+          targetPath: cbTargetC,
+          newContent: Buffer.from("GOOD"),
+          mutexTuple: `file:${cbTargetC}`,
+          cap: makeFileCap(kCb, cbTargetC),
+        });
+        kCb.authorizeEffect(prepC.effectId, "human");
+        const resC = kCb.dispatchFileEffect(prepC.effectId, Buffer.from("GOOD"), {
+          afterTmpFsync: () => {
+            onClockRead = () => {
+              onClockRead = undefined;
+              fs.writeFileSync(cbTargetC, "LATE_EXTERNAL_EDIT");
+            };
+          },
+        });
+        onClockRead = undefined;
+        assert.equal(resC.state, "Reconciled");
+        assert.equal(resC.outcomeDetail, "ConflictDraft");
+        assert.equal(fs.readFileSync(cbTargetC, "utf8"), "LATE_EXTERNAL_EDIT");
+        assert.equal(resC.conflictPath ? fs.readFileSync(resC.conflictPath, "utf8") : "", "GOOD");
+
+        // Recovery must NOT follow a symlink at targetPath to falsely confirm postHash
+        const symlinkTarget = path.join(dirCb, "target-link.txt");
+        const decoyPost = path.join(dirCb, "decoy-post.txt");
+        fs.writeFileSync(symlinkTarget, "ORIG_S", "utf8");
+        fs.writeFileSync(decoyPost, "POST_S", "utf8");
+        const prepLinkTarget = kCb.prepareFileEffect({
+          effectId: "eff-t13-link-target",
+          portId: "det-sys",
+          declaredClass: "irreversible",
+          targetPath: symlinkTarget,
+          newContent: Buffer.from("POST_S"),
+          mutexTuple: `file:${symlinkTarget}`,
+          cap: makeFileCap(kCb, symlinkTarget),
+        });
+        kCb.authorizeEffect(prepLinkTarget.effectId, "human");
+        fs.unlinkSync(symlinkTarget);
+        fs.symlinkSync(decoyPost, symlinkTarget);
+        const recLink = kCb.reconcileFileEffects().find((r) => r.effectId === prepLinkTarget.effectId);
+        assert.equal(recLink?.state, "Reconciled");
+        assert.equal(recLink?.outcomeDetail, "Conflict/Diverged");
+
+        // Recovery must NOT falsely confirm an empty payload when targetPath does not exist on disk
+        const missingEmptyTarget = path.join(dirCb, "missing-empty.txt");
+        const prepEmpty = kCb.prepareFileEffect({
+          effectId: "eff-t13-empty-missing",
+          portId: "det-sys",
+          declaredClass: "irreversible",
+          targetPath: missingEmptyTarget,
+          newContent: Buffer.alloc(0),
+          mutexTuple: `file:${missingEmptyTarget}`,
+          cap: makeFileCap(kCb, missingEmptyTarget),
+        });
+        kCb.authorizeEffect(prepEmpty.effectId, "human");
+        const recEmpty = kCb.reconcileFileEffects().find((r) => r.effectId === prepEmpty.effectId);
+        assert.equal(recEmpty?.state, "Reconciled");
+        assert.equal(recEmpty?.outcomeDetail, "Reconciled-NeverDispatched");
+        assert.equal(fs.existsSync(missingEmptyTarget), false);
+      } finally {
+        kCb.close();
+      }
+    } finally {
+      fs.rmSync(dirCb, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("T14: Expired exec_expires_boot_ms blocks file & external dispatch with Reconciled/LeaseExpiredPreDispatch and 0 side effects", async () => {
+  let postCount = 0;
+  const server = http.createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/exec") {
+      postCount += 1;
+      res.writeHead(200).end("OK");
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const dir = makeTempDir("t14");
+  const dirV1 = makeTempDir("t14-v1");
+  const dirV3 = makeTempDir("t14-v3");
+  const dirReboot = makeTempDir("t14-reboot");
+  try {
+    const clock = new ControllableTestClock(1_800_000_000_000, 100_000, 100_000);
+    const target = path.join(dir, "leased.txt");
+    fs.writeFileSync(target, "INITIAL_T14\n", "utf8");
+
+    let onFsUuid: (() => string | void) | undefined;
+    const k = new Microkernel({
+      dir,
+      clock,
+      resourceLimits: { money: 200, disk: 1024 * 1024 },
+      fsUuidResolver: () => {
+        const override = onFsUuid?.();
+        return typeof override === "string" ? override : "dev:t14";
+      },
+    });
+    registerStandardPorts(k);
+    try {
+      const t = clock.bootNowMs();
+      const leaseExp = t + 1_000;
+      const fileContent = Buffer.from("AFTER_LEASE_EXPIRY");
+
+      const filePrep = k.prepareFileEffect({
+        effectId: "eff-t14-file",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: target,
+        newContent: fileContent,
+        mutexTuple: `file:${target}`,
+        cap: makeFileCap(k, target, leaseExp),
+        cost: { money: 30 },
+      });
+      k.authorizeEffect(filePrep.effectId, "human");
+
+      const extCap: CapToken = {
+        ...makeCap(k, "ext-sink", "Export"),
+        execExpiresBootMs: leaseExp,
+        kekExpiresBootMs: leaseExp,
+      };
+      const extPrep = k.prepareExternalEffect({
+        effectId: "eff-t14-ext",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t14:1",
+        sinkId: "ext-sink",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amt: 70 },
+        cap: extCap,
+        cost: { money: 70 },
+      });
+      k.authorizeEffect(extPrep.effectId, "human");
+
+      assert.equal(k.getResourceSnapshot().liveReserved.money, 100);
+      assert.equal(k.getResourceSnapshot().liveReserved.disk, fileContent.byteLength);
+
+      // Advance continuous boot clock past execExpiresBootMs (t + 2000 > t + 1000)
+      clock.bootMs = t + 2_000;
+      clock.monoMs += 2_000;
+      clock.wallMs += 2_000;
+
+      const fileRes = k.dispatchFileEffect(filePrep.effectId, fileContent);
+      assert.equal(fileRes.state, "Reconciled");
+      assert.equal(fileRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(fs.readFileSync(target, "utf8"), "INITIAL_T14\n");
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-tmp-")).length, 0);
+      assert.equal(k.getEffect(filePrep.effectId)?.state, "Reconciled");
+      assert.equal(k.getEffect(filePrep.effectId)?.exposure_json, "{}");
+
+      const extRes = await k.dispatchExternalEffect(extPrep.effectId, async () => {
+        await fetch(`${baseUrl}/exec`, { method: "POST" });
+        return { ok: true };
+      });
+      assert.equal(extRes.state, "Reconciled");
+      assert.equal(extRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(postCount, 0);
+      assert.equal(k.getEffect(extPrep.effectId)?.state, "Reconciled");
+      assert.equal(k.getEffect(extPrep.effectId)?.exposure_json, "{}");
+
+      // Reserved quota & unsettled exposure must return to 0 with 0 spend
+      const snap = k.getResourceSnapshot();
+      assert.equal(snap.liveReserved.money, 0);
+      assert.equal(snap.liveReserved.disk, 0);
+      assert.equal(snap.unsettledExposure.money, 0);
+      assert.equal(snap.unsettledExposure.disk, 0);
+      assert.equal(snap.spent.money, 0);
+      assert.equal(snap.spent.disk, 0);
+
+      // Mid-dispatch expiry during fsUuidResolver must block BEFORE opening temp file
+      const midTarget = path.join(dir, "mid-leased.txt");
+      fs.writeFileSync(midTarget, "MID_ORIG\n", "utf8");
+      const midExp = clock.bootNowMs() + 500;
+      const midPrep = k.prepareFileEffect({
+        effectId: "eff-t14-mid-mount",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: midTarget,
+        newContent: Buffer.from("MID_NEW"),
+        mutexTuple: `file:${midTarget}`,
+        cap: makeFileCap(k, midTarget, midExp),
+      });
+      k.authorizeEffect(midPrep.effectId, "human");
+      onFsUuid = () => {
+        clock.bootMs = midExp + 100;
+        clock.wallMs += 600;
+      };
+      const midRes = k.dispatchFileEffect(midPrep.effectId, Buffer.from("MID_NEW"));
+      onFsUuid = undefined;
+      assert.equal(midRes.state, "Reconciled");
+      assert.equal(midRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(fs.readFileSync(midTarget, "utf8"), "MID_ORIG\n");
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-tmp-")).length, 0);
+
+      // Mid-dispatch expiry right before rename (during afterTmpFsync) blocks renameSync and cleans up temp
+      const preRenExp = clock.bootNowMs() + 500;
+      const preRenPrep = k.prepareFileEffect({
+        effectId: "eff-t14-mid-rename",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: midTarget,
+        newContent: Buffer.from("MID_NEW_2"),
+        mutexTuple: `file:${midTarget}`,
+        cap: makeFileCap(k, midTarget, preRenExp),
+      });
+      k.authorizeEffect(preRenPrep.effectId, "human");
+      const preRenRes = k.dispatchFileEffect(preRenPrep.effectId, Buffer.from("MID_NEW_2"), {
+        afterTmpFsync: () => {
+          clock.bootMs = preRenExp + 100;
+          clock.wallMs += 600;
+        },
+      });
+      assert.equal(preRenRes.state, "Reconciled");
+      assert.equal(preRenRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(fs.readFileSync(midTarget, "utf8"), "MID_ORIG\n");
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-tmp-")).length, 0);
+
+      // Expiry during fsUuidResolver with mount mismatch must reconcile & release quota (not stall in OutcomeUnknown)
+      const mmExp = clock.bootNowMs() + 500;
+      const mmPrep = k.prepareFileEffect({
+        effectId: "eff-t14-mount-exp",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: midTarget,
+        newContent: Buffer.from("MM_EXP"),
+        mutexTuple: `file:${midTarget}`,
+        cap: makeFileCap(k, midTarget, mmExp),
+      });
+      k.authorizeEffect(mmPrep.effectId, "human");
+      onFsUuid = () => {
+        clock.bootMs = mmExp + 100;
+        clock.wallMs += 600;
+        return "dev:DIFFERENT_MOUNT";
+      };
+      const mmRes = k.dispatchFileEffect(mmPrep.effectId, Buffer.from("MM_EXP"));
+      onFsUuid = undefined;
+      assert.equal(mmRes.state, "Reconciled");
+      assert.equal(mmRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(k.getResourceSnapshot().liveReserved.disk, 0);
+
+      // Expiry at early ConflictDraft branch & pre-rename ConflictDraft branch must publish 0 conflict files
+      const earlyConflictTarget = path.join(dir, "early-conflict.txt");
+      fs.writeFileSync(earlyConflictTarget, "EC_ORIG\n", "utf8");
+      const ecExp = clock.bootNowMs() + 500;
+      const ecPrep = k.prepareFileEffect({
+        effectId: "eff-t14-early-conflict-exp",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: earlyConflictTarget,
+        newContent: Buffer.from("EC_NEW"),
+        mutexTuple: `file:${earlyConflictTarget}`,
+        cap: makeFileCap(k, earlyConflictTarget, ecExp),
+      });
+      k.authorizeEffect(ecPrep.effectId, "human");
+      fs.writeFileSync(earlyConflictTarget, "EC_EXTERNAL_DIRTY\n", "utf8");
+      onFsUuid = () => {
+        clock.bootMs = ecExp + 100;
+        clock.wallMs += 600;
+      };
+      const ecRes = k.dispatchFileEffect(ecPrep.effectId, Buffer.from("EC_NEW"));
+      onFsUuid = undefined;
+      assert.equal(ecRes.state, "Reconciled");
+      assert.equal(ecRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-conflict-")).length, 0);
+
+      const prcExp = clock.bootNowMs() + 500;
+      const prcPrep = k.prepareFileEffect({
+        effectId: "eff-t14-prerename-conflict-exp",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: earlyConflictTarget,
+        newContent: Buffer.from("PRC_NEW"),
+        mutexTuple: `file:${earlyConflictTarget}`,
+        cap: makeFileCap(k, earlyConflictTarget, prcExp),
+      });
+      k.authorizeEffect(prcPrep.effectId, "human");
+      const prcRes = k.dispatchFileEffect(prcPrep.effectId, Buffer.from("PRC_NEW"), {
+        afterTmpFsync: () => {
+          fs.writeFileSync(earlyConflictTarget, "PRC_EXTERNAL_DIRTY\n", "utf8");
+          clock.bootMs = prcExp + 100;
+          clock.wallMs += 600;
+        },
+      });
+      assert.equal(prcRes.state, "Reconciled");
+      assert.equal(prcRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-conflict-")).length, 0);
+      assert.equal(fs.readdirSync(dir).filter((f) => f.startsWith(".silan-tmp-")).length, 0);
+
+      // Expired Prepared effect rejected at authorizeEffect immediately releases quota & mutex
+      const authExp = clock.bootNowMs() + 100;
+      const prepExpiredAuth = k.prepareExternalEffect({
+        effectId: "eff-t14-auth-exp",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t14:auth-exp",
+        sinkId: "ext-sink",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: {},
+        cap: { ...makeCap(k, "ext-sink", "Export"), execExpiresBootMs: authExp, kekExpiresBootMs: authExp },
+        cost: { money: 40 },
+      });
+      assert.equal(k.getResourceSnapshot().liveReserved.money, 40);
+      clock.bootMs = authExp + 50;
+      clock.wallMs += 150;
+      assert.throws(() => k.authorizeEffect(prepExpiredAuth.effectId, "human"), /LeaseExpiredPreDispatch/);
+      assert.equal(k.getEffect(prepExpiredAuth.effectId)?.state, "Reconciled");
+      assert.equal(k.getResourceSnapshot().liveReserved.money, 0);
+
+      // Unsafe lease value (1e16) rejected at prepare; NaN boot clock fails closed
+      assert.throws(
+        () =>
+          k.prepareExternalEffect({
+            effectId: "eff-t14-unsafe-int",
+            portId: "bank-http",
+            declaredClass: "irreversible",
+            mutexTuple: "ext:t14:unsafe",
+            sinkId: "ext-sink",
+            idempotent: false,
+            probeMode: "monotonic_cursor",
+            preWatermark: "0",
+            payload: {},
+            cap: { ...makeCap(k, "ext-sink", "Export"), execExpiresBootMs: 1e16 },
+            cost: { money: 1 },
+            authorizedByHuman: true,
+          }),
+        /CapDenied/,
+      );
+      const savedBoot = clock.bootMs;
+      clock.bootMs = Number.NaN;
+      assert.throws(() => k.checkClockOrTrap(), /InvalidClockReading/);
+      clock.bootMs = savedBoot;
+    } finally {
+      k.close();
+    }
+
+    // Boot-clock reset across simulated reboot must NEVER resurrect persisted deadlines
+    const clockBoot1 = new ControllableTestClock(1_800_000_000_000, 100_000, 100_000);
+    const kBoot1 = new Microkernel({ dir: dirReboot, clock: clockBoot1, resourceLimits: { money: 200 } });
+    registerStandardPorts(kBoot1);
+    try {
+      kBoot1.prepareExternalEffect({
+        effectId: "eff-reboot-1",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:reboot:1",
+        sinkId: "ext-sink",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: {},
+        cap: { ...makeCap(kBoot1, "ext-sink", "Export"), execExpiresBootMs: 101_000 },
+        cost: { money: 25 },
+        authorizedByHuman: true,
+      });
+    } finally {
+      kBoot1.close();
+    }
+    const clockBoot2 = new ControllableTestClock(1_800_000_060_000, 5_000, 5_000);
+    const kBoot2 = new Microkernel({ dir: dirReboot, clock: clockBoot2, resourceLimits: { money: 200 } });
+    registerStandardPorts(kBoot2);
+    try {
+      const rebootRes = await kBoot2.dispatchExternalEffect("eff-reboot-1", async () => {
+        await fetch(`${baseUrl}/exec`, { method: "POST" });
+        return { ok: true };
+      });
+      assert.equal(rebootRes.state, "Reconciled");
+      assert.equal(rebootRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(postCount, 0);
+      assert.equal(kBoot2.getResourceSnapshot().liveReserved.money, 0);
+
+      // Prepare another effect on boot 2, then simulate reboot where new uptime is higher than prepare bootMs
+      // (still <= execExpiresBootMs) while wall time advanced past deadline -> wall bound MUST still fail closed!
+      kBoot2.prepareExternalEffect({
+        effectId: "eff-reboot-2",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:reboot:2",
+        sinkId: "ext-sink",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: {},
+        cap: { ...makeCap(kBoot2, "ext-sink", "Export"), execExpiresBootMs: 6_000 },
+        cost: { money: 25 },
+        authorizedByHuman: true,
+      });
+    } finally {
+      kBoot2.close();
+    }
+    const clockBoot3 = new ControllableTestClock(1_800_000_120_000, 5_500, 5_500);
+    const kBoot3 = new Microkernel({ dir: dirReboot, clock: clockBoot3, resourceLimits: { money: 200 } });
+    registerStandardPorts(kBoot3);
+    try {
+      const rebootRes2 = await kBoot3.dispatchExternalEffect("eff-reboot-2", async () => {
+        await fetch(`${baseUrl}/exec`, { method: "POST" });
+        return { ok: true };
+      });
+      assert.equal(rebootRes2.state, "Reconciled");
+      assert.equal(rebootRes2.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(postCount, 0);
+      assert.equal(kBoot3.getResourceSnapshot().liveReserved.money, 0);
+    } finally {
+      kBoot3.close();
+    }
+
+    // Boot-ID-only change (same bootMs & wallMs) and disagreeing consecutive bootNowMs() readings both fail closed
+    const dirClockEdge = makeTempDir("t14-clock-edge");
+    try {
+      let currentBootId = "boot-uuid-1";
+      let scriptedReads: number[] = [];
+      let fallbackBootMs = 1_000;
+      const erraticClock: ClockSource = {
+        wallNowMs: () => 1_800_000_000_000,
+        bootNowMs: () => (scriptedReads.length > 0 ? scriptedReads.shift()! : fallbackBootMs),
+        monoNowMs: () => 1_000,
+        bootSessionId: () => currentBootId,
+      };
+      const kErratic = new Microkernel({ dir: dirClockEdge, clock: erraticClock, resourceLimits: { money: 200 } });
+      registerStandardPorts(kErratic);
+      try {
+        kErratic.prepareExternalEffect({
+          effectId: "eff-erratic-1",
+          portId: "bank-http",
+          declaredClass: "irreversible",
+          mutexTuple: "ext:erratic:1",
+          sinkId: "ext-sink",
+          idempotent: false,
+          probeMode: "monotonic_cursor",
+          preWatermark: "0",
+          payload: {},
+          cap: { ...makeCap(kErratic, "ext-sink", "Export"), execExpiresBootMs: 1_500 },
+          cost: { money: 20 },
+          authorizedByHuman: true,
+        });
+        // First dispatch reading is 1600 (> 1500); even if next reading regresses to 1200, dispatch MUST fail closed!
+        scriptedReads = [1_600, 1_200];
+        fallbackBootMs = 1_200;
+        const erraticRes = await kErratic.dispatchExternalEffect("eff-erratic-1", async () => {
+          await fetch(`${baseUrl}/exec`, { method: "POST" });
+          return { ok: true };
+        });
+        assert.equal(erraticRes.state, "Reconciled");
+        assert.equal(erraticRes.outcomeDetail, "LeaseExpiredPreDispatch");
+        assert.equal(postCount, 0);
+
+        // Boot-session-ID-only change with frozen bootMs/wallMs must bump boot_epoch and block dispatch
+        scriptedReads = [];
+        fallbackBootMs = 2_000;
+        kErratic.prepareExternalEffect({
+          effectId: "eff-bootid-only",
+          portId: "bank-http",
+          declaredClass: "irreversible",
+          mutexTuple: "ext:bootid:1",
+          sinkId: "ext-sink",
+          idempotent: false,
+          probeMode: "monotonic_cursor",
+          preWatermark: "0",
+          payload: {},
+          cap: { ...makeCap(kErratic, "ext-sink", "Export"), execExpiresBootMs: 9_999 },
+          cost: { money: 20 },
+          authorizedByHuman: true,
+        });
+        currentBootId = "boot-uuid-2";
+        const bootIdRes = await kErratic.dispatchExternalEffect("eff-bootid-only", async () => {
+          await fetch(`${baseUrl}/exec`, { method: "POST" });
+          return { ok: true };
+        });
+        assert.equal(bootIdRes.state, "Reconciled");
+        assert.equal(bootIdRes.outcomeDetail, "LeaseExpiredPreDispatch");
+        assert.equal(postCount, 0);
+      } finally {
+        kErratic.close();
+      }
+
+      // Wall-clock crossing deadline then regressing within skew tolerance must NOT revive expired lease
+      const dirSkew = makeTempDir("t14-skew");
+      try {
+        const skewClock = new ControllableTestClock(1_800_000_000_000, 100_000, 100_000);
+        const kSkew = new Microkernel({ dir: dirSkew, clock: skewClock, resourceLimits: { money: 200 } });
+        registerStandardPorts(kSkew);
+        try {
+          kSkew.prepareExternalEffect({
+            effectId: "eff-skew-revive",
+            portId: "bank-http",
+            declaredClass: "irreversible",
+            mutexTuple: "ext:skew:1",
+            sinkId: "ext-sink",
+            idempotent: false,
+            probeMode: "monotonic_cursor",
+            preWatermark: "0",
+            payload: {},
+            cap: { ...makeCap(kSkew, "ext-sink", "Export"), execExpiresBootMs: 100_500 },
+            cost: { money: 20 },
+            authorizedByHuman: true,
+          });
+          // Wall crosses deadline (+600ms > 500ms TTL) and updates HWM, then regresses 200ms within 5000ms skew tolerance
+          skewClock.wallMs += 600;
+          kSkew.checkClockOrTrap();
+          skewClock.wallMs -= 200;
+          const skewRes = await kSkew.dispatchExternalEffect("eff-skew-revive", async () => {
+            await fetch(`${baseUrl}/exec`, { method: "POST" });
+            return { ok: true };
+          });
+          assert.equal(skewRes.state, "Reconciled");
+          assert.equal(skewRes.outcomeDetail, "LeaseExpiredPreDispatch");
+          assert.equal(postCount, 0);
+        } finally {
+          kSkew.close();
+        }
+      } finally {
+        fs.rmSync(dirSkew, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(dirClockEdge, { recursive: true, force: true });
+    }
+
+    // Verify explicit v1 -> v2 SQLite migration fails closed on legacy undispatched rows
+    const v1Db = new DatabaseSync(path.join(dirV1, "kernel.sqlite"));
+    v1Db.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta(key, value) VALUES ('schema_version', '1'), ('authority_epoch', '1'), ('compartment_epoch', '1'), ('fencing_seq', '1'), ('max_observed_wall_ts', '1800000000000');
+      CREATE TABLE effects (
+        effect_id TEXT PRIMARY KEY, port_id TEXT NOT NULL, declared_class TEXT NOT NULL, effective_class TEXT NOT NULL,
+        state TEXT NOT NULL, mutex_tuple TEXT NOT NULL, sink_id TEXT NOT NULL, idempotent INTEGER NOT NULL DEFAULT 0,
+        probe_mode TEXT NOT NULL DEFAULT 'monotonic_cursor', pre_watermark TEXT, target_path TEXT, tmp_path TEXT,
+        fs_uuid TEXT, pre_hash TEXT, post_hash TEXT, authorize_epoch INTEGER NOT NULL, fencing_token INTEGER NOT NULL,
+        request_out INTEGER NOT NULL DEFAULT 0, response_in INTEGER NOT NULL DEFAULT 0, retry_count INTEGER NOT NULL DEFAULT 0,
+        reserved_json TEXT NOT NULL, exposure_json TEXT NOT NULL, witness_json TEXT, outcome_detail TEXT
+      );
+      INSERT INTO effects(
+        effect_id, port_id, declared_class, effective_class, state, mutex_tuple, sink_id,
+        authorize_epoch, fencing_token, reserved_json, exposure_json
+      ) VALUES ('legacy-v1-eff', 'bank-http', 'irreversible', 'irreversible', 'Authorized', 'm:v1', 'ext-sink', 1, 1, '{"money":50}', '{}');
+    `);
+    v1Db.close();
+
+    const kMigrated = new Microkernel({ dir: dirV1, clock, resourceLimits: { money: 200 } });
+    try {
+      assert.equal(KERNEL_SCHEMA_VERSION, 2);
+      assert.equal(kMigrated.getMetaInt("schema_version"), 2);
+      const legacyRes = await kMigrated.dispatchExternalEffect("legacy-v1-eff", async () => {
+        await fetch(`${baseUrl}/exec`, { method: "POST" });
+        return { ok: true };
+      });
+      assert.equal(legacyRes.state, "Reconciled");
+      assert.equal(legacyRes.outcomeDetail, "LeaseExpiredPreDispatch");
+      assert.equal(postCount, 0);
+      assert.equal(kMigrated.getResourceSnapshot().liveReserved.money, 0);
+    } finally {
+      kMigrated.close();
+    }
+
+    // Future schema_version = '3' DB must throw UnsupportedSchemaVersion with ZERO DDL/DML mutations
+    const v3Db = new DatabaseSync(path.join(dirV3, "kernel.sqlite"));
+    v3Db.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('schema_version', '3');`);
+    v3Db.close();
+    assert.throws(() => new Microkernel({ dir: dirV3, clock }), /UnsupportedSchemaVersion/);
+    const v3Check = new DatabaseSync(path.join(dirV3, "kernel.sqlite"));
+    try {
+      const tables = v3Check.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>;
+      const metaRows = v3Check.prepare(`SELECT key, value FROM meta`).all() as Array<{ key: string; value: string }>;
+      assert.deepStrictEqual(tables.map((x) => x.name), ["meta"]);
+      assert.deepStrictEqual(
+        metaRows.map((x) => [x.key, x.value]),
+        [["schema_version", "3"]],
+      );
+    } finally {
+      v3Check.close();
+    }
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dirV1, { recursive: true, force: true });
+    fs.rmSync(dirV3, { recursive: true, force: true });
+    fs.rmSync(dirReboot, { recursive: true, force: true });
+  }
+});
+
+test("T15: authorizeEffect enforces state='Prepared' CAS and blocks replay on Confirmed/Reconciled/Authorized/OutcomeUnknown", async () => {
+  const dir = makeTempDir("t15");
+  try {
+    const target1 = path.join(dir, "f1.txt");
+    const target2 = path.join(dir, "f2.txt");
+    const target3 = path.join(dir, "f3.txt");
+    fs.writeFileSync(target1, "ORIG_1\n", "utf8");
+    fs.writeFileSync(target2, "ORIG_2\n", "utf8");
+    fs.writeFileSync(target3, "ORIG_3\n", "utf8");
+
+    const k = new Microkernel({ dir, resourceLimits: { money: 500 } });
+    registerStandardPorts(k);
+    try {
+      // 1. Confirmed effect cannot be re-authorized
+      const prepConfirmed = k.prepareFileEffect({
+        effectId: "eff-t15-confirmed",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: target1,
+        newContent: Buffer.from("DONE_1\n"),
+        mutexTuple: `file:${target1}`,
+        cap: makeFileCap(k, target1),
+      });
+      k.authorizeEffect(prepConfirmed.effectId, "human");
+      const confRes = k.dispatchFileEffect(prepConfirmed.effectId, Buffer.from("DONE_1\n"));
+      assert.equal(confRes.state, "Confirmed");
+      assert.throws(() => k.authorizeEffect(prepConfirmed.effectId, "human"), /InvalidEffectTransition/);
+      assert.equal(k.getEffect(prepConfirmed.effectId)?.state, "Confirmed");
+
+      // 2. Reconciled effect cannot be re-authorized
+      const prepReconciled = k.prepareFileEffect({
+        effectId: "eff-t15-reconciled",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: target2,
+        newContent: Buffer.from("CANCELLED_2\n"),
+        mutexTuple: `file:${target2}`,
+        cap: makeFileCap(k, target2),
+      });
+      const canc = k.cancelEffect(prepReconciled.effectId);
+      assert.equal(canc.state, "Reconciled");
+      assert.throws(() => k.authorizeEffect(prepReconciled.effectId, "human"), /InvalidEffectTransition/);
+      assert.equal(k.getEffect(prepReconciled.effectId)?.state, "Reconciled");
+
+      // 3. Already-Authorized effect rejects duplicate authorizeEffect replay
+      const prepAuth = k.prepareFileEffect({
+        effectId: "eff-t15-auth",
+        portId: "det-sys",
+        declaredClass: "irreversible",
+        targetPath: target3,
+        newContent: Buffer.from("AUTH_3\n"),
+        mutexTuple: `file:${target3}`,
+        cap: makeFileCap(k, target3),
+      });
+      k.authorizeEffect(prepAuth.effectId, "human");
+      assert.throws(() => k.authorizeEffect(prepAuth.effectId, "human"), /InvalidEffectTransition/);
+      assert.equal(k.getEffect(prepAuth.effectId)?.state, "Authorized");
+
+      // 4. OutcomeUnknown external effect cannot be reverted to Authorized via authorizeEffect replay
+      const prepUnknown = k.prepareExternalEffect({
+        effectId: "eff-t15-unknown",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t15:unknown",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "balance_only",
+        preWatermark: "500",
+        payload: { amount: 25 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 25 },
+        authorizedByHuman: true,
+      });
+      const unkRes = await k.dispatchExternalEffect(prepUnknown.effectId, async () => {
+        throw new Error("network drop after request_out");
+      });
+      assert.equal(unkRes.state, "OutcomeUnknown");
+      assert.throws(() => k.authorizeEffect(prepUnknown.effectId, "human"), /InvalidEffectTransition/);
+      assert.equal(k.getEffect(prepUnknown.effectId)?.state, "OutcomeUnknown");
     } finally {
       k.close();
     }

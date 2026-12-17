@@ -2,6 +2,19 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import {
+  assertStagedIntegrity,
+  authorizePreparedEffect,
+  beginExternalDispatch,
+  beginFileDispatch,
+  cleanupTempFile,
+  computePersistedLease,
+  readRegularFileHashNoFollow,
+  readTargetHashNoFollow,
+  recheckFilePreDispatch,
+  stageTempFile,
+  transitionFileToDispatched,
+} from "./effect-guards.ts";
 import type { EvidenceStore } from "./store.ts";
 import type {
   CapToken,
@@ -112,19 +125,20 @@ export class EffectGate {
     tmpPath: string;
     fencingToken: number;
   } {
-    this.deps.store.checkClockOrTrap();
+    const clockSnap = this.deps.store.checkClockOrTrap();
     const port = this.deps.store.getPort(spec.portId);
     const currentEpoch = this.deps.store.getAuthorityEpoch();
     if (
       !capAllows(
         spec.cap,
         { right: "Commit", target: spec.targetPath, purpose: "file_write", worldScope: "real" },
-        this.deps.clock.bootNowMs(),
+        clockSnap.bootNowMs,
         currentEpoch,
       )
     ) {
       throw new Error("CapDenied: invalid/expired/revoked capability for file_write");
     }
+    const lease = computePersistedLease(clockSnap, spec.cap.execExpiresBootMs);
 
     const preBytes = fs.existsSync(spec.targetPath) ? fs.readFileSync(spec.targetPath) : Buffer.alloc(0);
     const preHash = sha256Hex(preBytes);
@@ -150,8 +164,8 @@ export class EffectGate {
           `INSERT INTO effects(
              effect_id, port_id, declared_class, effective_class, state, mutex_tuple, sink_id,
              idempotent, target_path, tmp_path, fs_uuid, pre_hash, post_hash, authorize_epoch,
-             fencing_token, reserved_json, exposure_json
-           ) VALUES (?, ?, ?, ?, ?, ?, 'local_fs', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             exec_expires_boot_ms, exec_boot_epoch, exec_expires_wall_ms, fencing_token, reserved_json, exposure_json
+           ) VALUES (?, ?, ?, ?, ?, ?, 'local_fs', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           spec.effectId,
@@ -166,6 +180,9 @@ export class EffectGate {
           preHash,
           postHash,
           currentEpoch,
+          lease.execExpiresBootMs,
+          lease.execBootEpoch,
+          lease.execExpiresWallMs,
           fencingToken,
           JSON.stringify(cost),
           JSON.stringify({}),
@@ -180,18 +197,7 @@ export class EffectGate {
   }
 
   authorizeEffect(effectId: string, humanPortId: string): void {
-    this.deps.store.checkClockOrTrap();
-    if (this.deps.store.getPort(humanPortId).kind !== "human") {
-      throw new Error("AuthorizeDenied: only HumanPort can authorize irreversible effects");
-    }
-    const row = this.deps.db.prepare(`SELECT authorize_epoch FROM effects WHERE effect_id = ?`).get(effectId) as
-      | { authorize_epoch: number }
-      | undefined;
-    if (!row) throw new Error(`EffectNotFound: ${effectId}`);
-    if (row.authorize_epoch !== this.deps.store.getAuthorityEpoch()) {
-      throw new Error("RevokedPreDispatch: authority epoch advanced before authorization");
-    }
-    this.deps.db.prepare(`UPDATE effects SET state = 'Authorized' WHERE effect_id = ?`).run(effectId);
+    authorizePreparedEffect(this.deps, effectId, humanPortId);
   }
 
   dispatchFileEffect(
@@ -199,57 +205,76 @@ export class EffectGate {
     newContent: Buffer,
     hooks?: { afterTmpFsync?: () => void; afterRename?: () => void },
   ): { state: EffectState; conflictPath?: string; outcomeDetail?: string } {
-    this.deps.store.checkClockOrTrap();
-    const row = this.deps.db.prepare(`SELECT * FROM effects WHERE effect_id = ?`).get(effectId) as
-      | Record<string, unknown>
-      | undefined;
-    if (!row) throw new Error(`EffectNotFound: ${effectId}`);
-
-    if (Number(row.authorize_epoch) !== this.deps.store.getAuthorityEpoch()) {
-      this.deps.db.prepare(`UPDATE effects SET state = 'Reconciled', outcome_detail = 'RevokedPreDispatch' WHERE effect_id = ?`).run(effectId);
-      return { state: "Reconciled", outcomeDetail: "RevokedPreDispatch" };
-    }
-    if (row.state !== "Authorized") throw new Error(`EffectNotAuthorized: ${effectId} is ${String(row.state)}`);
+    const start = beginFileDispatch(this.deps, effectId, newContent);
+    if ("blocked" in start) return start.blocked;
+    const { row, payload } = start;
 
     const targetPath = String(row.target_path);
     const tmpPath = String(row.tmp_path);
     const parentDir = path.dirname(targetPath);
 
     if (this.deps.fsUuidResolver(parentDir) !== String(row.fs_uuid)) {
-      this.deps.db.prepare(`UPDATE effects SET state = 'OutcomeUnknown', outcome_detail = 'MountMismatch' WHERE effect_id = ?`).run(effectId);
+      const blockedMount = recheckFilePreDispatch(this.deps, effectId);
+      if (blockedMount) return blockedMount;
+      this.deps.db
+        .prepare(`UPDATE effects SET state = 'OutcomeUnknown', outcome_detail = 'MountMismatch' WHERE effect_id = ? AND state = 'Authorized'`)
+        .run(effectId);
       return { state: "OutcomeUnknown", outcomeDetail: "MountMismatch" };
     }
 
-    const curHash = fs.existsSync(targetPath) ? sha256Hex(fs.readFileSync(targetPath)) : sha256Hex(Buffer.alloc(0));
+    const curHash = readTargetHashNoFollow(targetPath);
     if (curHash !== String(row.pre_hash)) {
+      const blockedConflict = recheckFilePreDispatch(this.deps, effectId);
+      if (blockedConflict) return blockedConflict;
       const ext = path.extname(targetPath);
       const conflictPath = path.join(parentDir, `.silan-conflict-${path.basename(targetPath, ext)}-${effectId}${ext}`);
-      fs.writeFileSync(conflictPath, newContent);
+      fs.writeFileSync(conflictPath, payload);
       this.deps.db
-        .prepare(`UPDATE effects SET state = 'Reconciled', outcome_detail = 'ConflictDraft', witness_json = ? WHERE effect_id = ?`)
+        .prepare(
+          `UPDATE effects SET state = 'Reconciled', exposure_json = '{}', outcome_detail = 'ConflictDraft', witness_json = ? WHERE effect_id = ? AND state = 'Authorized'`,
+        )
         .run(JSON.stringify({ conflictPath, observedHash: curHash }), effectId);
       return { state: "Reconciled", conflictPath, outcomeDetail: "ConflictDraft" };
     }
 
-    const fd = fs.openSync(tmpPath, "w", 0o600);
-    try {
-      fs.writeSync(fd, newContent);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
+    const blockedBeforeTmp = recheckFilePreDispatch(this.deps, effectId);
+    if (blockedBeforeTmp) return blockedBeforeTmp;
+
+    const stagedStat = stageTempFile(tmpPath, payload);
     hooks?.afterTmpFsync?.();
 
-    this.deps.db
-      .prepare(`UPDATE effects SET state = 'Dispatched', request_out = 1, exposure_json = reserved_json WHERE effect_id = ?`)
-      .run(effectId);
+    const postHash = String(row.post_hash);
+    assertStagedIntegrity(tmpPath, stagedStat, postHash, effectId, "publish");
 
-    const preRenameHash = fs.existsSync(targetPath) ? sha256Hex(fs.readFileSync(targetPath)) : sha256Hex(Buffer.alloc(0));
+    const preRenameHash = readTargetHashNoFollow(targetPath);
     if (preRenameHash !== String(row.pre_hash)) {
+      const blockedPreRenameConflict = recheckFilePreDispatch(this.deps, effectId, tmpPath, stagedStat);
+      if (blockedPreRenameConflict) return blockedPreRenameConflict;
+      assertStagedIntegrity(tmpPath, stagedStat, postHash, effectId, "conflict publish");
       const ext = path.extname(targetPath);
       const conflictPath = path.join(parentDir, `.silan-conflict-${path.basename(targetPath, ext)}-${effectId}${ext}`);
       fs.renameSync(tmpPath, conflictPath);
-      this.deps.db.prepare(`UPDATE effects SET state = 'Reconciled', outcome_detail = 'ConflictDraft' WHERE effect_id = ?`).run(effectId);
+      this.deps.db
+        .prepare(`UPDATE effects SET state = 'Reconciled', exposure_json = '{}', outcome_detail = 'ConflictDraft' WHERE effect_id = ? AND state = 'Authorized'`)
+        .run(effectId);
+      return { state: "Reconciled", conflictPath, outcomeDetail: "ConflictDraft" };
+    }
+
+    const blockedBeforeRename = transitionFileToDispatched(this.deps, effectId, tmpPath, stagedStat);
+    if (blockedBeforeRename) return blockedBeforeRename;
+
+    assertStagedIntegrity(tmpPath, stagedStat, postHash, effectId, "rename", () => {
+      this.deps.db
+        .prepare(`UPDATE effects SET state = 'Reconciled', exposure_json = '{}', outcome_detail = 'StagedPayloadDiverged' WHERE effect_id = ? AND state = 'Dispatched'`)
+        .run(effectId);
+    });
+    if (readTargetHashNoFollow(targetPath) !== String(row.pre_hash)) {
+      const ext = path.extname(targetPath);
+      const conflictPath = path.join(parentDir, `.silan-conflict-${path.basename(targetPath, ext)}-${effectId}${ext}`);
+      fs.renameSync(tmpPath, conflictPath);
+      this.deps.db
+        .prepare(`UPDATE effects SET state = 'Reconciled', exposure_json = '{}', outcome_detail = 'ConflictDraft' WHERE effect_id = ? AND state = 'Dispatched'`)
+        .run(effectId);
       return { state: "Reconciled", conflictPath, outcomeDetail: "ConflictDraft" };
     }
 
@@ -263,6 +288,16 @@ export class EffectGate {
         this.deps.db.prepare(`UPDATE effects SET state = 'OutcomeUnknown', outcome_detail = ? WHERE effect_id = ?`).run(msg, effectId);
       });
       return { state: "OutcomeUnknown", outcomeDetail: msg };
+    }
+
+    // Never record Confirmed(witness=post_hash) if published target bytes do not match post_hash
+    if (readRegularFileHashNoFollow(targetPath) !== String(row.post_hash)) {
+      this.deps.store.withBallastRescue(true, () => {
+        this.deps.db
+          .prepare(`UPDATE effects SET state = 'OutcomeUnknown', outcome_detail = 'PostRenameHashMismatch' WHERE effect_id = ?`)
+          .run(effectId);
+      });
+      return { state: "OutcomeUnknown", outcomeDetail: "PostRenameHashMismatch" };
     }
 
     this.deps.db.exec("BEGIN IMMEDIATE");
@@ -295,11 +330,12 @@ export class EffectGate {
       const tmpPath = String(row.tmp_path);
       const preHash = String(row.pre_hash);
       const postHash = String(row.post_hash);
-      const targetHash = fs.existsSync(targetPath) ? sha256Hex(fs.readFileSync(targetPath)) : sha256Hex(Buffer.alloc(0));
+      const existingTargetHash = readRegularFileHashNoFollow(targetPath);
+      const targetHash = readTargetHashNoFollow(targetPath);
 
       let finalState: EffectState;
       let detail: string;
-      if (targetHash === postHash) {
+      if (existingTargetHash !== null && existingTargetHash === postHash) {
         finalState = "Confirmed";
         detail = "Reconciled-ConfirmedFromTargetHash";
         this.deps.db.exec("BEGIN IMMEDIATE");
@@ -314,7 +350,7 @@ export class EffectGate {
           throw err;
         }
       } else if (targetHash === preHash) {
-        const tmpValid = fs.existsSync(tmpPath) && sha256Hex(fs.readFileSync(tmpPath)) === postHash;
+        const tmpValid = readRegularFileHashNoFollow(tmpPath) === postHash;
         finalState = "Reconciled";
         detail = tmpValid ? "Reconciled-AbortedVerifiedTemp" : "Reconciled-NeverDispatched";
         this.deps.db.prepare(`UPDATE effects SET state = 'Reconciled', exposure_json = '{}', outcome_detail = ? WHERE effect_id = ?`).run(detail, effectId);
@@ -335,10 +371,7 @@ export class EffectGate {
         }
       }
 
-      if (fs.existsSync(tmpPath)) {
-        fs.truncateSync(tmpPath, 0);
-        fs.unlinkSync(tmpPath);
-      }
+      cleanupTempFile(tmpPath);
       results.push({ effectId, state: finalState, outcomeDetail: detail });
     }
     return results;
@@ -350,10 +383,13 @@ export class EffectGate {
     state: EffectState;
     fencingToken: number;
   } {
-    this.deps.store.checkClockOrTrap();
+    const clockSnap = this.deps.store.checkClockOrTrap();
+    if (spec.sinkId === "local_fs") {
+      throw new Error("InvalidEffectKind: sinkId 'local_fs' is reserved for file effects");
+    }
     const port = this.deps.store.getPort(spec.portId);
     const currentEpoch = this.deps.store.getAuthorityEpoch();
-    const bootNow = this.deps.clock.bootNowMs();
+    const bootNow = clockSnap.bootNowMs;
     const hasTaint = (spec.taintLabels ?? []).length > 0;
     const reqRight: Right = port.externalEgress || hasTaint ? "Export" : "Commit";
 
@@ -364,6 +400,7 @@ export class EffectGate {
     if (!capAllows(spec.cap, { right: reqRight, target: spec.sinkId, purpose: "external_effect", worldScope: "real" }, bootNow, currentEpoch)) {
       throw new Error(`CapDenied: missing ${reqRight} for ${spec.sinkId}`);
     }
+    const lease = computePersistedLease(clockSnap, spec.cap.execExpiresBootMs);
     this.checkBudgetOrThrow(spec.cost);
     const fencingToken = this.deps.store.nextFencingToken();
     const initialState: EffectState = effectiveClass === "irreversible" && !spec.authorizedByHuman ? "Prepared" : "Authorized";
@@ -374,8 +411,9 @@ export class EffectGate {
         .prepare(
           `INSERT INTO effects(
              effect_id, port_id, declared_class, effective_class, state, mutex_tuple, sink_id,
-             idempotent, probe_mode, pre_watermark, authorize_epoch, fencing_token, reserved_json, exposure_json
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             idempotent, probe_mode, pre_watermark, authorize_epoch, exec_expires_boot_ms,
+             exec_boot_epoch, exec_expires_wall_ms, fencing_token, reserved_json, exposure_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           spec.effectId,
@@ -389,6 +427,9 @@ export class EffectGate {
           spec.probeMode,
           spec.preWatermark,
           currentEpoch,
+          lease.execExpiresBootMs,
+          lease.execBootEpoch,
+          lease.execExpiresWallMs,
           fencingToken,
           JSON.stringify(spec.cost),
           JSON.stringify({}),
@@ -410,26 +451,9 @@ export class EffectGate {
     effectId: string,
     transport: (fencingToken: number) => Promise<{ ok: boolean; witness?: Record<string, unknown> }>,
   ): Promise<{ state: EffectState; outcomeDetail?: string }> {
-    this.deps.store.checkClockOrTrap();
-    const row = this.deps.db.prepare(`SELECT * FROM effects WHERE effect_id = ?`).get(effectId) as
-      | Record<string, unknown>
-      | undefined;
-    if (!row) throw new Error(`EffectNotFound: ${effectId}`);
-
-    if (Number(row.authorize_epoch) !== this.deps.store.getAuthorityEpoch()) {
-      this.deps.db.prepare(`UPDATE effects SET state = 'Reconciled', outcome_detail = 'RevokedPreDispatch' WHERE effect_id = ?`).run(effectId);
-      return { state: "Reconciled", outcomeDetail: "RevokedPreDispatch" };
-    }
-    if (row.state !== "Authorized") throw new Error(`EffectNotAuthorized: ${effectId} state=${String(row.state)}`);
-
-    this.deps.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.deps.db.prepare(`UPDATE effects SET state = 'Dispatched', request_out = 1, exposure_json = reserved_json WHERE effect_id = ?`).run(effectId);
-      this.deps.db.exec("COMMIT");
-    } catch (err) {
-      this.deps.db.exec("ROLLBACK");
-      throw err;
-    }
+    const start = beginExternalDispatch(this.deps, effectId);
+    if ("blocked" in start) return start.blocked;
+    const { row } = start;
 
     try {
       const res = await transport(Number(row.fencing_token));

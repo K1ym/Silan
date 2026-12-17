@@ -1,8 +1,33 @@
 import type { DatabaseSync } from "node:sqlite";
+import { isNonNegativeSafeInt } from "./types.ts";
 
-export const KERNEL_SCHEMA_VERSION = 1;
+export const KERNEL_SCHEMA_VERSION = 2;
+
+function readExistingSchemaVersion(db: DatabaseSync): number | null {
+  const hasMeta = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'`)
+    .get() as { name: string } | undefined;
+  if (!hasMeta) return null;
+  const row = db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get() as
+    | { value: string }
+    | undefined;
+  if (!row) return null;
+  const ver = Number(row.value);
+  if (!Number.isInteger(ver) || ver < 1) {
+    throw new Error(`CorruptSchemaVersion: ${String(row.value)}`);
+  }
+  return ver;
+}
 
 export function initKernelSchema(db: DatabaseSync, initialWallMs: number): void {
+  if (!isNonNegativeSafeInt(initialWallMs)) {
+    throw new Error(`InvalidClockReading: initial wall timestamp must be a non-negative safe integer`);
+  }
+  const existingVersion = readExistingSchemaVersion(db);
+  if (existingVersion !== null && existingVersion > KERNEL_SCHEMA_VERSION) {
+    throw new Error(`UnsupportedSchemaVersion: db=${existingVersion} > kernel=${KERNEL_SCHEMA_VERSION}`);
+  }
+
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
@@ -87,6 +112,9 @@ export function initKernelSchema(db: DatabaseSync, initialWallMs: number): void 
       pre_hash TEXT,
       post_hash TEXT,
       authorize_epoch INTEGER NOT NULL,
+      exec_expires_boot_ms INTEGER NOT NULL,
+      exec_boot_epoch INTEGER NOT NULL,
+      exec_expires_wall_ms INTEGER NOT NULL,
       fencing_token INTEGER NOT NULL,
       request_out INTEGER NOT NULL DEFAULT 0,
       response_in INTEGER NOT NULL DEFAULT 0,
@@ -135,4 +163,38 @@ export function initKernelSchema(db: DatabaseSync, initialWallMs: number): void 
   initMeta("compartment_epoch", "1");
   initMeta("fencing_seq", "0");
   initMeta("max_observed_wall_ts", String(initialWallMs));
+
+  if (existingVersion !== null && existingVersion < 2) {
+    migrateV1ToV2(db);
+  } else {
+    initMeta("boot_epoch", "1");
+    initMeta("last_boot_id", "");
+    initMeta("max_observed_boot_ms", "0");
+  }
+}
+
+function migrateV1ToV2(db: DatabaseSync): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const cols = db.prepare(`PRAGMA table_info(effects)`).all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    // Fail-closed defaults so legacy undispatched v1 rows without persisted leases/boot continuity cannot bypass expiry.
+    if (!colNames.has("exec_expires_boot_ms")) {
+      db.exec(`ALTER TABLE effects ADD COLUMN exec_expires_boot_ms INTEGER NOT NULL DEFAULT -1`);
+    }
+    if (!colNames.has("exec_boot_epoch")) {
+      db.exec(`ALTER TABLE effects ADD COLUMN exec_boot_epoch INTEGER NOT NULL DEFAULT 0`);
+    }
+    if (!colNames.has("exec_expires_wall_ms")) {
+      db.exec(`ALTER TABLE effects ADD COLUMN exec_expires_wall_ms INTEGER NOT NULL DEFAULT -1`);
+    }
+    db.prepare(`INSERT OR IGNORE INTO meta(key, value) VALUES ('boot_epoch', '1')`).run();
+    db.prepare(`INSERT OR IGNORE INTO meta(key, value) VALUES ('last_boot_id', '')`).run();
+    db.prepare(`INSERT OR IGNORE INTO meta(key, value) VALUES ('max_observed_boot_ms', '0')`).run();
+    db.prepare(`INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '2')`).run();
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
 }

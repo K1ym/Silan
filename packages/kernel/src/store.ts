@@ -3,6 +3,7 @@ import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type { HotBypassIndex } from "./telemetry.ts";
 import type {
+  ClockSnapshot,
   ClockSource,
   DepKind,
   HoldShredState,
@@ -12,7 +13,7 @@ import type {
   StorageFaultHooks,
   WorldScope,
 } from "./types.ts";
-import { aesGcmDecrypt, aesGcmEncrypt, sha256Hex } from "./types.ts";
+import { aesGcmDecrypt, aesGcmEncrypt, isNonNegativeSafeInt, sha256Hex } from "./types.ts";
 
 export interface KernelRuntimeDeps {
   db: DatabaseSync;
@@ -50,13 +51,43 @@ export class EvidenceStore {
     this.deps.db.prepare(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)`).run(key, String(val));
   }
 
+  getMetaText(key: string): string {
+    const row = this.deps.db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as
+      | { value: string }
+      | undefined;
+    return row ? row.value : "";
+  }
+
+  setMetaText(key: string, val: string): void {
+    this.deps.db.prepare(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)`).run(key, val);
+  }
+
+  getBootEpoch(): number {
+    return this.getMetaInt("boot_epoch") || 1;
+  }
+
+  private syncBootEpoch(bootNow: number): number {
+    const curBootId = this.deps.clock.bootSessionId?.() ?? "";
+    const lastBootId = this.getMetaText("last_boot_id");
+    const maxBootMs = this.getMetaInt("max_observed_boot_ms");
+    const bootIdChanged = curBootId !== "" && lastBootId !== "" && curBootId !== lastBootId;
+    if (bootIdChanged || bootNow < maxBootMs) {
+      const nextEpoch = this.getBootEpoch() + 1;
+      this.setMetaInt("boot_epoch", nextEpoch);
+      this.setMetaText("last_boot_id", curBootId);
+      this.setMetaInt("max_observed_boot_ms", bootNow);
+      return nextEpoch;
+    }
+    if (curBootId !== "" && lastBootId === "") this.setMetaText("last_boot_id", curBootId);
+    if (bootNow > maxBootMs) this.setMetaInt("max_observed_boot_ms", bootNow);
+    return this.getBootEpoch();
+  }
+
   private verifyClockOnBoot(): void {
-    const hwm = this.getMetaInt("max_observed_wall_ts");
-    const now = this.deps.clock.wallNowMs();
-    if (now + this.deps.skewToleranceMs < hwm) {
-      this.triggerClockRollbackTrap();
-    } else if (now > hwm) {
-      this.setMetaInt("max_observed_wall_ts", now);
+    try {
+      this.checkClockOrTrap();
+    } catch {
+      // Trap latched and KEKs zeroed; callers will fail closed on subsequent operations.
     }
   }
 
@@ -69,16 +100,21 @@ export class EvidenceStore {
     return this.clockTrapped;
   }
 
-  checkClockOrTrap(): void {
+  checkClockOrTrap(): ClockSnapshot {
     const hwm = this.getMetaInt("max_observed_wall_ts");
     const now = this.deps.clock.wallNowMs();
+    const bootNow = this.deps.clock.bootNowMs();
+    if (!isNonNegativeSafeInt(now) || !isNonNegativeSafeInt(bootNow)) {
+      this.triggerClockRollbackTrap();
+      throw new Error("InvalidClockReading: clock returned non-safe timestamp");
+    }
     if (now + this.deps.skewToleranceMs < hwm) {
       this.triggerClockRollbackTrap();
       throw new Error("ClockRollbackTrap: wall clock regressed below persisted HWM");
     }
-    if (now > hwm) {
-      this.setMetaInt("max_observed_wall_ts", now);
-    }
+    if (now > hwm) this.setMetaInt("max_observed_wall_ts", now);
+    const bootEpoch = this.syncBootEpoch(bootNow);
+    return { wallNowMs: now, bootNowMs: bootNow, bootEpoch };
   }
 
   registerPort(spec: PortSpec): void {

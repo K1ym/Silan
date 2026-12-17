@@ -37,17 +37,53 @@ export interface ClockSource {
   wallNowMs(): number;
   bootNowMs(): number;
   monoNowMs(): number;
+  bootSessionId?(): string;
+}
+
+export interface ClockSnapshot {
+  wallNowMs: number;
+  bootNowMs: number;
+  bootEpoch: number;
+}
+
+export function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function readLinuxBoottimeMs(): number | null {
+  try {
+    const raw = fs.readFileSync("/proc/uptime", "utf8");
+    const m = /^\s*(\d+)(?:\.(\d+))?/.exec(raw);
+    if (!m) return null;
+    const ms = Number(m[1]) * 1_000 + Number((m[2] ?? "").padEnd(3, "0").slice(0, 3));
+    return isNonNegativeSafeInt(ms) ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+function readLinuxBootId(): string {
+  try {
+    return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  } catch {
+    return "";
+  }
 }
 
 export class SystemClock implements ClockSource {
+  private readonly cachedBootId = readLinuxBootId();
+
   wallNowMs(): number {
     return Date.now();
   }
   bootNowMs(): number {
-    return Number(process.hrtime.bigint() / 1_000_000n);
+    return readLinuxBoottimeMs() ?? Number(process.hrtime.bigint() / 1_000_000n);
   }
   monoNowMs(): number {
     return Number(process.hrtime.bigint() / 1_000_000n);
+  }
+  bootSessionId(): string {
+    return this.cachedBootId;
   }
 }
 
@@ -200,6 +236,7 @@ export function actionMatches(allowed: ActionDescriptor, req: ActionDescriptor):
 }
 
 export function capAllows(cap: CapToken, req: ActionDescriptor, bootNowMs: number, currentEpoch: number): boolean {
+  if (!isNonNegativeSafeInt(bootNowMs) || !isNonNegativeSafeInt(cap.execExpiresBootMs)) return false;
   if (bootNowMs > cap.execExpiresBootMs) return false;
   if (cap.issuedEpoch < currentEpoch) return false;
   return cap.allowedActions.some((a) => actionMatches(a, req));
