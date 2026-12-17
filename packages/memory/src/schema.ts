@@ -1,8 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MemoryEntrySchema } from "../../contracts/src/index.ts";
+import {
+  ConsolidationBatchSummarySchema,
+  MemoryConflictCandidateSchema,
+} from "../../contracts/src/v03-cognition.ts";
 import type {
+  ConsolidationBatchSummary,
   MemoryAccessLogEntry,
   MemoryAccessOperation,
+  MemoryConflictCandidate,
   MemorySuppression,
   ProjectedMemoryEntry,
 } from "./types.ts";
@@ -78,6 +84,44 @@ export interface CheckpointRow {
   invalidated_reason: string | null;
   created_at_ms: number;
   updated_at_ms: number;
+}
+
+export interface ConflictCandidateRow {
+  id: string;
+  compartment_id: string;
+  space_id: string | null;
+  entry_a_id: string;
+  entry_b_id: string;
+  topic_key: string;
+  reason: string;
+  status: MemoryConflictCandidate["status"];
+  created_at_ms: number;
+  resolved_at_ms: number | null;
+}
+
+export interface ConsolidationBatchRow {
+  batch_id: string;
+  compartment_id: string | null;
+  day_key: string;
+  status: ConsolidationBatchSummary["status"];
+  summarized_count: number;
+  merged_cluster_count: number;
+  conflict_candidate_count: number;
+  skipped_suppressed_count: number;
+  processed_items: number;
+  estimated_cost_usd: number;
+  stopped_reason: ConsolidationBatchSummary["stoppedReason"];
+  created_at_ms: number;
+  undone_at_ms: number | null;
+}
+
+export interface ConsolidationBatchItemRow {
+  id: number;
+  batch_id: string;
+  compartment_id: string;
+  action_kind: "summarize" | "merge" | "conflict";
+  before_rows_json: string;
+  created_ids_json: string;
 }
 
 export function initMemorySchema(db: DatabaseSync): void {
@@ -205,6 +249,74 @@ export function initMemorySchema(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_checkpoint_compartments_compartment
       ON checkpoint_compartments(compartment_id);
+
+    CREATE TABLE IF NOT EXISTS memory_conflict_candidates (
+      id TEXT PRIMARY KEY,
+      compartment_id TEXT NOT NULL,
+      space_id TEXT,
+      entry_a_id TEXT NOT NULL,
+      entry_b_id TEXT NOT NULL,
+      topic_key TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'resolved', 'dismissed')),
+      created_at_ms INTEGER NOT NULL,
+      resolved_at_ms INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_memory_conflicts_compartment
+      ON memory_conflict_candidates(compartment_id, status);
+
+    CREATE INDEX IF NOT EXISTS idx_memory_conflicts_space
+      ON memory_conflict_candidates(space_id, status);
+
+    CREATE TABLE IF NOT EXISTS memory_consolidation_batches (
+      batch_id TEXT PRIMARY KEY,
+      compartment_id TEXT,
+      day_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'applied' CHECK(status IN ('applied', 'undone')),
+      summarized_count INTEGER NOT NULL DEFAULT 0,
+      merged_cluster_count INTEGER NOT NULL DEFAULT 0,
+      conflict_candidate_count INTEGER NOT NULL DEFAULT 0,
+      skipped_suppressed_count INTEGER NOT NULL DEFAULT 0,
+      processed_items INTEGER NOT NULL DEFAULT 0,
+      estimated_cost_usd REAL NOT NULL DEFAULT 0,
+      stopped_reason TEXT NOT NULL CHECK(stopped_reason IN ('completed', 'item_cap', 'run_cost_cap', 'daily_cost_cap')),
+      created_at_ms INTEGER NOT NULL,
+      undone_at_ms INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_consolidation_batches_day
+      ON memory_consolidation_batches(day_key);
+
+    CREATE TABLE IF NOT EXISTS memory_consolidation_batch_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id TEXT NOT NULL REFERENCES memory_consolidation_batches(batch_id) ON DELETE CASCADE,
+      compartment_id TEXT NOT NULL,
+      action_kind TEXT NOT NULL CHECK(action_kind IN ('summarize', 'merge', 'conflict')),
+      before_rows_json TEXT NOT NULL,
+      created_ids_json TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_consolidation_items_batch
+      ON memory_consolidation_batch_items(batch_id);
+
+    CREATE INDEX IF NOT EXISTS idx_consolidation_items_compartment
+      ON memory_consolidation_batch_items(compartment_id);
+
+    CREATE TABLE IF NOT EXISTS memory_shredded_compartments (
+      compartment_id TEXT PRIMARY KEY,
+      shredded_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS memory_consolidation_spend_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      day_key TEXT NOT NULL,
+      cost_usd REAL NOT NULL CHECK(cost_usd >= 0),
+      recorded_at_ms INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_consolidation_spend_day
+      ON memory_consolidation_spend_ledger(day_key);
   `);
 }
 
@@ -275,4 +387,37 @@ export function mapSuppressionRow(row: SuppressionRow): MemorySuppression {
     active: row.active === 1,
     createdAtMs: row.created_at_ms,
   };
+}
+
+export function mapConflictCandidateRow(row: ConflictCandidateRow): MemoryConflictCandidate {
+  return MemoryConflictCandidateSchema.parse({
+    id: row.id,
+    compartmentId: row.compartment_id,
+    spaceId: row.space_id,
+    entryAId: row.entry_a_id,
+    entryBId: row.entry_b_id,
+    topicKey: row.topic_key,
+    reason: row.reason,
+    status: row.status,
+    createdAtMs: row.created_at_ms,
+    resolvedAtMs: row.resolved_at_ms,
+  });
+}
+
+export function mapConsolidationBatchRow(row: ConsolidationBatchRow): ConsolidationBatchSummary {
+  return ConsolidationBatchSummarySchema.parse({
+    batchId: row.batch_id,
+    compartmentId: row.compartment_id,
+    dayKey: row.day_key,
+    status: row.status,
+    summarizedCount: row.summarized_count,
+    mergedClusterCount: row.merged_cluster_count,
+    conflictCandidateCount: row.conflict_candidate_count,
+    skippedSuppressedCount: row.skipped_suppressed_count,
+    processedItems: row.processed_items,
+    estimatedCostUsd: row.estimated_cost_usd,
+    stoppedReason: row.stopped_reason,
+    createdAtMs: row.created_at_ms,
+    undoneAtMs: row.undone_at_ms,
+  });
 }

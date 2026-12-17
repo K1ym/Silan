@@ -12,6 +12,15 @@ import {
   runStrictWalTruncateAndVacuum,
   saveCheckpointInTx,
 } from "./checkpoints.ts";
+import {
+  getDailyConsolidationSpendUsd,
+  listConflictCandidates,
+  listConsolidationBatches,
+  purgeCompartmentConsolidationInTx,
+  resolveConflictCandidate,
+  runIdleConsolidationInTx,
+  undoConsolidationBatchInTx,
+} from "./consolidation.ts";
 import { insertMemorySuppression, upsertMemoryEntryInTx } from "./mutations.ts";
 import {
   assertValidContext,
@@ -30,10 +39,14 @@ import { CrossSpaceMemoryAccessError, MemoryValidationError } from "./types.ts";
 import type {
   AssembledL0Result,
   AssembledL1Result,
+  ConsolidationBatchSummary,
   ConversationCheckpoint,
+  IdleConsolidationResult,
   MemoryAccessContext,
   MemoryAccessLogEntry,
   MemoryAccessOperation,
+  MemoryConflictCandidate,
+  MemoryConflictCandidateStatus,
   MemoryEvidenceResult,
   MemoryLayer,
   MemoryProjectionStoreOptions,
@@ -41,9 +54,11 @@ import type {
   MemorySuppressionInput,
   ProjectedMemoryEntry,
   PurgeCompartmentResult,
+  RunIdleConsolidationInput,
   SaveCheckpointInput,
   SearchMemoryHit,
   SearchMemoryParams,
+  UndoConsolidationResult,
   UpsertMemoryEntryInput,
 } from "./types.ts";
 
@@ -417,12 +432,50 @@ export class MemoryProjectionStore {
     return queryAccessLogRows(this.db, opts);
   }
 
+  runIdleConsolidation(input: RunIdleConsolidationInput): IdleConsolidationResult {
+    const now = input.nowMs ?? this.nowMs();
+    return this.runInTx(() => runIdleConsolidationInTx(this.db, input, now));
+  }
+
+  undoConsolidationBatch(batchId: string, nowMs?: number): UndoConsolidationResult {
+    const now = nowMs ?? this.nowMs();
+    return this.runInTx(() => undoConsolidationBatchInTx(this.db, batchId, now));
+  }
+
+  listConflictCandidates(opts?: {
+    spaceId?: string;
+    compartmentId?: string;
+    status?: MemoryConflictCandidateStatus;
+  }): MemoryConflictCandidate[] {
+    return listConflictCandidates(this.db, opts);
+  }
+
+  resolveConflictCandidate(
+    candidateId: string,
+    status: "resolved" | "dismissed",
+    nowMs?: number,
+  ): MemoryConflictCandidate | null {
+    return resolveConflictCandidate(this.db, candidateId, status, nowMs ?? this.nowMs());
+  }
+
+  listConsolidationBatches(opts?: { compartmentId?: string; limit?: number }): ConsolidationBatchSummary[] {
+    return listConsolidationBatches(this.db, opts);
+  }
+
+  getDailyConsolidationSpendUsd(dayKeyOrNowMs?: string | number): number {
+    return getDailyConsolidationSpendUsd(this.db, dayKeyOrNowMs ?? this.nowMs());
+  }
+
   purgeCompartmentProjection(
     compartmentId: string,
     opts?: { skipVacuum?: boolean },
   ): PurgeCompartmentResult {
+    const now = this.nowMs();
     const txResult = this.runInTx(() =>
-      purgeCompartmentInTx(this.db, compartmentId, this.nowMs(), this.onPurgeCompartmentInTx),
+      purgeCompartmentInTx(this.db, compartmentId, now, (cmpId, db) => {
+        purgeCompartmentConsolidationInTx(db, cmpId, now);
+        this.onPurgeCompartmentInTx?.(cmpId, db);
+      }),
     );
     runStrictWalTruncateAndVacuum(this.db, `memory:${txResult.compartmentId}`, {
       skipVacuum: opts?.skipVacuum,

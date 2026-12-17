@@ -6,8 +6,26 @@ import type {
   ProvenanceTierContract,
   WorldScopeContract,
 } from "../../contracts/src/index.ts";
+import type {
+  ConsolidationBatchStatus,
+  ConsolidationBatchSummary,
+  ConsolidationBudget,
+  ConsolidationStoppedReason,
+  MemoryConflictCandidate,
+  MemoryConflictCandidateStatus,
+} from "../../contracts/src/v03-cognition.ts";
 
-export type { MemoryEntry, MemoryLayer, MemoryScope };
+export type {
+  ConsolidationBatchStatus,
+  ConsolidationBatchSummary,
+  ConsolidationBudget,
+  ConsolidationStoppedReason,
+  MemoryConflictCandidate,
+  MemoryConflictCandidateStatus,
+  MemoryEntry,
+  MemoryLayer,
+  MemoryScope,
+};
 
 export const L0_MIN_TOKENS = 300;
 export const L0_MAX_TOKENS = 1200;
@@ -291,4 +309,44 @@ export interface MemoryEvidenceResult {
   validToMs: number | null;
   expiresAtMs: number | null;
   recordedAtMs: number;
+}
+
+export class ConsolidationBatchError extends Error {
+  readonly batchId: string;
+
+  constructor(batchId: string, reason: string) {
+    super(`ConsolidationBatchError(${batchId}): ${reason}`);
+    this.name = "ConsolidationBatchError";
+    this.batchId = batchId;
+  }
+}
+
+export interface RunIdleConsolidationInput {
+  compartmentId?: string;
+  spaceId?: string;
+  budget: ConsolidationBudget;
+  nowMs?: number;
+  /** Optional custom summarizer for long L2 entries; falls back to deterministic local extractive summary. */
+  summarize?: (
+    entry: ProjectedMemoryEntry,
+    remainingBudget?: { remainingRunCostUsd: number; remainingDailyCostUsd: number },
+  ) => { summary: string; costUsd?: number };
+}
+
+export interface IdleConsolidationResult {
+  batch: ConsolidationBatchSummary;
+  summarizedEntryIds: string[];
+  mergedSurvivorIds: string[];
+  supersededDuplicateIds: string[];
+  conflictCandidates: MemoryConflictCandidate[];
+  dailySpendUsdAfterRun: number;
+}
+
+export interface UndoConsolidationResult {
+  batchId: string;
+  restoredEntryIds: string[];
+  removedEntryIds: string[];
+  removedConflictIds: string[];
+  skippedSuppressedIds: string[];
+  undoneAtMs: number;
 }
