@@ -26,6 +26,23 @@ import {
   handleSecretCommand,
   handleSpendCommand,
 } from "./commands-sec-fs.ts";
+import {
+  handleCommitCommand,
+  handleIcebreakCommand,
+  handleNoteCommand,
+  handlePlaybookCommand,
+  handleReflectDigestCommand,
+  handleSearchCommand,
+} from "./commands-v03-cognition.ts";
+import {
+  handleAuditCommand,
+  handleBackupCommand,
+  handleClipCommand,
+  handleOpenExportCommand,
+  handlePairCommand,
+  handleProbeCommand,
+  handleRevokeDeviceCommand,
+} from "./commands-v03-sovereignty.ts";
 import { formatJson } from "./format.ts";
 import type { CliDeps, CliResult } from "./types.ts";
 
@@ -35,21 +52,33 @@ export * from "./format.ts";
 export * from "./types.ts";
 
 const HELP_TEXT = [
-  "Silan Headless CLI (v0.2)",
+  "Silan Headless CLI (v0.3)",
   "",
   "Usage: silan <command> [subcommand] [args] [global options]",
   "",
   "Commands:",
   "  daemon start --data-dir <dir> [--port <p>]   Start single-authority daemon in foreground",
+  "  probe [--space <id>]                         Probe configured providers (0 plaintext keys)",
+  "  pair [--ime] [--origin <url>] [--scope <s>]  Issue narrow-scope silan-ime M5 QR pairing URL",
   "  space list | create <name> [--mount <dir>]   Manage Spaces and mounted folders",
   "  space show <id> | mount <id> <dir>           Inspect or mount folder into a Space",
   "  status [--space <id>]                        Show daemon health, spaces, pending effects & spend",
+  "  note list|create|get|edit|sections|export-md|import-md  Canonical block-based Living Notes",
+  "  search <query> [--space <id>] [--cross-space] Global Cmd+K search across notes/memory/commitments/deliberations",
+  "  commit create|list|update|surfacing          Bidirectional Commitment Ledger & surfacing gate",
   "  chat --space <id> <prompt> [--stream]        Run cognitive turn (light/heavy routing + flip check)",
   "  memory add|window|search|open|evidence|suppress  Unified 5-scope L0/L1/L2 white-box memory",
   "  synthesis show|create|add|revise|resume      6-section Living Synthesis (line-hash guarded)",
   "  tension list|extract|search [--cross-space]  De-nouned cross-domain TensionCard analogies",
   "  situation --space <id>                       Zero-LLM <=1.5KB SituationFrame snapshot",
-  "  reflect --space <id> [--evidence <text>]     Deterministic Reflection Beat (flip -> Ring-0 epoch)",
+  "  reflect [--space <id>] | reflect digest [--window weekly|project]  Reflection Beat & Periodic Digest",
+  "  icebreak --space <id> [--save]               Minute-1 messy folder bootstrap proposal",
+  "  playbook list | run --space <id>             Run built-in playbooks (deep-read-recalc-v1)",
+  "  clip <url> --space <id> | clip list          SSRF-safe web/article clipper",
+  "  backup export|restore [--stdin]              Encrypted scrypt+AES-GCM backup (passphrase via env/stdin)",
+  "  open-export --out <dir>                      Lossless open Markdown + JSON export (0 secrets)",
+  "  audit [--limit <n>]                          Privacy Control Center white-box audit snapshot",
+  "  revoke-device <deviceId> [--shred]           Instantly revoke paired silan-ime M5 device",
   "  mandate list | create | flip <id>            Manage Mandates (flip advances Ring-0 epoch)",
   "  deliberation list | create | flip <id>       Manage Deliberations & flipConditions",
   "  approve <effectId> | cancel <effectId>       Authorize or cancel a Ring-0 effect",
@@ -158,7 +187,47 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         out = await handleSituationCommand(ctx);
         break;
       case "reflect":
-        out = await handleReflectCommand(ctx);
+        out =
+          rest[0] === "digest" || parsed.flags.has("window")
+            ? await handleReflectDigestCommand(ctx)
+            : await handleReflectCommand(ctx);
+        break;
+      case "probe":
+        out = await handleProbeCommand(ctx);
+        break;
+      case "pair":
+        out = await handlePairCommand(ctx);
+        break;
+      case "note":
+        out = await handleNoteCommand(ctx, rest);
+        break;
+      case "search":
+        out = await handleSearchCommand(ctx, rest);
+        break;
+      case "commit":
+        out = await handleCommitCommand(ctx, rest);
+        break;
+      case "icebreak":
+        out = await handleIcebreakCommand(ctx);
+        break;
+      case "playbook":
+        out = await handlePlaybookCommand(ctx, rest);
+        break;
+      case "clip":
+        out = await handleClipCommand(ctx, rest);
+        break;
+      case "backup":
+        out = await handleBackupCommand(ctx, rest);
+        break;
+      case "open-export":
+      case "export":
+        out = await handleOpenExportCommand(ctx, rest);
+        break;
+      case "audit":
+        out = await handleAuditCommand(ctx);
+        break;
+      case "revoke-device":
+        out = await handleRevokeDeviceCommand(ctx, rest);
         break;
       case "chat":
         out = await handleChatCommand(ctx, rest);

@@ -92,12 +92,16 @@ const PROVIDER_SECRET_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
   anthropic: ["ANTHROPIC_API_KEY"],
   google: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
   openrouter: ["OPENROUTER_API_KEY"],
+  deepseek: ["DEEPSEEK_API_KEY"],
+  xai: ["XAI_API_KEY"],
+  groq: ["GROQ_API_KEY"],
+  mistral: ["MISTRAL_API_KEY"],
 };
 
 export async function resolveProviderApiKey(
   deps: DaemonRouterDeps,
   provider: string,
-  spaceId: string,
+  spaceId: string | null,
   auth: DaemonAuthContext,
 ): Promise<string | undefined> {
   const candidates = PROVIDER_SECRET_ALLOWLIST[provider.toLowerCase()];

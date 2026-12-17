@@ -11,7 +11,10 @@ import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
 import {
   canAccessCompartment,
   executeCompartmentShred,
+  inspectRing0CompartmentRecords,
+  inspectRing0Hold,
   inspectRing0RecordCompartment,
+  isBusyPurgeError,
   isReservedCompartmentId,
   isUnrestrictedHuman,
   parseJsonBody,
@@ -40,6 +43,14 @@ const RecordAppendInputSchema = z
 const RevokeSecretQuerySchema = z
   .object({
     callerSpaceId: IdSchema.nullable().default(null),
+  })
+  .strict();
+
+const PlaceHoldBodySchema = z
+  .object({
+    holdId: IdSchema.optional(),
+    recordId: IdSchema,
+    holder: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -333,6 +344,8 @@ export function registerSecurityRoutes(
         store: deps.store,
         memoryStore: deps.memoryStore,
         cognitiveRuntime: deps.cognitiveRuntime,
+        imeInbox: deps.imeInbox,
+        clipperPort: deps.clipperPort,
         purgeCountersRef: deps.purgeCountersRef,
         compartmentId,
       });
@@ -345,10 +358,122 @@ export function registerSecurityRoutes(
       });
       return c.json({ compartmentId, ...outcome });
     } catch (err) {
-      if (err instanceof IncompletePurgeError) {
-        return c.json({ error: err.message }, 503);
+      if (isBusyPurgeError(err)) {
+        return c.json({ error: err instanceof Error ? err.message : "IncompletePurgeError" }, 503);
       }
       return c.json({ error: err instanceof Error ? err.message : "CompartmentShredFailed" }, 500);
+    }
+  });
+
+  // --- Legal Hold & Pending-Shred Completion Routes (R3-NB-3) ---
+  app.get("/api/compartments/pending-shred", (c) => {
+    const auth = c.get("auth");
+    if (!auth.isHuman) {
+      return c.json({ error: "SovereignGateDenied: inspecting pending shreds requires human authority" }, 403);
+    }
+    const all = deps.store.listPendingShredCompartments();
+    const visible = isUnrestrictedHuman(auth)
+      ? all
+      : all.filter((p) => canAccessCompartment(auth, deps.store, p.compartmentId));
+    return c.json({ pendingShredCompartments: visible });
+  });
+
+  app.post("/api/holds", async (c) => {
+    const auth = c.get("auth");
+    if (!auth.isHuman) {
+      return c.json({ error: "SovereignGateDenied: placing legal holds requires human authority" }, 403);
+    }
+    const parsed = await parseJsonBody(c.req.raw, PlaceHoldBodySchema);
+    if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    const ownerCompartment = inspectRing0RecordCompartment(deps.kernel.dbPath, parsed.data.recordId);
+    if (!ownerCompartment) return c.json({ error: "RecordNotFound" }, 404);
+    if (!canAccessCompartment(auth, deps.store, ownerCompartment)) {
+      return c.json({ error: "CrossSpaceAccessDenied: principal cannot hold records in this compartment" }, 403);
+    }
+    const holdId = parsed.data.holdId ?? `hold_${crypto.randomUUID().slice(0, 12)}`;
+    try {
+      const state = deps.kernel.placeHold(holdId, parsed.data.recordId, parsed.data.holder);
+      deps.store.emitEvent({
+        type: "hold.placed",
+        spaceId: deps.store.getSpaceByCompartment(ownerCompartment)?.id ?? null,
+        entityId: holdId,
+        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        payload: { recordId: parsed.data.recordId, compartmentId: ownerCompartment, state },
+      });
+      return c.json({ holdId, recordId: parsed.data.recordId, compartmentId: ownerCompartment, state }, 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "PlaceHoldFailed";
+      if (msg.includes("HoldTooLate")) return c.json({ error: msg }, 409);
+      if (msg.includes("RecordNotFound")) return c.json({ error: msg }, 404);
+      return c.json({ error: msg }, 400);
+    }
+  });
+
+  app.post("/api/holds/:holdId/release", (c) => {
+    const auth = c.get("auth");
+    if (!auth.isHuman) {
+      return c.json({ error: "SovereignGateDenied: releasing legal holds requires human authority" }, 403);
+    }
+    const holdId = c.req.param("holdId");
+    const holdInfo = inspectRing0Hold(deps.kernel.dbPath, holdId);
+    if (!holdInfo) return c.json({ error: "HoldNotFound" }, 404);
+    if (!canAccessCompartment(auth, deps.store, holdInfo.compartment)) {
+      return c.json({ error: "CrossSpaceAccessDenied: principal cannot release holds in this compartment" }, 403);
+    }
+
+    try {
+      const state = deps.kernel.releaseHold(holdId);
+      const pending = deps.store.getPendingShredCompartment(holdInfo.compartment);
+      let autoShredCompleted = false;
+      let shredOutcome = null;
+
+      if (pending) {
+        const surviving = inspectRing0CompartmentRecords(deps.kernel.dbPath, holdInfo.compartment).filter(
+          (r) => r.holdShredState !== "Shredded",
+        );
+        if (surviving.length === 0) {
+          shredOutcome = executeCompartmentShred({
+            kernel: deps.kernel,
+            kekManager: deps.kekManager,
+            vault: deps.vault,
+            store: deps.store,
+            memoryStore: deps.memoryStore,
+            cognitiveRuntime: deps.cognitiveRuntime,
+            imeInbox: deps.imeInbox,
+            clipperPort: deps.clipperPort,
+            purgeCountersRef: deps.purgeCountersRef,
+            compartmentId: holdInfo.compartment,
+          });
+          autoShredCompleted = true;
+        } else {
+          deps.store.markPendingShredCompartment(
+            holdInfo.compartment,
+            pending.spaceId,
+            surviving.map((s) => s.id),
+          );
+        }
+      }
+
+      deps.store.emitEvent({
+        type: "hold.released",
+        spaceId: deps.store.getSpaceByCompartment(holdInfo.compartment)?.id ?? null,
+        entityId: holdId,
+        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        payload: { compartmentId: holdInfo.compartment, state, autoShredCompleted },
+      });
+      return c.json({
+        holdId,
+        recordId: holdInfo.recordId,
+        compartmentId: holdInfo.compartment,
+        state,
+        autoShredCompleted,
+        shredOutcome,
+      });
+    } catch (err) {
+      if (isBusyPurgeError(err)) {
+        return c.json({ error: err instanceof Error ? err.message : "IncompletePurgeError" }, 503);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "ReleaseHoldFailed" }, 400);
     }
   });
 }

@@ -120,6 +120,23 @@ export const DAEMON_EVENT_TYPES = [
   "effect.cancelled",
   "effect.reconciled",
   "compartment.shredded",
+  "hold.placed",
+  "hold.released",
+  "note.created",
+  "note.updated",
+  "memory.consolidated",
+  "memory.consolidation_undone",
+  "margin_note.created",
+  "margin_note.updated",
+  "preference.recorded",
+  "playbook.executed",
+  "ime.paired",
+  "ime.device_revoked",
+  "ime.event_ingested",
+  "clip.created",
+  "backup.exported",
+  "backup.restored",
+  "backup.open_exported",
 ] as const;
 
 export const DaemonEventTypeSchema = z.enum(DAEMON_EVENT_TYPES);

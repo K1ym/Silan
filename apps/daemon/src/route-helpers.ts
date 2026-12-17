@@ -3,11 +3,32 @@ import { DatabaseSync } from "node:sqlite";
 import type { z } from "zod";
 import type { CognitiveRuntime } from "../../../packages/cognition/src/index.ts";
 import type { HoldShredState, Microkernel } from "../../../packages/kernel/src/index.ts";
-import type { MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
-import { purgeCompartmentPreimages } from "../../../packages/ports/src/fs/index.ts";
+import { IncompletePurgeError, type MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
+import type { WebClipperPort } from "../../../packages/ports/src/clipper/index.ts";
+import { assertPreimageDirIntegrity, purgeCompartmentPreimagesChecked } from "../../../packages/ports/src/fs/index.ts";
+import type { ImeEventInbox } from "../../../packages/ports/src/ime/index.ts";
 import type { CredentialVault, KekManager } from "../../../packages/secrets/src/index.ts";
 import type { DaemonStore } from "./store.ts";
 import type { DaemonAuthContext, UnifiedCompartmentShredOutcome } from "./types.ts";
+
+export interface CognitionPurgeCounters {
+  synthesisRows: number;
+  tensionCards: number;
+  notes: number;
+  noteBlocks: number;
+  ledgerCommitments: number;
+  marginNotes: number;
+  deliberationDocs: number;
+  preferenceSampleSets: number;
+}
+
+export function isBusyPurgeError(err: unknown): boolean {
+  if (err instanceof IncompletePurgeError) return true;
+  if (err instanceof Error) {
+    return err.name === "IncompletePurgeError" || /database is locked|SQLITE_BUSY/i.test(err.message);
+  }
+  return false;
+}
 
 export async function parseJsonBody<T>(
   req: Request,
@@ -179,14 +200,94 @@ export function inspectRing0CompartmentRecords(
   }
 }
 
+export function inspectRing0Hold(
+  kernelDbPath: string,
+  holdId: string,
+): { holdId: string; recordId: string; compartment: string; holder: string; active: boolean } | null {
+  const roDb = new DatabaseSync(kernelDbPath, { readOnly: true });
+  try {
+    const row = roDb
+      .prepare(
+        `SELECT h.hold_id, h.record_id, h.holder, h.active, r.compartment
+         FROM holds h JOIN records r ON h.record_id = r.id
+         WHERE h.hold_id = ?`,
+      )
+      .get(holdId) as
+      | { hold_id: string; record_id: string; holder: string; active: number; compartment: string }
+      | undefined;
+    if (!row) return null;
+    return {
+      holdId: row.hold_id,
+      recordId: row.record_id,
+      compartment: row.compartment,
+      holder: row.holder,
+      active: row.active === 1,
+    };
+  } finally {
+    roDb.close();
+  }
+}
+
+export function inspectRing0AuditSummary(
+  kernelDbPath: string,
+  limit = 50,
+): {
+  effects: Array<{
+    effectId: string;
+    state: string;
+    effectiveClass: string;
+    sinkId: string;
+    targetPath: string | null;
+    authorizeEpoch: number | null;
+    outcomeDetail: string | null;
+  }>;
+  activeHoldsByCompartment: Record<string, number>;
+} {
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(limit)));
+  const roDb = new DatabaseSync(kernelDbPath, { readOnly: true });
+  try {
+    const effectRows = roDb
+      .prepare(
+        `SELECT effect_id, state, effective_class, sink_id, target_path, authorize_epoch, outcome_detail
+         FROM effects ORDER BY rowid DESC LIMIT ?`,
+      )
+      .all(safeLimit) as Array<Record<string, unknown>>;
+    const holdRows = roDb
+      .prepare(
+        `SELECT r.compartment, COUNT(*) AS cnt
+         FROM holds h JOIN records r ON h.record_id = r.id
+         WHERE h.active = 1
+         GROUP BY r.compartment`,
+      )
+      .all() as Array<{ compartment: string; cnt: number }>;
+    const activeHoldsByCompartment: Record<string, number> = {};
+    for (const h of holdRows) activeHoldsByCompartment[h.compartment] = Number(h.cnt);
+    return {
+      effects: effectRows.map((r) => ({
+        effectId: String(r.effect_id),
+        state: String(r.state),
+        effectiveClass: String(r.effective_class),
+        sinkId: String(r.sink_id),
+        targetPath: r.target_path != null ? String(r.target_path) : null,
+        authorizeEpoch: typeof r.authorize_epoch === "number" ? r.authorize_epoch : null,
+        outcomeDetail: r.outcome_detail != null ? String(r.outcome_detail) : null,
+      })),
+      activeHoldsByCompartment,
+    };
+  } finally {
+    roDb.close();
+  }
+}
+
 /**
  * Unified atomic compartment crypto-shredding across ALL stores in dataDir:
- *  1. Ring-0 Microkernel records + KEK destruction (preserving KEK and upper-layer space data if ANY legal hold survives per B08)
- *  2. Encrypted pre-image snapshots (`preimages/*.preimage.json`) & space-scoped vault secrets (`.sec` value files)
- *  3. Ring-1.5 cognition.sqlite (MemoryProjectionStore + memory_fts optimize + LivingSynthesisStore + TensionCardStore + WAL TRUNCATE + VACUUM)
- *  4. DaemonStore daemon.sqlite (mandates, deliberations, commitments, chat_turns, daemon_events, tombstoned space row + WAL TRUNCATE + VACUUM)
- *  5. In-memory CognitiveRuntime pending evidence for the owning Space
- * Note: Frozen Ring-0's `effects` 2PC journal retains historical filesystem paths (`target_path`/`tmp_path`/`mutex_tuple`) for hash-chain integrity; zero user record or file contents survive.
+ *  1. Ring-0 Microkernel records + KEK destruction (preserving KEK and upper-layer space data if ANY legal hold survives per B08,
+ *     and recording `pending_shred_compartments` in DaemonStore per R3-NB-3)
+ *  2. Hardened pre-image snapshots (`R3-NB-1`) & full space vault credential metadata + `.sec` purge (`R3-NB-2`)
+ *  3. Ring-1.5 cognition.sqlite (Memory + FTS5 + Synthesis + Tensions + Notes/FTS5 + Commitments/FTS5 + MarginNotes + DeliberationSearch + PreferenceSamples + WAL TRUNCATE + VACUUM)
+ *  4. IME inbox (`ime.sqlite`) + WebClipper (`clipper.sqlite`) + WAL TRUNCATE + VACUUM
+ *  5. DaemonStore daemon.sqlite (mandates, deliberations, commitments, chat_turns, daemon_events, tombstoned space row, pending_shred + WAL TRUNCATE + VACUUM)
+ *  6. In-memory CognitiveRuntime pending evidence for the owning Space
  */
 export function executeCompartmentShred(params: {
   kernel: Microkernel;
@@ -195,12 +296,30 @@ export function executeCompartmentShred(params: {
   store: DaemonStore;
   memoryStore: MemoryProjectionStore;
   cognitiveRuntime: CognitiveRuntime;
-  purgeCountersRef: { synthesisRows: number; tensionCards: number };
+  imeInbox?: ImeEventInbox;
+  clipperPort?: WebClipperPort;
+  purgeCountersRef: CognitionPurgeCounters;
   compartmentId: string;
 }): UnifiedCompartmentShredOutcome {
-  const { kernel, kekManager, vault, store, memoryStore, cognitiveRuntime, purgeCountersRef, compartmentId } = params;
+  const {
+    kernel,
+    kekManager,
+    vault,
+    store,
+    memoryStore,
+    cognitiveRuntime,
+    imeInbox,
+    clipperPort,
+    purgeCountersRef,
+    compartmentId,
+  } = params;
   const owningSpace = store.getSpaceByCompartment(compartmentId);
   const deliberationIds = owningSpace ? store.listDeliberations(owningSpace.id).map((d) => d.id) : [];
+
+  const preimageDir = path.join(path.dirname(kernel.dbPath), "preimages");
+  // Pre-flight integrity checks BEFORE modifying Ring-0 records or destroying compartment KEK (B-1).
+  assertPreimageDirIntegrity(preimageDir);
+  vault.assertPurgeReady();
 
   const ring0Records = inspectRing0CompartmentRecords(kernel.dbPath, compartmentId);
   const holdCountById = new Map<string, number>();
@@ -256,15 +375,28 @@ export function executeCompartmentShred(params: {
     if (!pendingHoldRecordIds.includes(s.id)) pendingHoldRecordIds.push(s.id);
   }
 
+  let pendingShredRecorded = false;
   let kekDestroyed = false;
   let purgedPreimageFiles = 0;
+  let tamperedPreimageAlerts: Array<{ fileName: string; observedMode: number; action: string }> = [];
   let revokedSpaceSecrets = 0;
+  let purgedSpaceSecretRows = 0;
+  let tamperedSecretFiles: string[] = [];
   let purgedMemoryEntries = 0;
   let purgedFtsRows = 0;
   let purgedSuppressions = 0;
   let invalidatedConversationIds: string[] = [];
   let purgedSynthesisRows = 0;
   let purgedTensionCards = 0;
+  let purgedNotes = 0;
+  let purgedNoteBlocks = 0;
+  let purgedLedgerCommitments = 0;
+  let purgedMarginNotes = 0;
+  let purgedDeliberationDocs = 0;
+  let purgedPreferenceSampleSets = 0;
+  let purgedImeEvents = 0;
+  let purgedImeCommitments = 0;
+  let purgedClippedSources = 0;
   let purgedDaemonMandates = 0;
   let purgedDaemonDeliberations = 0;
   let purgedDaemonCommitments = 0;
@@ -272,51 +404,122 @@ export function executeCompartmentShred(params: {
   let purgedDaemonEvents = 0;
   let purgedPendingEvidence = 0;
 
-  if (surviving.length === 0) {
+  if (surviving.length > 0) {
+    // R3-NB-3: Record deferred upper-layer purge so legal-hold release or retry completes cleanup automatically.
+    store.markPendingShredCompartment(compartmentId, owningSpace?.id ?? null, pendingHoldRecordIds);
+    pendingShredRecorded = true;
+  } else {
+    // B-1: Persist durable recovery intent BEFORE destroying KEK; cleared only when every purge stage succeeds.
+    store.markPendingShredCompartment(compartmentId, owningSpace?.id ?? null, []);
+
+    // If any already-shredded Ring-0 record was freed via releaseHold(skipVacuum: true), trigger one clean VACUUM.
+    const lastAlreadyShredded = ring0Records.length > 0 && shreddableTargets.length === 0 ? ring0Records[ring0Records.length - 1] : null;
+    if (lastAlreadyShredded) {
+      kernel.shredRecord(lastAlreadyShredded.id, { skipVacuum: false });
+    }
+
     kekDestroyed = kekManager.deleteCompartmentKek(compartmentId, kernel);
     store.clearCompartmentRecords(compartmentId);
 
-    const preimageDir = path.join(path.dirname(kernel.dbPath), "preimages");
-    purgedPreimageFiles = purgeCompartmentPreimages(preimageDir, compartmentId);
+    const stageErrors: unknown[] = [];
 
+    // R3-NB-1: Hardened pre-image purge isolates foreign symlinks/tamper into alerts without aborting downstream purges.
+    try {
+      const preRes = purgeCompartmentPreimagesChecked(preimageDir, compartmentId);
+      purgedPreimageFiles = preRes.purgedCount;
+      tamperedPreimageAlerts = preRes.tamperedFiles.map((a) => ({
+        fileName: a.fileName,
+        observedMode: a.observedMode,
+        action: a.action,
+      }));
+    } catch (err) {
+      stageErrors.push(err);
+    }
+
+    // R3-NB-2: Scrub ALL space-scoped vault credentials (active + previously revoked metadata rows & .sec files).
     if (owningSpace) {
-      const spaceSecrets = vault.listMetadata({
-        spaceId: owningSpace.id,
-        includeGlobal: false,
-        includeRevoked: false,
-      });
-      for (const sec of spaceSecrets) {
-        vault.revokeSecret(sec.id, owningSpace.id);
-        revokedSpaceSecrets += 1;
+      try {
+        const vaultPurge = vault.purgeSpaceCredentials(owningSpace.id);
+        revokedSpaceSecrets = vaultPurge.revokedCount;
+        purgedSpaceSecretRows = vaultPurge.purgedMetadataRows;
+        tamperedSecretFiles = vaultPurge.tamperedSecretFiles;
+      } catch (err) {
+        stageErrors.push(err);
       }
     }
 
-    // Synchronously purge Ring-1.5 projections (memory + FTS5 + checkpoints + synthesis + tensions) in ONE transaction + VACUUM
+    // Synchronously purge Ring-1.5 cognition.sqlite in ONE atomic transaction + WAL TRUNCATE + VACUUM
     purgeCountersRef.synthesisRows = 0;
     purgeCountersRef.tensionCards = 0;
-    const memPurge = memoryStore.purgeCompartmentProjection(compartmentId);
-    purgedMemoryEntries = memPurge.deletedEntries;
-    purgedFtsRows = memPurge.deletedFtsRows;
-    purgedSuppressions = memPurge.deletedSuppressions;
-    invalidatedConversationIds = memPurge.invalidatedConversationIds;
-    purgedSynthesisRows = purgeCountersRef.synthesisRows;
-    purgedTensionCards = purgeCountersRef.tensionCards;
+    purgeCountersRef.notes = 0;
+    purgeCountersRef.noteBlocks = 0;
+    purgeCountersRef.ledgerCommitments = 0;
+    purgeCountersRef.marginNotes = 0;
+    purgeCountersRef.deliberationDocs = 0;
+    purgeCountersRef.preferenceSampleSets = 0;
+    try {
+      const memPurge = memoryStore.purgeCompartmentProjection(compartmentId);
+      purgedMemoryEntries = memPurge.deletedEntries;
+      purgedFtsRows = memPurge.deletedFtsRows;
+      purgedSuppressions = memPurge.deletedSuppressions;
+      invalidatedConversationIds = memPurge.invalidatedConversationIds;
+      purgedSynthesisRows = purgeCountersRef.synthesisRows;
+      purgedTensionCards = purgeCountersRef.tensionCards;
+      purgedNotes = purgeCountersRef.notes;
+      purgedNoteBlocks = purgeCountersRef.noteBlocks;
+      purgedLedgerCommitments = purgeCountersRef.ledgerCommitments;
+      purgedMarginNotes = purgeCountersRef.marginNotes;
+      purgedDeliberationDocs = purgeCountersRef.deliberationDocs;
+      purgedPreferenceSampleSets = purgeCountersRef.preferenceSampleSets;
+    } catch (err) {
+      stageErrors.push(err);
+    }
 
-    // Synchronously purge daemon.sqlite plaintext rows, tombstone space row & events + WAL TRUNCATE + VACUUM
-    const daemonPurge = store.purgeCompartmentData(compartmentId, owningSpace?.id ?? null);
-    purgedDaemonMandates = daemonPurge.deletedMandates;
-    purgedDaemonDeliberations = daemonPurge.deletedDeliberations;
-    purgedDaemonCommitments = daemonPurge.deletedCommitments;
-    purgedDaemonChatTurns = daemonPurge.deletedChatTurns;
-    purgedDaemonEvents = daemonPurge.deletedEvents;
+    // Purge IME inbox (matching compartmentId OR owningSpace.id) & WebClipper sources
+    if (imeInbox) {
+      try {
+        const imePurge = imeInbox.purgeCompartmentEvents(compartmentId, { spaceId: owningSpace?.id ?? null });
+        purgedImeEvents = imePurge.deletedEvents;
+        purgedImeCommitments = imePurge.deletedCommitments;
+      } catch (err) {
+        stageErrors.push(err);
+      }
+    }
+    if (clipperPort) {
+      try {
+        purgedClippedSources = clipperPort.purgeCompartmentSources(compartmentId);
+      } catch (err) {
+        stageErrors.push(err);
+      }
+    }
+
+    // Synchronously purge daemon.sqlite plaintext rows + strict WAL TRUNCATE/VACUUM (marker stays until ALL stages pass).
+    try {
+      const daemonPurge = store.purgeCompartmentData(compartmentId, owningSpace?.id ?? null);
+      purgedDaemonMandates = daemonPurge.deletedMandates;
+      purgedDaemonDeliberations = daemonPurge.deletedDeliberations;
+      purgedDaemonCommitments = daemonPurge.deletedCommitments + purgedLedgerCommitments;
+      purgedDaemonChatTurns = daemonPurge.deletedChatTurns;
+      purgedDaemonEvents = daemonPurge.deletedEvents;
+    } catch (err) {
+      stageErrors.push(err);
+    }
 
     // Clear in-memory pending counter-evidence for this space
     purgedPendingEvidence = owningSpace ? cognitiveRuntime.purgeSpaceState(owningSpace.id, deliberationIds) : 0;
+
+    if (stageErrors.length > 0) {
+      throw stageErrors[0];
+    }
+
+    // R2-B1: Clear durable recovery marker ONLY after EVERY stage (including daemon.sqlite's own WAL truncate) succeeded!
+    store.clearPendingShredCompartment(compartmentId);
   }
 
   return {
     shreddedRecordIds,
     pendingHoldRecordIds,
+    pendingShredRecorded,
     kekDestroyed,
     purgedMemoryEntries,
     purgedFtsRows,
@@ -324,6 +527,15 @@ export function executeCompartmentShred(params: {
     invalidatedConversationIds,
     purgedSynthesisRows,
     purgedTensionCards,
+    purgedNotes,
+    purgedNoteBlocks,
+    purgedLedgerCommitments,
+    purgedMarginNotes,
+    purgedDeliberationDocs,
+    purgedPreferenceSampleSets,
+    purgedImeEvents,
+    purgedImeCommitments,
+    purgedClippedSources,
     purgedDaemonMandates,
     purgedDaemonDeliberations,
     purgedDaemonCommitments,
@@ -331,6 +543,9 @@ export function executeCompartmentShred(params: {
     purgedDaemonEvents,
     purgedPendingEvidence,
     purgedPreimageFiles,
+    tamperedPreimageAlerts,
     revokedSpaceSecrets,
+    purgedSpaceSecretRows,
+    tamperedSecretFiles,
   };
 }

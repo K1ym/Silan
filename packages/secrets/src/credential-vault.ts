@@ -323,6 +323,102 @@ export class CredentialVault {
     return rowToMetadata(updated);
   }
 
+  /** Pre-flight integrity check safe to run BEFORE Ring-0 KEK destruction. */
+  assertPurgeReady(): void {
+    this.assertOpen();
+    for (const dir of [this.secretsDir, this.valuesDir]) {
+      try {
+        const st = fs.lstatSync(dir);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+          throw new Error(`InsecureSecretDir: '${path.basename(dir)}' is a symlink or non-directory`);
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
+  }
+
+  /**
+   * Compartment-shred coupled erasure (`R3-NB-2`):
+   * securely deletes every `.sec` value file AND removes ALL `credential_metadata` rows
+   * (both active AND previously revoked) belonging to `spaceId`, followed by strict
+   * WAL TRUNCATE + VACUUM so zero credential names, external refs, or values survive on disk.
+   * Tampered symlinks inside `vals/` are safely unlinked without following their target and
+   * reported in `tamperedSecretFiles` instead of aborting downstream compartment purges.
+   */
+  purgeSpaceCredentials(spaceId: string): {
+    revokedCount: number;
+    purgedMetadataRows: number;
+    tamperedSecretFiles: string[];
+  } {
+    this.assertPurgeReady();
+    if (!spaceId || !spaceId.trim()) {
+      throw new Error("InvalidSpaceId: spaceId must be non-empty for credential purge");
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM credential_metadata WHERE space_id = ?`)
+      .all(spaceId) as unknown as CredentialRow[];
+
+    let revokedCount = 0;
+    const tamperedSecretFiles: string[] = [];
+    for (const row of rows) {
+      if (row.file_rel_path) {
+        try {
+          const valPath = this.resolveSafeValuePath(row.file_rel_path);
+          const st = fs.lstatSync(valPath);
+          if (st.isSymbolicLink() || st.nlink > 1) {
+            // Never follow symlink or zero-fill a hard-linked shared inode; unlink entry itself and alert.
+            fs.unlinkSync(valPath);
+            tamperedSecretFiles.push(row.file_rel_path);
+          } else if (!st.isFile()) {
+            tamperedSecretFiles.push(row.file_rel_path);
+          } else {
+            secureDeleteFile(valPath);
+          }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+            tamperedSecretFiles.push(row.file_rel_path);
+          }
+        }
+      }
+      if (row.revoked === 0) revokedCount += 1;
+    }
+
+    let purgedMetadataRows = 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const del = this.db.prepare(`DELETE FROM credential_metadata WHERE space_id = ?`).run(spaceId);
+      purgedMetadataRows = Number(del.changes);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+
+    // Always run strict WAL TRUNCATE + VACUUM unconditionally so retries after a busy reader scrub WAL residue (R2-B1).
+    const ck1 = this.db.prepare(`PRAGMA wal_checkpoint(TRUNCATE)`).get() as
+      | { busy?: number; log?: number; checkpointed?: number }
+      | undefined;
+    if (ck1 && Number(ck1.busy ?? 0) !== 0) {
+      const err = new Error(`IncompletePurgeError: vault WAL checkpoint busy for space '${spaceId}'`);
+      err.name = "IncompletePurgeError";
+      throw err;
+    }
+    this.db.exec(`VACUUM`);
+    const ck2 = this.db.prepare(`PRAGMA wal_checkpoint(TRUNCATE)`).get() as
+      | { busy?: number; log?: number; checkpointed?: number }
+      | undefined;
+    if (ck2 && Number(ck2.busy ?? 0) !== 0) {
+      const err = new Error(`IncompletePurgeError: post-VACUUM vault WAL checkpoint busy for space '${spaceId}'`);
+      err.name = "IncompletePurgeError";
+      throw err;
+    }
+    if (this.dbPath) enforceDbFilePermissions(this.dbPath);
+
+    this.onChange?.();
+    return { revokedCount, purgedMetadataRows, tamperedSecretFiles };
+  }
+
   /**
    * Resolves secret plaintext strictly for last-millisecond local runtime injection.
    * Enforces server-side space isolation and rejects revoked credentials.
@@ -424,13 +520,16 @@ export class CredentialVault {
     }
     const entries: Array<{ id: string; name: string; value: string }> = [];
     for (const r of rows) {
-      const full = this.resolveSafeValuePath(r.file_rel_path);
-      if (!fs.existsSync(full)) continue;
-      const buf = readSecretFileChecked(full);
       try {
-        entries.push({ id: r.id, name: r.name, value: buf.toString("utf8") });
-      } finally {
-        zeroBuffer(buf);
+        const full = this.resolveSafeValuePath(r.file_rel_path);
+        const buf = readSecretFileChecked(full);
+        try {
+          entries.push({ id: r.id, name: r.name, value: buf.toString("utf8") });
+        } finally {
+          zeroBuffer(buf);
+        }
+      } catch {
+        // Isolate tampered/missing foreign .sec files so they cannot DoS redactor sync, boot, or unrelated space shred.
       }
     }
     return entries;

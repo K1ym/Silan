@@ -133,6 +133,9 @@ export function readSecretFileChecked(filePath: string): Buffer {
     if (!st.isFile()) {
       throw new Error("InsecureSecretFile: target is not a regular file");
     }
+    if (st.nlink > 1) {
+      throw new Error("InsecureSecretFile: hard-linked secret file rejected");
+    }
     if (process.platform !== "win32" && (st.mode & 0o077) !== 0) {
       throw new Error("InsecureSecretFile: file permissions too permissive (expected 0600)");
     }
@@ -171,7 +174,8 @@ export function secureDeleteFile(filePath: string): void {
   try {
     fd = fs.openSync(resolved, fs.constants.O_RDWR | O_NOFOLLOW);
     const fst = fs.fstatSync(fd);
-    if (fst.size > 0) {
+    // Atomic fd-level hard-link guard (NB-R3-1): never zero-fill a shared inode; unlink entry only.
+    if (fst.nlink <= 1 && fst.size > 0) {
       const zeros = Buffer.alloc(Math.min(fst.size, 65_536), 0);
       let pos = 0;
       while (pos < fst.size) {

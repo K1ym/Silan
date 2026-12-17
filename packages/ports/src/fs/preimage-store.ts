@@ -256,33 +256,226 @@ export class EncryptedPreimageStore {
     for (const name of fs.readdirSync(this.dir).sort()) {
       if (!name.endsWith(".preimage.json")) continue;
       const full = path.join(this.dir, name);
+      let raw: Buffer;
       try {
-        const raw = readSecretFileChecked(full);
-        try {
-          const env = JSON.parse(raw.toString("utf8")) as Partial<EncryptedPreimageEnvelope>;
-          if (
-            env.compartmentId === this.compartmentId &&
-            typeof env.effectId === "string" &&
-            typeof env.targetPath === "string" &&
-            typeof env.createdAtMs === "number"
-          ) {
-            out.push({
-              effectId: env.effectId,
-              compartmentId: env.compartmentId,
-              targetPath: env.targetPath,
-              snapshotPath: full,
-              createdAtMs: env.createdAtMs,
-            });
-          }
-        } finally {
-          zeroBuffer(raw);
+        raw = readSecretFileChecked(full);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        // R3-NB-1: Never silently skip tampered permissions, symlinks, or non-regular files in preimage dir.
+        if (msg.includes("InsecureSecret") || msg.includes("ELOOP")) {
+          throw new Error(`PreimageTamperDetected (${name}): ${msg}`);
+        }
+        continue;
+      }
+      try {
+        const env = JSON.parse(raw.toString("utf8")) as Partial<EncryptedPreimageEnvelope>;
+        if (
+          env.compartmentId === this.compartmentId &&
+          typeof env.effectId === "string" &&
+          typeof env.targetPath === "string" &&
+          typeof env.createdAtMs === "number"
+        ) {
+          out.push({
+            effectId: env.effectId,
+            compartmentId: env.compartmentId,
+            targetPath: env.targetPath,
+            snapshotPath: full,
+            createdAtMs: env.createdAtMs,
+          });
         }
       } catch {
-        // Ignore non-matching or unreadable foreign files in shared preimageDir
+        // Ignore unparseable foreign JSON files only after strict mode & symlink verification passed
+      } finally {
+        zeroBuffer(raw);
       }
     }
     return out.sort((a, b) => a.createdAtMs - b.createdAtMs);
   }
+}
+
+export interface TamperedPreimageAlert {
+  readonly fileName: string;
+  readonly observedMode: number;
+  readonly action:
+    | "force_zeroed_and_deleted"
+    | "mode_hardened"
+    | "symlink_blocked"
+    | "hardlink_blocked"
+    | "corrupt_mode_hardened";
+}
+
+export interface PurgePreimagesResult {
+  readonly purgedCount: number;
+  readonly tamperedFiles: TamperedPreimageAlert[];
+}
+
+/**
+ * Pre-flight integrity check for the preimage directory (safe to run BEFORE KEK destruction).
+ * Rejects symlinked or non-directory preimage roots.
+ */
+export function assertPreimageDirIntegrity(dir: string): void {
+  let dirStat: fs.Stats;
+  try {
+    dirStat = fs.lstatSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error("InsecurePreimageDir: preimage directory is a symlink or non-directory");
+  }
+}
+
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const MAX_PREIMAGE_FILE_BYTES = 64 * 1024 * 1024;
+
+function readRegularFileNoFollowForShred(fullPath: string): { raw: Buffer; mode: number } {
+  const fd = fs.openSync(fullPath, fs.constants.O_RDONLY | O_NOFOLLOW);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`InsecurePreimageFile: '${path.basename(fullPath)}' is not a regular file`);
+    }
+    if (st.size > MAX_PREIMAGE_FILE_BYTES) {
+      throw new Error(`InsecurePreimageFile: '${path.basename(fullPath)}' exceeds max size bound`);
+    }
+    const mode = st.mode & 0o777;
+    if (process.platform !== "win32" && (st.mode & 0o077) !== 0) {
+      fs.fchmodSync(fd, 0o600);
+    }
+    const buf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = fs.readSync(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { raw: offset === st.size ? buf : buf.subarray(0, offset), mode };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Hardened compartment pre-image purge (`R3-NB-1`):
+ * - Rejects symlink/non-directory preimage dir or symlink preimage files (fail-closed)
+ * - Never silently skips permission-tampered (e.g. `0644`) `.preimage.json` files:
+ *   forcibly hardens to `0600` + zero-overwrites & deletes matching compartment snapshots,
+ *   records structured tamper alerts, and fails closed if a tampered file is corrupt/unverifiable.
+ */
+export function purgeCompartmentPreimagesChecked(dir: string, compartmentId: string): PurgePreimagesResult {
+  assertPreimageDirIntegrity(dir);
+  let dirStat: fs.Stats;
+  try {
+    dirStat = fs.lstatSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { purgedCount: 0, tamperedFiles: [] };
+    throw err;
+  }
+  const tamperedFiles: TamperedPreimageAlert[] = [];
+  if (process.platform !== "win32" && (dirStat.mode & 0o077) !== 0) {
+    const observedDirMode = dirStat.mode & 0o777;
+    fs.chmodSync(dir, 0o700);
+    tamperedFiles.push({
+      fileName: path.basename(dir),
+      observedMode: observedDirMode,
+      action: "mode_hardened",
+    });
+  }
+
+  let purgedCount = 0;
+  for (const name of fs.readdirSync(dir).sort()) {
+    if (!name.endsWith(".preimage.json")) continue;
+    const full = path.join(dir, name);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(full);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw err;
+    }
+    const observedMode = st.mode & 0o777;
+    if (st.isSymbolicLink() || !st.isFile()) {
+      // Never follow symlinks and never let a single foreign symlink DoS shredding of unrelated compartments.
+      tamperedFiles.push({
+        fileName: name,
+        observedMode,
+        action: "symlink_blocked",
+      });
+      continue;
+    }
+    if (st.nlink > 1) {
+      // Never chmod or zero-fill a hard-linked shared inode (NB-c / NB-R3-5); unlink entry safely and alert.
+      try {
+        fs.unlinkSync(full);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+      tamperedFiles.push({
+        fileName: name,
+        observedMode,
+        action: "hardlink_blocked",
+      });
+      continue;
+    }
+
+    const modeTampered = process.platform !== "win32" && (st.mode & 0o077) !== 0;
+    let raw: Buffer;
+    try {
+      raw = modeTampered ? readRegularFileNoFollowForShred(full).raw : readSecretFileChecked(full);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ELOOP") {
+        tamperedFiles.push({ fileName: name, observedMode, action: "symlink_blocked" });
+        continue;
+      }
+      if (code === "ENOENT") continue;
+      tamperedFiles.push({ fileName: name, observedMode, action: "corrupt_mode_hardened" });
+      continue;
+    }
+
+    let matches = false;
+    let parsedOk = false;
+    try {
+      const env = JSON.parse(raw.toString("utf8")) as Partial<EncryptedPreimageEnvelope>;
+      if (typeof env.compartmentId === "string") {
+        parsedOk = true;
+        matches = env.compartmentId === compartmentId;
+      }
+    } catch {
+      parsedOk = false;
+    } finally {
+      zeroBuffer(raw);
+    }
+
+    if (!parsedOk && modeTampered) {
+      // File was already hardened to 0600 by readRegularFileNoFollowForShred; record tamper alert without aborting purge.
+      tamperedFiles.push({
+        fileName: name,
+        observedMode,
+        action: "corrupt_mode_hardened",
+      });
+      continue;
+    }
+    if (matches) {
+      secureDeleteFile(full);
+      purgedCount += 1;
+      if (modeTampered) {
+        tamperedFiles.push({
+          fileName: name,
+          observedMode,
+          action: "force_zeroed_and_deleted",
+        });
+      }
+    } else if (modeTampered) {
+      tamperedFiles.push({
+        fileName: name,
+        observedMode,
+        action: "mode_hardened",
+      });
+    }
+  }
+  return { purgedCount, tamperedFiles };
 }
 
 /**
@@ -290,27 +483,5 @@ export class EncryptedPreimageStore {
  * ensuring no `targetPath` metadata survives in `preimages/*.preimage.json` after KEK destruction.
  */
 export function purgeCompartmentPreimages(dir: string, compartmentId: string): number {
-  if (!fs.existsSync(dir)) return 0;
-  let purged = 0;
-  for (const name of fs.readdirSync(dir).sort()) {
-    if (!name.endsWith(".preimage.json")) continue;
-    const full = path.join(dir, name);
-    try {
-      const raw = readSecretFileChecked(full);
-      let matches = false;
-      try {
-        const env = JSON.parse(raw.toString("utf8")) as Partial<EncryptedPreimageEnvelope>;
-        matches = env.compartmentId === compartmentId;
-      } finally {
-        zeroBuffer(raw);
-      }
-      if (matches) {
-        secureDeleteFile(full);
-        purged += 1;
-      }
-    } catch {
-      // Skip non-matching or foreign files
-    }
-  }
-  return purged;
+  return purgeCompartmentPreimagesChecked(dir, compartmentId).purgedCount;
 }

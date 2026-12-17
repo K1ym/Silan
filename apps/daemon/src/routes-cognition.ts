@@ -213,7 +213,7 @@ export function registerCognitionRoutes(
       folderProvider: deps.folderSnapshotProvider,
       sinceMs: opts?.sinceMs,
       mandates: deps.store.listMandates(space.id),
-      commitments: deps.store.listCommitments(space.id),
+      commitments: deps.commitmentStore.listCommitments({ spaceId: space.id }),
       deliberations: deps.store.listDeliberations(space.id),
       activeBlockers: opts?.activeBlockers,
     });

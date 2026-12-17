@@ -1,10 +1,37 @@
 import type http from "node:http";
+import { isLoopbackHost } from "./auth.ts";
 
 export interface FetchApp {
   fetch(request: Request): Response | Promise<Response>;
 }
 
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
+const HOST_HEADER_RX = /^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$/;
+const NON_CANONICAL_PATH_RX = /(?:\/\/|\\|%2e|%2f|%5c|%00|\/\.\.?(?:\/|$))/i;
+
+function resolveCanonicalOrigin(bindHost: string, rawHostHeader: string | undefined, localPort: number | undefined): string {
+  const safeBindHost = bindHost.includes(":") && !bindHost.startsWith("[") ? `[${bindHost}]` : bindHost;
+  const fallback =
+    localPort && localPort !== 80 ? `http://${safeBindHost}:${localPort}` : `http://${safeBindHost}`;
+  if (!rawHostHeader) return fallback;
+  const trimmed = rawHostHeader.trim();
+  const match = HOST_HEADER_RX.exec(trimmed);
+  if (!match) return fallback;
+  const headerHost = match[1];
+  const headerPort = match[2] ? Number(match[2]) : 80;
+  if (localPort && headerPort !== localPort) return fallback;
+
+  const bareHeaderHost = headerHost.replace(/^\[|\]$/g, "").toLowerCase();
+  const bareBindHost = bindHost.replace(/^\[|\]$/g, "").toLowerCase();
+  if (isLoopbackHost(bareBindHost)) {
+    // Prevent Host-header DPoP htu spoofing on loopback servers: only accept loopback hostnames matching bound port.
+    return isLoopbackHost(bareHeaderHost) ? `http://${trimmed}` : fallback;
+  }
+  if (bareBindHost === "0.0.0.0" || bareBindHost === "::") {
+    return `http://${trimmed}`;
+  }
+  return bareHeaderHost === bareBindHost ? `http://${trimmed}` : fallback;
+}
 
 class PayloadTooLargeError extends Error {
   constructor(limit: number) {
@@ -70,15 +97,15 @@ export function createNodeHonoHandler(params: {
   maxBodyBytes?: number;
 }): (req: http.IncomingMessage, res: http.ServerResponse) => void {
   const maxBodyBytes = params.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  const safeOriginHost = params.bindHost.includes(":") ? `[${params.bindHost}]` : params.bindHost;
 
   return (req, res) => {
     void (async () => {
       const rawUrl = req.url ?? "/";
-      if (!rawUrl.startsWith("/")) {
+      const rawPathOnly = rawUrl.split("?", 1)[0] ?? rawUrl;
+      if (!rawUrl.startsWith("/") || NON_CANONICAL_PATH_RX.test(rawPathOnly)) {
         res.statusCode = 400;
         res.setHeader("content-type", "application/json; charset=utf-8");
-        res.end(JSON.stringify({ error: "BadRequest: invalid request target" }));
+        res.end(JSON.stringify({ error: "BadRequest: invalid or non-canonical request path" }));
         return;
       }
 
@@ -104,7 +131,12 @@ export function createNodeHonoHandler(params: {
 
       try {
         const bodyBuf = hasBody ? await readRequestBody(req, maxBodyBytes) : undefined;
-        const url = new URL(rawUrl, `http://${safeOriginHost}`);
+        const origin = resolveCanonicalOrigin(
+          params.bindHost,
+          typeof req.headers.host === "string" ? req.headers.host : undefined,
+          req.socket?.localPort,
+        );
+        const url = new URL(rawUrl, origin);
         const webReq = new Request(url, {
           method,
           headers: copyHeadersToWeb(req.headers),
@@ -128,17 +160,23 @@ export function createNodeHonoHandler(params: {
           res.removeHeader("content-length");
           res.flushHeaders?.();
           const reader = webRes.body.getReader();
+          const onAbortSse = () => {
+            void reader.cancel().catch(() => {});
+          };
+          ac.signal.addEventListener("abort", onAbortSse, { once: true });
           try {
             while (true) {
+              if (res.writableEnded || res.destroyed || ac.signal.aborted) break;
               const { done, value } = await reader.read();
-              if (done || res.writableEnded) break;
+              if (done || res.writableEnded || res.destroyed || ac.signal.aborted) break;
               if (value && value.byteLength > 0) {
                 res.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
               }
             }
           } finally {
+            ac.signal.removeEventListener("abort", onAbortSse);
             await reader.cancel().catch(() => {});
-            if (!res.writableEnded) res.end();
+            if (!res.writableEnded && !res.destroyed) res.end();
           }
           return;
         }

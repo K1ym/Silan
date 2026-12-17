@@ -4,11 +4,19 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import {
   CognitiveRuntime,
+  CommitmentStore,
+  createPreferenceRecorder,
+  DeliberationSearchStore,
   LivingSynthesisStore,
+  MarginNoteStore,
   TensionCardStore,
 } from "../../../packages/cognition/src/index.ts";
 import { Microkernel } from "../../../packages/kernel/src/index.ts";
 import { MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
+import { NoteStore } from "../../../packages/notes/src/index.ts";
+import { AudioMemoPort } from "../../../packages/ports/src/audio/index.ts";
+import { WebClipperPort } from "../../../packages/ports/src/clipper/index.ts";
+import { ImeEventInbox, ImePairingService } from "../../../packages/ports/src/ime/index.ts";
 import { createModelPort, type ModelPort } from "../../../packages/ports/src/model/index.ts";
 import {
   CredentialVault,
@@ -21,9 +29,26 @@ import { createReadOnlyFolderSnapshotProvider } from "./folder-snapshot.ts";
 import { createNodeHonoHandler } from "./http-bridge.ts";
 import type { DaemonLockHandle } from "./lock.ts";
 import { acquireDaemonLock } from "./lock.ts";
+import {
+  deriveActorId,
+  executeCompartmentShred,
+  inspectRing0CompartmentRecords,
+  type CognitionPurgeCounters,
+} from "./route-helpers.ts";
+import {
+  initPreferenceSampleSetsSchema,
+  purgeCompartmentPreferenceSampleSetsInTx,
+} from "./routes-cognition-v03.ts";
 import { createDaemonRouter } from "./routes.ts";
 import { DaemonStore } from "./store.ts";
-import type { DaemonAuthContext, DaemonConfig, DaemonHandle, DaemonStartupReport, StartupPhase } from "./types.ts";
+import type {
+  DaemonAuthContext,
+  DaemonAuthRequest,
+  DaemonConfig,
+  DaemonHandle,
+  DaemonStartupReport,
+  StartupPhase,
+} from "./types.ts";
 import { DAEMON_PORT_ID, HUMAN_PORT_ID, SYSTEM_AUDIT_COMPARTMENT } from "./types.ts";
 import { WsHub } from "./ws-hub.ts";
 
@@ -89,8 +114,15 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
   let vault: CredentialVault | null = null;
   let store: DaemonStore | null = null;
   let memoryStore: MemoryProjectionStore | null = null;
+  let noteStore: NoteStore | null = null;
+  let commitmentStore: CommitmentStore | null = null;
+  let marginNoteStore: MarginNoteStore | null = null;
+  let deliberationSearchStore: DeliberationSearchStore | null = null;
   let synthesisStore: LivingSynthesisStore | null = null;
   let tensionStore: TensionCardStore | null = null;
+  let imePairing: ImePairingService | null = null;
+  let imeInbox: ImeEventInbox | null = null;
+  let clipperPort: WebClipperPort | null = null;
   let wsHub: WsHub | null = null;
   let server: http.Server | null = null;
   const redactor = new OutputRedactor();
@@ -110,6 +142,13 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
     clearAllRedactors();
+    clipperPort?.close();
+    imeInbox?.close();
+    imePairing?.close();
+    deliberationSearchStore?.close();
+    marginNoteStore?.close();
+    commitmentStore?.close();
+    noteStore?.close();
     tensionStore?.close();
     synthesisStore?.close();
     memoryStore?.close();
@@ -165,25 +204,64 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       initialBudget: config.spendBudget,
     });
 
-    const purgeCountersRef = { synthesisRows: 0, tensionCards: 0 };
+    const purgeCountersRef: CognitionPurgeCounters = {
+      synthesisRows: 0,
+      tensionCards: 0,
+      notes: 0,
+      noteBlocks: 0,
+      ledgerCommitments: 0,
+      marginNotes: 0,
+      deliberationDocs: 0,
+      preferenceSampleSets: 0,
+    };
     memoryStore = new MemoryProjectionStore({
       dbPath: path.join(dataDir, "cognition.sqlite"),
       nowMs,
-      onPurgeCompartmentInTx: (cmpId) => {
+      onPurgeCompartmentInTx: (cmpId, db) => {
         purgeCountersRef.synthesisRows = synthesisStore?.purgeCompartment(cmpId, { inExistingTx: true }) ?? 0;
         purgeCountersRef.tensionCards = tensionStore?.purgeCompartment(cmpId, { inExistingTx: true }) ?? 0;
+        const nRes = noteStore?.purgeCompartmentNotes(cmpId, { inExistingTx: true });
+        purgeCountersRef.notes = nRes?.deletedNotes ?? 0;
+        purgeCountersRef.noteBlocks = nRes?.deletedBlocks ?? 0;
+        const cRes = commitmentStore?.purgeCompartmentCommitments(cmpId, { inExistingTx: true });
+        purgeCountersRef.ledgerCommitments = cRes?.deletedCommitments ?? 0;
+        const mRes = marginNoteStore?.purgeCompartmentMarginNotes(cmpId, { inExistingTx: true });
+        purgeCountersRef.marginNotes = mRes?.deletedMarginNotes ?? 0;
+        purgeCountersRef.deliberationDocs = deliberationSearchStore?.purgeCompartment(cmpId, { inExistingTx: true }) ?? 0;
+        purgeCountersRef.preferenceSampleSets = purgeCompartmentPreferenceSampleSetsInTx(db, cmpId);
       },
     });
-    synthesisStore = new LivingSynthesisStore({ db: memoryStore.getDatabase() });
-    tensionStore = new TensionCardStore({ db: memoryStore.getDatabase() });
+    const cognitionDb = memoryStore.getDatabase();
+    initPreferenceSampleSetsSchema(cognitionDb);
+    synthesisStore = new LivingSynthesisStore({ db: cognitionDb });
+    tensionStore = new TensionCardStore({ db: cognitionDb });
+    noteStore = new NoteStore({ db: cognitionDb, nowMs });
+    commitmentStore = new CommitmentStore({ db: cognitionDb, nowMs });
+    marginNoteStore = new MarginNoteStore({
+      db: cognitionDb,
+      nowMs,
+      dailyBudgetUsd: store.getSpendBudget().dailyLimitUsd,
+    });
+    deliberationSearchStore = new DeliberationSearchStore({ db: cognitionDb });
+
+    // Backfill existing deliberations & legacy daemon commitments into Ring-1.5 FTS5 indexes
+    for (const sp of store.listSpaces()) {
+      for (const dlb of store.listDeliberations(sp.id)) deliberationSearchStore.indexDeliberation(dlb, sp.compartmentId);
+      for (const c of store.listCommitments(sp.id)) {
+        if (!commitmentStore.getCommitment(c.id)) {
+          commitmentStore.createCommitment({ ...c, compartmentId: sp.compartmentId, nowMs: c.createdAtMs });
+        }
+      }
+    }
 
     const activeKernelRef = kernel;
     const activeStoreRef = store;
+    const activeDelibSearchRef = deliberationSearchStore;
     const cognitiveRuntime = new CognitiveRuntime({
       nowMs,
       onAuthorityFlip: (event) => {
         const newEpoch = activeKernelRef.bumpAuthorityEpoch(true);
-        activeStoreRef.flipDeliberation(
+        const flipped = activeStoreRef.flipDeliberation(
           event.deliberationId,
           {
             flipConditionId: event.flipConditionId,
@@ -192,6 +270,10 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
           },
           newEpoch,
         );
+        if (flipped) {
+          const sp = activeStoreRef.getSpace(flipped.deliberation.spaceId);
+          if (sp) activeDelibSearchRef.indexDeliberation(flipped.deliberation, sp.compartmentId);
+        }
         return newEpoch;
       },
     });
@@ -250,12 +332,102 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       customAuthenticator: config.authenticator,
     });
 
+    // Startup-bound D6 preference recorder (F-01.09): derives verified human caller strictly from bound authenticator.
+    const preferenceRecorder = createPreferenceRecorder<DaemonAuthRequest>({
+      authenticator: async (creds) => {
+        const auth = await authenticator(creds);
+        return {
+          ok: auth.ok === true,
+          actorId: deriveActorId(auth),
+          principal: auth.principal ?? "unknown",
+          isHuman: auth.isHuman === true,
+          allowedSpaceIds: auth.spaceId ? [auth.spaceId] : null,
+        };
+      },
+      memoryStore,
+      nowMs,
+    });
+
+    // silan-ime M5 Pairing + Tier-B Inbox, SSRF-Safe WebClipper & Pluggable AudioMemoPort
+    imePairing = new ImePairingService({
+      dbPath: path.join(dataDir, "ime.sqlite"),
+      kernel,
+      nowMs,
+      accessTokenTtlMs: config.imeAccessTokenTtlMs,
+      rollingRenewalTtlMs: config.imeRollingRenewalTtlMs,
+    });
+    clipperPort = new WebClipperPort({
+      dbPath: path.join(dataDir, "clipper.sqlite"),
+      dnsLookup: config.clipperDnsLookup,
+      transport: config.clipperTransport,
+      nowMs,
+    });
+    const audioPort = new AudioMemoPort({
+      provider: config.asrProvider ?? null,
+      nowMs,
+    });
+    const activeKekRef = kekManager;
+    const activeVaultRef = vault;
+    const activeMemRef = memoryStore;
+    const activeClipperRef = clipperPort;
+    imeInbox = new ImeEventInbox({
+      db: imePairing.getDatabase(),
+      pairingService: imePairing,
+      scanner,
+      nowMs,
+      onShredCompartmentHandlesImePurge: true,
+      onShredCompartment: (cmpId) => {
+        executeCompartmentShred({
+          kernel: activeKernelRef,
+          kekManager: activeKekRef,
+          vault: activeVaultRef,
+          store: activeStoreRef,
+          memoryStore: activeMemRef,
+          cognitiveRuntime,
+          imeInbox: imeInbox ?? undefined,
+          clipperPort: activeClipperRef,
+          purgeCountersRef,
+          compartmentId: cmpId,
+        });
+      },
+    });
+
+    // R3-NB-3 + NB-1 startup recovery: complete deferred pending_shred_compartments with fault isolation so boot never bricks.
+    const deferredPendingShreds: Array<{ compartmentId: string; error: string }> = [];
+    for (const pending of store.listPendingShredCompartments()) {
+      try {
+        const surviving = inspectRing0CompartmentRecords(kernel.dbPath, pending.compartmentId).filter(
+          (r) => r.holdShredState !== "Shredded",
+        );
+        if (surviving.length === 0) {
+          executeCompartmentShred({
+            kernel,
+            kekManager,
+            vault,
+            store,
+            memoryStore,
+            cognitiveRuntime,
+            imeInbox,
+            clipperPort,
+            purgeCountersRef,
+            compartmentId: pending.compartmentId,
+          });
+        }
+      } catch (err) {
+        deferredPendingShreds.push({
+          compartmentId: pending.compartmentId,
+          error: err instanceof Error ? err.message : "PendingShredRecoveryFailed",
+        });
+      }
+    }
+
     const startupReport: DaemonStartupReport = {
       phases,
       chainValid: chainResult.valid,
       chainCount: chainResult.count,
       unlockedKekIds,
       reconciledEffects,
+      ...(deferredPendingShreds.length > 0 ? { deferredPendingShreds } : {}),
     };
 
     // Record reconciled effects and daemon startup in monotonic event log
@@ -282,16 +454,27 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     store.setEventListener((ev) => wsHub?.broadcast(ev));
 
     const app = createDaemonRouter({
+      dataDir,
       kernel,
       kekManager,
       vault,
       getRedactorForAuth,
+      redactor,
       scanner,
       store,
       memoryStore,
+      noteStore,
+      commitmentStore,
+      marginNoteStore,
+      deliberationSearchStore,
+      preferenceRecorder,
       synthesisStore,
       tensionStore,
       cognitiveRuntime,
+      imePairing,
+      imeInbox,
+      clipperPort,
+      audioPort,
       folderSnapshotProvider,
       modelPort,
       hasInjectedModels: Boolean(config.models || config.modelPort),
@@ -337,8 +520,15 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     const activeVault = vault;
     const activeStore = store;
     const activeMemory = memoryStore;
+    const activeNote = noteStore;
+    const activeCommitment = commitmentStore;
+    const activeMargin = marginNoteStore;
+    const activeDelibSearch = deliberationSearchStore;
     const activeSynthesis = synthesisStore;
     const activeTension = tensionStore;
+    const activeImePairing = imePairing;
+    const activeImeInbox = imeInbox;
+    const activeClipper = clipperPort;
     const activeWs = wsHub;
     const activeServer = server;
 
@@ -356,9 +546,18 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       scanner,
       store: activeStore,
       memoryStore: activeMemory,
+      noteStore: activeNote,
+      commitmentStore: activeCommitment,
+      marginNoteStore: activeMargin,
+      deliberationSearchStore: activeDelibSearch,
+      preferenceRecorder,
       synthesisStore: activeSynthesis,
       tensionStore: activeTension,
       cognitiveRuntime,
+      imePairing: activeImePairing,
+      imeInbox: activeImeInbox,
+      clipperPort: activeClipper,
+      audioPort,
       modelPort,
       createModelSpendStore() {
         return activeStore.createSpendStore(() => activeKernel.getAuthorityEpoch());
@@ -372,6 +571,13 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
           activeServer.close(() => resolve());
         });
         clearAllRedactors();
+        activeClipper.close();
+        activeImeInbox.close();
+        activeImePairing.close();
+        activeDelibSearch.close();
+        activeMargin.close();
+        activeCommitment.close();
+        activeNote.close();
         activeTension.close();
         activeSynthesis.close();
         activeMemory.close();

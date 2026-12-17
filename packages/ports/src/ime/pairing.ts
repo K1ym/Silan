@@ -26,6 +26,8 @@ import {
   initImePairingSchema,
   mapDeviceRow,
   mintAttenuatedImeCapToken,
+  normalizeAllowedSpaceIds,
+  parseAllowedSpaceIdsJson,
   sha256Hex,
   timingSafeHexDigestEqual,
 } from "./pairing-helpers.ts";
@@ -109,6 +111,7 @@ export class ImePairingService {
   createPairingGrant(rawReq: {
     origin: string;
     scopes?: readonly string[];
+    allowedSpaceIds?: readonly string[];
     deviceLabel?: string;
     ttlMs?: number;
   }): ImePairingGrantResponse & { oneTimeToken: string } {
@@ -118,6 +121,7 @@ export class ImePairingService {
     const parsed: ImePairingGrantRequest = ImePairingGrantRequestSchema.parse({
       origin: rawReq.origin,
       scopes: validatedScopes,
+      allowedSpaceIds: normalizeAllowedSpaceIds(rawReq.allowedSpaceIds),
       deviceLabel: rawReq.deviceLabel,
       ttlMs: rawReq.ttlMs,
     });
@@ -133,15 +137,24 @@ export class ImePairingService {
     this.db
       .prepare(
         `INSERT INTO ime_pairing_grants(
-           grant_id, token_hash_hex, scopes_json, device_label, expires_at_ms, created_at_ms, consumed_at_ms, consumed_by_device_id
-         ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+           grant_id, token_hash_hex, scopes_json, allowed_space_ids_json, device_label, expires_at_ms, created_at_ms, consumed_at_ms, consumed_by_device_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
       )
-      .run(grantId, tokenHashHex, JSON.stringify(parsed.scopes), parsed.deviceLabel ?? null, now + ttlMs, now);
+      .run(
+        grantId,
+        tokenHashHex,
+        JSON.stringify(parsed.scopes),
+        JSON.stringify(parsed.allowedSpaceIds),
+        parsed.deviceLabel ?? null,
+        now + ttlMs,
+        now,
+      );
 
     const response = ImePairingGrantResponseSchema.parse({
       grantId,
       pairUrl,
       scopes: parsed.scopes,
+      allowedSpaceIds: parsed.allowedSpaceIds,
       ...(parsed.deviceLabel ? { deviceLabel: parsed.deviceLabel } : {}),
       expiresAtMs: now + ttlMs,
       createdAtMs: now,
@@ -236,6 +249,7 @@ export class ImePairingService {
         kekExpiresBootMs: bootNow + this.rollingRenewalTtlMs,
       });
 
+      const grantAllowedSpaces = parseAllowedSpaceIdsJson(grant.allowed_space_ids_json);
       const response = ImeDpopTokenResponseSchema.parse({
         tokenType: "DPoP",
         accessToken,
@@ -245,6 +259,7 @@ export class ImePairingService {
         renewalExpiresAtMs,
         scope: effectiveScopes.join(" "),
         scopes: effectiveScopes,
+        allowedSpaceIds: grantAllowedSpaces,
         deviceId,
         compartmentId,
         authorityEpoch: imeEpoch,
@@ -254,16 +269,17 @@ export class ImePairingService {
       this.db
         .prepare(
           `INSERT INTO ime_devices(
-             device_id, device_label, jkt, scopes_json, compartment_id, authority_epoch,
+             device_id, device_label, jkt, scopes_json, allowed_space_ids_json, compartment_id, authority_epoch,
              cap_token_json, access_token_hash_hex, refresh_token_hash_hex,
              access_expires_at_ms, renewal_expires_at_ms, created_at_ms, last_seen_at_ms, revoked, revoked_at_ms
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
         )
         .run(
           deviceId,
           deviceLabel,
           dpop.jkt,
           JSON.stringify(effectiveScopes),
+          JSON.stringify(grantAllowedSpaces),
           compartmentId,
           imeEpoch,
           JSON.stringify(capToken),
@@ -362,6 +378,7 @@ export class ImePairingService {
         renewalExpiresAtMs,
         scope: scopes.join(" "),
         scopes,
+        allowedSpaceIds: parseAllowedSpaceIdsJson(row.allowed_space_ids_json),
         deviceId: row.device_id,
         compartmentId: row.compartment_id,
         authorityEpoch: row.authority_epoch,
@@ -471,6 +488,7 @@ export class ImePairingService {
       deviceLabel: row.device_label,
       compartmentId: row.compartment_id,
       scopes,
+      allowedSpaceIds: parseAllowedSpaceIdsJson(row.allowed_space_ids_json),
       authorityEpoch: row.authority_epoch,
       jkt: row.jkt,
       capToken,

@@ -31,10 +31,14 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import type { SpendPersistenceStore } from "../../../packages/ports/src/model/index.ts";
 import {
+  clearPendingShredCompartmentInDb,
   createCommitmentInDb,
   getCommitmentInDb,
+  getPendingShredCompartmentInDb,
   listChatTurnsInDb,
   listCommitmentsInDb,
+  listPendingShredCompartmentsInDb,
+  markPendingShredCompartmentInDb,
   purgeDaemonCompartmentData,
   recordChatTurnInDb,
   updateCommitmentInDb,
@@ -575,6 +579,12 @@ export class DaemonStore {
   clearCompartmentRecords(compartmentId: string): void {
     this.db.prepare(`DELETE FROM compartment_records WHERE compartment_id = ?`).run(compartmentId);
   }
+  markPendingShredCompartment(compartmentId: string, spaceId: string | null, pendingRecordIds: readonly string[]) {
+    return markPendingShredCompartmentInDb(this.db, compartmentId, spaceId, pendingRecordIds, this.nowMs());
+  }
+  clearPendingShredCompartment(compartmentId: string): boolean { return clearPendingShredCompartmentInDb(this.db, compartmentId); }
+  getPendingShredCompartment(compartmentId: string) { return getPendingShredCompartmentInDb(this.db, compartmentId); }
+  listPendingShredCompartments() { return listPendingShredCompartmentsInDb(this.db); }
 
   close(): void {
     if (this.closed) return;

@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ActionDescriptor, CapToken } from "../../../kernel/src/index.ts";
 import { attenuateCap } from "../../../kernel/src/index.ts";
 import type { ImeScope } from "../../../contracts/src/index.ts";
-import { IME_SCOPES, ImeScopeSchema } from "../../../contracts/src/index.ts";
+import { IME_SCOPES, ImeScopeSchema, SpaceIdSchema } from "../../../contracts/src/index.ts";
 import type { ImeDeviceSession } from "../../../contracts/src/v03-sovereignty.ts";
 import { ImeDeviceSessionSchema } from "../../../contracts/src/v03-sovereignty.ts";
 import { ImeScopeCeilingError } from "./types.ts";
@@ -14,6 +14,7 @@ export interface PairingGrantRow {
   grant_id: string;
   token_hash_hex: string;
   scopes_json: string;
+  allowed_space_ids_json?: string | null;
   device_label: string | null;
   expires_at_ms: number;
   created_at_ms: number;
@@ -26,6 +27,7 @@ export interface DeviceSessionRow {
   device_label: string;
   jkt: string;
   scopes_json: string;
+  allowed_space_ids_json?: string | null;
   compartment_id: string;
   authority_epoch: number;
   cap_token_json: string;
@@ -37,6 +39,26 @@ export interface DeviceSessionRow {
   last_seen_at_ms: number;
   revoked: number;
   revoked_at_ms: number | null;
+}
+
+export function normalizeAllowedSpaceIds(raw?: readonly string[]): string[] {
+  if (!raw || raw.length === 0) return [];
+  const deduped: string[] = [];
+  for (const s of raw) {
+    const valid = SpaceIdSchema.parse(s);
+    if (!deduped.includes(valid)) deduped.push(valid);
+  }
+  return deduped;
+}
+
+export function parseAllowedSpaceIdsJson(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw) as unknown;
+    return Array.isArray(arr) ? normalizeAllowedSpaceIds(arr.map((v) => String(v))) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function sha256Hex(raw: string): string {
@@ -126,6 +148,7 @@ export function mapDeviceRow(row: DeviceSessionRow): ImeDeviceSession {
     deviceLabel: row.device_label,
     jkt: row.jkt,
     scopes: JSON.parse(row.scopes_json) as ImeScope[],
+    allowedSpaceIds: parseAllowedSpaceIdsJson(row.allowed_space_ids_json),
     compartmentId: row.compartment_id,
     authorityEpoch: row.authority_epoch,
     createdAtMs: row.created_at_ms,
@@ -135,6 +158,13 @@ export function mapDeviceRow(row: DeviceSessionRow): ImeDeviceSession {
     revoked: row.revoked === 1,
     revokedAtMs: row.revoked_at_ms,
   });
+}
+
+function ensureColumn(db: DatabaseSync, table: string, col: string, defSql: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${defSql}`);
+  }
 }
 
 export function initImePairingSchema(db: DatabaseSync): void {
@@ -153,6 +183,7 @@ export function initImePairingSchema(db: DatabaseSync): void {
       grant_id TEXT PRIMARY KEY,
       token_hash_hex TEXT NOT NULL UNIQUE,
       scopes_json TEXT NOT NULL,
+      allowed_space_ids_json TEXT NOT NULL DEFAULT '[]',
       device_label TEXT,
       expires_at_ms INTEGER NOT NULL,
       created_at_ms INTEGER NOT NULL,
@@ -165,6 +196,7 @@ export function initImePairingSchema(db: DatabaseSync): void {
       device_label TEXT NOT NULL,
       jkt TEXT NOT NULL,
       scopes_json TEXT NOT NULL,
+      allowed_space_ids_json TEXT NOT NULL DEFAULT '[]',
       compartment_id TEXT NOT NULL UNIQUE,
       authority_epoch INTEGER NOT NULL,
       cap_token_json TEXT NOT NULL,
@@ -180,5 +212,7 @@ export function initImePairingSchema(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_ime_devices_jkt ON ime_devices(jkt);
   `);
+  ensureColumn(db, "ime_pairing_grants", "allowed_space_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, "ime_devices", "allowed_space_ids_json", "TEXT NOT NULL DEFAULT '[]'");
   db.prepare(`INSERT OR IGNORE INTO ime_meta(key, value) VALUES ('ime_authority_epoch', '1')`).run();
 }

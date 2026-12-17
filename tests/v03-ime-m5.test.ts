@@ -513,7 +513,7 @@ test("IME-M5-3: SSE assist runs all 4 tasks via injected ModelPort, enforces 30m
   scanner.setKnownSecrets([{ name: "vault_prod_key", value: "TOPSECRET_VAULT_VALUE_98765" }]);
 
   try {
-    const grant = pairing.createPairingGrant({ origin: "https://silan.local" });
+    const grant = pairing.createPairingGrant({ origin: "https://silan.local", allowedSpaceIds: ["spc_deal"] });
     const kp = generateP256KeyPair();
     const session = pairing.exchangePairingToken({
       pairingToken: grant.oneTimeToken,
@@ -649,6 +649,23 @@ test("IME-M5-3: SSE assist runs all 4 tasks via injected ModelPort, enforces 30m
     );
     assert.ok(formatImeSseEvent(doneEv).startsWith("event: done\ndata: "));
 
+    // 2b. B-2 regression: unauthorized spaceId is denied at port layer with space_not_authorized
+    const unauthEvents = [];
+    for await (const ev of streamImeAssist({
+      auth,
+      request: { task: "ask_silan", inputText: "salary floor", spaceId: "spc_unauthorized_hr" },
+      modelPort,
+      modelRoute: { provider: "user-configured-provider", modelId: "user-fast-model" },
+      memoryLookup: createMemoryStoreImeLookup(memoryStore, { scanner, allowedSpaceIds: auth.allowedSpaceIds }),
+      redactor,
+      scanner,
+    })) {
+      unauthEvents.push(ev);
+    }
+    assert.equal(unauthEvents.length, 1);
+    assert.equal(unauthEvents[0].event, "error");
+    if (unauthEvents[0].event === "error") assert.equal(unauthEvents[0].code, "space_not_authorized");
+
     // 3. Hard 30ms memory timeout degrades gracefully without stalling ask_silan
     faux.setResponses([fauxAssistantMessage([fauxText("Fast answer without waiting for slow memory.")])]);
     const slowLookupStart = Date.now();
@@ -737,8 +754,8 @@ test("IME-M5-4: Tier-B inbox blocks sensitive/password/OTP/banking/card payloads
   });
 
   try {
-    const pairDevice = (label: string) => {
-      const g = pairing.createPairingGrant({ origin: "https://silan.local", deviceLabel: label });
+    const pairDevice = (label: string, allowedSpaceIds: string[] = []) => {
+      const g = pairing.createPairingGrant({ origin: "https://silan.local", deviceLabel: label, allowedSpaceIds });
       const kp = generateP256KeyPair();
       const tok = pairing.exchangePairingToken({
         pairingToken: g.oneTimeToken,
@@ -761,7 +778,7 @@ test("IME-M5-4: Tier-B inbox blocks sensitive/password/OTP/banking/card payloads
       return { kp, tok, auth };
     };
 
-    const devA = pairDevice("Phone A");
+    const devA = pairDevice("Phone A", ["spc_sales"]);
     const devB = pairDevice("Phone B");
 
     // 1. isSensitiveField: true rejected by Zod contract

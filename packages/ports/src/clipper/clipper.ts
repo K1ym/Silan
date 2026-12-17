@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { ClipWebRequest, ClippedSourceRecord } from "../../../contracts/src/v03-sovereignty.ts";
 import { ClipWebRequestSchema, ClippedSourceRecordSchema } from "../../../contracts/src/v03-sovereignty.ts";
+import { runStrictWalTruncateAndVacuum } from "../../../memory/src/index.ts";
 import { extractReadableContent } from "./html-extract.ts";
 import { safeFetchWebPage } from "./ssrf-guard.ts";
 import type { ClipperHttpTransport, DnsLookupFn } from "./types.ts";
@@ -197,8 +198,10 @@ export class WebClipperPort {
   purgeCompartmentSources(compartmentId: string): number {
     this.assertOpen();
     const res = this.db.prepare(`DELETE FROM clipped_sources WHERE compartment_id = ?`).run(compartmentId);
-    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    return Number(res.changes);
+    const changes = Number(res.changes);
+    // Always run strict WAL TRUNCATE + VACUUM unconditionally so busy-reader retries scrub WAL residue (R2-B1).
+    runStrictWalTruncateAndVacuum(this.db, `clipper:${compartmentId}`);
+    return changes;
   }
 
   close(): void {

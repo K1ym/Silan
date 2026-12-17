@@ -260,22 +260,37 @@ function readNotesIfPresent(dataDir: string): ExportableNote[] {
   return notes;
 }
 
+function ensureSafeSubdirs(rootDir: string, relDirSegments: readonly string[]): void {
+  let cur = rootDir;
+  for (const seg of relDirSegments) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`ExportPathEscapeBlocked: invalid segment '${seg}'`);
+    }
+    cur = path.join(cur, seg);
+    try {
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error(`ExportUnsafeTarget: refusing to traverse symlink or non-directory '${seg}'`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        fs.mkdirSync(cur, { mode: 0o700 });
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
 function writeExportFile(outputDir: string, relPosix: string, content: string, files: string[], redactor?: OutputRedactor): void {
-  const abs = path.resolve(outputDir, ...relPosix.split("/"));
+  const segments = relPosix.split("/");
+  const abs = path.resolve(outputDir, ...segments);
   if (abs !== outputDir && !abs.startsWith(`${outputDir}${path.sep}`)) {
     throw new Error(`ExportPathEscapeBlocked: ${relPosix}`);
   }
-  fs.mkdirSync(path.dirname(abs), { recursive: true, mode: 0o700 });
-  try {
-    const existing = fs.lstatSync(abs);
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new Error(`ExportUnsafeTarget: refusing to overwrite symlink or non-regular file '${relPosix}'`);
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
+  ensureSafeSubdirs(outputDir, segments.slice(0, -1));
   const safeContent = redactor ? redactor.redactText(content) : content;
-  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0);
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
   const fd = fs.openSync(abs, flags, 0o600);
   try {
     if (process.platform !== "win32") fs.fchmodSync(fd, 0o600);
@@ -422,7 +437,22 @@ function renderNoteMarkdown(note: ExportableNote): string {
  */
 export function exportOpenArchive(opts: ExportOpenArchiveOptions): OpenExportSummary {
   const outputDir = path.resolve(opts.outputDir);
-  fs.mkdirSync(outputDir, { recursive: true });
+  let existed = false;
+  try {
+    const st = fs.lstatSync(outputDir);
+    existed = true;
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error("ExportUnsafeTarget: outputDir is a symlink or non-directory");
+    }
+    if (fs.readdirSync(outputDir).length > 0) {
+      throw new Error("ExportTargetNotEmpty: outputDir must be empty to prevent overwriting existing files");
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  if (!existed) {
+    fs.mkdirSync(outputDir, { recursive: true, mode: 0o700 });
+  }
   const now = (opts.nowMs ?? (() => Date.now()))();
 
   const fromDaemon = opts.dataDir ? readDaemonTables(path.resolve(opts.dataDir)) : { spaces: [], deliberations: [], commitments: [] };

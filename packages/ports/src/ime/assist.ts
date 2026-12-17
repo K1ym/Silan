@@ -253,18 +253,31 @@ export function createImeStreamingSanitizer(
  */
 export function createMemoryStoreImeLookup(
   memoryStore: MemoryProjectionStore,
-  opts?: { scanner?: PreSendSecretScanner },
+  opts?: { scanner?: PreSendSecretScanner; allowedSpaceIds?: readonly string[] },
 ): ImeMemoryLookup {
   const scanner = opts?.scanner ?? DEFAULT_SCANNER;
+  const allowedSet = opts?.allowedSpaceIds ? new Set(opts.allowedSpaceIds) : null;
   return {
     search({ query, spaceId, actorId, limit }): ImeMemoryLookupHit[] {
+      const requestedSpace = spaceId ?? null;
+      if (requestedSpace !== null && allowedSet && !allowedSet.has(requestedSpace)) {
+        return [];
+      }
+      // Always log IME queries with caller spaceId=null so space-scoped reads are audited as crossSpace=true.
       const hits = memoryStore.searchMemory(
         { query, limit: Math.min(8, Math.max(1, limit)) },
-        {
-          actorId,
-          spaceId: spaceId ?? null,
-          allowCrossSpace: false,
-        },
+        requestedSpace !== null
+          ? {
+              actorId,
+              spaceId: null,
+              allowCrossSpace: true,
+              targetSpaceIds: [requestedSpace],
+            }
+          : {
+              actorId,
+              spaceId: null,
+              allowCrossSpace: false,
+            },
       );
       const safeHits: ImeMemoryLookupHit[] = [];
       for (const hit of hits) {
@@ -371,6 +384,15 @@ export async function* streamImeAssist(
     return;
   }
   const req = parsedReq.data;
+
+  if (req.spaceId && !params.auth.allowedSpaceIds.includes(req.spaceId)) {
+    yield ImeAssistSseEventSchema.parse({
+      event: "error",
+      code: "space_not_authorized",
+      message: "IME device is not authorized to access the requested space",
+    });
+    return;
+  }
 
   if (!params.modelRoute || !params.modelRoute.provider.trim() || !params.modelRoute.modelId.trim()) {
     yield ImeAssistSseEventSchema.parse({

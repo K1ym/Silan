@@ -45,6 +45,16 @@ const BOOLEAN_FLAGS = new Set([
   "stream",
   "no-reflect",
   "include-tensions",
+  "ime",
+  "open-only",
+  "save",
+  "include-secrets",
+  "confirm-include-secrets",
+  "shred",
+  "disclose-cross-space",
+  "include-closed",
+  "no-anchors",
+  "no-mark",
 ]);
 
 export class CliUsageError extends Error {

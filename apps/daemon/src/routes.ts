@@ -1,8 +1,12 @@
 import { Hono } from "hono";
 import type {
   CognitiveRuntime,
+  CommitmentStore,
+  DeliberationSearchStore,
   FolderSnapshotProvider,
   LivingSynthesisStore,
+  MarginNoteStore,
+  PreferenceRecorder,
   TensionCardStore,
 } from "../../../packages/cognition/src/index.ts";
 import {
@@ -17,6 +21,10 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import type { Microkernel } from "../../../packages/kernel/src/index.ts";
 import { IncompletePurgeError, type MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
+import type { NoteStore } from "../../../packages/notes/src/index.ts";
+import type { AudioMemoPort } from "../../../packages/ports/src/audio/index.ts";
+import type { WebClipperPort } from "../../../packages/ports/src/clipper/index.ts";
+import type { ImeAuthContext, ImeEventInbox, ImePairingService } from "../../../packages/ports/src/ime/index.ts";
 import type { ModelPort } from "../../../packages/ports/src/model/index.ts";
 import type {
   CredentialVault,
@@ -27,43 +35,67 @@ import type {
 import {
   executeCompartmentShred,
   inspectRing0CompartmentRecords,
+  isBusyPurgeError,
   isUnrestrictedHuman,
   parseJsonBody,
   resolveAuthorizedSpaceId,
+  type CognitionPurgeCounters,
 } from "./route-helpers.ts";
+import { registerPrivacyAndBackupRoutes } from "./routes-backup.ts";
+import { registerCognitionV03Routes } from "./routes-cognition-v03.ts";
 import { registerCognitionRoutes } from "./routes-cognition.ts";
+import { registerDailyRoutes } from "./routes-daily.ts";
 import { registerFileRoutes } from "./routes-files.ts";
+import { isImeApiPath, registerImeOAuthRoutes, registerImeRoutes } from "./routes-ime.ts";
+import { registerMemoryConsolidationRoutes } from "./routes-memory-consolidation.ts";
 import { registerMemoryRoutes } from "./routes-memory.ts";
+import { registerNoteRoutes } from "./routes-notes.ts";
 import { registerRuntimeRoutes } from "./routes-runtime.ts";
 import { registerSecurityRoutes } from "./routes-security.ts";
+import { registerSovereigntyRoutes } from "./routes-sovereignty.ts";
 import type { DaemonStore } from "./store.ts";
 import type {
   DaemonAuthContext,
   DaemonAuthenticator,
+  DaemonAuthRequest,
   DaemonDefaultModelConfig,
   DaemonStartupReport,
 } from "./types.ts";
 
+const NON_CANONICAL_PATH_RX = /(?:\/\/|\\|%2e|%2f|%5c|%00|\/\.\.?(?:\/|$))/i;
+
 export interface DaemonVariables {
   auth: DaemonAuthContext;
+  imeAuth?: ImeAuthContext;
 }
 
 export interface DaemonRouterDeps {
+  dataDir: string;
   kernel: Microkernel;
   kekManager: KekManager;
   vault: CredentialVault;
   getRedactorForAuth: (auth: DaemonAuthContext) => OutputRedactor;
+  redactor: OutputRedactor;
   scanner: PreSendSecretScanner;
   store: DaemonStore;
   memoryStore: MemoryProjectionStore;
+  noteStore: NoteStore;
+  commitmentStore: CommitmentStore;
+  marginNoteStore: MarginNoteStore;
+  deliberationSearchStore: DeliberationSearchStore;
+  preferenceRecorder: PreferenceRecorder<DaemonAuthRequest>;
   synthesisStore: LivingSynthesisStore;
   tensionStore: TensionCardStore;
   cognitiveRuntime: CognitiveRuntime;
+  imePairing: ImePairingService;
+  imeInbox: ImeEventInbox;
+  clipperPort: WebClipperPort;
+  audioPort: AudioMemoPort;
   folderSnapshotProvider: FolderSnapshotProvider;
   modelPort: ModelPort;
   hasInjectedModels: boolean;
   defaultModel?: DaemonDefaultModelConfig;
-  purgeCountersRef: { synthesisRows: number; tensionCards: number };
+  purgeCountersRef: CognitionPurgeCounters;
   authenticator: DaemonAuthenticator;
   startupReport: DaemonStartupReport;
   syncRedactor: () => void;
@@ -77,18 +109,42 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     return c.json({ error: "InternalServerError" }, 500);
   });
 
+  // Fail closed on any non-canonical / traversal pathname before routing or auth dispatch.
+  app.use("*", async (c, next) => {
+    const rawPathname = new URL(c.req.url).pathname;
+    if (NON_CANONICAL_PATH_RX.test(rawPathname)) {
+      return c.json({ error: "BadRequest: non-canonical path rejected" }, 400);
+    }
+    await next();
+  });
+
   app.get("/health", (c) => {
     return c.json({
       ok: true,
       status: "ready",
-      version: "0.2.0",
+      version: "0.3.0-backend",
       chainValid: deps.startupReport.chainValid,
       startupPhases: deps.startupReport.phases,
       reconciledCount: deps.startupReport.reconciledEffects.length,
     });
   });
 
+  // Public RFC 9449 DPoP OAuth token exchange & rolling renewal (mounted OUTSIDE admin `/api/*`).
+  registerImeOAuthRoutes(app, deps);
+
   app.use("/api/*", async (c, next) => {
+    // Strictly isolate `/api/ime/*` onto its dedicated ES256 DPoP middleware (never sets admin `auth`).
+    if (isImeApiPath(c.req.path)) {
+      await next();
+      return;
+    }
+
+    // Defense-in-depth: an IME DPoP Authorization header can NEVER access any non-IME `/api/*` endpoint.
+    const rawAuthHeader = (c.req.header("authorization") ?? "").trim();
+    if (/^dpop\s+/i.test(rawAuthHeader)) {
+      return c.json({ error: "ImeTokenNotPermittedOnAdminApi" }, 401);
+    }
+
     const auth = await deps.authenticator({
       authorization: c.req.header("authorization"),
       tokenHeader: c.req.header("x-silan-token"),
@@ -246,12 +302,14 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
         store: deps.store,
         memoryStore: deps.memoryStore,
         cognitiveRuntime: deps.cognitiveRuntime,
+        imeInbox: deps.imeInbox,
+        clipperPort: deps.clipperPort,
         purgeCountersRef: deps.purgeCountersRef,
         compartmentId: existing.compartmentId,
       });
     } catch (err) {
-      if (err instanceof IncompletePurgeError) {
-        return c.json({ error: err.message }, 503);
+      if (isBusyPurgeError(err)) {
+        return c.json({ error: err instanceof Error ? err.message : "IncompletePurgeError" }, 503);
       }
       return c.json({ error: err instanceof Error ? err.message : "CompartmentShredFailed" }, 500);
     }
@@ -331,7 +389,8 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const scope = resolveAuthorizedSpaceId(c.get("auth"), parsed.data.spaceId);
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    if (!deps.store.getSpace(parsed.data.spaceId)) {
+    const targetSpace = deps.store.getSpace(parsed.data.spaceId);
+    if (!targetSpace) {
       return c.json({ error: "SpaceNotFound" }, 404);
     }
     if (parsed.data.flipConditions.some((fc) => fc.triggered)) {
@@ -339,6 +398,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     }
     try {
       const deliberation = deps.store.createDeliberation(parsed.data, deps.kernel.getAuthorityEpoch());
+      deps.deliberationSearchStore.indexDeliberation(deliberation, targetSpace.compartmentId);
       return c.json({ deliberation }, 201);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
@@ -386,6 +446,10 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     const previousEpoch = deps.kernel.getAuthorityEpoch();
     const authorityEpoch = deps.kernel.bumpAuthorityEpoch(true);
     const flipped = deps.store.flipDeliberation(existing.id, parsed.data, authorityEpoch);
+    const space = deps.store.getSpace(existing.spaceId);
+    if (flipped && space) {
+      deps.deliberationSearchStore.indexDeliberation(flipped.deliberation, space.compartmentId);
+    }
     return c.json({ ...flipped, previousEpoch, authorityEpoch });
   });
 
@@ -436,9 +500,17 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
   });
 
   registerFileRoutes(app, deps);
+  // Register static memory consolidation routes BEFORE parameterized `/api/memory/:id`
+  registerMemoryConsolidationRoutes(app, deps);
   registerMemoryRoutes(app, deps);
+  registerNoteRoutes(app, deps);
+  registerDailyRoutes(app, deps);
   registerCognitionRoutes(app, deps);
+  registerCognitionV03Routes(app, deps);
   registerRuntimeRoutes(app, deps);
   registerSecurityRoutes(app, deps);
+  registerImeRoutes(app, deps);
+  registerSovereigntyRoutes(app, deps);
+  registerPrivacyAndBackupRoutes(app, deps);
   return app;
 }

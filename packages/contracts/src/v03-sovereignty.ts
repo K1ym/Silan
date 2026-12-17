@@ -48,6 +48,7 @@ export const ImePairingGrantRequestSchema = z
         }
       }, "Origin must be a clean http(s) origin without path, query, fragment, or credentials"),
     scopes: z.array(ImeScopeSchema).min(1).max(3).default([...IME_SCOPES]),
+    allowedSpaceIds: z.array(SpaceIdSchema).max(32).default([]),
     deviceLabel: z.string().trim().min(1).max(128).optional(),
     ttlMs: z.number().int().min(10_000).max(15 * 60 * 1000).optional(),
   })
@@ -59,6 +60,7 @@ export const ImePairingGrantResponseSchema = z
     grantId: IdSchema,
     pairUrl: ImePairUrlSchema,
     scopes: z.array(ImeScopeSchema).min(1).max(3),
+    allowedSpaceIds: z.array(SpaceIdSchema).max(32).default([]),
     deviceLabel: z.string().trim().min(1).max(128).optional(),
     expiresAtMs: NonNegativeEpochMsSchema,
     createdAtMs: NonNegativeEpochMsSchema,
@@ -90,6 +92,7 @@ export const ImeDpopTokenResponseSchema = z
     renewalExpiresAtMs: NonNegativeEpochMsSchema,
     scope: z.string().min(1).max(256),
     scopes: z.array(ImeScopeSchema).min(1).max(3),
+    allowedSpaceIds: z.array(SpaceIdSchema).max(32).default([]),
     deviceId: IdSchema,
     compartmentId: CompartmentIdSchema,
     authorityEpoch: z.number().int().min(1),
@@ -104,6 +107,7 @@ export const ImeDeviceSessionSchema = z
     deviceLabel: z.string().trim().min(1).max(128),
     jkt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
     scopes: z.array(ImeScopeSchema).min(1).max(3),
+    allowedSpaceIds: z.array(SpaceIdSchema).max(32).default([]),
     compartmentId: CompartmentIdSchema,
     authorityEpoch: z.number().int().min(1),
     createdAtMs: NonNegativeEpochMsSchema,

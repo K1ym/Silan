@@ -21,6 +21,7 @@ import {
   ImeCommitmentCandidateSchema,
   ImeStoredEventSchema,
 } from "../../../contracts/src/v03-sovereignty.ts";
+import { runStrictWalTruncateAndVacuum } from "../../../memory/src/index.ts";
 import type { PreSendSecretScanner } from "../../../secrets/src/index.ts";
 import { extractPrimaryImeCommitmentCandidate } from "./commitments.ts";
 import type { ImePairingService } from "./pairing.ts";
@@ -95,6 +96,8 @@ export interface ImeEventInboxOptions {
   nowMs?: () => number;
   /** Optional external compartment shred callback (e.g. Ring-0 + Memory + Notes shred in daemon). */
   onShredCompartment?: (compartmentId: string, deviceId: string) => void | Promise<void>;
+  /** When true, `onShredCompartment` owns durable pending-shred tracking & IME purge (R3-B1). */
+  onShredCompartmentHandlesImePurge?: boolean;
 }
 
 /**
@@ -112,6 +115,7 @@ export class ImeEventInbox {
   private readonly scanner?: PreSendSecretScanner;
   private readonly nowMs: () => number;
   private readonly onShredCompartment?: (compartmentId: string, deviceId: string) => void | Promise<void>;
+  private readonly onShredCompartmentHandlesImePurge: boolean;
   private closed = false;
 
   constructor(opts: ImeEventInboxOptions) {
@@ -124,6 +128,7 @@ export class ImeEventInbox {
     this.scanner = opts.scanner;
     this.nowMs = opts.nowMs ?? (() => Date.now());
     this.onShredCompartment = opts.onShredCompartment;
+    this.onShredCompartmentHandlesImePurge = opts.onShredCompartmentHandlesImePurge === true;
     this.initSchema();
   }
 
@@ -189,6 +194,9 @@ export class ImeEventInbox {
     this.assertDeviceScope(auth, "ime:memory:write");
 
     const parsed = ImeEventCreateRequestSchema.parse(rawReq) as ImeEventCreateRequest;
+    if (parsed.spaceId && !auth.allowedSpaceIds.includes(parsed.spaceId)) {
+      throw new ImeAuthError("space_not_authorized", "IME device is not authorized for the requested space", 403);
+    }
     const now = this.nowMs();
 
     // Server-side defense-in-depth sensitivity filter BEFORE any database write.
@@ -337,7 +345,8 @@ export class ImeEventInbox {
       .run(parsed.eventId, auth.deviceId);
     const deleted = Number(res.changes) === 1;
     if (deleted) {
-      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      // NB-R3-3: Fail closed on busy WAL readers instead of silently leaving deleted event text in ime.sqlite-wal.
+      runStrictWalTruncateAndVacuum(this.db, `ime:del:${parsed.eventId}`);
     }
 
     return ImeEventDeleteResponseSchema.parse({
@@ -372,8 +381,15 @@ export class ImeEventInbox {
 
     let shredded = false;
     if (parsed.shredCompartment) {
-      this.purgeCompartmentEvents(revoked.compartmentId);
-      await this.onShredCompartment?.(revoked.compartmentId, parsed.deviceId);
+      // R3-B1: Run external shred orchestrator FIRST (records durable pending_shred_compartments before KEK/DB purge).
+      if (this.onShredCompartment) {
+        await this.onShredCompartment(revoked.compartmentId, parsed.deviceId);
+        if (!this.onShredCompartmentHandlesImePurge) {
+          this.purgeCompartmentEvents(revoked.compartmentId);
+        }
+      } else {
+        this.purgeCompartmentEvents(revoked.compartmentId);
+      }
       shredded = true;
     }
 
@@ -384,18 +400,26 @@ export class ImeEventInbox {
     });
   }
 
-  purgeCompartmentEvents(compartmentId: string): { deletedEvents: number; deletedCommitments: number } {
+  purgeCompartmentEvents(
+    compartmentId: string,
+    opts?: { spaceId?: string | null },
+  ): { deletedEvents: number; deletedCommitments: number } {
     this.assertOpen();
     this.db.exec("BEGIN IMMEDIATE");
     let deletedCommitments = 0;
     let deletedEvents = 0;
     try {
-      const cRes = this.db
-        .prepare(`DELETE FROM ime_commitment_candidates WHERE compartment_id = ?`)
-        .run(compartmentId);
-      const eRes = this.db
-        .prepare(`DELETE FROM ime_events WHERE compartment_id = ?`)
-        .run(compartmentId);
+      const spaceId = opts?.spaceId ?? null;
+      const cRes = spaceId
+        ? this.db
+            .prepare(`DELETE FROM ime_commitment_candidates WHERE compartment_id = ? OR space_id = ?`)
+            .run(compartmentId, spaceId)
+        : this.db.prepare(`DELETE FROM ime_commitment_candidates WHERE compartment_id = ?`).run(compartmentId);
+      const eRes = spaceId
+        ? this.db
+            .prepare(`DELETE FROM ime_events WHERE compartment_id = ? OR space_id = ?`)
+            .run(compartmentId, spaceId)
+        : this.db.prepare(`DELETE FROM ime_events WHERE compartment_id = ?`).run(compartmentId);
       deletedCommitments = Number(cRes.changes);
       deletedEvents = Number(eRes.changes);
       this.db.exec("COMMIT");
@@ -403,9 +427,7 @@ export class ImeEventInbox {
       this.db.exec("ROLLBACK");
       throw err;
     }
-    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    this.db.exec("VACUUM");
-    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    runStrictWalTruncateAndVacuum(this.db, `ime:${compartmentId}`);
     return { deletedEvents, deletedCommitments };
   }
 

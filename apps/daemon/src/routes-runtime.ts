@@ -33,7 +33,6 @@ import {
   SILAN_TURN_TOOLS,
   STATIC_SILAN_SYSTEM_PREFIX,
 } from "./runtime-tools.ts";
-import { CreateCommitmentInputSchema, UpdateCommitmentInputSchema } from "./store-ext.ts";
 
 export { SILAN_TURN_TOOLS, STATIC_SILAN_SYSTEM_PREFIX };
 
@@ -93,69 +92,6 @@ export function registerRuntimeRoutes(
 ): void {
   const patternOnlyScanner = new PreSendSecretScanner();
 
-  // --- Commitments CRUD ---
-  app.post("/api/commitments", async (c) => {
-    const auth = c.get("auth");
-    const parsed = await parseJsonBody(c.req.raw, CreateCommitmentInputSchema);
-    if (!parsed.ok) return c.json({ error: parsed.error }, 400);
-    const scope = resolveAuthorizedSpaceId(auth, parsed.data.spaceId);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    if (!deps.store.getSpace(parsed.data.spaceId)) return c.json({ error: "SpaceNotFound" }, 404);
-    const scannerToUse = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
-    const scanRes = scannerToUse.scan(`${parsed.data.title}\n${parsed.data.description ?? ""}`);
-    if (!scanRes.clean) {
-      deps.store.emitEvent({
-        type: "secret.scan_blocked",
-        spaceId: parsed.data.spaceId,
-        authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { source: "commitment.create", findingCount: scanRes.findings.length, kinds: scanRes.findings.map((f) => f.kind) },
-      });
-      return c.json({ error: "SecretPasteBlocked", clean: false, findings: scanRes.findings }, 400);
-    }
-    try {
-      const commitment = deps.store.createCommitment(parsed.data, deps.kernel.getAuthorityEpoch());
-      return c.json({ commitment }, 201);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "";
-      if (msg.includes("UNIQUE")) return c.json({ error: "CommitmentAlreadyExists" }, 409);
-      return c.json({ error: "CreateCommitmentFailed" }, 400);
-    }
-  });
-
-  app.get("/api/commitments", (c) => {
-    const auth = c.get("auth");
-    const rawSpaceId = c.req.query("spaceId");
-    if (isUnrestrictedHuman(auth)) {
-      return c.json({ commitments: deps.store.listCommitments(rawSpaceId || undefined) });
-    }
-    const scope = resolveAuthorizedSpaceId(auth, rawSpaceId || undefined);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    return c.json({ commitments: scope.spaceId ? deps.store.listCommitments(scope.spaceId) : [] });
-  });
-
-  app.patch("/api/commitments/:id", async (c) => {
-    const auth = c.get("auth");
-    const existing = deps.store.getCommitment(c.req.param("id"));
-    if (!existing) return c.json({ error: "CommitmentNotFound" }, 404);
-    const scope = resolveAuthorizedSpaceId(auth, existing.spaceId);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    const parsed = await parseJsonBody(c.req.raw, UpdateCommitmentInputSchema);
-    if (!parsed.ok) return c.json({ error: parsed.error }, 400);
-    const scannerToUse = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
-    const scanRes = scannerToUse.scan(`${parsed.data.title ?? ""}\n${parsed.data.description ?? ""}`);
-    if (!scanRes.clean) {
-      deps.store.emitEvent({
-        type: "secret.scan_blocked",
-        spaceId: existing.spaceId,
-        authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { source: "commitment.update", findingCount: scanRes.findings.length, kinds: scanRes.findings.map((f) => f.kind) },
-      });
-      return c.json({ error: "SecretPasteBlocked", clean: false, findings: scanRes.findings }, 400);
-    }
-    const updated = deps.store.updateCommitment(existing.id, parsed.data, deps.kernel.getAuthorityEpoch());
-    return c.json({ commitment: updated });
-  });
-
   // --- Signal Beat ---
   app.post("/api/runtime/signals", async (c) => {
     const auth = c.get("auth");
@@ -194,7 +130,7 @@ export function registerRuntimeRoutes(
     const previousEpoch = deps.kernel.getAuthorityEpoch();
     const result = await deps.cognitiveRuntime.runReflectionBeat({
       spaceId: space.id,
-      commitments: deps.store.listCommitments(space.id),
+      commitments: deps.commitmentStore.listCommitments({ spaceId: space.id }),
       deliberations: deps.store.listDeliberations(space.id),
       evidence: parsed.data.evidence?.map((ev) => ({
         id: ev.id ?? `ev_${crypto.randomUUID().slice(0, 12)}`,
@@ -269,7 +205,7 @@ export function registerRuntimeRoutes(
       mountedFolders: space.mountedFolders,
       folderProvider: deps.folderSnapshotProvider,
       mandates: deps.store.listMandates(space.id),
-      commitments: deps.store.listCommitments(space.id),
+      commitments: deps.commitmentStore.listCommitments({ spaceId: space.id }),
       deliberations: deps.store.listDeliberations(space.id),
     });
     const situationSlot = renderSituationFrameDynamicSlot(
@@ -329,7 +265,7 @@ export function registerRuntimeRoutes(
     const reflection = body.runReflect
       ? await deps.cognitiveRuntime.runReflectionBeat({
           spaceId: space.id,
-          commitments: deps.store.listCommitments(space.id),
+          commitments: deps.commitmentStore.listCommitments({ spaceId: space.id }),
           deliberations: deps.store.listDeliberations(space.id),
           evidence: [{ id: `ev_${turnId}`, spaceId: space.id, source: actorId, text: body.prompt, observedAtMs: now }],
           nowMs: now,

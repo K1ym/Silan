@@ -80,6 +80,7 @@ export interface ImeAuthContext {
   readonly deviceLabel: string;
   readonly compartmentId: string;
   readonly scopes: readonly ImeScope[];
+  readonly allowedSpaceIds: readonly string[];
   readonly authorityEpoch: number;
   readonly jkt: string;
   readonly capToken: CapToken;

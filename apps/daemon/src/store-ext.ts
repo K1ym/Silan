@@ -13,6 +13,7 @@ import {
 import { runStrictWalTruncateAndVacuum } from "../../../packages/memory/src/index.ts";
 import type { ChatTurnRecord, ChatTurnRow, CommitmentRow } from "./store-mappers.ts";
 import { mapChatTurnRow, mapCommitmentRow } from "./store-mappers.ts";
+import type { PendingShredCompartment } from "./types.ts";
 
 export const CreateCommitmentInputSchema = z
   .object({
@@ -251,6 +252,7 @@ export function purgeDaemonCompartmentData(
         db.prepare(`DELETE FROM daemon_events WHERE entity_id = ?`).run(validCompartment).changes,
       );
     }
+    // Do NOT delete pending_shred_compartments here: caller clears it ONLY after runStrictWalTruncateAndVacuum & all stages succeed (R2-B1).
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
@@ -265,4 +267,67 @@ export function purgeDaemonCompartmentData(
     deletedChatTurns,
     deletedEvents,
   };
+}
+
+interface PendingShredRow {
+  compartment_id: string;
+  space_id: string | null;
+  pending_record_ids_json: string;
+  requested_at_ms: number;
+  updated_at_ms: number;
+}
+
+function mapPendingShredRow(row: PendingShredRow): PendingShredCompartment {
+  return {
+    compartmentId: row.compartment_id,
+    spaceId: row.space_id,
+    pendingRecordIds: JSON.parse(row.pending_record_ids_json) as string[],
+    requestedAtMs: row.requested_at_ms,
+    updatedAtMs: row.updated_at_ms,
+  };
+}
+
+export function markPendingShredCompartmentInDb(
+  db: DatabaseSync,
+  compartmentId: string,
+  spaceId: string | null,
+  pendingRecordIds: readonly string[],
+  nowMs: number,
+): PendingShredCompartment {
+  const valid = IdSchema.parse(compartmentId);
+  const dedup = [...new Set(pendingRecordIds)].sort();
+  db.prepare(
+    `INSERT INTO pending_shred_compartments(compartment_id, space_id, pending_record_ids_json, requested_at_ms, updated_at_ms)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(compartment_id) DO UPDATE SET
+       space_id = COALESCE(excluded.space_id, pending_shred_compartments.space_id),
+       pending_record_ids_json = excluded.pending_record_ids_json,
+       updated_at_ms = excluded.updated_at_ms`,
+  ).run(valid, spaceId, JSON.stringify(dedup), nowMs, nowMs);
+  const row = db
+    .prepare(`SELECT * FROM pending_shred_compartments WHERE compartment_id = ?`)
+    .get(valid) as unknown as PendingShredRow;
+  return mapPendingShredRow(row);
+}
+
+export function clearPendingShredCompartmentInDb(db: DatabaseSync, compartmentId: string): boolean {
+  const res = db.prepare(`DELETE FROM pending_shred_compartments WHERE compartment_id = ?`).run(compartmentId);
+  return Number(res.changes) > 0;
+}
+
+export function getPendingShredCompartmentInDb(
+  db: DatabaseSync,
+  compartmentId: string,
+): PendingShredCompartment | null {
+  const row = db
+    .prepare(`SELECT * FROM pending_shred_compartments WHERE compartment_id = ?`)
+    .get(compartmentId) as PendingShredRow | undefined;
+  return row ? mapPendingShredRow(row) : null;
+}
+
+export function listPendingShredCompartmentsInDb(db: DatabaseSync): PendingShredCompartment[] {
+  const rows = db
+    .prepare(`SELECT * FROM pending_shred_compartments ORDER BY requested_at_ms ASC`)
+    .all() as unknown as PendingShredRow[];
+  return rows.map(mapPendingShredRow);
 }

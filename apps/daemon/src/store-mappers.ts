@@ -376,6 +376,14 @@ export function initDaemonSchema(db: DatabaseSync, initialBudget?: Partial<Spend
 
     CREATE INDEX IF NOT EXISTS idx_chat_turns_compartment ON chat_turns(compartment_id);
     CREATE INDEX IF NOT EXISTS idx_chat_turns_conversation ON chat_turns(space_id, conversation_id, created_at_ms);
+
+    CREATE TABLE IF NOT EXISTS pending_shred_compartments (
+      compartment_id TEXT PRIMARY KEY,
+      space_id TEXT,
+      pending_record_ids_json TEXT NOT NULL,
+      requested_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
   `);
 
   db.prepare(`INSERT OR IGNORE INTO daemon_meta(key, value) VALUES ('daily_limit_usd', ?)`).run(
