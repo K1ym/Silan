@@ -1,0 +1,30 @@
+# Silan Development Workflow
+
+> Operational collaboration & release cadence. Evolves with project phases without modifying the timeless root `AGENTS.md`. Only Lev amends governance authority (with date).
+
+## 1. Roles
+- **Lev (Decision Owner)**: Sets direction, approves irreversible decisions (kernel changes, breaking contracts, destructive ops, milestone tags/releases), performs real dogfooding sign-off, and holds sole authority over constitutional amendments.
+- **Control Thread (Fresh Per Minor Milestone)**: Breaks down briefs, isolates parallel work, enforces ring boundaries, reviews & integrates changes. Never silently switches models.
+- **Execution Agents (Isolated Branch / Worktree)**: Execute scoped briefs only. Never mutate Ring-0 contracts in parallel across concurrent branches; never sneak out-of-scope ideas into an active branch.
+- **Independent Reviewer / Red-Team**: Never self-certify high-risk changes; triggered by change tier below.
+
+## 2. Five-Step Task Loop
+1. **3-Line Brief**: Every task brief states:
+   - Single concrete goal
+   - Explicit Non-Goals (>= 2)
+   - Exact green command + real end-to-end verification path
+2. **Contract First**: Update TypeScript interfaces / SQLite schema migrations before writing implementation.
+3. **Isolated Execution**: Run in an isolated branch/worktree; record newly discovered ideas in `docs/architecture/ROADMAP.md` Parking Lot.
+4. **Tiered Verification Gates**:
+   - **L1 (Ring-1.5 Cognition / Ring-2 Ports / UI routine changes)**: Layer unit tests + `npm run test:boundary` + 1 real end-to-end verification pass.
+   - **L2 (Ring-0 Kernel / Ring-1 VM / security, erasure, 2PC invariants)**: Full `npm test` (boundary + fault injection + physical edges + 100k properties + SQLite fuzzing) + independent cross-model adversarial review.
+   - **L3 (Milestone Freeze / Tag)**: Full `npm test` + 3-layer end-to-end verification + Lev real dogfooding pass + `KERNEL_LIMITS.md` honesty audit.
+5. **Definition of Done & Hygiene**:
+   - `Done = clean commit + required tier gates green + real verification pass`.
+   - Remove merged worktrees & local branches right after merge to prevent disk bloat.
+
+## 3. Merge & Release Authority (Approved by Lev, 2026-12-17)
+- **L1 routine changes**: Once all L1 gates pass, the control thread may merge to `main` and report concisely.
+- **L2 kernel/contract changes & L3 milestone freezes/tags**: Require explicit Lev sign-off before merging/tagging.
+- **Milestone cadence**: Timebox each minor milestone to 1–2 weeks with a real dogfoodable exit criterion, tag on `main`, and start a fresh control thread for the next milestone.
+- **Release specifics** (target OS builds, preview channels) live in `docs/RELEASE.md` once packaging starts.

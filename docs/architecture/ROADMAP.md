@@ -1,10 +1,12 @@
 # Silan Clean-Room Roadmap
 
-## Phase 0 (Active — Timebox: 3 Working Days): Freeze Microkernel `v0.1`
+## Phase 0 (Frozen — `kernel-v0.1`): Freeze Microkernel `v0.1`
 - [x] Initialize clean-room repo & Day-1 boundary gates (`<= 600` LOC, zero Ring-0 business vocabulary, one-way imports)
 - [x] Modularize verified Ring-0 (`packages/kernel`), Ring-1 (`packages/vm`), and `bwrap` referee (`packages/sandbox`)
 - [x] Pass full adversarial test suite (T1–T12, P1–P5, B01–B10 x 10k, FUZZ-1..4, boundary gate)
-- [ ] Tag `kernel-v0.1` (after Lev sign-off)
+- [x] Finalize 3-layer `AGENTS.md`, `CLAUDE.md`, `docs/DEV_WORKFLOW.md`, and tag `kernel-v0.1`
+
+> **Note**: Phases 1–4 below are an initial placeholder draft. The detailed Roadmap & Milestone Execution Plan are currently being refined before Phase 1 kickoff.
 
 ## Phase 1 (1–2 Weeks): Ring-1.5 Silan Cognitive Core (`packages/cognition`)
 - Mandate lifecycle (user intent & hard stop-lines; goal change invalidates stale workers)
