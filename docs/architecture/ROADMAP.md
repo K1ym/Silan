@@ -42,13 +42,13 @@ Instead of a single linear queue, Silan evolves across four coordinated tracks:
 ### `v0.1` (Completed & Tagged `kernel-v0.1`) — Closed Microkernel Baseline
 - **Delivered**: Modular Ring-0 (`packages/kernel`: V/A/R/E/P, zero npm deps, zero business terms), Ring-1 (`packages/vm`: 7+1 combinators), `bwrap` sandbox referee (`packages/sandbox`), Day-1 boundary gates (`<= 600` LOC, one-way imports), 34/34 adversarial/fault/physical/100k-property/SQLite-fuzz tests green.
 
-### `v0.1.1` (1 Day · L2 Kernel Patch — Active Next) — Seal Last 3 Kernel Seams
-- **Engineering Scope** (see [`../plans/v0.1.1-plan.md`](../plans/v0.1.1-plan.md)):
-  - `K-01` (C1): Verify `sha256Hex(newContent) === row.post_hash` before staging/writing in `dispatchFileEffect`.
-  - `K-02` (C2): Persist `exec_expires_boot_ms` in `effects` and enforce lease expiration at `dispatchFileEffect` & `dispatchExternalEffect`.
-  - `K-03` (C3): Guard `authorizeEffect` with `AND state = 'Prepared'` to block terminal-state re-opening.
-- **Explicit Non-Goals**: No new kernel primitives; no business vocabulary; no UI work.
-- **Exit Gate (L2)**: Red-first tests (`T13–T15`) + full `npm test` green + independent cross-model diff review + Lev explicit sign-off → tag `kernel-v0.1.1`. **Freeze Ring-0 thereafter.**
+### `v0.1.1` (Completed & Tagged `kernel-v0.1.1` — Ring-0 Frozen) — Seal Kernel Seams `K-01..K-04`
+- **Delivered** (`de7d5ce`, see [`../plans/v0.1.1-plan.md`](../plans/v0.1.1-plan.md)):
+  - `K-01` (C1): Snapshot + verify `sha256Hex(payload) === row.post_hash` with `O_CREAT|O_EXCL|O_NOFOLLOW` temp staging and symlink-safe hash verification.
+  - `K-02` (C2): Schema `v2` persisting `exec_expires_boot_ms`/`exec_boot_epoch`/`exec_expires_wall_ms` + fail-closed lease check on file & external dispatch.
+  - `K-03` (C3): `authorizeEffect` guarded strictly to `state = 'Prepared'` inside `BEGIN IMMEDIATE`.
+  - `K-04` (C3b): `reconcileExternalEffect` & `dispatchExternalEffect` atomic state CAS + spend conservation + `RevokedPostDispatch` race preservation.
+- **Verified Gate (L2)**: `38/38` `npm test` green (`T1–T16`, `BOUNDARY-1..3`, `FUZZ-1..4`, `P1–P5`, `B01–B10` × 10k) + independent cross-model Red-Team Acceptance (`GPT-6.3 Astra` + `Claude Opus 5.5` Final **`APPROVE`**, 0 blocking, 4/4 mutation checks caught). **Ring-0 is now frozen.**
 
 ### Track A-0 (Parallel with `v0.1.1` / `v0.2`) — Agent OS Interaction Paradigm & Prototype Approval
 - **Product & Design Scope**:
