@@ -1,0 +1,281 @@
+import type { DatabaseSync } from "node:sqlite";
+import type {
+  DaemonEvent,
+  DaemonEventType,
+  Deliberation,
+  FlipCondition,
+  Mandate,
+  RejectedOption,
+  Space,
+  SpendBudgetConfig,
+  SpendRecord,
+} from "../../../packages/contracts/src/index.ts";
+import {
+  DaemonEventSchema,
+  DeliberationSchema,
+  MandateSchema,
+  SpaceSchema,
+  SpendBudgetConfigSchema,
+  SpendRecordSchema,
+} from "../../../packages/contracts/src/index.ts";
+
+export interface SpaceRow {
+  id: string;
+  name: string;
+  description: string | null;
+  status: Space["status"];
+  compartment_id: string;
+  mounted_folders_json: string;
+  is_code_space: number;
+  tags_json: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface MandateRow {
+  id: string;
+  space_id: string;
+  title: string;
+  statement: string;
+  constraints_json: string;
+  status: Mandate["status"];
+  authority_epoch: number;
+  deliberation_id: string | null;
+  flipped_reason: string | null;
+  flipped_at_ms: number | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface DeliberationRow {
+  id: string;
+  space_id: string;
+  mandate_id: string | null;
+  question: string;
+  chosen_option: string;
+  rationale: string;
+  rejected_options_json: string;
+  assumptions_json: string;
+  flip_conditions_json: string;
+  evidence_quotes_json: string;
+  status: Deliberation["status"];
+  authority_epoch: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface SpendRow {
+  id: string;
+  space_id: string | null;
+  task_id: string | null;
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number;
+  cached_ratio: number;
+  turn_weight: SpendRecord["turnWeight"];
+  recorded_at_ms: number;
+}
+
+export interface EventRow {
+  cursor: number;
+  type: DaemonEventType;
+  space_id: string | null;
+  entity_id: string | null;
+  authority_epoch: number;
+  timestamp_ms: number;
+  payload_json: string;
+}
+
+export function toUtcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function mapSpaceRow(r: SpaceRow): Space {
+  return SpaceSchema.parse({
+    id: r.id,
+    name: r.name,
+    description: r.description ?? undefined,
+    status: r.status,
+    compartmentId: r.compartment_id,
+    mountedFolders: JSON.parse(r.mounted_folders_json) as string[],
+    isCodeSpace: r.is_code_space === 1,
+    tags: JSON.parse(r.tags_json) as string[],
+    createdAtMs: r.created_at_ms,
+    updatedAtMs: r.updated_at_ms,
+  });
+}
+
+export function mapMandateRow(r: MandateRow): Mandate {
+  return MandateSchema.parse({
+    id: r.id,
+    spaceId: r.space_id,
+    title: r.title,
+    statement: r.statement,
+    constraints: JSON.parse(r.constraints_json) as string[],
+    status: r.status,
+    authorityEpoch: r.authority_epoch,
+    deliberationId: r.deliberation_id ?? undefined,
+    flippedReason: r.flipped_reason ?? undefined,
+    flippedAtMs: r.flipped_at_ms ?? undefined,
+    createdAtMs: r.created_at_ms,
+    updatedAtMs: r.updated_at_ms,
+  });
+}
+
+export function mapDeliberationRow(r: DeliberationRow): Deliberation {
+  return DeliberationSchema.parse({
+    id: r.id,
+    spaceId: r.space_id,
+    mandateId: r.mandate_id ?? undefined,
+    question: r.question,
+    chosenOption: r.chosen_option,
+    rationale: r.rationale,
+    rejectedOptions: JSON.parse(r.rejected_options_json) as RejectedOption[],
+    assumptions: JSON.parse(r.assumptions_json) as string[],
+    flipConditions: JSON.parse(r.flip_conditions_json) as FlipCondition[],
+    evidenceQuotes: JSON.parse(r.evidence_quotes_json) as string[],
+    status: r.status,
+    authorityEpoch: r.authority_epoch,
+    createdAtMs: r.created_at_ms,
+    updatedAtMs: r.updated_at_ms,
+  });
+}
+
+export function mapSpendRow(r: SpendRow): SpendRecord {
+  return SpendRecordSchema.parse({
+    id: r.id,
+    spaceId: r.space_id,
+    taskId: r.task_id ?? undefined,
+    provider: r.provider,
+    model: r.model,
+    inputTokens: r.input_tokens,
+    outputTokens: r.output_tokens,
+    cacheReadTokens: r.cache_read_tokens,
+    cacheWriteTokens: r.cache_write_tokens,
+    costUsd: r.cost_usd,
+    cachedRatio: r.cached_ratio,
+    turnWeight: r.turn_weight,
+    recordedAtMs: r.recorded_at_ms,
+  });
+}
+
+export function mapEventRow(r: EventRow): DaemonEvent {
+  return DaemonEventSchema.parse({
+    cursor: r.cursor,
+    type: r.type,
+    spaceId: r.space_id,
+    entityId: r.entity_id ?? undefined,
+    authorityEpoch: r.authority_epoch,
+    timestampMs: r.timestamp_ms,
+    payload: JSON.parse(r.payload_json) as Record<string, unknown>,
+  });
+}
+
+export function initDaemonSchema(db: DatabaseSync, initialBudget?: Partial<SpendBudgetConfig>): void {
+  const budget = SpendBudgetConfigSchema.parse({
+    dailyLimitUsd: initialBudget?.dailyLimitUsd ?? 25,
+    perTaskLimitUsd: initialBudget?.perTaskLimitUsd ?? 5,
+  });
+
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
+    PRAGMA secure_delete = ON;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS daemon_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS spaces (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      status TEXT NOT NULL,
+      compartment_id TEXT NOT NULL UNIQUE,
+      mounted_folders_json TEXT NOT NULL,
+      is_code_space INTEGER NOT NULL DEFAULT 0,
+      tags_json TEXT NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS mandates (
+      id TEXT PRIMARY KEY,
+      space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      statement TEXT NOT NULL,
+      constraints_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      authority_epoch INTEGER NOT NULL,
+      deliberation_id TEXT,
+      flipped_reason TEXT,
+      flipped_at_ms INTEGER,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS deliberations (
+      id TEXT PRIMARY KEY,
+      space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+      mandate_id TEXT,
+      question TEXT NOT NULL,
+      chosen_option TEXT NOT NULL,
+      rationale TEXT NOT NULL,
+      rejected_options_json TEXT NOT NULL,
+      assumptions_json TEXT NOT NULL,
+      flip_conditions_json TEXT NOT NULL,
+      evidence_quotes_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      authority_epoch INTEGER NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS spend_records (
+      id TEXT PRIMARY KEY,
+      space_id TEXT,
+      task_id TEXT,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL,
+      output_tokens INTEGER NOT NULL,
+      cache_read_tokens INTEGER NOT NULL,
+      cache_write_tokens INTEGER NOT NULL,
+      cost_usd REAL NOT NULL,
+      cached_ratio REAL NOT NULL,
+      turn_weight TEXT NOT NULL,
+      utc_day TEXT NOT NULL,
+      recorded_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS daemon_events (
+      cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+      type TEXT NOT NULL,
+      space_id TEXT,
+      entity_id TEXT,
+      authority_epoch INTEGER NOT NULL,
+      timestamp_ms INTEGER NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS compartment_records (
+      compartment_id TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (compartment_id, record_id)
+    );
+  `);
+
+  db.prepare(`INSERT OR IGNORE INTO daemon_meta(key, value) VALUES ('daily_limit_usd', ?)`).run(
+    String(budget.dailyLimitUsd),
+  );
+  db.prepare(`INSERT OR IGNORE INTO daemon_meta(key, value) VALUES ('per_task_limit_usd', ?)`).run(
+    String(budget.perTaskLimitUsd),
+  );
+}
