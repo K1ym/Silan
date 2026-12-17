@@ -100,7 +100,7 @@ export function createNodeHonoHandler(params: {
       const onClose = () => {
         if (!res.writableEnded) ac.abort();
       };
-      req.once("close", onClose);
+      res.once("close", onClose);
 
       try {
         const bodyBuf = hasBody ? await readRequestBody(req, maxBodyBytes) : undefined;
@@ -123,6 +123,26 @@ export function createNodeHonoHandler(params: {
           return;
         }
 
+        const contentType = webRes.headers.get("content-type") ?? "";
+        if (contentType.includes("text/event-stream")) {
+          res.removeHeader("content-length");
+          res.flushHeaders?.();
+          const reader = webRes.body.getReader();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done || res.writableEnded) break;
+              if (value && value.byteLength > 0) {
+                res.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+            if (!res.writableEnded) res.end();
+          }
+          return;
+        }
+
         const outBuf = Buffer.from(await webRes.arrayBuffer());
         res.setHeader("content-length", outBuf.byteLength);
         res.end(outBuf);
@@ -139,7 +159,7 @@ export function createNodeHonoHandler(params: {
         res.setHeader("content-type", "application/json; charset=utf-8");
         res.end(JSON.stringify({ error: "InternalServerError" }));
       } finally {
-        req.off("close", onClose);
+        res.off("close", onClose);
       }
     })();
   };

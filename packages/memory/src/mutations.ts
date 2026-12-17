@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { IdSchema, MemoryEntrySchema, MemoryScopeSchema } from "../../contracts/src/index.ts";
 import { linkExistingCheckpointCompartment } from "./checkpoints.ts";
-import { findMatchingSuppression } from "./query.ts";
+import { findMatchingSuppression, normalizeForMatch } from "./query.ts";
 import { mapMemoryEntryRow, mapSuppressionRow } from "./schema.ts";
 import type { MemoryEntryRow, SuppressionRow } from "./schema.ts";
 import { MemorySuppressedError, MemoryValidationError } from "./types.ts";
@@ -162,7 +162,14 @@ export function upsertMemoryEntryInTx(
   }
 
   if (canonical.conversationId) {
-    linkExistingCheckpointCompartment(db, canonical.conversationId, canonical.compartmentId, "produced", now);
+    linkExistingCheckpointCompartment(
+      db,
+      canonical.conversationId,
+      canonical.compartmentId,
+      "produced",
+      now,
+      canonical.spaceId ?? null,
+    );
   }
 
   const row = db.prepare(`SELECT * FROM memory_entries WHERE id = ?`).get(canonical.id) as unknown as MemoryEntryRow;
@@ -179,7 +186,7 @@ export function insertMemorySuppression(
   const topicPattern = input.topicPattern.trim();
   const reason = input.reason.trim();
   const createdBy = input.createdBy.trim();
-  if (!topicPattern || !reason || !createdBy) {
+  if (!normalizeForMatch(topicPattern) || !reason || !createdBy) {
     throw new MemoryValidationError("Suppression requires non-empty topicPattern, reason, and createdBy");
   }
   const id = input.id ? IdSchema.parse(input.id) : `sup_${crypto.randomUUID()}`;

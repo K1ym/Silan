@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { IdSchema } from "../../contracts/src/index.ts";
 import type { CheckpointRow } from "./schema.ts";
-import { IncompletePurgeError } from "./types.ts";
+import { CrossSpaceCheckpointError, IncompletePurgeError } from "./types.ts";
 import type {
   ConversationCheckpoint,
   PurgeCompartmentResult,
@@ -54,11 +54,16 @@ export function linkExistingCheckpointCompartment(
   compartmentId: string,
   relation: "read" | "produced",
   tsMs: number,
+  callerSpaceId?: string | null,
 ): void {
   const exists = db
-    .prepare(`SELECT conversation_id FROM conversation_checkpoints WHERE conversation_id = ?`)
-    .get(conversationId) as { conversation_id: string } | undefined;
+    .prepare(`SELECT conversation_id, space_id FROM conversation_checkpoints WHERE conversation_id = ?`)
+    .get(conversationId) as { conversation_id: string; space_id: string | null } | undefined;
   if (!exists) return;
+  // Never allow another space's memory write or read to attach its compartment to a foreign checkpoint.
+  if (callerSpaceId !== undefined && (exists.space_id ?? null) !== (callerSpaceId ?? null)) {
+    return;
+  }
   db.prepare(
     `INSERT OR IGNORE INTO checkpoint_compartments(conversation_id, compartment_id, relation, recorded_at_ms)
      VALUES (?, ?, ?, ?)`,
@@ -99,8 +104,12 @@ export function saveCheckpointInTx(
   const spaceId = input.spaceId ?? null;
 
   const existing = db
-    .prepare(`SELECT checkpoint_version, created_at_ms FROM conversation_checkpoints WHERE conversation_id = ?`)
-    .get(conversationId) as { checkpoint_version: number; created_at_ms: number } | undefined;
+    .prepare(`SELECT space_id, checkpoint_version, created_at_ms FROM conversation_checkpoints WHERE conversation_id = ?`)
+    .get(conversationId) as { space_id: string | null; checkpoint_version: number; created_at_ms: number } | undefined;
+
+  if (existing && existing.space_id !== spaceId) {
+    throw new CrossSpaceCheckpointError(conversationId);
+  }
 
   const nextVersion = existing ? existing.checkpoint_version + 1 : 1;
   const createdAtMs = existing ? existing.created_at_ms : now;
@@ -130,17 +139,34 @@ export function saveCheckpointInTx(
   );
 
   const readCompartments = new Set<string>(input.touchedCompartments ?? []);
-  const readRows = db
-    .prepare(
-      `SELECT DISTINCT target_compartment_id FROM memory_access_log
-       WHERE caller_conversation_id = ? AND allowed = 1 AND target_compartment_id IS NOT NULL`,
-    )
-    .all(conversationId) as Array<{ target_compartment_id: string }>;
+  const readRows = (
+    spaceId !== null
+      ? db
+          .prepare(
+            `SELECT DISTINCT target_compartment_id FROM memory_access_log
+             WHERE caller_conversation_id = ? AND allowed = 1 AND target_compartment_id IS NOT NULL
+               AND caller_space_id = ?`,
+          )
+          .all(conversationId, spaceId)
+      : db
+          .prepare(
+            `SELECT DISTINCT target_compartment_id FROM memory_access_log
+             WHERE caller_conversation_id = ? AND allowed = 1 AND target_compartment_id IS NOT NULL
+               AND caller_space_id IS NULL`,
+          )
+          .all(conversationId)
+  ) as Array<{ target_compartment_id: string }>;
   for (const r of readRows) readCompartments.add(r.target_compartment_id);
 
-  const producedRows = db
-    .prepare(`SELECT DISTINCT compartment_id FROM memory_entries WHERE conversation_id = ?`)
-    .all(conversationId) as Array<{ compartment_id: string }>;
+  const producedRows = (
+    spaceId !== null
+      ? db
+          .prepare(`SELECT DISTINCT compartment_id FROM memory_entries WHERE conversation_id = ? AND space_id = ?`)
+          .all(conversationId, spaceId)
+      : db
+          .prepare(`SELECT DISTINCT compartment_id FROM memory_entries WHERE conversation_id = ? AND space_id IS NULL`)
+          .all(conversationId)
+  ) as Array<{ compartment_id: string }>;
 
   for (const cmpId of readCompartments) {
     db.prepare(
@@ -178,16 +204,22 @@ export function purgeCompartmentInTx(
 
   const fromAccessLog = db
     .prepare(
-      `SELECT DISTINCT caller_conversation_id FROM memory_access_log
-       WHERE target_compartment_id = ? AND allowed = 1 AND caller_conversation_id IS NOT NULL`,
+      `SELECT DISTINCT l.caller_conversation_id
+       FROM memory_access_log l
+       JOIN conversation_checkpoints c ON c.conversation_id = l.caller_conversation_id
+       WHERE l.target_compartment_id = ? AND l.allowed = 1 AND l.caller_conversation_id IS NOT NULL
+         AND ((c.space_id IS NULL AND l.caller_space_id IS NULL) OR c.space_id = l.caller_space_id)`,
     )
     .all(validCompartment) as Array<{ caller_conversation_id: string }>;
   for (const r of fromAccessLog) affectedConvIds.add(r.caller_conversation_id);
 
   const fromEntries = db
     .prepare(
-      `SELECT DISTINCT conversation_id FROM memory_entries
-       WHERE compartment_id = ? AND conversation_id IS NOT NULL`,
+      `SELECT DISTINCT e.conversation_id
+       FROM memory_entries e
+       JOIN conversation_checkpoints c ON c.conversation_id = e.conversation_id
+       WHERE e.compartment_id = ? AND e.conversation_id IS NOT NULL
+         AND ((c.space_id IS NULL AND e.space_id IS NULL) OR c.space_id = e.space_id)`,
     )
     .all(validCompartment) as Array<{ conversation_id: string }>;
   for (const r of fromEntries) affectedConvIds.add(r.conversation_id);

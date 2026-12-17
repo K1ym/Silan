@@ -35,6 +35,16 @@ const BOOLEAN_FLAGS = new Set([
   "watch",
   "ws",
   "no-create-parents",
+  "offline",
+  "pinned",
+  "cross-space",
+  "block-all",
+  "history",
+  "override",
+  "disclose-anchors",
+  "stream",
+  "no-reflect",
+  "include-tensions",
 ]);
 
 export class CliUsageError extends Error {
@@ -174,7 +184,8 @@ export function extractGlobalOptions(
   env: Readonly<Record<string, string | undefined>>,
   defaults?: { baseUrl?: string; dataDir?: string },
 ): GlobalCliOptions {
-  const rawUrl = getStringFlag(parsed, "url") ?? defaults?.baseUrl ?? env.SILAN_DAEMON_URL ?? DEFAULT_DAEMON_URL;
+  const explicitUrl = getStringFlag(parsed, "url") ?? defaults?.baseUrl ?? env.SILAN_DAEMON_URL;
+  const rawUrl = explicitUrl ?? DEFAULT_DAEMON_URL;
   const url = validateHttpUrl(rawUrl);
   const dataDir = getStringFlag(parsed, "data-dir") ?? defaults?.dataDir ?? env.SILAN_DATA_DIR;
   const tokenFile = getStringFlag(parsed, "token-file");
@@ -182,6 +193,7 @@ export function extractGlobalOptions(
     json: hasBoolFlag(parsed, "json"),
     help: hasBoolFlag(parsed, "help"),
     url,
+    hasExplicitUrl: Boolean(explicitUrl),
     dataDir,
     tokenFile,
     allowInsecureHttp: hasBoolFlag(parsed, "allow-insecure-http"),

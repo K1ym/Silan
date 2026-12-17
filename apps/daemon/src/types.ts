@@ -1,6 +1,13 @@
-import type { ClockSource, EffectState, KernelConfig, Microkernel } from "../../../packages/kernel/src/index.ts";
+import type { Models } from "@earendil-works/pi-ai";
+import type {
+  CognitiveRuntime,
+  LivingSynthesisStore,
+  TensionCardStore,
+} from "../../../packages/cognition/src/index.ts";
 import type { SpendBudgetConfig } from "../../../packages/contracts/src/index.ts";
-import type { SpendPersistenceStore } from "../../../packages/ports/src/model/index.ts";
+import type { ClockSource, EffectState, KernelConfig, Microkernel } from "../../../packages/kernel/src/index.ts";
+import type { MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
+import type { ModelPort, SpendPersistenceStore } from "../../../packages/ports/src/model/index.ts";
 import type {
   CredentialVault,
   KekManager,
@@ -31,6 +38,11 @@ export type DaemonAuthenticator = (req: {
   method?: string;
 }) => Promise<DaemonAuthContext> | DaemonAuthContext;
 
+export interface DaemonDefaultModelConfig {
+  provider: string;
+  modelId: string;
+}
+
 export interface DaemonConfig {
   dataDir: string;
   /** Defaults to "127.0.0.1". Non-loopback binds require allowNonLoopback: true. */
@@ -48,6 +60,12 @@ export interface DaemonConfig {
   kekTtlMs?: number;
   kernelConfig?: Partial<Omit<KernelConfig, "dir" | "clock">>;
   spendBudget?: Partial<SpendBudgetConfig>;
+  /** Optional injectable pi-ai Models instance (e.g., fauxProvider for deterministic tests/evals). */
+  models?: Models;
+  /** Optional pre-configured ModelPort overriding default ModelPort creation. */
+  modelPort?: ModelPort;
+  /** Optional default provider/model pair used by /api/runtime/turn when caller omits them. */
+  defaultModel?: DaemonDefaultModelConfig;
   maxBodyBytes?: number;
   onStartupPhase?: (phase: StartupPhase) => void;
 }
@@ -58,6 +76,26 @@ export interface DaemonStartupReport {
   chainCount: number;
   unlockedKekIds: string[];
   reconciledEffects: Array<{ effectId: string; state: EffectState; outcomeDetail: string }>;
+}
+
+export interface UnifiedCompartmentShredOutcome {
+  shreddedRecordIds: string[];
+  pendingHoldRecordIds: string[];
+  kekDestroyed: boolean;
+  purgedMemoryEntries: number;
+  purgedFtsRows: number;
+  purgedSuppressions: number;
+  invalidatedConversationIds: string[];
+  purgedSynthesisRows: number;
+  purgedTensionCards: number;
+  purgedDaemonMandates: number;
+  purgedDaemonDeliberations: number;
+  purgedDaemonCommitments: number;
+  purgedDaemonChatTurns: number;
+  purgedDaemonEvents: number;
+  purgedPendingEvidence: number;
+  purgedPreimageFiles: number;
+  revokedSpaceSecrets: number;
 }
 
 export interface DaemonHandle {
@@ -73,6 +111,11 @@ export interface DaemonHandle {
   readonly redactor: OutputRedactor;
   readonly scanner: PreSendSecretScanner;
   readonly store: DaemonStore;
+  readonly memoryStore: MemoryProjectionStore;
+  readonly synthesisStore: LivingSynthesisStore;
+  readonly tensionStore: TensionCardStore;
+  readonly cognitiveRuntime: CognitiveRuntime;
+  readonly modelPort: ModelPort;
   /** Returns a SpendPersistenceStore adapter wiring ModelPort directly to daemon.sqlite across restarts. */
   createModelSpendStore(): SpendPersistenceStore;
   close(): Promise<void>;

@@ -44,6 +44,16 @@ export class CrossSpaceMemoryAccessError extends Error {
   }
 }
 
+export class CrossSpaceCheckpointError extends Error {
+  readonly conversationId: string;
+
+  constructor(conversationId: string) {
+    super(`CrossSpaceCheckpointDenied: conversation checkpoint '${conversationId}' belongs to a different space`);
+    this.name = "CrossSpaceCheckpointError";
+    this.conversationId = conversationId;
+  }
+}
+
 export class MemorySuppressedError extends Error {
   readonly suppressionId: string;
   readonly topicPattern: string;

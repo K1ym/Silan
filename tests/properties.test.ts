@@ -372,7 +372,10 @@ test(`B03: Capability attenuation is semantically monotonic & blocks Commit@X+Pr
     await assert.rejects(
       () =>
         loopBounded(10, 0, (s) =>
-          loopBounded(10, s, (inner) => pure({ done: false, next: inner + 1 })),
+          seq(
+            loopBounded(10, s, (inner) => pure({ done: false, next: inner + 1 })),
+            (res) => pure({ done: false, next: res.value }),
+          ),
         )(ctx),
       /FuelExhausted/,
     );
@@ -1056,8 +1059,10 @@ test(`B08: Hold vs Shred linearizes cross-compartment preservation & advances Sh
 
   // 2. 10,000 randomized Hold/Release/Shred interleavings checking EVERY prefix
   const rng = makeRng(0xb0811ea);
+  type B08ModelState = "Active" | "HeldRestricted" | "ShredPending" | "ShredCommitted" | "Shredded";
   for (let trial = 0; trial < NUM_RUNS; trial++) {
-    let state: "Active" | "HeldRestricted" | "ShredPending" | "ShredCommitted" | "Shredded" = "Active";
+    let state: B08ModelState = "Active";
+    const readState = (): B08ModelState => state;
     const activeHolds = new Set<string>();
     let wrapPaths = 2; // company + personal
     const ops = rng.int(5, 25);
@@ -1065,25 +1070,28 @@ test(`B08: Hold vs Shred linearizes cross-compartment preservation & advances Sh
     for (let i = 0; i < ops; i++) {
       const op = rng.pick(["hold", "release", "shred", "read_ordinary"] as const);
       if (op === "hold") {
-        if (state !== "ShredCommitted" && state !== "Shredded") {
+        const cur = readState();
+        if (cur !== "ShredCommitted" && cur !== "Shredded") {
           activeHolds.add(`h-${rng.int(1, 3)}`);
-          if (state === "Active") state = "HeldRestricted";
+          if (cur === "Active") state = "HeldRestricted";
         }
       } else if (op === "release") {
         const list = [...activeHolds];
         if (list.length > 0) {
           activeHolds.delete(rng.pick(list));
           if (activeHolds.size === 0) {
-            if (state === "ShredPending") {
+            const cur = readState();
+            if (cur === "ShredPending") {
               wrapPaths = 0;
               state = "Shredded";
-            } else if (state === "HeldRestricted") {
+            } else if (cur === "HeldRestricted") {
               state = "Active";
             }
           }
         }
       } else if (op === "shred") {
-        if (state === "Shredded" || state === "ShredCommitted") continue;
+        const cur = readState();
+        if (cur === "Shredded" || cur === "ShredCommitted") continue;
         if (activeHolds.size > 0) {
           state = "ShredPending";
         } else {
@@ -1094,12 +1102,13 @@ test(`B08: Hold vs Shred linearizes cross-compartment preservation & advances Sh
       }
 
       // Check all 3 B08 invariants at EVERY prefix!
-      const activeCoveringHold = activeHolds.size > 0;
-      const shredCommitted = state === "ShredCommitted" || state === "Shredded";
-      const shredComplete = state === "Shredded";
-      const hasRecoveryPath = wrapPaths > 0;
-      const heldRestricted = state === "HeldRestricted" || state === "ShredPending";
-      const ordinaryAccessAllowed = state === "Active";
+      const curState: B08ModelState = readState();
+      const activeCoveringHold: boolean = activeHolds.size > 0;
+      const shredCommitted: boolean = curState === "ShredCommitted" || curState === "Shredded";
+      const shredComplete: boolean = curState === "Shredded";
+      const hasRecoveryPath: boolean = wrapPaths > 0;
+      const heldRestricted: boolean = curState === "HeldRestricted" || curState === "ShredPending";
+      const ordinaryAccessAllowed: boolean = curState === "Active";
 
       assert.equal(activeCoveringHold && shredCommitted, false, `B08 hold+shred conflict trial=${trial}`);
       assert.equal(shredComplete && hasRecoveryPath, false, `B08 shred complete with live path trial=${trial}`);

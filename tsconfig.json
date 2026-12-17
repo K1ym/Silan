@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["packages/**/*.ts", "apps/daemon/**/*.ts", "tests/**/*.ts"]
+  "include": ["packages/**/*.ts", "apps/daemon/**/*.ts", "apps/cli/**/*.ts", "evals/**/*.ts", "tests/**/*.ts"]
 }

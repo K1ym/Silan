@@ -146,6 +146,24 @@ export class CognitiveRuntime {
     return this.pendingEvidence.filter((e) => e.spaceId === spaceId).length;
   }
 
+  /** Clears queued in-memory evidence & cached review flags for a shredded space. */
+  purgeSpaceState(spaceId: string, deliberationIds?: readonly string[]): number {
+    const before = this.pendingEvidence.length;
+    let writeIdx = 0;
+    for (let i = 0; i < this.pendingEvidence.length; i++) {
+      if (this.pendingEvidence[i].spaceId !== spaceId) {
+        this.pendingEvidence[writeIdx++] = this.pendingEvidence[i];
+      }
+    }
+    this.pendingEvidence.length = writeIdx;
+    if (deliberationIds) {
+      for (const id of deliberationIds) {
+        this.reviewStatusByDeliberation.delete(id);
+      }
+    }
+    return before - this.pendingEvidence.length;
+  }
+
   /** Signal Beat: deterministic inbound dedup & classification (0 LLM calls). */
   ingestSignal(signal: InboundSignal): SignalBeatResult {
     const now = signal.receivedAtMs ?? this.nowMs();

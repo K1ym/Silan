@@ -322,12 +322,12 @@ test("FUZZ-2 (Real SQLite): 200 multi-step randomized B08 Hold/Shred + shared-DE
           // 2. If any covering hold is active on the DEK, ordinary access MUST be denied on BOTH!
           assert.throws(
             () => k.readPlaintext("parent-doc", "personal"),
-            undefined,
+            Error,
             `REAL BUG trace=${trace} step=${s}: ordinary read allowed on parent-doc while hold active on shared DEK!`,
           );
           assert.throws(
             () => k.readPlaintext("child-shadow", "personal"),
-            undefined,
+            Error,
             `REAL BUG trace=${trace} step=${s}: ordinary read allowed on child-shadow while hold active on shared DEK!`,
           );
         }

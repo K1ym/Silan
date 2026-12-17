@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  Commitment,
   CreateDeliberationInput,
   CreateMandateInput,
   CreateSpaceInput,
@@ -30,6 +31,19 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import type { SpendPersistenceStore } from "../../../packages/ports/src/model/index.ts";
 import {
+  createCommitmentInDb,
+  getCommitmentInDb,
+  listChatTurnsInDb,
+  listCommitmentsInDb,
+  purgeDaemonCompartmentData,
+  recordChatTurnInDb,
+  updateCommitmentInDb,
+  type CreateCommitmentInput,
+  type PurgeDaemonCompartmentResult,
+  type StoreTxHelpers,
+  type UpdateCommitmentInput,
+} from "./store-ext.ts";
+import {
   insertSpendRecord,
   queryDailySpendUsd,
   querySpendSummary,
@@ -37,7 +51,7 @@ import {
   readSpendBudget,
   writeSpendBudget,
 } from "./store-ledger.ts";
-import type { DeliberationRow, EventRow, MandateRow, SpaceRow } from "./store-mappers.ts";
+import type { ChatTurnRecord, DeliberationRow, EventRow, MandateRow, SpaceRow } from "./store-mappers.ts";
 import {
   initDaemonSchema,
   mapDeliberationRow,
@@ -504,74 +518,60 @@ export class DaemonStore {
     });
   }
 
-  getSpendBudget(): SpendBudgetConfig {
-    return readSpendBudget(this.db);
+  private txHelpers(): StoreTxHelpers {
+    return {
+      db: this.db,
+      nowMs: this.nowMs,
+      runInTx: (fn) => this.runInTx(fn),
+      insertEventInTx: (p) => this.insertEventInTx(p),
+    };
   }
 
-  setSpendBudget(raw: SpendBudgetConfig): SpendBudgetConfig {
-    return writeSpendBudget(this.db, raw);
-  }
-
+  getSpendBudget(): SpendBudgetConfig { return readSpendBudget(this.db); }
+  setSpendBudget(raw: SpendBudgetConfig): SpendBudgetConfig { return writeSpendBudget(this.db, raw); }
   recordSpend(raw: SpendRecord, authorityEpoch: number, opts?: { enforceBudget?: boolean }): SpendRecord {
-    return insertSpendRecord(
-      {
-        db: this.db,
-        nowMs: this.nowMs,
-        runInTx: (fn) => this.runInTx(fn),
-        insertEventInTx: (p) => this.insertEventInTx(p),
-      },
-      raw,
-      authorityEpoch,
-      opts,
-    );
+    return insertSpendRecord(this.txHelpers(), raw, authorityEpoch, opts);
   }
+  getSpendSummary(opts?: { spaceId?: string | null; utcDay?: string }) { return querySpendSummary(this.db, this.nowMs, opts); }
+  getDailySpendUsd(utcDay: string): number { return queryDailySpendUsd(this.db, utcDay); }
+  getTaskSpendUsd(taskId: string): number { return queryTaskSpendUsd(this.db, taskId); }
 
-  getSpendSummary(opts?: { spaceId?: string | null; utcDay?: string }) {
-    return querySpendSummary(this.db, this.nowMs, opts);
-  }
-
-  getDailySpendUsd(utcDay: string): number {
-    return queryDailySpendUsd(this.db, utcDay);
-  }
-
-  getTaskSpendUsd(taskId: string): number {
-    return queryTaskSpendUsd(this.db, taskId);
-  }
-
-  /**
-   * Creates a SpendPersistenceStore adapter for ModelPort that reads persistent SQLite spend
-   * and records post-flight billed turns durably without rejecting already-billed completions.
-   */
   createSpendStore(getAuthorityEpoch: () => number): SpendPersistenceStore {
     return {
       getDailySpendUsd: (utcDay: string) => this.getDailySpendUsd(utcDay),
       getTaskSpendUsd: (taskId: string) => this.getTaskSpendUsd(taskId),
-      recordSpend: (record: SpendRecord) => {
-        this.recordSpend(record, getAuthorityEpoch(), { enforceBudget: false });
-      },
+      recordSpend: (record: SpendRecord) => { this.recordSpend(record, getAuthorityEpoch(), { enforceBudget: false }); },
       getRecords: () => this.getSpendSummary().records,
     };
   }
 
+  createCommitment(raw: CreateCommitmentInput, authorityEpoch: number): Commitment {
+    return createCommitmentInDb(this.txHelpers(), raw, authorityEpoch);
+  }
+  listCommitments(spaceId?: string): Commitment[] { return listCommitmentsInDb(this.db, spaceId); }
+  getCommitment(id: string): Commitment | undefined { return getCommitmentInDb(this.db, id); }
+  updateCommitment(id: string, raw: UpdateCommitmentInput, authorityEpoch: number): Commitment | undefined {
+    return updateCommitmentInDb(this.txHelpers(), id, raw, authorityEpoch);
+  }
+  recordChatTurn(input: Omit<ChatTurnRecord, "id" | "createdAtMs"> & { id?: string }): ChatTurnRecord {
+    return recordChatTurnInDb(this.db, { ...input, createdAtMs: this.nowMs() });
+  }
+  listChatTurns(spaceId: string, conversationId?: string, limit = 50): ChatTurnRecord[] {
+    return listChatTurnsInDb(this.db, spaceId, conversationId, limit);
+  }
+  purgeCompartmentData(compartmentId: string, spaceId: string | null): PurgeDaemonCompartmentResult {
+    return purgeDaemonCompartmentData(this.db, compartmentId, spaceId);
+  }
+
   trackCompartmentRecord(compartmentId: string, recordId: string): void {
-    this.db
-      .prepare(`INSERT OR IGNORE INTO compartment_records(compartment_id, record_id, created_at_ms) VALUES (?, ?, ?)`)
-      .run(compartmentId, recordId, this.nowMs());
+    this.db.prepare(`INSERT OR IGNORE INTO compartment_records(compartment_id, record_id, created_at_ms) VALUES (?, ?, ?)`).run(compartmentId, recordId, this.nowMs());
   }
-
   listCompartmentRecords(compartmentId: string): string[] {
-    const rows = this.db
-      .prepare(`SELECT record_id FROM compartment_records WHERE compartment_id = ? ORDER BY created_at_ms ASC`)
-      .all(compartmentId) as Array<{ record_id: string }>;
-    return rows.map((r) => r.record_id);
+    return (this.db.prepare(`SELECT record_id FROM compartment_records WHERE compartment_id = ? ORDER BY created_at_ms ASC`).all(compartmentId) as Array<{ record_id: string }>).map((r) => r.record_id);
   }
-
   removeCompartmentRecord(compartmentId: string, recordId: string): void {
-    this.db
-      .prepare(`DELETE FROM compartment_records WHERE compartment_id = ? AND record_id = ?`)
-      .run(compartmentId, recordId);
+    this.db.prepare(`DELETE FROM compartment_records WHERE compartment_id = ? AND record_id = ?`).run(compartmentId, recordId);
   }
-
   clearCompartmentRecords(compartmentId: string): void {
     this.db.prepare(`DELETE FROM compartment_records WHERE compartment_id = ?`).run(compartmentId);
   }

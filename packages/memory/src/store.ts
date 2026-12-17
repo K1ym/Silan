@@ -105,7 +105,7 @@ export class MemoryProjectionStore {
     resultCount: number;
   }): void {
     recordAccessLogEntry(this.db, this.nowMs(), params, (convId, cmpId, ts) => {
-      linkExistingCheckpointCompartment(this.db, convId, cmpId, "read", ts);
+      linkExistingCheckpointCompartment(this.db, convId, cmpId, "read", ts, params.callerSpaceId);
     });
   }
 

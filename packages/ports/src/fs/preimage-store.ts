@@ -284,3 +284,33 @@ export class EncryptedPreimageStore {
     return out.sort((a, b) => a.createdAtMs - b.createdAtMs);
   }
 }
+
+/**
+ * Securely overwrites and deletes all encrypted pre-image snapshot files belonging to a shredded compartment,
+ * ensuring no `targetPath` metadata survives in `preimages/*.preimage.json` after KEK destruction.
+ */
+export function purgeCompartmentPreimages(dir: string, compartmentId: string): number {
+  if (!fs.existsSync(dir)) return 0;
+  let purged = 0;
+  for (const name of fs.readdirSync(dir).sort()) {
+    if (!name.endsWith(".preimage.json")) continue;
+    const full = path.join(dir, name);
+    try {
+      const raw = readSecretFileChecked(full);
+      let matches = false;
+      try {
+        const env = JSON.parse(raw.toString("utf8")) as Partial<EncryptedPreimageEnvelope>;
+        matches = env.compartmentId === compartmentId;
+      } finally {
+        zeroBuffer(raw);
+      }
+      if (matches) {
+        secureDeleteFile(full);
+        purged += 1;
+      }
+    } catch {
+      // Skip non-matching or foreign files
+    }
+  }
+  return purged;
+}

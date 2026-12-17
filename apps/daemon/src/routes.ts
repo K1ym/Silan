@@ -1,4 +1,10 @@
 import { Hono } from "hono";
+import type {
+  CognitiveRuntime,
+  FolderSnapshotProvider,
+  LivingSynthesisStore,
+  TensionCardStore,
+} from "../../../packages/cognition/src/index.ts";
 import {
   CreateDeliberationInputSchema,
   CreateMandateInputSchema,
@@ -10,16 +16,33 @@ import {
   UpdateSpaceInputSchema,
 } from "../../../packages/contracts/src/index.ts";
 import type { Microkernel } from "../../../packages/kernel/src/index.ts";
+import { IncompletePurgeError, type MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
+import type { ModelPort } from "../../../packages/ports/src/model/index.ts";
 import type {
   CredentialVault,
   KekManager,
   OutputRedactor,
   PreSendSecretScanner,
 } from "../../../packages/secrets/src/index.ts";
-import { isUnrestrictedHuman, parseJsonBody, resolveAuthorizedSpaceId } from "./route-helpers.ts";
+import {
+  executeCompartmentShred,
+  inspectRing0CompartmentRecords,
+  isUnrestrictedHuman,
+  parseJsonBody,
+  resolveAuthorizedSpaceId,
+} from "./route-helpers.ts";
+import { registerCognitionRoutes } from "./routes-cognition.ts";
+import { registerFileRoutes } from "./routes-files.ts";
+import { registerMemoryRoutes } from "./routes-memory.ts";
+import { registerRuntimeRoutes } from "./routes-runtime.ts";
 import { registerSecurityRoutes } from "./routes-security.ts";
 import type { DaemonStore } from "./store.ts";
-import type { DaemonAuthContext, DaemonAuthenticator, DaemonStartupReport } from "./types.ts";
+import type {
+  DaemonAuthContext,
+  DaemonAuthenticator,
+  DaemonDefaultModelConfig,
+  DaemonStartupReport,
+} from "./types.ts";
 
 export interface DaemonVariables {
   auth: DaemonAuthContext;
@@ -32,6 +55,15 @@ export interface DaemonRouterDeps {
   getRedactorForAuth: (auth: DaemonAuthContext) => OutputRedactor;
   scanner: PreSendSecretScanner;
   store: DaemonStore;
+  memoryStore: MemoryProjectionStore;
+  synthesisStore: LivingSynthesisStore;
+  tensionStore: TensionCardStore;
+  cognitiveRuntime: CognitiveRuntime;
+  folderSnapshotProvider: FolderSnapshotProvider;
+  modelPort: ModelPort;
+  hasInjectedModels: boolean;
+  defaultModel?: DaemonDefaultModelConfig;
+  purgeCountersRef: { synthesisRows: number; tensionCards: number };
   authenticator: DaemonAuthenticator;
   startupReport: DaemonStartupReport;
   syncRedactor: () => void;
@@ -41,11 +73,15 @@ export interface DaemonRouterDeps {
 export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: DaemonVariables }> {
   const app = new Hono<{ Variables: DaemonVariables }>();
 
+  app.onError((_err, c) => {
+    return c.json({ error: "InternalServerError" }, 500);
+  });
+
   app.get("/health", (c) => {
     return c.json({
       ok: true,
       status: "ready",
-      version: "0.2.0-wave1",
+      version: "0.2.0",
       chainValid: deps.startupReport.chainValid,
       startupPhases: deps.startupReport.phases,
       reconciledCount: deps.startupReport.reconciledEffects.length,
@@ -70,7 +106,28 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     const scopedRedactor = deps.getRedactorForAuth(auth);
     if (scopedRedactor.size() > 0 && c.res && c.res.body) {
       const contentType = c.res.headers.get("content-type") ?? "";
-      if (contentType.includes("json") || contentType.startsWith("text/")) {
+      if (contentType.includes("text/event-stream")) {
+        const dec = new TextDecoder();
+        const enc = new TextEncoder();
+        let carry = "";
+        const redactedStream = c.res.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              carry += dec.decode(chunk, { stream: true });
+              const res = scopedRedactor.redactSafeStreamingPrefix(carry);
+              carry = res.remainder;
+              if (res.emitted) controller.enqueue(enc.encode(res.emitted));
+            },
+            flush(controller) {
+              carry += dec.decode();
+              if (carry) controller.enqueue(enc.encode(scopedRedactor.redactText(carry)));
+            },
+          }),
+        );
+        const headers = new Headers(c.res.headers);
+        headers.delete("content-length");
+        c.res = new Response(redactedStream, { status: c.res.status, headers });
+      } else if (contentType.includes("json") || contentType.startsWith("text/")) {
         const rawText = await c.res.text();
         const safeText = scopedRedactor.redactText(rawText);
         const headers = new Headers(c.res.headers);
@@ -171,16 +228,50 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     const targetId = c.req.param("id");
     const check = resolveAuthorizedSpaceId(auth, targetId);
     if (!check.ok) return c.json({ error: check.error }, check.status);
+    const existing = deps.store.getSpace(targetId);
+    if (!existing) return c.json({ error: "SpaceNotFound" }, 404);
+    // Fail closed BEFORE any destructive purge when Ring-0 holds exist on this compartment.
+    const heldRecords = inspectRing0CompartmentRecords(deps.kernel.dbPath, existing.compartmentId).filter(
+      (r) => r.activeHolds > 0,
+    );
+    if (heldRecords.length > 0) {
+      return c.json({ error: "SpaceHasActiveLegalHold", heldRecordIds: heldRecords.map((r) => r.id) }, 409);
+    }
+    let shredOutcome;
+    try {
+      shredOutcome = executeCompartmentShred({
+        kernel: deps.kernel,
+        kekManager: deps.kekManager,
+        vault: deps.vault,
+        store: deps.store,
+        memoryStore: deps.memoryStore,
+        cognitiveRuntime: deps.cognitiveRuntime,
+        purgeCountersRef: deps.purgeCountersRef,
+        compartmentId: existing.compartmentId,
+      });
+    } catch (err) {
+      if (err instanceof IncompletePurgeError) {
+        return c.json({ error: err.message }, 503);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "CompartmentShredFailed" }, 500);
+    }
+    if (shredOutcome.pendingHoldRecordIds.length > 0) {
+      return c.json({ error: "SpaceHasActiveLegalHold", shred: shredOutcome }, 409);
+    }
     const deleted = deps.store.deleteSpace(targetId, deps.kernel.getAuthorityEpoch());
     if (!deleted) return c.json({ error: "SpaceNotFound" }, 404);
-    return c.json({ deleted: true, space: deleted });
+    return c.json({ deleted: true, space: deleted, shred: shredOutcome });
   });
 
   // --- Mandates ---
   app.post("/api/mandates", async (c) => {
+    const auth = c.get("auth");
+    if (!auth.isHuman) {
+      return c.json({ error: "SovereignGateDenied: mandate creation requires human authority" }, 403);
+    }
     const parsed = await parseJsonBody(c.req.raw, CreateMandateInputSchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
-    const scope = resolveAuthorizedSpaceId(c.get("auth"), parsed.data.spaceId);
+    const scope = resolveAuthorizedSpaceId(auth, parsed.data.spaceId);
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     if (!deps.store.getSpace(parsed.data.spaceId)) {
       return c.json({ error: "SpaceNotFound" }, 404);
@@ -242,6 +333,9 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     if (!deps.store.getSpace(parsed.data.spaceId)) {
       return c.json({ error: "SpaceNotFound" }, 404);
+    }
+    if (parsed.data.flipConditions.some((fc) => fc.triggered)) {
+      return c.json({ error: "ValidationError: new deliberation flipConditions cannot be pre-triggered" }, 400);
     }
     try {
       const deliberation = deps.store.createDeliberation(parsed.data, deps.kernel.getAuthorityEpoch());
@@ -337,9 +431,14 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     const parsed = await parseJsonBody(c.req.raw, SpendBudgetConfigSchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const budget = deps.store.setSpendBudget(parsed.data);
+    deps.modelPort.setBudget(budget);
     return c.json({ budget });
   });
 
+  registerFileRoutes(app, deps);
+  registerMemoryRoutes(app, deps);
+  registerCognitionRoutes(app, deps);
+  registerRuntimeRoutes(app, deps);
   registerSecurityRoutes(app, deps);
   return app;
 }

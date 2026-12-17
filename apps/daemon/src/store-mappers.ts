@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type {
+  Commitment,
   DaemonEvent,
   DaemonEventType,
   Deliberation,
@@ -11,6 +12,7 @@ import type {
   SpendRecord,
 } from "../../../packages/contracts/src/index.ts";
 import {
+  CommitmentSchema,
   DaemonEventSchema,
   DeliberationSchema,
   MandateSchema,
@@ -88,6 +90,47 @@ export interface EventRow {
   authority_epoch: number;
   timestamp_ms: number;
   payload_json: string;
+}
+
+export interface CommitmentRow {
+  id: string;
+  space_id: string;
+  direction: Commitment["direction"];
+  posture: Commitment["posture"];
+  status: Commitment["status"];
+  title: string;
+  counterparty: string | null;
+  description: string | null;
+  due_at_ms: number | null;
+  source_ref: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ChatTurnRow {
+  id: string;
+  space_id: string;
+  compartment_id: string;
+  conversation_id: string;
+  turn_weight: "lightweight" | "heavyweight";
+  user_prompt: string;
+  assistant_reply: string;
+  provider: string | null;
+  model_id: string | null;
+  created_at_ms: number;
+}
+
+export interface ChatTurnRecord {
+  id: string;
+  spaceId: string;
+  compartmentId: string;
+  conversationId: string;
+  turnWeight: "lightweight" | "heavyweight";
+  userPrompt: string;
+  assistantReply: string;
+  provider: string | null;
+  modelId: string | null;
+  createdAtMs: number;
 }
 
 export function toUtcDay(ms: number): string {
@@ -173,6 +216,38 @@ export function mapEventRow(r: EventRow): DaemonEvent {
     timestampMs: r.timestamp_ms,
     payload: JSON.parse(r.payload_json) as Record<string, unknown>,
   });
+}
+
+export function mapCommitmentRow(r: CommitmentRow): Commitment {
+  return CommitmentSchema.parse({
+    id: r.id,
+    spaceId: r.space_id,
+    direction: r.direction,
+    posture: r.posture,
+    status: r.status,
+    title: r.title,
+    counterparty: r.counterparty ?? undefined,
+    description: r.description ?? undefined,
+    dueAtMs: r.due_at_ms ?? undefined,
+    sourceRef: r.source_ref ?? undefined,
+    createdAtMs: r.created_at_ms,
+    updatedAtMs: r.updated_at_ms,
+  });
+}
+
+export function mapChatTurnRow(r: ChatTurnRow): ChatTurnRecord {
+  return {
+    id: r.id,
+    spaceId: r.space_id,
+    compartmentId: r.compartment_id,
+    conversationId: r.conversation_id,
+    turnWeight: r.turn_weight,
+    userPrompt: r.user_prompt,
+    assistantReply: r.assistant_reply,
+    provider: r.provider,
+    modelId: r.model_id,
+    createdAtMs: r.created_at_ms,
+  };
 }
 
 export function initDaemonSchema(db: DatabaseSync, initialBudget?: Partial<SpendBudgetConfig>): void {
@@ -270,6 +345,37 @@ export function initDaemonSchema(db: DatabaseSync, initialBudget?: Partial<Spend
       created_at_ms INTEGER NOT NULL,
       PRIMARY KEY (compartment_id, record_id)
     );
+
+    CREATE TABLE IF NOT EXISTS commitments (
+      id TEXT PRIMARY KEY,
+      space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+      direction TEXT NOT NULL,
+      posture TEXT NOT NULL,
+      status TEXT NOT NULL,
+      title TEXT NOT NULL,
+      counterparty TEXT,
+      description TEXT,
+      due_at_ms INTEGER,
+      source_ref TEXT,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_turns (
+      id TEXT PRIMARY KEY,
+      space_id TEXT NOT NULL,
+      compartment_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      turn_weight TEXT NOT NULL,
+      user_prompt TEXT NOT NULL,
+      assistant_reply TEXT NOT NULL,
+      provider TEXT,
+      model_id TEXT,
+      created_at_ms INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_turns_compartment ON chat_turns(compartment_id);
+    CREATE INDEX IF NOT EXISTS idx_chat_turns_conversation ON chat_turns(space_id, conversation_id, created_at_ms);
   `);
 
   db.prepare(`INSERT OR IGNORE INTO daemon_meta(key, value) VALUES ('daily_limit_usd', ?)`).run(

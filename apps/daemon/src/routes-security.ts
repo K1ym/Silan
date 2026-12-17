@@ -6,6 +6,7 @@ import {
   RotateSecretInputSchema,
   StoreSecretInputSchema,
 } from "../../../packages/contracts/src/index.ts";
+import { IncompletePurgeError } from "../../../packages/memory/src/index.ts";
 import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
 import {
   canAccessCompartment,
@@ -257,6 +258,7 @@ export function registerSecurityRoutes(
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
 
     try {
+      const auth = c.get("auth");
       deps.kekManager.ensureCompartmentKek(deps.kernel, compartmentId);
       const id = parsed.data.id ?? `rec_${crypto.randomUUID()}`;
       const appended = deps.kernel.appendRecord({
@@ -264,7 +266,7 @@ export function registerSecurityRoutes(
         compartment: compartmentId,
         worldScope: "real",
         modality: "Is",
-        provenance: "stated",
+        provenance: auth.isHuman ? "stated" : "claimed",
         portId: DAEMON_PORT_ID,
         plaintext: parsed.data.plaintext,
         sensitive: parsed.data.sensitive,
@@ -323,19 +325,30 @@ export function registerSecurityRoutes(
     if (!parsedId.success) return c.json({ error: "InvalidCompartmentId" }, 400);
 
     const owningSpace = deps.store.getSpaceByCompartment(compartmentId);
-    const outcome = executeCompartmentShred({
-      kernel: deps.kernel,
-      kekManager: deps.kekManager,
-      store: deps.store,
-      compartmentId,
-    });
-    deps.store.emitEvent({
-      type: "compartment.shredded",
-      spaceId: owningSpace?.id ?? null,
-      entityId: compartmentId,
-      authorityEpoch: deps.kernel.getAuthorityEpoch(),
-      payload: { compartmentId, ...outcome },
-    });
-    return c.json({ compartmentId, ...outcome });
+    try {
+      const outcome = executeCompartmentShred({
+        kernel: deps.kernel,
+        kekManager: deps.kekManager,
+        vault: deps.vault,
+        store: deps.store,
+        memoryStore: deps.memoryStore,
+        cognitiveRuntime: deps.cognitiveRuntime,
+        purgeCountersRef: deps.purgeCountersRef,
+        compartmentId,
+      });
+      deps.store.emitEvent({
+        type: "compartment.shredded",
+        spaceId: owningSpace?.id ?? null,
+        entityId: compartmentId,
+        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        payload: { compartmentId, ...outcome },
+      });
+      return c.json({ compartmentId, ...outcome });
+    } catch (err) {
+      if (err instanceof IncompletePurgeError) {
+        return c.json({ error: err.message }, 503);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "CompartmentShredFailed" }, 500);
+    }
   });
 }

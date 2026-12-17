@@ -2,7 +2,14 @@ import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import {
+  CognitiveRuntime,
+  LivingSynthesisStore,
+  TensionCardStore,
+} from "../../../packages/cognition/src/index.ts";
 import { Microkernel } from "../../../packages/kernel/src/index.ts";
+import { MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
+import { createModelPort, type ModelPort } from "../../../packages/ports/src/model/index.ts";
 import {
   CredentialVault,
   KekManager,
@@ -10,6 +17,7 @@ import {
   PreSendSecretScanner,
 } from "../../../packages/secrets/src/index.ts";
 import { createAuthVerifier, isLoopbackHost, loadOrCreateLocalToken } from "./auth.ts";
+import { createReadOnlyFolderSnapshotProvider } from "./folder-snapshot.ts";
 import { createNodeHonoHandler } from "./http-bridge.ts";
 import type { DaemonLockHandle } from "./lock.ts";
 import { acquireDaemonLock } from "./lock.ts";
@@ -80,6 +88,9 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
   let kekManager: KekManager | null = null;
   let vault: CredentialVault | null = null;
   let store: DaemonStore | null = null;
+  let memoryStore: MemoryProjectionStore | null = null;
+  let synthesisStore: LivingSynthesisStore | null = null;
+  let tensionStore: TensionCardStore | null = null;
   let wsHub: WsHub | null = null;
   let server: http.Server | null = null;
   const redactor = new OutputRedactor();
@@ -99,6 +110,9 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
     clearAllRedactors();
+    tensionStore?.close();
+    synthesisStore?.close();
+    memoryStore?.close();
     kekManager?.close();
     vault?.close();
     store?.close();
@@ -144,11 +158,48 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       auditPortId: DAEMON_PORT_ID,
     });
 
-    // Initialize DaemonStore, CredentialVault, Redactor, Scanner, Auth, Router & WS Hub
+    // Initialize DaemonStore, Ring-1.5 Projection Stores, CognitiveRuntime, ModelPort, Vault & Auth
     store = new DaemonStore({
       dataDir,
       nowMs,
       initialBudget: config.spendBudget,
+    });
+
+    const purgeCountersRef = { synthesisRows: 0, tensionCards: 0 };
+    memoryStore = new MemoryProjectionStore({
+      dbPath: path.join(dataDir, "cognition.sqlite"),
+      nowMs,
+      onPurgeCompartmentInTx: (cmpId) => {
+        purgeCountersRef.synthesisRows = synthesisStore?.purgeCompartment(cmpId, { inExistingTx: true }) ?? 0;
+        purgeCountersRef.tensionCards = tensionStore?.purgeCompartment(cmpId, { inExistingTx: true }) ?? 0;
+      },
+    });
+    synthesisStore = new LivingSynthesisStore({ db: memoryStore.getDatabase() });
+    tensionStore = new TensionCardStore({ db: memoryStore.getDatabase() });
+
+    const activeKernelRef = kernel;
+    const activeStoreRef = store;
+    const cognitiveRuntime = new CognitiveRuntime({
+      nowMs,
+      onAuthorityFlip: (event) => {
+        const newEpoch = activeKernelRef.bumpAuthorityEpoch(true);
+        activeStoreRef.flipDeliberation(
+          event.deliberationId,
+          {
+            flipConditionId: event.flipConditionId,
+            triggerEvidence: event.triggerEvidence,
+            flipLinkedMandate: true,
+          },
+          newEpoch,
+        );
+        return newEpoch;
+      },
+    });
+
+    const folderSnapshotProvider = createReadOnlyFolderSnapshotProvider({
+      secretsDir: kekManager.secretsDir,
+      preimageDir: path.join(dataDir, "preimages"),
+      kernelDir: dataDir,
     });
 
     const syncRedactor = () => {
@@ -181,6 +232,15 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       onChange: syncRedactor,
     });
     syncRedactor();
+
+    const modelPort: ModelPort =
+      config.modelPort ??
+      createModelPort({
+        models: config.models,
+        budget: store.getSpendBudget(),
+        spendStore: store.createSpendStore(() => activeKernelRef.getAuthorityEpoch()),
+        nowMs,
+      });
 
     const localToken = config.authenticator
       ? null
@@ -228,6 +288,15 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       getRedactorForAuth,
       scanner,
       store,
+      memoryStore,
+      synthesisStore,
+      tensionStore,
+      cognitiveRuntime,
+      folderSnapshotProvider,
+      modelPort,
+      hasInjectedModels: Boolean(config.models || config.modelPort),
+      defaultModel: config.defaultModel,
+      purgeCountersRef,
       authenticator,
       startupReport,
       syncRedactor,
@@ -267,6 +336,9 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     const activeKek = kekManager;
     const activeVault = vault;
     const activeStore = store;
+    const activeMemory = memoryStore;
+    const activeSynthesis = synthesisStore;
+    const activeTension = tensionStore;
     const activeWs = wsHub;
     const activeServer = server;
 
@@ -283,6 +355,11 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       redactor,
       scanner,
       store: activeStore,
+      memoryStore: activeMemory,
+      synthesisStore: activeSynthesis,
+      tensionStore: activeTension,
+      cognitiveRuntime,
+      modelPort,
       createModelSpendStore() {
         return activeStore.createSpendStore(() => activeKernel.getAuthorityEpoch());
       },
@@ -295,6 +372,9 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
           activeServer.close(() => resolve());
         });
         clearAllRedactors();
+        activeTension.close();
+        activeSynthesis.close();
+        activeMemory.close();
         activeKek.close();
         activeVault.close();
         activeStore.close();

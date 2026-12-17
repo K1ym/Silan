@@ -22,8 +22,18 @@ export interface NormalizedAccessContext {
   targetSpaceIds: string[] | null;
 }
 
+const ZERO_WIDTH_AND_FORMAT_RX =
+  /[\u00AD\u034F\u061C\u115F\u1160\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E007F}]/gu;
+
 export function normalizeForMatch(value: string): string {
-  return value.toLowerCase().replace(/\s+/g, " ").trim();
+  return value
+    .normalize("NFKD")
+    .replace(/\p{Mn}/gu, "")
+    .normalize("NFKC")
+    .replace(ZERO_WIDTH_AND_FORMAT_RX, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function escapeSqlLike(term: string): string {
@@ -68,21 +78,30 @@ function suppressionAppliesTo(
   sup: MemorySuppression,
   candidate: { spaceId?: string | null; conversationId?: string | null; botId?: string | null },
 ): boolean {
+  const candSpace = candidate.spaceId ?? null;
   switch (sup.scope) {
     case "global":
-      return true;
+      return sup.spaceId === null || sup.spaceId === candSpace;
     case "space":
-      return sup.spaceId !== null && sup.spaceId === (candidate.spaceId ?? null);
+      return sup.spaceId !== null && sup.spaceId === candSpace;
     case "conversation":
-      return sup.conversationId !== null && sup.conversationId === (candidate.conversationId ?? null);
+      return (
+        sup.conversationId !== null &&
+        sup.conversationId === (candidate.conversationId ?? null) &&
+        (sup.spaceId === null || sup.spaceId === candSpace)
+      );
     case "bot":
-      return sup.botId !== null && sup.botId === (candidate.botId ?? null);
+      return (
+        sup.botId !== null &&
+        sup.botId === (candidate.botId ?? null) &&
+        (sup.spaceId === null || sup.spaceId === candSpace)
+      );
     case "botInSpace":
       return (
         sup.botId !== null &&
         sup.spaceId !== null &&
         sup.botId === (candidate.botId ?? null) &&
-        sup.spaceId === (candidate.spaceId ?? null)
+        sup.spaceId === candSpace
       );
   }
 }
@@ -106,8 +125,12 @@ export function findMatchingSuppression(
   const haystack = normalizeForMatch(
     `${candidate.title} ${candidate.content} ${candidate.evidenceQuote} ${candidate.tags.join(" ")}`,
   );
+  const isUnverifiedOrAgent =
+    candidate.provenance === "inferred" ||
+    candidate.provenance === "claimed" ||
+    candidate.provenance === "peer";
   for (const sup of suppressions) {
-    if (candidate.provenance !== "inferred" && !sup.blockAllProvenance) continue;
+    if (!isUnverifiedOrAgent && !sup.blockAllProvenance) continue;
     if (!suppressionAppliesTo(sup, candidate)) continue;
     const needle = normalizeForMatch(sup.topicPattern);
     if (needle.length > 0 && haystack.includes(needle)) {

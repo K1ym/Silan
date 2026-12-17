@@ -457,12 +457,33 @@ test("CLI-4: Real child-process apps/cli/src/bin.ts enforces single-authority lo
     assert.equal(pRead.code, 0, pRead.stderr);
     assert.equal((JSON.parse(pRead.stdout) as { content: string }).content, "Seeded content\n");
 
-    // 3. B2 regression: mutating `file write` from a second process while daemon holds single-authority lock MUST FAIL CLOSED!
+    // 3. Wave 4 live Daemon file routes: external subprocess executes full 2PC write + undo over HTTP with ZERO lock conflict!
+    const pLiveWrite = await runBinProcess(
+      ["file", "write", notePath, "--space", "spc_sub", "--effect-id", "eff_live_1", "--stdin", ...commonArgs],
+      { stdin: "Live daemon 2PC write!\n" },
+    );
+    assert.equal(pLiveWrite.code, 0, pLiveWrite.stderr);
+    assert.equal((JSON.parse(pLiveWrite.stdout) as { state: string }).state, "Confirmed");
+    assert.equal(fs.readFileSync(notePath, "utf8"), "Live daemon 2PC write!\n");
+
+    const pLiveUndo = await runBinProcess([
+      "file",
+      "undo",
+      "eff_live_1",
+      "--space",
+      "spc_sub",
+      ...commonArgs,
+    ]);
+    assert.equal(pLiveUndo.code, 0, pLiveUndo.stderr);
+    assert.equal((JSON.parse(pLiveUndo.stdout) as { status: string }).status, "Undone");
+    assert.equal(fs.readFileSync(notePath, "utf8"), "Seeded content\n");
+
+    // 3b. B2 regression: explicit `--offline` mutating `file write` while daemon holds single-authority lock MUST STILL FAIL CLOSED!
     const pDualWrite = await runBinProcess(
-      ["file", "write", notePath, "--space", "spc_sub", "--effect-id", "eff_dual_blocked", "--stdin", ...commonArgs],
+      ["file", "write", notePath, "--space", "spc_sub", "--effect-id", "eff_dual_blocked", "--offline", "--stdin", ...commonArgs],
       { stdin: "Must be blocked\n" },
     );
-    assert.notEqual(pDualWrite.code, 0, "Second process must NOT open a competing Ring-0 kernel against live daemon");
+    assert.notEqual(pDualWrite.code, 0, "Offline process must NOT open a competing Ring-0 kernel against live daemon");
     assert.ok(pDualWrite.stderr.includes("SingleAuthorityLockHeld"), `Expected SingleAuthorityLockHeld, got: ${pDualWrite.stderr}`);
     assert.equal(fs.readFileSync(notePath, "utf8"), "Seeded content\n");
 

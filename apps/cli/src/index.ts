@@ -2,6 +2,14 @@ import { OutputRedactor } from "../../../packages/secrets/src/index.ts";
 import { CliUsageError, extractGlobalOptions, parseArgv } from "./argv.ts";
 import { DaemonApiError, DaemonClient, resolveAuthToken } from "./client.ts";
 import {
+  handleChatCommand,
+  handleDeliberationCommand,
+  handleReflectCommand,
+  handleSituationCommand,
+  handleSynthesisCommand,
+  handleTensionCommand,
+} from "./commands-cognition.ts";
+import {
   handleApproveOrCancel,
   handleDaemonCommand,
   handleEventsCommand,
@@ -11,6 +19,7 @@ import {
   type CommandContext,
   type CommandOutput,
 } from "./commands-core.ts";
+import { handleMemoryCommand } from "./commands-memory.ts";
 import {
   handleFileCommand,
   handleForgetCommand,
@@ -35,9 +44,16 @@ const HELP_TEXT = [
   "  space list | create <name> [--mount <dir>]   Manage Spaces and mounted folders",
   "  space show <id> | mount <id> <dir>           Inspect or mount folder into a Space",
   "  status [--space <id>]                        Show daemon health, spaces, pending effects & spend",
+  "  chat --space <id> <prompt> [--stream]        Run cognitive turn (light/heavy routing + flip check)",
+  "  memory add|window|search|open|evidence|suppress  Unified 5-scope L0/L1/L2 white-box memory",
+  "  synthesis show|create|add|revise|resume      6-section Living Synthesis (line-hash guarded)",
+  "  tension list|extract|search [--cross-space]  De-nouned cross-domain TensionCard analogies",
+  "  situation --space <id>                       Zero-LLM <=1.5KB SituationFrame snapshot",
+  "  reflect --space <id> [--evidence <text>]     Deterministic Reflection Beat (flip -> Ring-0 epoch)",
   "  mandate list | create | flip <id>            Manage Mandates (flip advances Ring-0 epoch)",
+  "  deliberation list | create | flip <id>       Manage Deliberations & flipConditions",
   "  approve <effectId> | cancel <effectId>       Authorize or cancel a Ring-0 effect",
-  "  file list | read | write | dispatch          Controlled 2PC folder I/O (write/dispatch)",
+  "  file list | read | write | dispatch          Controlled 2PC folder I/O (live Daemon or --offline)",
   "  file undo | undo-dispatch                    Encrypted pre-image conflict-safe undo",
   "  secret list | set | revoke | scan            Zero-plaintext credential vault (stdin/prompt only)",
   "  forget <compartmentId>                       Trigger Ring-0 compartment crypto-shredding",
@@ -125,6 +141,27 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         break;
       case "mandate":
         out = await handleMandateCommand(ctx, rest);
+        break;
+      case "deliberation":
+        out = await handleDeliberationCommand(ctx, rest);
+        break;
+      case "memory":
+        out = await handleMemoryCommand(ctx, rest);
+        break;
+      case "synthesis":
+        out = await handleSynthesisCommand(ctx, rest);
+        break;
+      case "tension":
+        out = await handleTensionCommand(ctx, rest);
+        break;
+      case "situation":
+        out = await handleSituationCommand(ctx);
+        break;
+      case "reflect":
+        out = await handleReflectCommand(ctx);
+        break;
+      case "chat":
+        out = await handleChatCommand(ctx, rest);
         break;
       case "approve":
         out = await handleApproveOrCancel(ctx, "approve", rest);

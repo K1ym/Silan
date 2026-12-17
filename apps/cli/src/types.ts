@@ -43,6 +43,7 @@ export interface GlobalCliOptions {
   json: boolean;
   help: boolean;
   url: string;
+  hasExplicitUrl: boolean;
   dataDir?: string;
   tokenFile?: string;
   allowInsecureHttp: boolean;
@@ -95,6 +96,18 @@ export interface CompartmentShredResponse {
   shreddedRecordIds: string[];
   pendingHoldRecordIds: string[];
   kekDestroyed: boolean;
+  purgedMemoryEntries?: number;
+  purgedFtsRows?: number;
+  purgedSuppressions?: number;
+  invalidatedConversationIds?: string[];
+  purgedSynthesisRows?: number;
+  purgedTensionCards?: number;
+  purgedDaemonMandates?: number;
+  purgedDaemonDeliberations?: number;
+  purgedDaemonCommitments?: number;
+  purgedDaemonChatTurns?: number;
+  purgedDaemonEvents?: number;
+  purgedPendingEvidence?: number;
 }
 
 export type {

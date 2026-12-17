@@ -59,6 +59,10 @@ export interface RetrieveTensionCardsQuery {
   spaceId?: string;
   /** If true, restricts retrieval strictly to other spaces (pure cross-domain recall). */
   excludeSpaceId?: string;
+  /** Caller space used with canonicalizeCrossSpaceScoring to detect foreign cards. */
+  callerSpaceId?: string | null;
+  /** When true, foreign-space cards are scored strictly via canonical ontology skeleton (zero lexical oracle). */
+  canonicalizeCrossSpaceScoring?: boolean;
   /** Strict silence gate (default 0.72). Candidates below max(minScore, card.silenceThreshold) are dropped. */
   minScore?: number;
   limit?: number;
@@ -297,8 +301,15 @@ export function retrieveTensionCardsFromList(
     if (bestStage1 < 0.6) continue;
 
     // Stage 2: Card-skeleton-dependent structural & lexical reranking (never inflates weak Stage 1 matches)
+    const isRedactedForeign =
+      query.canonicalizeCrossSpaceScoring === true &&
+      (query.callerSpaceId === undefined || query.callerSpaceId === null || card.spaceId !== query.callerSpaceId);
+    const scoringSkeleton = isRedactedForeign
+      ? PREDICATE_ONTOLOGY[card.predicate].canonicalSkeleton
+      : card.deNounedSkeleton;
+
     const dimOverlap = computeDimensionOverlap(bestQueryPred, card.predicate);
-    const skeletonProfile = inferStructuralProfile(card.deNounedSkeleton);
+    const skeletonProfile = inferStructuralProfile(scoringSkeleton);
     const skeletonPredicateFit =
       skeletonProfile.find((p) => p.predicate === card.predicate)?.score ??
       Math.max(
@@ -307,13 +318,16 @@ export function retrieveTensionCardsFromList(
       );
     const skeletonFacetScore = 0.6 * skeletonPredicateFit + 0.4 * dimOverlap;
 
-    const cardTokens = tokenizeContentWords(card.deNounedSkeleton);
     const sharedKeywords: string[] = [];
-    for (const tok of queryTokens) {
-      if (cardTokens.has(tok)) sharedKeywords.push(tok);
+    let lexicalOverlap = 0;
+    if (!isRedactedForeign) {
+      const cardTokens = tokenizeContentWords(scoringSkeleton);
+      for (const tok of queryTokens) {
+        if (cardTokens.has(tok)) sharedKeywords.push(tok);
+      }
+      const unionSize = queryTokens.size + cardTokens.size - sharedKeywords.length;
+      lexicalOverlap = unionSize > 0 ? sharedKeywords.length / unionSize : 0;
     }
-    const unionSize = queryTokens.size + cardTokens.size - sharedKeywords.length;
-    const lexicalOverlap = unionSize > 0 ? sharedKeywords.length / unionSize : 0;
 
     const structuralMultiplier = 0.66 + 0.34 * skeletonFacetScore + Math.min(0.05, lexicalOverlap * 0.12);
     const finalScore = Math.min(1, bestStage1 * structuralMultiplier * (0.92 + 0.08 * card.confidence));
@@ -376,25 +390,62 @@ export class TensionCardStore {
 
   saveCard(input: CreateTensionCardInput): TensionCard {
     const card = createTensionCard(input);
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO tension_cards(
-           id, space_id, compartment_id, predicate, de_nouned_skeleton,
-           anchor, evidence_quote, confidence, silence_threshold, created_at_ms
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        card.id,
-        card.spaceId,
-        card.compartmentId,
-        card.predicate,
-        card.deNounedSkeleton,
-        card.anchor,
-        card.evidenceQuote,
-        card.confidence,
-        card.silenceThreshold,
-        card.createdAtMs,
-      );
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.db
+        .prepare(`SELECT space_id, compartment_id FROM tension_cards WHERE id = ?`)
+        .get(card.id) as { space_id: string; compartment_id: string } | undefined;
+      if (existing && (existing.space_id !== card.spaceId || existing.compartment_id !== card.compartmentId)) {
+        throw new Error(
+          `CrossSpaceTensionOverwriteDenied: tension card '${card.id}' belongs to a different space or compartment`,
+        );
+      }
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE tension_cards
+             SET predicate = ?, de_nouned_skeleton = ?, anchor = ?, evidence_quote = ?,
+                 confidence = ?, silence_threshold = ?, created_at_ms = ?
+             WHERE id = ? AND space_id = ? AND compartment_id = ?`,
+          )
+          .run(
+            card.predicate,
+            card.deNounedSkeleton,
+            card.anchor,
+            card.evidenceQuote,
+            card.confidence,
+            card.silenceThreshold,
+            card.createdAtMs,
+            card.id,
+            card.spaceId,
+            card.compartmentId,
+          );
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO tension_cards(
+               id, space_id, compartment_id, predicate, de_nouned_skeleton,
+               anchor, evidence_quote, confidence, silence_threshold, created_at_ms
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            card.id,
+            card.spaceId,
+            card.compartmentId,
+            card.predicate,
+            card.deNounedSkeleton,
+            card.anchor,
+            card.evidenceQuote,
+            card.confidence,
+            card.silenceThreshold,
+            card.createdAtMs,
+          );
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
     return card;
   }
 

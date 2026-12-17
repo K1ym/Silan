@@ -12,7 +12,8 @@
     "test:fault": "node --test tests/fault-injection.test.ts",
     "test:physical": "node --test tests/physical-edges.test.ts",
     "test:properties": "node --test tests/properties.test.ts",
-    "test:fuzz": "node --test tests/kernel-fuzz.test.ts"
+    "test:fuzz": "node --test tests/kernel-fuzz.test.ts",
+    "eval:v02": "node evals/v0.2-brain-blind-eval/run.ts"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "^1.10.0",

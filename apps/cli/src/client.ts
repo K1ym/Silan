@@ -250,7 +250,7 @@ export class DaemonClient {
     }
   }
 
-  private async requestJson<T>(method: string, pathname: string, body?: unknown, auth = true): Promise<T> {
+  async requestJson<T>(method: string, pathname: string, body?: unknown, auth = true): Promise<T> {
     const headers: Record<string, string> = {};
     if (auth) {
       if (!this.token) {
@@ -287,6 +287,91 @@ export class DaemonClient {
       throw new DaemonApiError(res.status, errMsg);
     }
     return parsed as T;
+  }
+
+  /**
+   * Streams an authenticated POST endpoint returning `text/event-stream`, invoking `onEvent` per SSE frame.
+   */
+  async streamSse(
+    pathname: string,
+    body: unknown,
+    onEvent: (eventName: string, data: unknown) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.token) {
+      throw new CliUsageError(
+        "MissingAuthToken: no daemon token found (pass --data-dir, --token-file, or set SILAN_TOKEN)",
+        2,
+      );
+    }
+    this.assertSafeTokenTransport();
+    const res = await this.fetchImpl(`${this.baseUrl}${pathname}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${this.token}`,
+        "content-type": "application/json",
+        accept: "text/event-stream",
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let errMsg = `HTTP ${res.status}`;
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (typeof parsed.error === "string") errMsg = parsed.error;
+      } catch {
+        if (text) errMsg = text;
+      }
+      throw new DaemonApiError(res.status, errMsg);
+    }
+    if (!res.body) return;
+
+    const MAX_SSE_BUFFER_CHARS = 4 * 1024 * 1024;
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    const flushFrames = () => {
+      let sepIdx = buf.indexOf("\n\n");
+      while (sepIdx !== -1) {
+        const rawFrame = buf.slice(0, sepIdx);
+        buf = buf.slice(sepIdx + 2);
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of rawFrame.split(/\r?\n/)) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length > 0) {
+          const joined = dataLines.join("\n");
+          let payload: unknown = joined;
+          try {
+            payload = JSON.parse(joined);
+          } catch {
+            // Keep raw string when SSE data is non-JSON text
+          }
+          onEvent(eventName, payload);
+        }
+        sepIdx = buf.indexOf("\n\n");
+      }
+      if (buf.length > MAX_SSE_BUFFER_CHARS) {
+        throw new DaemonApiError(502, "SseFrameTooLarge: stream frame exceeded 4 MiB safety cap");
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        flushFrames();
+      }
+      buf += dec.decode();
+      flushFrames();
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
   }
 
   getHealth(): Promise<DaemonHealthResponse> {
