@@ -12,9 +12,9 @@ Silan is a clean-room, local-first personal Agent OS built on a closed 5-mechani
    - `P` Uniform `TransducerPort` ABI, port-derived effect ceilings, preemptive Control Ring vs bounded Telemetry Ring coalescer, `<30ms` synchronous hot bypass.
 2. **Ring-1 (`packages/vm`)** — Closed `7+1` orchestration combinators (`pure`, `invoke`, `seq`, `branch`, `parReduce`, `awaitWake`, `loopBounded`, `handleTighten`) + non-blocking `runShadowTap` + projected `lowView`.
 3. **Sandbox & Referee (`packages/sandbox`)** — Linux `bwrap --ro-bind --unshare-net` zero-ambient-authority runner, whitelist env, `node_modules` fingerprinting, and `HarnessClosureHash` referee verification.
-4. **Ring-1.5 (`packages/cognition`)** — Silan cognitive core (mandates, deliberation/flip conditions, attention sovereignty, notes) — *Phase 1*.
-5. **Ring-2 (`packages/ports`)** — Thin official-SDK executor adapters (Codex, Claude Code, Pi, Antigravity ACP, Playwright) + Git worktree orchestration — *Phase 2*.
-6. **Clients (`apps/daemon`, `apps/web`)** — Headless daemon & V12 monochrome UI — *Phase 3*.
+4. **Ring-1.5 (`packages/{contracts,secrets,memory,notes,cognition}`)** — Silan cognitive core, unified 5-scope memory projections, zero-plaintext credential vault, canonical block notes, and judgment/commitment engines (`v0.2+`).
+5. **Ring-2 (`packages/ports`)** — Thin verified adapters (`@earendil-works/pi-ai`, plain-folder 2PC undo, multi-AI coding/browser/MCP executors, connectors) (`v0.2+`).
+6. **Host & Clients (`apps/{daemon,cli,web,desktop}`)** — Single-authoritative daemon, headless CLI, responsive Agent OS UI (prototype-first gated by Lev approval), and thin desktop shell (`v0.2–v1.0`).
 
 ## Quick Verification
 
@@ -27,6 +27,10 @@ npm test
 ## Documentation
 
 - [AGENTS.md](./AGENTS.md) — Fixed one-page operating rules & automated CI gates.
+- [docs/DEV_WORKFLOW.md](./docs/DEV_WORKFLOW.md) — Roles, tiered verification gates, and Lev's Frontend Prototype-First mandate.
+- [docs/architecture/PRODUCT_CAPABILITIES.md](./docs/architecture/PRODUCT_CAPABILITIES.md) — 8 product pillars & daily user journeys.
+- [docs/architecture/ROADMAP.md](./docs/architecture/ROADMAP.md) — Unified 4-track product + engineering roadmap (`v0.1.1 → v1.0`).
+- [docs/architecture/TECH_STACK.md](./docs/architecture/TECH_STACK.md) — Verified dependencies, package DAG, Ring-0/1.5 contract, and `silan-ime` M5 pairing.
 - [docs/architecture/KERNEL_SPEC.md](./docs/architecture/KERNEL_SPEC.md) — Ring-0 / Ring-1 formal contract & closing axioms.
 - [docs/architecture/KERNEL_LIMITS.md](./docs/architecture/KERNEL_LIMITS.md) — Explicit physical & mathematical boundaries.
-- [docs/architecture/ROADMAP.md](./docs/architecture/ROADMAP.md) — Phase 0–4 growth sequence & parking lot.
+- [docs/plans/v0.1.1-plan.md](./docs/plans/v0.1.1-plan.md) & [docs/plans/v0.2-plan.md](./docs/plans/v0.2-plan.md) — Active execution plans.

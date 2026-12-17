@@ -1,0 +1,78 @@
+# Silan Product Capability Map
+
+> **Audience**: Product owner (Lev), design/prototype threads, and control threads evaluating whether engineering work actually delivers user value.
+> **Rule**: Plain factual language only—zero marketing hype, zero internal architecture jargon on user-facing surfaces.
+
+---
+
+## 1. Product Identity
+
+Silan is a **local-first personal Agent OS** that governs your **context** and **execution**:
+- Calm, focused workspace for everyday thinking, writing, and local folder work;
+- Compounding personal brain that remembers *why* you decided something, not merely what you said;
+- Multi-AI neutral orchestrator that coordinates multiple models, devices, and specialized agents on real files;
+- Sovereign personal representative that collaborates with teammates and other people's Silan instances without leaking private context.
+
+---
+
+## 2. Eight Core Product Pillars
+
+### Pillar 1 — Unified Calm Workspace & Living Artifacts (New OS Interaction Paradigm)
+- **Not a chat-window clone**: Redesign interaction paradigm and information hierarchy (Track A-0, prototypes approved by Lev before React code) so four first-class realities coexist cleanly: *living work/artifacts*, *concurrent running agents*, *commitments & pending approvals*, and *fluid dialogue*.
+- **Co-editable living notes + plain local folders**: Work directly inside existing user folders (PDFs, spreadsheets, docs, images, code) and co-edit notes without overwriting human edits (`base_revision` locking).
+- **Act-first reversible / 1-card irreversible**: Internal reversible edits execute immediately with 1-click conflict-safe undo; external/money/irreversible actions advance to the last inch and present one clean confirmation card.
+- **D6 Comparison Samples**: When intent is hard to verbalize ("feels off"), present 2–3 single-dimension samples to choose from and persist the revealed tacit preference inside that specific space.
+
+### Pillar 2 — Compounding Cross-Context Brain
+- **Zero re-explaining**: Tracks active progress, recent file edits, open blockers, and per-space style across restarts, devices, and model switches.
+- **Judgment lineage & flip alerts**: Records rejected alternatives, supporting evidence, and explicit flip conditions; when new facts break an earlier assumption, alerts you and auto-revokes stale undispatched approvals.
+- **Zero-keyword cross-domain recall**: Recognizes structural analogies across unrelated spaces without shared keywords; stays silent when no genuine match exists.
+- **"Half-Step Margin" (合页半步)**: Event-driven quiet margin notes triggered on draft close, new folder material, or review date—never edits main drafts, never pops up, auto-archives after 2 ignores.
+- **White-box, space-isolated, genuinely forgettable**: Visible citations per turn, strict per-space isolation by default, instant edit/pause, and verified cryptographic erasure ("forget" means zero residual recall).
+
+### Pillar 3 — Omni-Entry Capture & Multi-Device Continuity
+- **60-second onboarding**: Auto-detect available models/keys; drop a messy folder in Minute 1 to get a usable living plan immediately.
+- **Silan IME (`K1ym/silan-ime` M5)**: Standalone offline Rime + on-device streaming voice keyboard that comes alive when paired via narrow-scope hardware-bound QR pairing—app-aware voice polish, context-aware completion, select-to-rewrite, in-box "Ask Silan" with memory citations, and automatic capture of verbal/chat commitments (excluding password/banking fields; sync opt-in; instant revoke).
+- **Desktop global summon & web clipper**: Call Silan from any desktop app (quick ask, rewrite selection, global voice-to-text, clip webpage/text directly into a space).
+- **Mobile & sleep continuity**: Responsive mobile web connects to the same host; optional lightweight encrypted standby relay holds notifications/captures when the main desktop sleeps.
+
+### Pillar 4 — Multimodal Understanding, Search & Cost Sovereignty
+- **Native multimodal intake**: Screenshots/images, long PDFs, spreadsheets/CSVs, voice memos/meeting transcripts.
+- **Global instant search (`Cmd+K`)** across conversations, living notes, local file summaries, memories, commitments, and past deliberations.
+- **Periodic reflection review**: Weekly/project digest of key judgments, assumptions validated or overturned, and open commitments—turning daily work into human cognitive growth.
+- **Transparent routing & spend guardrails**: Automatic light/heavy model routing, clear token/cost ledger per space/task, daily spend caps, and graceful offline/rate-limit degradation.
+
+### Pillar 5 — Neutral Multi-AI Relay & Lightweight Personas
+- **Zero vendor lock-in**: Mix API keys and existing coding-agent subscriptions (`Codex`, `Claude Code`, `Pi`, `Antigravity`); switch providers mid-task without losing memory, judgment history, or file progress.
+- **Personas as living notes**: No bloated bot-admin consoles—each persona is a human-editable skill/experience note + 3 intuitive authority tiers (Read-Only Advisor / Isolated Worker / Coordinator); invoke anywhere via `@persona`; rejection feedback automatically updates its skill note.
+- **Unanchored counter-review & trust amortization**: Independent blind review on high-stakes outputs; verification intensity automatically amortizes down as track record succeeds, keeping routine turns fast and inexpensive.
+
+### Pillar 6 — Real-World Execution, Engineering Workbench & Team Repeatable Playbooks
+- **Self-hosted 80% daily loop (`S2`)**: Deep reading, script recalculation, and multi-document updates work cleanly even with zero external CLIs installed.
+- **Real-world connectors & browser delegation**: Email, Calendar, mainstream MCP tools, and managed Playwright browser (stopping before final submission/payment).
+- **On-demand Engineering Workbench**: Appears **only** inside code-repository-mounted spaces (multi-wave concurrent progress, syntax-highlighted Diff, sealed 2-model code review, remote gate/eval runs, leak-checked fast-forward merge).
+- **Multi-machine Nodes**: Route heavy runs from phone/laptop to desktop/VPS execution nodes.
+- **High-difficulty repeatable Playbooks & Small-Team Shared Spaces**: Turn recurring complex workflows into adaptive reusable Playbooks; 3–5 person teams share a Space, Playbooks, and acceptance standards while every member's private memory stays strictly personal.
+
+### Pillar 7 — Commitments, Privacy Console & Credential Vault
+- **Bidirectional Commitment Ledger**: Unified tracking of "promised by me" and "owed to me" across 4 postures (*drive / watch / prep-to-last-inch / witness-only*); surfaces only on real change or deadline.
+- **User-visible Privacy & Audit Console**: One clear view of every connected device, IME, persona, and external tool—what memories they accessed, what files they touched, one-click revoke, and one-click erase.
+- **Zero-plaintext Credential Vault**: Dedicated secure cards or 1Password refs; pre-send secret interception; honest rotation warning + full local scrub if pasted by mistake; local secrets never sync off-machine.
+- **Data sovereignty**: One-click encrypted backup, lossless machine restore, and open Markdown+JSON export at any time.
+
+### Pillar 8 — Cross-Person Agent OS Collaboration
+- Sovereign agent-to-agent coordination between independent Silan users (proposals, material handoffs, acceptance receipts, obligation tracking, dispute resolution).
+- Strict sovereignty firewall: peer messages enter as untrusted external claims (`peer_asserted`), private spaces remain invisible, and outbound sharing enforces minimum disclosure.
+
+---
+
+## 3. Product Promise ↔ Kernel Guarantee Alignment
+
+| User-Visible Product Promise | Underlying Enforced Mechanism |
+| :--- | :--- |
+| "When I say forget, it is truly gone" | Ring-0 compartment crypto-shredding + atomic Ring-1.5 projection/FTS5/checkpoint purge |
+| "Reversible edits happen immediately and never clobber my manual edits" | Ring-0 2PC atomic staging + encrypted pre-image snapshot + CAS `.silan-conflict-*` |
+| "If I change my mind, pending actions stop immediately" | Mandate flip advances Ring-0 `authority_epoch` + `v0.1.1` lease/hash/state checks |
+| "My keyboard helps everywhere without seeing my PC files or private vault" | Narrow `ime:*` capabilities + hardware-bound ES256 DPoP + instant revocation |
+| "Heavy agents and self-hosting won't leak private docs or corrupt main" | Isolated worktrees + `bwrap` read-only referee + dual-repo leak firewall + RAM-only credential leases |
+| "The interface stays refined, calm, and coherent" | Track A-0 paradigm redesign + Lev prototype approval gate before React code |

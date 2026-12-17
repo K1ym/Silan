@@ -13,7 +13,9 @@
    - Single concrete goal
    - Explicit Non-Goals (>= 2)
    - Exact green command + real end-to-end verification path
-2. **Contract First**: Update TypeScript interfaces / SQLite schema migrations before writing implementation.
+2. **Contract & Prototype First**:
+   - Backend/cross-layer work updates TypeScript schemas (`packages/contracts`) or SQLite migrations before implementation.
+   - **Frontend Prototype-First Rule (Approved by Lev, 2026-12-17)**: Do NOT write React UI code in `apps/web/` until high-fidelity interactive HTML prototypes (desktop `1280px` + mobile `390px`, light & dark, realistic high-density content) are reviewed and explicitly approved by Lev.
 3. **Isolated Execution**: Run in an isolated branch/worktree; record newly discovered ideas in `docs/architecture/ROADMAP.md` Parking Lot.
 4. **Tiered Verification Gates**:
    - **L1 (Ring-1.5 Cognition / Ring-2 Ports / UI routine changes)**: Layer unit tests + `npm run test:boundary` + 1 real end-to-end verification pass.
