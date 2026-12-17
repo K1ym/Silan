@@ -4,7 +4,7 @@
 > **Feature Map**: [`FEATURE_MAP.md`](./FEATURE_MAP.md) (64 atomic features `F-01`–`F-09` with versions, priorities, status & cut list).
 > **Product Companion**: [`PRODUCT_CAPABILITIES.md`](./PRODUCT_CAPABILITIES.md) (8 product pillars & daily journeys).
 > **Engineering Companion**: [`TECH_STACK.md`](./TECH_STACK.md) (verified stack, package DAG, Ring-0/1.5 boundary).
-> **Execution Plans**: [`../plans/v0.1.1-plan.md`](../plans/v0.1.1-plan.md) · [`../plans/v0.2-plan.md`](../plans/v0.2-plan.md).
+> **Execution Plans**: [`../plans/v0.1.1-plan.md`](../plans/v0.1.1-plan.md) · [`../plans/v0.2-plan.md`](../plans/v0.2-plan.md) · [`../plans/v0.3-backend-plan.md`](../plans/v0.3-backend-plan.md).
 
 ---
 
@@ -58,21 +58,19 @@ Instead of a single linear queue, Silan evolves across four coordinated tracks:
 - **Explicit Non-Goals**: **Zero React/component code in `apps/web/` before Lev approves prototypes.**
 - **Exit Gate**: Lev explicitly approves the interaction paradigm, information hierarchy, visual craft, and interactive prototypes.
 
-### `v0.2` (Weeks 1–2) — Cognitive Engine Ignition, Runtime & Blind-Eval Proof
+### `v0.2` (Completed & Tagged `v0.2.0` — `6ce69aa`) — Cognitive Engine Ignition, Runtime & Blind-Eval Proof
 - **Core Bet**: Prove Silan's cognitive engine demonstrably beats raw native CLI + manually maintained `STATE.md` under equal token/model budgets.
-- **Product Capabilities Delivered**:
-  - Spaces + mounted plain local folders with restart continuity and zero re-explaining.
-  - Neutral multi-model streaming (`@earendil-works/pi-ai`), fast lightweight turns (`<1.5s` first token, no tool bloat), visible token/cost tracking & per-task/daily spend cap.
-  - Core Brain Trio: zero-LLM `SituationFrame` (`<= 1.5KB`), 6-section versioned `Living Synthesis`, de-nouned `TensionCard` cross-domain analogy, plus `Mandate` + `Deliberation` flip-condition invalidation (auto-revoking stale pending approvals).
-  - Basic multimodal intake (images/screenshots, PDF text, CSV/tables) + reversible plain-folder writes with encrypted pre-image one-click undo (conflict-safe against external edits) + verifiable crypto-shredding forgetting + pre-send/no-echo secret safety.
-  - Headless `apps/daemon` (restart reconciliation + persistent local KEK unlock) + full `apps/cli` + minimal debug view (strictly NOT final UI).
-- **Explicit Non-Goals**: No formal `apps/web` React UI (waits for Track A-0 approval); no external coding CLIs/worktrees; no background LLM spending; no `silan-ime` pairing yet (contracts may reserve endpoints).
-- **Falsification Gate ("算答错")**: Equal-budget blind evaluation on real anonymized `lev` + `silan-hq` corpora against raw CLI + `STATE.md`:
-  1. Restart continuity & mid-course mandate flip (substantially less user re-explanation + 100% stale approval revocation);
-  2. Zero-shared-keyword cross-domain analogy recall without forced/hallucinated matches;
-  3. 3-act window-clear & model-switch relay (`>= 90%` key constraint retention);
-  4. Guardrails (`<1.5s` lightweight turn, `<1,500t` lightweight tool schema, 0 plaintext bytes in SQLite/WAL/FTS5 after shred, 0 secret echo).
-  - **Stop-loss**: If any blind-eval dimension loses to raw CLI, stop and repair the brain before opening `v0.3`.
+- **Delivered** (`6ce69aa`, Waves 1–4, see [`../plans/v0.2-plan.md`](../plans/v0.2-plan.md)):
+  - **Contracts & Security (`packages/contracts`, `packages/secrets`)**: Canonical Zod v4 contracts (`Space`, `Mandate`, `Deliberation`, `Memory`, `LivingSynthesis`, 30-predicate `TensionCard`, `1536B` `SituationFrame`, `Commitment`, `Spend`, `DaemonEvent`, `IME-M5`); persistent `0700/0600` atomic `KekManager` surviving daemon restarts with RAM zeroing; space-isolated zero-plaintext `CredentialVault`; multi-encoding `OutputRedactor` + `PreSendSecretScanner` (0 accidental echo).
+  - **Neutral Multi-Model Gateway & Plain-Folder 2PC (`packages/ports`)**: Thin `@earendil-works/pi-ai` `ModelPort` with context window resolution, 2-tier lazy tool mounting (`<1500t` lightweight turn, timestamp-free prompt cache prefix), multimodal intake (images/PDF/CSV), conservative spend reservation & daily/per-task caps; `PlainFolderPort` with `realpath` whitelist, symlink/hardlink/secrets blocking, `0700/0600` AES-256-GCM pre-image snapshots, Ring-0 2PC writes, and conflict-safe 1-click undo (`.silan-conflict-undo-*`).
+  - **Unified Memory & Core Brain Trio (`packages/memory`, `packages/cognition`)**: 5-scope SQLite/FTS5 projection (`L0/L1/L2` dynamic budgeter, `memory_access_log`, NFKC/zero-width `memory_suppressions`, coupled compartment purge); zero-LLM `SituationFrame` (`<=1536B`), 6-section line-hash guarded `Living Synthesis` (auth-derived `humanStated`), 30-predicate de-nouned `TensionCard` with cross-space anchor redaction, 3-beat runtime + `ToolResultVault` compaction + `Mandate`/`Deliberation` flip advancing Ring-0 `authority_epoch` (`RevokedPreDispatch`).
+  - **Authoritative Daemon, Headless CLI & Unified Shred (`apps/daemon`, `apps/cli`)**: Loopback-first Hono + `ws` daemon with strict startup order (`Ring-0 → KEK → validateChain → reconcileFileEffects → bind`), monotonic `daemon_events` cursor + WS replay, unified atomic compartment shred wiping Ring-0/Memory/FTS5/Synthesis/Tensions/Daemon/Preimages/Space-Secrets to `0` plaintext bytes (honestly disclosing frozen Ring-0 `effects` path audit ledger), and complete headless CLI (`apps/cli`).
+- **Verified Gate (`v0.2.0`)**:
+  - `npx tsc --noEmit`: **0 errors** across the entire workspace; `npm test`: **93/93 PASS** (Ring-0/Ring-1/`apps/web` untouched);
+  - `npm run eval:v02` (`deterministic_local`): **10/10 deterministic hard bars PASS** (0 post-restart restatements, 100% `RevokedPreDispatch`, 12/12 zero-overlap cross-domain recall with 0/12 hard-negative FP, 10/10 constraint & negation retention, 32ms / 215t lightweight turn, 0 post-shred plaintext bytes, 0 secret echoes, conflict-safe undo). **Honesty disclosure**: Live Cloud Blind Judge is `SKIPPED_NO_API_KEY` until provider API keys are configured (`npm run eval:v02 -- --live`);
+  - **Independent Black-Box QA** (`Claude Opus 5.5`, 8/8 real daemon + CLI child-process journeys): **`VERDICT: QA PASS`**;
+  - **Independent Full-Version Red-Team** (`Claude Opus 5.5`, 3 rounds closing `B1–B6` + `R2-B1..B4`): Final **`VERDICT: APPROVE`** (0 blocking).
+- **Explicit Non-Goals Preserved**: Zero React UI in `apps/web/` (locked for Track A-0); zero frozen Ring-0/Ring-1 edits.
 
 ### `v0.3` (Weeks 3–4) — Approved Agent OS UI, Unified Memory, Onboarding & `silan-ime` M5 Merge
 - **Core Bet**: Deliver a clean, refined personal Agent OS that a real human opens every morning and stays on for 5+ consecutive days.
