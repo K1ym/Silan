@@ -1,0 +1,17 @@
+{
+  "name": "@silan/workspace",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.ts",
+    "test:boundary": "node --test tests/boundary.test.ts",
+    "test:fault": "node --test tests/fault-injection.test.ts",
+    "test:physical": "node --test tests/physical-edges.test.ts",
+    "test:properties": "node --test tests/properties.test.ts",
+    "test:fuzz": "node --test tests/kernel-fuzz.test.ts"
+  }
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+ballast.bin
+.env
+.env.*
+!.env.example
+.DS_Store
+.silan-tmp-*
+.silan-conflict-*
