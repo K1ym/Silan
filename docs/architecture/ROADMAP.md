@@ -1,6 +1,7 @@
 # Silan Master Roadmap (Product + Engineering Unified)
 
 > **Status**: Active Authoritative Roadmap (aligned with Lev, 2026-12-17).
+> **Feature Map**: [`FEATURE_MAP.md`](./FEATURE_MAP.md) (64 atomic features `F-01`–`F-09` with versions, priorities, status & cut list).
 > **Product Companion**: [`PRODUCT_CAPABILITIES.md`](./PRODUCT_CAPABILITIES.md) (8 product pillars & daily journeys).
 > **Engineering Companion**: [`TECH_STACK.md`](./TECH_STACK.md) (verified stack, package DAG, Ring-0/1.5 boundary).
 > **Execution Plans**: [`../plans/v0.1.1-plan.md`](../plans/v0.1.1-plan.md) · [`../plans/v0.2-plan.md`](../plans/v0.2-plan.md).
