@@ -3,15 +3,19 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  assertExternalReconcilableRow,
   assertStagedIntegrity,
   authorizePreparedEffect,
   beginExternalDispatch,
   beginFileDispatch,
   cleanupTempFile,
   computePersistedLease,
+  confirmExternalReconcile,
+  markExternalDispatchUnknown,
   readRegularFileHashNoFollow,
   readTargetHashNoFollow,
   recheckFilePreDispatch,
+  settleExternalDispatchConfirmed,
   stageTempFile,
   transitionFileToDispatched,
 } from "./effect-guards.ts";
@@ -60,6 +64,7 @@ export class EffectGate {
   }
 
   private reloadSpentFromDb(): void {
+    this.spent = { money: 0, compute: 0, attention: 0, disk: 0, disclosure: 0 };
     const rows = this.deps.db.prepare(`SELECT dim, spent FROM resource_ledger`).all() as Array<{
       dim: ResourceDim;
       spent: number;
@@ -109,11 +114,13 @@ export class EffectGate {
   private settleSpend(cost: Partial<Record<ResourceDim, number>>): void {
     for (const [dim, amt] of Object.entries(cost) as Array<[ResourceDim, number]>) {
       if (!amt || amt <= 0) continue;
-      this.spent[dim] += amt;
       this.deps.db
-        .prepare(`INSERT INTO resource_ledger(dim, spent) VALUES (?, ?) ON CONFLICT(dim) DO UPDATE SET spent = excluded.spent`)
-        .run(dim, this.spent[dim]);
+        .prepare(
+          `INSERT INTO resource_ledger(dim, spent) VALUES (?, ?) ON CONFLICT(dim) DO UPDATE SET spent = resource_ledger.spent + excluded.spent`,
+        )
+        .run(dim, amt);
     }
+    this.reloadSpentFromDb();
   }
 
   prepareFileEffect(spec: FileEffectSpec): {
@@ -309,6 +316,7 @@ export class EffectGate {
       this.deps.db.exec("COMMIT");
     } catch (err) {
       this.deps.db.exec("ROLLBACK");
+      this.reloadSpentFromDb();
       throw err;
     }
     return { state: "Confirmed" };
@@ -347,6 +355,7 @@ export class EffectGate {
           this.deps.db.exec("COMMIT");
         } catch (err) {
           this.deps.db.exec("ROLLBACK");
+          this.reloadSpentFromDb();
           throw err;
         }
       } else if (targetHash === preHash) {
@@ -458,29 +467,21 @@ export class EffectGate {
     try {
       const res = await transport(Number(row.fencing_token));
       if (res.ok) {
-        const postRevoked = Number(row.authorize_epoch) !== this.deps.store.getAuthorityEpoch();
-        const detail = postRevoked ? "RevokedPostDispatch:CompensationRequired" : "Confirmed";
-        this.deps.db.exec("BEGIN IMMEDIATE");
-        try {
-          this.deps.db
-            .prepare(`UPDATE effects SET state = 'Confirmed', response_in = 1, exposure_json = '{}', witness_json = ?, outcome_detail = ? WHERE effect_id = ?`)
-            .run(JSON.stringify(res.witness ?? { ok: true }), detail, effectId);
-          this.settleSpend(JSON.parse(String(row.reserved_json)));
-          this.deps.db.exec("COMMIT");
-        } catch (err) {
-          this.deps.db.exec("ROLLBACK");
-          throw err;
-        }
-        return { state: "Confirmed", outcomeDetail: detail };
+        return settleExternalDispatchConfirmed(
+          this.deps,
+          effectId,
+          res.witness ?? { ok: true },
+          Number(row.authorize_epoch),
+          JSON.parse(String(row.reserved_json)),
+          (cost) => this.settleSpend(cost),
+          () => this.reloadSpentFromDb(),
+        );
       }
     } catch {
       // Network drop after request_out -> OutcomeUnknown; never auto-retry non-idempotent sinks.
     }
 
-    this.deps.store.withBallastRescue(true, () => {
-      this.deps.db.prepare(`UPDATE effects SET state = 'OutcomeUnknown', outcome_detail = 'ResponseLostAfterRequestOut' WHERE effect_id = ?`).run(effectId);
-    });
-    return { state: "OutcomeUnknown", outcomeDetail: "ResponseLostAfterRequestOut" };
+    return markExternalDispatchUnknown(this.deps, effectId);
   }
 
   async reconcileExternalEffect(
@@ -490,32 +491,25 @@ export class EffectGate {
       | { kind: "balance_only"; balance: number }
     >,
   ): Promise<{ state: EffectState; retryCount: number; outcomeDetail: string }> {
-    const row = this.deps.db.prepare(`SELECT * FROM effects WHERE effect_id = ?`).get(effectId) as
-      | Record<string, unknown>
-      | undefined;
-    if (!row) throw new Error(`EffectNotFound: ${effectId}`);
+    assertExternalReconcilableRow(this.deps, effectId);
 
     const observed = await probe();
-    if (observed.kind === "monotonic_cursor" && observed.foundTxId) {
-      const reserved = JSON.parse(String(row.reserved_json)) as Partial<Record<ResourceDim, number>>;
+    const cur = assertExternalReconcilableRow(this.deps, effectId);
+    if (observed.kind === "monotonic_cursor" && typeof observed.foundTxId === "string" && observed.foundTxId.length > 0) {
+      const reserved = JSON.parse(String(cur.reserved_json)) as Partial<Record<ResourceDim, number>>;
       if (
-        (observed.witnessSinkId !== undefined && observed.witnessSinkId !== String(row.sink_id)) ||
+        (observed.witnessSinkId !== undefined && observed.witnessSinkId !== String(cur.sink_id)) ||
         (observed.witnessMoney !== undefined && observed.witnessMoney !== (reserved.money ?? 0))
       ) {
-        return { state: "OutcomeUnknown", retryCount: Number(row.retry_count), outcomeDetail: "WitnessMismatch-Rejected" };
+        return { state: "OutcomeUnknown", retryCount: Number(cur.retry_count), outcomeDetail: "WitnessMismatch-Rejected" };
       }
-      this.deps.db.exec("BEGIN IMMEDIATE");
-      try {
-        this.deps.db
-          .prepare(`UPDATE effects SET state = 'Confirmed', response_in = 1, exposure_json = '{}', witness_json = ?, outcome_detail = 'ConfirmedViaMonotonicCursor' WHERE effect_id = ?`)
-          .run(JSON.stringify({ txId: observed.foundTxId }), effectId);
-        this.settleSpend(reserved);
-        this.deps.db.exec("COMMIT");
-      } catch (err) {
-        this.deps.db.exec("ROLLBACK");
-        throw err;
-      }
-      return { state: "Confirmed", retryCount: Number(row.retry_count), outcomeDetail: "ConfirmedViaMonotonicCursor" };
+      return confirmExternalReconcile(
+        this.deps,
+        effectId,
+        observed.foundTxId,
+        (cost) => this.settleSpend(cost),
+        () => this.reloadSpentFromDb(),
+      );
     }
 
     return {

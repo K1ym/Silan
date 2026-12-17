@@ -1733,3 +1733,381 @@ test("T15: authorizeEffect enforces state='Prepared' CAS and blocks replay on Co
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("T16: reconcileExternalEffect enforces state CAS, blocks replay double-spend, unauthorized bypass, file-kind mismatch & races", async () => {
+  const dir = makeTempDir("t16");
+  try {
+    const k = new Microkernel({ dir, resourceLimits: { money: 1_000, disk: 1024 * 1024 } });
+    registerStandardPorts(k);
+    try {
+      // Case B: Unauthorized Prepared, Authorized, and Reconciled external effects MUST throw InvalidEffectTransition with spent=0
+      const prepUnauth = k.prepareExternalEffect({
+        effectId: "eff-t16-unauth",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:unauth",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 80 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 80 },
+      });
+      assert.equal(prepUnauth.state, "Prepared");
+
+      let probeCalls = 0;
+      const forgedProbe = async () => {
+        probeCalls += 1;
+        return { kind: "monotonic_cursor" as const, foundTxId: "tx-forged", witnessSinkId: "bank-A", witnessMoney: 80 };
+      };
+
+      // B1: Prepared -> throws InvalidEffectTransition, probe never called, state stays Prepared, spent.money === 0
+      await assert.rejects(() => k.reconcileExternalEffect(prepUnauth.effectId, forgedProbe), /InvalidEffectTransition/);
+      assert.equal(probeCalls, 0);
+      assert.equal(k.getEffect(prepUnauth.effectId)?.state, "Prepared");
+      assert.equal(k.getResourceSnapshot().spent.money, 0);
+
+      // B2: Authorized (not dispatched) -> throws InvalidEffectTransition, state stays Authorized, spent.money === 0
+      k.authorizeEffect(prepUnauth.effectId, "human");
+      await assert.rejects(() => k.reconcileExternalEffect(prepUnauth.effectId, forgedProbe), /InvalidEffectTransition/);
+      assert.equal(probeCalls, 0);
+      assert.equal(k.getEffect(prepUnauth.effectId)?.state, "Authorized");
+      assert.equal(k.getResourceSnapshot().spent.money, 0);
+
+      // B3: Reconciled (cancelled) -> throws InvalidEffectTransition, state stays Reconciled, spent.money === 0
+      const canc = k.cancelEffect(prepUnauth.effectId);
+      assert.equal(canc.state, "Reconciled");
+      await assert.rejects(() => k.reconcileExternalEffect(prepUnauth.effectId, forgedProbe), /InvalidEffectTransition/);
+      assert.equal(probeCalls, 0);
+      assert.equal(k.getEffect(prepUnauth.effectId)?.state, "Reconciled");
+      assert.equal(k.getResourceSnapshot().spent.money, 0);
+
+      // Case A: Confirmed external effect replayed 3x -> rejected each time, spent.money charged strictly once (100, never 400!)
+      const prepConf = k.prepareExternalEffect({
+        effectId: "eff-t16-confirmed",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:confirmed",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 100 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 100 },
+        authorizedByHuman: true,
+      });
+      const dispConf = await k.dispatchExternalEffect(prepConf.effectId, async () => ({
+        ok: true,
+        witness: { txId: "tx-orig-100" },
+      }));
+      assert.equal(dispConf.state, "Confirmed");
+      assert.equal(k.getResourceSnapshot().spent.money, 100);
+
+      for (let i = 0; i < 3; i++) {
+        await assert.rejects(
+          () =>
+            k.reconcileExternalEffect(prepConf.effectId, async () => {
+              probeCalls += 1;
+              return { kind: "monotonic_cursor", foundTxId: `tx-replay-${i}`, witnessSinkId: "bank-A", witnessMoney: 100 };
+            }),
+          /InvalidEffectTransition/,
+        );
+      }
+      assert.equal(probeCalls, 0);
+      assert.equal(k.getEffect(prepConf.effectId)?.state, "Confirmed");
+      assert.equal(k.getResourceSnapshot().spent.money, 100);
+
+      // Case C: Non-external file effect (local_fs) MUST throw InvalidEffectKind before probing
+      const fileTarget = path.join(dir, "t16-file.txt");
+      fs.writeFileSync(fileTarget, "ORIG\n", "utf8");
+      const prepFile = k.prepareFileEffect({
+        effectId: "eff-t16-file",
+        portId: "det-sys",
+        declaredClass: "reversible",
+        targetPath: fileTarget,
+        newContent: Buffer.from("NEW\n"),
+        mutexTuple: `file:${fileTarget}`,
+        cap: makeFileCap(k, fileTarget),
+      });
+      await assert.rejects(() => k.reconcileExternalEffect(prepFile.effectId, forgedProbe), /InvalidEffectKind/);
+      assert.equal(probeCalls, 0);
+      k.cancelEffect(prepFile.effectId);
+
+      // Case D1: Dual concurrent reconcileExternalEffect race on OutcomeUnknown -> strictly 1 Confirmed, spent += 60 (never 120)
+      const prepRaceRec = k.prepareExternalEffect({
+        effectId: "eff-t16-race-rec",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:race-rec",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 60 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 60 },
+        authorizedByHuman: true,
+      });
+      const unkRace = await k.dispatchExternalEffect(prepRaceRec.effectId, async () => {
+        throw new Error("drop");
+      });
+      assert.equal(unkRace.state, "OutcomeUnknown");
+
+      let releaseGate!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const r1 = k.reconcileExternalEffect(prepRaceRec.effectId, async () => {
+        await gate;
+        return { kind: "monotonic_cursor", foundTxId: "tx-race-1", witnessSinkId: "bank-A", witnessMoney: 60 };
+      });
+      const r2 = k.reconcileExternalEffect(prepRaceRec.effectId, async () => {
+        await gate;
+        return { kind: "monotonic_cursor", foundTxId: "tx-race-2", witnessSinkId: "bank-A", witnessMoney: 60 };
+      });
+      releaseGate();
+      const settledRace = await Promise.allSettled([r1, r2]);
+      const fulfilled = settledRace.filter((s) => s.status === "fulfilled");
+      const rejected = settledRace.filter((s) => s.status === "rejected");
+      assert.equal(fulfilled.length, 1);
+      assert.equal(rejected.length, 1);
+      assert.match(String((rejected[0] as PromiseRejectedResult).reason), /InvalidEffectTransition/);
+      assert.equal(k.getResourceSnapshot().spent.money, 160); // 100 + 60, NOT 220!
+      assert.equal(k.getResourceSnapshot().liveReserved.money, 0);
+
+      // Case D2: Concurrent reconcile during in-flight Dispatched + transport later resolves ok -> spent += 50 strictly once
+      const prepRaceDisp = k.prepareExternalEffect({
+        effectId: "eff-t16-race-disp",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:race-disp",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 50 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 50 },
+        authorizedByHuman: true,
+      });
+      let resumeTransportOk!: () => void;
+      const transportOkGate = new Promise<void>((resolve) => {
+        resumeTransportOk = resolve;
+      });
+      const dispPromiseOk = k.dispatchExternalEffect(prepRaceDisp.effectId, async () => {
+        await transportOkGate;
+        return { ok: true, witness: { txId: "tx-disp-ok" } };
+      });
+      assert.equal(k.getEffect(prepRaceDisp.effectId)?.state, "Dispatched");
+      const recMidDisp = await k.reconcileExternalEffect(prepRaceDisp.effectId, async () => ({
+        kind: "monotonic_cursor",
+        foundTxId: "tx-rec-mid",
+        witnessSinkId: "bank-A",
+        witnessMoney: 50,
+      }));
+      assert.equal(recMidDisp.state, "Confirmed");
+      assert.equal(k.getResourceSnapshot().spent.money, 210); // 160 + 50
+      resumeTransportOk();
+      const dispFinalOk = await dispPromiseOk;
+      assert.equal(dispFinalOk.state, "Confirmed");
+      assert.equal(k.getResourceSnapshot().spent.money, 210); // Must NOT double-spend to 260!
+
+      // Case D3: Concurrent reconcile confirms while transport later throws -> MUST stay Confirmed (never revert to OutcomeUnknown!)
+      const prepRaceDrop = k.prepareExternalEffect({
+        effectId: "eff-t16-race-drop",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:race-drop",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 40 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 40 },
+        authorizedByHuman: true,
+      });
+      let resumeTransportFail!: () => void;
+      const transportFailGate = new Promise<void>((resolve) => {
+        resumeTransportFail = resolve;
+      });
+      const dispPromiseFail = k.dispatchExternalEffect(prepRaceDrop.effectId, async () => {
+        await transportFailGate;
+        throw new Error("late timeout after reconcile already confirmed");
+      });
+      assert.equal(k.getEffect(prepRaceDrop.effectId)?.state, "Dispatched");
+      const recMidDrop = await k.reconcileExternalEffect(prepRaceDrop.effectId, async () => ({
+        kind: "monotonic_cursor",
+        foundTxId: "tx-rec-drop",
+        witnessSinkId: "bank-A",
+        witnessMoney: 40,
+      }));
+      assert.equal(recMidDrop.state, "Confirmed");
+      resumeTransportFail();
+      const dispFinalFail = await dispPromiseFail;
+      assert.equal(dispFinalFail.state, "Confirmed");
+      assert.equal(k.getEffect(prepRaceDrop.effectId)?.state, "Confirmed");
+      assert.equal(k.getResourceSnapshot().spent.money, 250); // 210 + 40
+      assert.equal(k.getResourceSnapshot().liveReserved.money, 0);
+
+      // Case D4: Post-dispatch revocation during Dispatched->reconcile->transport race MUST preserve RevokedPostDispatch:CompensationRequired without double-spend
+      const prepRevRace = k.prepareExternalEffect({
+        effectId: "eff-t16-rev-race",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:rev-race",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 30 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 30 },
+        authorizedByHuman: true,
+      });
+      let resumeRevTransport!: () => void;
+      const revTransportGate = new Promise<void>((resolve) => {
+        resumeRevTransport = resolve;
+      });
+      const dispRevPromise = k.dispatchExternalEffect(prepRevRace.effectId, async () => {
+        await revTransportGate;
+        return { ok: true, witness: { txId: "tx-rev-disp" } };
+      });
+      assert.equal(k.getEffect(prepRevRace.effectId)?.state, "Dispatched");
+      k.bumpAuthorityEpoch(true); // Revoked while in-flight
+      const recRevRes = await k.reconcileExternalEffect(prepRevRace.effectId, async () => ({
+        kind: "monotonic_cursor",
+        foundTxId: "tx-rev-rec",
+        witnessSinkId: "bank-A",
+        witnessMoney: 30,
+      }));
+      assert.equal(recRevRes.state, "Confirmed");
+      assert.equal(recRevRes.outcomeDetail, "RevokedPostDispatch:CompensationRequired");
+      resumeRevTransport();
+      const dispRevFinal = await dispRevPromise;
+      assert.equal(dispRevFinal.state, "Confirmed");
+      assert.equal(dispRevFinal.outcomeDetail, "RevokedPostDispatch:CompensationRequired");
+      assert.equal(k.getEffect(prepRevRace.effectId)?.outcome_detail, "RevokedPostDispatch:CompensationRequired");
+      assert.equal(k.getResourceSnapshot().spent.money, 280); // 250 + 30 strictly once!
+
+      // Case D5: Slow non-confirming probe (balance_only / witness-mismatch) overlapping concurrent confirm rejects with InvalidEffectTransition
+      const prepSlowProbe = k.prepareExternalEffect({
+        effectId: "eff-t16-slow-probe",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:slow-probe",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 20 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 20 },
+        authorizedByHuman: true,
+      });
+      await k.dispatchExternalEffect(prepSlowProbe.effectId, async () => {
+        throw new Error("drop");
+      });
+      let releaseSlowProbe!: () => void;
+      const slowProbeGate = new Promise<void>((resolve) => {
+        releaseSlowProbe = resolve;
+      });
+      const slowBalPromise = k.reconcileExternalEffect(prepSlowProbe.effectId, async () => {
+        await slowProbeGate;
+        return { kind: "balance_only", balance: 500 };
+      });
+      const slowMismatchPromise = k.reconcileExternalEffect(prepSlowProbe.effectId, async () => {
+        await slowProbeGate;
+        return { kind: "monotonic_cursor", foundTxId: "tx-forged", witnessSinkId: "WRONG", witnessMoney: 999 };
+      });
+      const winConfirm = await k.reconcileExternalEffect(prepSlowProbe.effectId, async () => ({
+        kind: "monotonic_cursor",
+        foundTxId: "tx-slow-win",
+        witnessSinkId: "bank-A",
+        witnessMoney: 20,
+      }));
+      assert.equal(winConfirm.state, "Confirmed");
+      releaseSlowProbe();
+      await assert.rejects(() => slowBalPromise, /InvalidEffectTransition/);
+      await assert.rejects(() => slowMismatchPromise, /InvalidEffectTransition/);
+      assert.equal(k.getResourceSnapshot().spent.money, 300); // 280 + 20 strictly once!
+
+      // Case D6 (Ordering B): reconcile confirms BEFORE revoke, then revoke fires before transport resolves ok -> MUST upgrade outcome_detail without double-spend
+      const prepRevOrderB = k.prepareExternalEffect({
+        effectId: "eff-t16-rev-order-b",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:rev-order-b",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 25 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 25 },
+        authorizedByHuman: true,
+      });
+      let resumeOrderB!: () => void;
+      const orderBGate = new Promise<void>((resolve) => {
+        resumeOrderB = resolve;
+      });
+      const dispOrderBPromise = k.dispatchExternalEffect(prepRevOrderB.effectId, async () => {
+        await orderBGate;
+        return { ok: true, witness: { txId: "tx-order-b-disp" } };
+      });
+      assert.equal(k.getEffect(prepRevOrderB.effectId)?.state, "Dispatched");
+      const recOrderB = await k.reconcileExternalEffect(prepRevOrderB.effectId, async () => ({
+        kind: "monotonic_cursor",
+        foundTxId: "tx-order-b-rec",
+        witnessSinkId: "bank-A",
+        witnessMoney: 25,
+      }));
+      assert.equal(recOrderB.state, "Confirmed");
+      assert.equal(recOrderB.outcomeDetail, "ConfirmedViaMonotonicCursor");
+      k.bumpAuthorityEpoch(true); // Revoked AFTER reconcile confirmed, BEFORE transport resolves
+      resumeOrderB();
+      const dispOrderBFinal = await dispOrderBPromise;
+      assert.equal(dispOrderBFinal.state, "Confirmed");
+      assert.equal(dispOrderBFinal.outcomeDetail, "RevokedPostDispatch:CompensationRequired");
+      assert.equal(k.getEffect(prepRevOrderB.effectId)?.outcome_detail, "RevokedPostDispatch:CompensationRequired");
+      assert.equal(k.getResourceSnapshot().spent.money, 325); // 300 + 25 strictly once!
+
+      // Case D7 (Ordering C): dispatch drops -> OutcomeUnknown -> revoke -> reconcile confirms -> MUST emit RevokedPostDispatch:CompensationRequired
+      const prepRevOrderC = k.prepareExternalEffect({
+        effectId: "eff-t16-rev-order-c",
+        portId: "bank-http",
+        declaredClass: "irreversible",
+        mutexTuple: "ext:t16:rev-order-c",
+        sinkId: "bank-A",
+        idempotent: false,
+        probeMode: "monotonic_cursor",
+        preWatermark: "0",
+        payload: { amount: 15 },
+        cap: makeCap(k, "bank-A", "Export"),
+        cost: { money: 15 },
+        authorizedByHuman: true,
+      });
+      const unkOrderC = await k.dispatchExternalEffect(prepRevOrderC.effectId, async () => {
+        throw new Error("drop");
+      });
+      assert.equal(unkOrderC.state, "OutcomeUnknown");
+      k.bumpAuthorityEpoch(true); // Revoked after drop, before reconciliation
+      const recOrderC = await k.reconcileExternalEffect(prepRevOrderC.effectId, async () => ({
+        kind: "monotonic_cursor",
+        foundTxId: "tx-order-c-rec",
+        witnessSinkId: "bank-A",
+        witnessMoney: 15,
+      }));
+      assert.equal(recOrderC.state, "Confirmed");
+      assert.equal(recOrderC.outcomeDetail, "RevokedPostDispatch:CompensationRequired");
+      assert.equal(k.getEffect(prepRevOrderC.effectId)?.outcome_detail, "RevokedPostDispatch:CompensationRequired");
+      assert.equal(k.getResourceSnapshot().spent.money, 340); // 325 + 15 strictly once!
+    } finally {
+      k.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

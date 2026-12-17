@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type { EvidenceStore } from "./store.ts";
-import type { ClockSnapshot, ClockSource, EffectState } from "./types.ts";
+import type { ClockSnapshot, ClockSource, EffectState, ResourceDim } from "./types.ts";
 import { isNonNegativeSafeInt, sha256Hex } from "./types.ts";
 
 export interface EffectGuardContext {
@@ -432,4 +432,122 @@ export function beginExternalDispatch(
     ctx.db.exec("ROLLBACK");
     throw err;
   }
+}
+
+export function assertExternalReconcilableRow(ctx: EffectGuardContext, effectId: string): Record<string, unknown> {
+  const row = ctx.db.prepare(`SELECT * FROM effects WHERE effect_id = ?`).get(effectId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) throw new Error(`EffectNotFound: ${effectId}`);
+  if (row.sink_id === "local_fs" || row.target_path !== null) {
+    throw new Error(`InvalidEffectKind: ${effectId} is not an external effect`);
+  }
+  if ((row.state !== "Dispatched" && row.state !== "OutcomeUnknown") || Number(row.request_out) !== 1) {
+    throw new Error(
+      `InvalidEffectTransition: cannot reconcile external effect ${effectId} from state ${String(row.state)}`,
+    );
+  }
+  return row;
+}
+
+export function confirmExternalReconcile(
+  ctx: EffectGuardContext,
+  effectId: string,
+  foundTxId: string,
+  settleSpend: (cost: Partial<Record<ResourceDim, number>>) => void,
+  onRollback: () => void,
+): { state: EffectState; retryCount: number; outcomeDetail: string } {
+  ctx.db.exec("BEGIN IMMEDIATE");
+  try {
+    const cur = assertExternalReconcilableRow(ctx, effectId);
+    const postRevoked = Number(cur.authorize_epoch) !== ctx.store.getAuthorityEpoch();
+    const detail = postRevoked ? "RevokedPostDispatch:CompensationRequired" : "ConfirmedViaMonotonicCursor";
+    const res = ctx.db
+      .prepare(
+        `UPDATE effects SET state = 'Confirmed', response_in = 1, exposure_json = '{}', witness_json = ?, outcome_detail = ? WHERE effect_id = ? AND sink_id != 'local_fs' AND target_path IS NULL AND state IN ('Dispatched', 'OutcomeUnknown') AND request_out = 1`,
+      )
+      .run(JSON.stringify({ txId: foundTxId }), detail, effectId);
+    if (res.changes !== 1) {
+      throw new Error(`InvalidEffectTransition: external effect ${effectId} lost reconcilable state concurrently`);
+    }
+    const reserved = JSON.parse(String(cur.reserved_json)) as Partial<Record<ResourceDim, number>>;
+    settleSpend(reserved);
+    ctx.db.exec("COMMIT");
+    return { state: "Confirmed", retryCount: Number(cur.retry_count), outcomeDetail: detail };
+  } catch (err) {
+    ctx.db.exec("ROLLBACK");
+    onRollback();
+    throw err;
+  }
+}
+
+export function settleExternalDispatchConfirmed(
+  ctx: EffectGuardContext,
+  effectId: string,
+  witness: Record<string, unknown>,
+  authorizeEpoch: number,
+  reserved: Partial<Record<ResourceDim, number>>,
+  settleSpend: (cost: Partial<Record<ResourceDim, number>>) => void,
+  onRollback: () => void,
+): { state: EffectState; outcomeDetail: string } {
+  ctx.db.exec("BEGIN IMMEDIATE");
+  try {
+    const postRevoked = authorizeEpoch !== ctx.store.getAuthorityEpoch();
+    const detail = postRevoked ? "RevokedPostDispatch:CompensationRequired" : "Confirmed";
+    const res = ctx.db
+      .prepare(
+        `UPDATE effects SET state = 'Confirmed', response_in = 1, exposure_json = '{}', witness_json = ?, outcome_detail = ? WHERE effect_id = ? AND sink_id != 'local_fs' AND target_path IS NULL AND state IN ('Dispatched', 'OutcomeUnknown') AND request_out = 1`,
+      )
+      .run(JSON.stringify(witness), detail, effectId);
+    if (res.changes === 1) {
+      settleSpend(reserved);
+      ctx.db.exec("COMMIT");
+      return { state: "Confirmed", outcomeDetail: detail };
+    }
+    const cur = ctx.db.prepare(`SELECT state, outcome_detail FROM effects WHERE effect_id = ?`).get(effectId) as
+      | { state: EffectState; outcome_detail: string | null }
+      | undefined;
+    if (cur?.state !== "Confirmed") {
+      throw new Error(`InvalidEffectTransition: external effect ${effectId} in unexpected state ${String(cur?.state)}`);
+    }
+    let finalDetail = cur.outcome_detail ?? detail;
+    if (detail === "RevokedPostDispatch:CompensationRequired" && finalDetail !== detail) {
+      ctx.db
+        .prepare(`UPDATE effects SET outcome_detail = ? WHERE effect_id = ? AND state = 'Confirmed'`)
+        .run(detail, effectId);
+      finalDetail = detail;
+    }
+    ctx.db.exec("COMMIT");
+    return { state: "Confirmed", outcomeDetail: finalDetail };
+  } catch (err) {
+    ctx.db.exec("ROLLBACK");
+    onRollback();
+    throw err;
+  }
+}
+
+export function markExternalDispatchUnknown(
+  ctx: EffectGuardContext,
+  effectId: string,
+): { state: EffectState; outcomeDetail: string } {
+  let result: { state: EffectState; outcomeDetail: string } = {
+    state: "OutcomeUnknown",
+    outcomeDetail: "ResponseLostAfterRequestOut",
+  };
+  ctx.store.withBallastRescue(true, () => {
+    const res = ctx.db
+      .prepare(
+        `UPDATE effects SET state = 'OutcomeUnknown', outcome_detail = 'ResponseLostAfterRequestOut' WHERE effect_id = ? AND sink_id != 'local_fs' AND target_path IS NULL AND state = 'Dispatched' AND request_out = 1`,
+      )
+      .run(effectId);
+    if (res.changes !== 1) {
+      const cur = ctx.db.prepare(`SELECT state, outcome_detail FROM effects WHERE effect_id = ?`).get(effectId) as
+        | { state: EffectState; outcome_detail: string | null }
+        | undefined;
+      if (cur?.state === "Confirmed") {
+        result = { state: "Confirmed", outcomeDetail: cur.outcome_detail ?? "Confirmed" };
+      }
+    }
+  });
+  return result;
 }
