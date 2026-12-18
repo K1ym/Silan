@@ -137,12 +137,15 @@ export function createOpenAiCompatibleProvider(cfg: OpenAiCompatibleConfig): Ope
     auth: {
       apiKey: {
         name: `${providerId} API key`,
-        resolve: async () => {
+        resolve: async ({ credential }) => {
+          const overrideKey =
+            credential?.type === "api_key" && typeof credential.key === "string" ? credential.key.trim() : "";
           const key =
+            overrideKey ||
             cfg.apiKey?.trim() ||
             process.env.SILAN_OPENAI_API_KEY?.trim() ||
             process.env.OPENAI_API_KEY?.trim();
-          return key ? { auth: { apiKey: key, baseUrl }, source: "env" } : undefined;
+          return key ? { auth: { apiKey: key, baseUrl }, source: overrideKey ? "override" : "env" } : undefined;
         },
       },
     },
