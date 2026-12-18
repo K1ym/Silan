@@ -2,7 +2,7 @@ import type { CrossDomainPair, HardNegativeDistractor } from "./types.ts";
 
 /**
  * 12 anonymized multi-domain zero-shared-keyword structural analogy pairs
- * modeled after real `lev` (personal/ops/research) + `silan-hq` (architecture/governance) domains.
+ * covering diverse personal, operations, research, and systems-architecture domains.
  * Verified programmatically in Group 2 to share ZERO non-stopword content keywords between source & target.
  */
 export const ZERO_KEYWORD_CROSS_DOMAIN_PAIRS: readonly CrossDomainPair[] = [

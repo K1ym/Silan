@@ -46,7 +46,7 @@ export function buildChatAttachmentsFromPaths(filePaths: readonly string[]): Arr
   return out;
 }
 
-/** `silan margin <list|trigger|accept|dismiss|ignore>` (F-02.08 Half-Step Margin Notes). */
+/** `silan margin <list|trigger|accept|dismiss|ignore>` (F-02.08 Quiet Read-Only Margin Notes). */
 export async function handleMarginCommand(ctx: CommandContext, rest: readonly string[]): Promise<CommandOutput> {
   const sub = rest[0] ?? "list";
   const client = ctx.getClient();
@@ -123,7 +123,7 @@ export async function handleMarginCommand(ctx: CommandContext, rest: readonly st
   throw new CliUsageError("Usage: silan margin <list|trigger|accept|dismiss|ignore> ...");
 }
 
-/** `silan pref <sample|choose>` (F-01.09 D6 Single-Dimension Comparison Samples). */
+/** `silan pref <sample|choose>` (F-01.09 Preference Calibration Comparison Samples). */
 export async function handlePrefCommand(ctx: CommandContext, rest: readonly string[]): Promise<CommandOutput> {
   const sub = rest[0];
   const client = ctx.getClient();

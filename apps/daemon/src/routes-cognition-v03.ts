@@ -183,7 +183,7 @@ function scanMountedFoldersReadOnly(port: PlainFolderPort): {
 }
 
 /**
- * Registers v0.3 cognition routes: D6 Comparison Samples (`F-01.09`), Periodic Reflection (`F-02.09`),
+ * Registers v0.3 cognition routes: Preference Comparison Samples (`F-01.09`), Periodic Reflection (`F-02.09`),
  * Folder Icebreaker (`F-01.02`), and Built-in Playbooks (`F-07.02`).
  */
 export function registerCognitionV03Routes(
@@ -193,7 +193,7 @@ export function registerCognitionV03Routes(
   const cognitionDb = deps.memoryStore.getDatabase();
   initPreferenceSampleSetsSchema(cognitionDb);
 
-  // --- D6 Single-Dimension Comparison Samples (F-01.09) ---
+  // --- Preference Calibration Comparison Samples (F-01.09) ---
   app.post("/api/spaces/:spaceId/preference-samples", async (c) => {
     const spaceId = c.req.param("spaceId");
     const scope = resolveAuthorizedSpaceId(c.get("auth"), spaceId);

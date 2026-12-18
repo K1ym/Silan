@@ -125,10 +125,10 @@ test("ICE-1: Classifies messy folder, flags version/recalc ambiguities, stays wi
 });
 
 // ============================================================================
-// F-01.09: D6 Single-Dimension Comparison Samples
+// F-01.09: Preference Calibration Single-Dimension Comparison Samples
 // ============================================================================
 
-test("D6-1 (B-5 hardened): Single-dimension contrast samples + startup-bound WeakSet recorder blocks cloned/cross-recorder/forged tokens & forged sample sets", async () => {
+test("PREF-1 (B-5 hardened): Single-dimension contrast samples + startup-bound WeakSet recorder blocks cloned/cross-recorder/forged tokens & forged sample sets", async () => {
   const trigger = shouldOfferComparisonSamples("总觉得语气哪里不对，说不清但不太对味");
   assert.equal(trigger.shouldOffer, true);
   assert.equal(trigger.suggestedDimension, "tone");
@@ -277,7 +277,7 @@ test("D6-1 (B-5 hardened): Single-dimension contrast samples + startup-bound Wea
 });
 
 // ============================================================================
-// F-02.08: Half-Step Margin Notes
+// F-02.08: Quiet Margin Notes
 // ============================================================================
 
 test("MARGIN-1: Local collision precedes quota spend, enforces <=5% daily idle cap, never mutates canonical note, auto-archives on 2 ignores, and purges to 0 bytes", async () => {

@@ -223,7 +223,7 @@ test("V03-W3-1: Living Notes HTTP & CLI — server-derived authorship, anti-forg
   }
 });
 
-test("V03-W3-2: Consolidation+Undo, Global Search isolation/redaction, Commitments, Margin Notes, D6 Samples, Reflection, Icebreaker & Playbook", async () => {
+test("V03-W3-2: Consolidation+Undo, Global Search isolation/redaction, Commitments, Margin Notes, Preference Samples, Reflection, Icebreaker & Playbook", async () => {
   const dataDir = makeTempDir("silan-v03-w3-daily-");
   const mountDir = makeTempDir("silan-v03-w3-mount-");
   fs.writeFileSync(path.join(mountDir, "README.md"), "# Q4 Launch Plan\nBudget target is $500.\n");
@@ -359,7 +359,7 @@ test("V03-W3-2: Consolidation+Undo, Global Search isolation/redaction, Commitmen
     assert.equal(betaRedacted.redacted, true);
     assert.ok(!betaRedacted.title.includes("Merger"));
 
-    // 3. Half-Step Margin Notes: 2 ignores -> auto-archived, canonical note untouched
+    // 3. Quiet Margin Notes: 2 ignores -> auto-archived, canonical note untouched
     const mgnTrig = await apiJson(daemon.url, ADMIN_TOK, "POST", "/api/spaces/spc_alpha/margin-notes/trigger", {
       noteId: "note_alpha_search",
       trigger: "folder_new_material",
@@ -375,7 +375,7 @@ test("V03-W3-2: Consolidation+Undo, Global Search isolation/redaction, Commitmen
     assert.equal((ign2.json.marginNote as { status: string; ignoreCount: number }).status, "archived");
     assert.equal((ign2.json.marginNote as { ignoreCount: number }).ignoreCount, 2);
 
-    // 4. D6 Preference Samples via startup-bound createPreferenceRecorder
+    // 4. Preference Comparison Samples via startup-bound createPreferenceRecorder
     const sampleRes = await apiJson(daemon.url, ADMIN_TOK, "POST", "/api/spaces/spc_alpha/preference-samples", {
       feedbackText: "Your answers feel too long and wordy",
       promptContext: "Weekly status updates",

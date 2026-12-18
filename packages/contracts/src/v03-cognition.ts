@@ -242,7 +242,7 @@ export const IcebreakerProposalSchema = z
 export type IcebreakerProposal = z.infer<typeof IcebreakerProposalSchema>;
 
 // ============================================================================
-// F-01.09: D6 Single-Dimension Comparison Samples
+// F-01.09: Preference Calibration Single-Dimension Comparison Samples
 // ============================================================================
 
 export const PREFERENCE_DIMENSIONS = ["density", "directness", "tone", "structure"] as const;
@@ -324,7 +324,7 @@ export const PreferenceSampleSetSchema = z
 export type PreferenceSampleSet = z.infer<typeof PreferenceSampleSetSchema>;
 
 // ============================================================================
-// F-02.08: Half-Step Margin Notes
+// F-02.08: Quiet Margin Notes
 // ============================================================================
 
 export const MARGIN_NOTE_TRIGGERS = ["draft_closed", "folder_new_material", "commitment_due_soon"] as const;

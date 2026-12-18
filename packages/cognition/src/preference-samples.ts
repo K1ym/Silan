@@ -220,7 +220,7 @@ export interface BuildComparisonSamplesInput {
 }
 
 /**
- * D6 Single-Dimension Contrast Sample Builder (`F-01.09`):
+ * Preference Calibration Single-Dimension Contrast Sample Builder (`F-01.09`):
  * Produces 2-3 comparison samples varying STRICTLY ONE dimension while holding the other 3 axes fixed.
  */
 export function buildComparisonSamples(input: BuildComparisonSamplesInput): PreferenceSampleSet {
@@ -368,7 +368,7 @@ export function createPreferenceRecorder<TCredentials = unknown>(
       const remark = input.choice.userRemark?.trim();
       const excerpt = chosen.text.replace(/\s+/g, " ").trim().slice(0, 420);
       const evidenceQuote = [
-        `D6 choice by ${caller.actorId} on ${sampleSet.dimension}=${chosen.level} (${chosen.label}):`,
+        `Preference sample choice by ${caller.actorId} on ${sampleSet.dimension}=${chosen.level} (${chosen.label}):`,
         `"${excerpt}"`,
         ...(remark ? [`User remark: "${remark.slice(0, 300)}"`] : []),
       ].join(" ");
@@ -384,12 +384,12 @@ export function createPreferenceRecorder<TCredentials = unknown>(
         provenance: "stated",
         worldScope: "real",
         evidenceQuote: evidenceQuote.slice(0, 1500),
-        sourceRef: `d6_sample_set:${sampleSet.id}:${chosen.id}`,
+        sourceRef: `pref_sample_set:${sampleSet.id}:${chosen.id}`,
         confidence: 0.96,
         pinned: true,
         tags: [
           "preference",
-          "d6_sample",
+          "preference_sample",
           "provenance:self_stated",
           `dimension:${sampleSet.dimension}`,
           `level:${chosen.level}`,

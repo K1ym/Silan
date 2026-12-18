@@ -76,7 +76,7 @@ const TriggerMarginNoteBodySchema = z
 
 /**
  * Registers daily cognition routes: Global Search (`F-03.03`), Bidirectional Commitments (`F-07.01`),
- * and Half-Step Margin Notes (`F-02.08`).
+ * and Quiet Margin Notes (`F-02.08`).
  */
 export function registerDailyRoutes(
   app: Hono<{ Variables: DaemonVariables }>,
@@ -359,7 +359,7 @@ export function registerDailyRoutes(
     }
   });
 
-  // --- Half-Step Margin Notes (F-02.08) ---
+  // --- Quiet Margin Notes (F-02.08) ---
   app.post("/api/spaces/:spaceId/margin-notes/trigger", async (c) => {
     const auth = c.get("auth");
     const spaceId = c.req.param("spaceId");

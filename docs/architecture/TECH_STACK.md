@@ -14,11 +14,11 @@ silan/
 │  ├─ kernel/      [Ring-0]   Frozen (v0.1 → v0.1.1). V/A/R/E/P microkernel. Zero npm deps, zero business terms.
 │  ├─ vm/          [Ring-1]   Frozen. 7+1 closed combinators + non-blocking taps. Depends ONLY on kernel.
 │  ├─ sandbox/     [Ring-2s]  bwrap/unshare read-only referee, env whitelist, harness closure hashing.
-│  ├─ contracts/   [Shared]   Canonical Zod v4 schemas (Space, Mandate, Deliberation, Memory, IME-M5, WorkCandidate, RPC).
+│  ├─ contracts/   [Shared]   Canonical Zod v4 schemas (Space, Mandate, Deliberation, Memory, IME-M5, RPC).
 │  ├─ secrets/     [Ring-1.5] Persistent local 0600 KEK unlocker, CredentialVault, RAM RuntimeCredentialLease, OutputRedactor.
 │  ├─ memory/      [Ring-1.5] Rebuildable 5-scope memory projection, FTS5, L0/L1/L2 budgeter, note section index, access log, shred subscriber.
 │  ├─ notes/       [Ring-1.5] Canonical block-note store (base_revision lock, block authorship, Markdown export; zero UI deps).
-│  ├─ cognition/   [Ring-1.5] SituationFrame, LivingSynthesis, TensionCard, Deliberation, Commitment, PlanSteps, 3-beat runtime, Half-Step Margin, Trust Amortization.
+│  ├─ cognition/   [Ring-1.5] SituationFrame, LivingSynthesis, TensionCard, Deliberation, Commitment, PlanSteps, 3-beat runtime, Margin Notes, Trust Amortization.
 │  └─ ports/       [Ring-2]   Thin ExecutorPorts: pi-ai model gateway, plain-folder 2PC + encrypted pre-image, Codex/Claude/Pi/Antigravity, Playwright, MCP, connectors.
 ├─ apps/
 │  ├─ daemon/      [Host]     Single-authoritative daemon (Hono HTTP + ws + restart reconciliation + narrow-scope pairing/IME-M5 + Node dispatch).
@@ -63,6 +63,6 @@ To prevent Ring-0 cryptographic erasure from conflicting with fast Ring-1.5 rela
 
 ## 4. `silan-ime` M5 New Pairing Contract (Decoupled from Legacy T3)
 
-`K1ym/silan-ime` (Android M1–M4 complete) preserves its clean client-side contract while migrating server pairing off legacy `silanold`:
+`K1ym/silan-ime` (Android M1–M4 complete) pairs directly with the clean-room `apps/daemon` over narrow-scope hardware-bound auth:
 - **Preserved unchanged on IME side**: 3 narrow scopes (`ime:assist`, `ime:memory:write`, `ime:voice:transcribe`), 4 semantic SSE tasks on `POST /api/ime/assist` (`rewrite | complete | ask_silan | voice_polish` returning `delta / done(citations) / error`), `GET /api/ime/health`, `POST/DELETE /api/ime/events`, `POST /api/ime/disconnect`, hardware-bound AndroidKeyStore ES256 P-256 DPoP signing, and QR URL shape (`<origin>/pair#token=<oneTimeToken>`).
 - **Clean-room Daemon implementation**: `apps/daemon` issues one-time pairing tokens backed by Ring-0 attenuated `CapToken` (strictly scoped to `ime:*`, zero filesystem/shell/full-memory rights) with instant revocation via `authority_epoch` / session revoke and optional compartment shred. Transport starts with LAN + Tailscale, then adds optional account-free standby relay.

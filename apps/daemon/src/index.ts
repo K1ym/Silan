@@ -332,7 +332,7 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       customAuthenticator: config.authenticator,
     });
 
-    // Startup-bound D6 preference recorder (F-01.09): derives verified human caller strictly from bound authenticator.
+    // Startup-bound preference sample recorder (F-01.09): derives verified human caller strictly from bound authenticator.
     const preferenceRecorder = createPreferenceRecorder<DaemonAuthRequest>({
       authenticator: async (creds) => {
         const auth = await authenticator(creds);

@@ -236,7 +236,7 @@ export function purgeCompartmentMarginNotes(
 }
 
 /**
- * Ring-1.5 Half-Step Margin Notes Store (`F-02.08`):
+ * Ring-1.5 Quiet Margin Notes Store (`F-02.08`):
  * strictly read-only alongside canonical notes, local collision BEFORE quota reservation,
  * transactional reserve/settle enforcing <= 5% daily idle cap without rollback spend loss,
  * source-compartment-coupled erasure, and auto-archive silence after 2 ignores.

@@ -1,7 +1,7 @@
 # Silan Master Roadmap (Product + Engineering Unified)
 
 > **Status**: Active Authoritative Roadmap (aligned with Lev, 2026-12-17).
-> **Feature Map**: [`FEATURE_MAP.md`](./FEATURE_MAP.md) (64 atomic features `F-01`–`F-09` with versions, priorities, status & cut list).
+> **Feature Map**: [`FEATURE_MAP.md`](./FEATURE_MAP.md) (63 atomic features `F-01`–`F-09` with versions, priorities, status & cut list).
 > **Product Companion**: [`PRODUCT_CAPABILITIES.md`](./PRODUCT_CAPABILITIES.md) (8 product pillars & daily journeys).
 > **Engineering Companion**: [`TECH_STACK.md`](./TECH_STACK.md) (verified stack, package DAG, Ring-0/1.5 boundary).
 > **Execution Plans**: [`../plans/v0.1.1-plan.md`](../plans/v0.1.1-plan.md) · [`../plans/v0.2-plan.md`](../plans/v0.2-plan.md) · [`../plans/v0.3-backend-plan.md`](../plans/v0.3-backend-plan.md).
@@ -12,7 +12,7 @@
 
 1. **Personal Agent OS First**: Silan governs **context** (living documents, local folders, white-box memory, commitments, multi-device captures) and **execution** (multi-AI orchestration, reversible local actions, irreversible last-inch approvals, cross-person agent collaboration). Optimize for long-term human retention and cognitive growth, never demo theater.
 2. **Frontend Prototype-First Gate (Lev Mandate, 2026-12-17)**:
-   - Do **NOT** inherit the legacy V11 "chat column + Notion sidebar" interaction paradigm.
+   - Do **NOT** fall back to a generic "chat column + folder tree" layout.
    - Keep the restrained, clean, high-whitespace visual ethos, but redesign the **Agent OS interaction paradigm, information hierarchy, and visual craft** from first principles.
    - **Zero React UI code may be written in `apps/web/` until high-fidelity interactive prototypes (desktop `1280px` + mobile `390px`, light & dark, realistic high-density content) are reviewed and explicitly approved by Lev.**
 3. **Strict Four-Ring Closure**: Ring-0 (`packages/kernel`) stays permanently free of business vocabulary and frozen after `kernel-v0.1.1` unless an upper-layer concrete failing repro demands an L2 change.
@@ -76,7 +76,7 @@ Instead of a single linear queue, Silan evolves across four coordinated tracks:
 - **Core Bet**: Deliver a clean, refined personal Agent OS that a real human opens every morning and stays on for 5+ consecutive days.
 - **Backend & CLI Delivered (`v0.3.0-backend`, `f1a03a8`, Tracks B1–B3, see [`../plans/v0.3-backend-plan.md`](../plans/v0.3-backend-plan.md))**:
   - **Living Notes & Unified Memory (`packages/notes`, `packages/memory`)**: Canonical SQLite block-note store (`base_revision` optimistic lock + `409` diff, server-derived `user | silan | persona` authorship, human-block protection, deterministic bidirectional Markdown import/export, long-note section catalog zero-truncation); cost-capped Idle Consolidation (`maxCostUsd` / daily cap, batch undo preventing tombstone resurrection, conflicts strictly routed to `memory_conflict_candidates`).
-  - **Daily Cognition & Global Search (`packages/cognition`)**: Minute-1 messy-folder `icebreaker`, D6 single-dimension comparison samples (startup-bound `WeakSet` auth recorder), Half-Step Margin Notes (local collision before spend, `<=5%` idle cap, 2-ignore auto-archive, source-compartment shred), bidirectional 4-posture `Commitment` ledger with material-change surfacing gate, periodic `reflection` digest, first built-in `deep-read-recalc-v1` Playbook, and cross-entity FTS5 global `Cmd+K` search with space isolation & cross-space redaction.
+  - **Daily Cognition & Global Search (`packages/cognition`)**: Minute-1 messy-folder `icebreaker`, single-dimension preference comparison samples (optional preference calibration with startup-bound `WeakSet` auth recorder), quiet Margin Notes (local collision before spend, `<=5%` idle cap, 2-ignore auto-archive, source-compartment shred; **UI requires deep calm-interaction design in Track A-0**), bidirectional 4-posture `Commitment` ledger with material-change surfacing gate, periodic `reflection` digest, first built-in `deep-read-recalc-v1` Playbook, and cross-entity FTS5 global `Cmd+K` search with space isolation & cross-space redaction.
   - **`silan-ime` M5 Server Pairing, DPoP & Inbox (`packages/ports/src/ime`, `apps/daemon`)**: Narrow-scope (`ime:*` ceiling) QR pairing `<origin>/pair#token=...`, public `POST /oauth/token` with RFC 9449 ES256 P-256 DPoP (IEEE P1363 64B + `jti`/`ath` replay protection + 30-day rolling renewal + Ring-0 attenuated `CapToken`), dedicated `/api/ime/*` DPoP middleware strictly isolated from admin/file/secret routes, 4-task SSE `/api/ime/assist` (30ms/20ms bounded memory lookup + `AbortSignal` + streaming secret redaction), Tier-B inbox with server-side password/OTP/banking hard-block & bilingual commitment extraction, and instant epoch revocation.
   - **Data Sovereignty, Clipper, Audio, Probe & Hardening (`packages/ports`, `apps/daemon`, `apps/cli`)**: `VACUUM INTO` + `scrypt`/`AES-256-GCM` encrypted backup/restore (default excluding `master.key`/`secrets/`) + lossless open Markdown+JSON exporter, SSRF-safe linear-time HTML web clipper, pluggable ASR audio memo port (honest `asr_unconfigured`), zero-plaintext onboarding provider probe, plain-language error/offline degradation mapping, `/api/quick-summon`, `/api/privacy/audit` + instant device revoke, unified atomic compartment shred across all stores (`0` plaintext bytes verified) + `v0.2` R3 hardening (`R3-NB-1..3`), and full headless CLI subcommands (`probe`, `pair`, `note`, `search`, `commit`, `reflect`, `icebreak`, `playbook`, `clip`, `backup`, `open-export`, `audit`, `revoke-device`).
 - **Verified Backend Gate (`v0.3.0-backend`)**:
@@ -94,9 +94,9 @@ Instead of a single linear queue, Silan evolves across four coordinated tracks:
 - **Product Capabilities Delivered**:
   - **Deep Reasoning & Cost Amortization**: `plan_steps` assumption-tree replanning (auto-freeze invalidated downstream steps, keep valid prior work), unanchored heterogeneous blind review, `capability_cells` degradation-aware window rotation, error-terrain **verification budget amortization** (earn cheaper/faster checks via track record), shadow replay eval harness.
   - **Real-World Connectors**: **Email, Calendar, and 1-click mainstream MCP servers** (GitHub/Linear/Notion/etc.) + **Managed Browser (Playwright)** stopping at final submit/payment.
-  - **Lightweight Personas & `@Mention`**: living skill-note personas + 3 intuitive authority tiers + cross-stream `@persona` with strict attention isolation and monotonic delegation (`depth <= 2`).
-  - **On-Demand Engineering Workbench** (visible **ONLY** in code-repository-mounted spaces): reactive multi-wave coordinator wakeup, persistent work ledger outside history compaction, immutable `WorkCandidate`, live `steerWork` & same-branch rework, code-native 2-round sealed blind review, dual-repo fail-closed leak firewall, first coding SDK + tightened `bwrap` read-whitelist referee.
-  - **Multi-Machine Nodes & Standby**: attach 2nd PC/VPS as execution Node; optional lightweight encrypted standby relay when main laptop sleeps; complete **Credential Vault** (`RuntimeCredentialLease` zero-disk env injection + 8-surface post-send secret scrub).
+  - **Redesigned Multi-Agent Abstraction (Pre-`v0.4` Design Gate)**: Retire legacy persona/bot-scope assumptions and design a clean-room multi-agent delegation & verification abstraction aligned with Silan's personal Agent OS positioning (strict attention isolation and monotonic delegation `depth <= 2`).
+  - **On-Demand Code & Remote Compute Support** (visible **ONLY** in code-repository-mounted spaces; never turning Silan into a heavy multi-agent IDE console): isolated worktree execution, syntax-highlighted Diff, live steering & same-branch rework, 2-round sealed blind review, Colab / remote execution gates, outbound leak firewall, first coding SDK + tightened `bwrap` read-whitelist referee.
+  - **Multi-Machine Nodes & Standby**: attach 2nd PC/VPS as execution Node; optional lightweight encrypted standby relay when main laptop sleeps; complete **Credential Vault** (RAM-only env injection + full local post-send secret scrub).
 - **Explicit Non-Goals**: Not all 4 coding CLIs yet; no cross-person federation.
 - **Falsification Gate**: `>= 3` real multi-step/browser/cross-machine tasks with mid-run revocation; falsified mid-step assumption replans with 0 re-run of valid prior steps; self-host 1 real `silan` repo change end-to-end; non-code spaces retain 0 engineering clutter.
 
@@ -117,12 +117,11 @@ Instead of a single linear queue, Silan evolves across four coordinated tracks:
 - **Falsification Gate**: `>= 3` real cross-user handoffs between two separate Silan installations; 100% block rate on peer privilege escalation; 0 leakage of private space context.
 
 ### `v1.0` (Weeks 11–12) — Production Daily-Driver Release
-- **Core Bet**: Replace raw CLIs and archived `silanold` permanently as Lev's primary daily OS.
+- **Core Bet**: Become Lev's primary daily personal Agent OS across everyday work, mobile capture, and heavy execution.
 - **Product Capabilities Delivered**:
   - `apps/desktop` thin wrapper (`<= 300` LOC, default Electron loading `apps/web` + local daemon + global voice/summon hotkey + system tray).
-  - Read-only lossless importer from archived `silanold` (spaces, memories, notes only; zero legacy T3 state).
   - Multi-platform packaging (macOS / Windows / Linux / self-hosted VPS Docker), smooth data-safe auto-update, full-surface bilingual (`zh/en`) polish, accessibility & offline resilience pass.
-- **Falsification Gate**: 14 consecutive days as primary daily driver across everyday notes, plain folders, `silan-ime`, and heavy engineering without regressing to raw CLI or `silanold`.
+- **Falsification Gate**: 14 consecutive days as primary daily driver across everyday notes, plain folders, `silan-ime`, and heavy engineering without regressing to raw CLIs.
 
 ### Data-Gated Future (`S3`) — Local Small Decision Models
 - **Trigger**: Only when real logged `Deliberation` + user correction trajectories show recurring, fixed-pattern classification/routing/extraction errors.

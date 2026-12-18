@@ -21,13 +21,13 @@ Silan is a **local-first personal Agent OS** that governs your **context** and *
 - **Not a chat-window clone**: Redesign interaction paradigm and information hierarchy (Track A-0, prototypes approved by Lev before React code) so four first-class realities coexist cleanly: *living work/artifacts*, *concurrent running agents*, *commitments & pending approvals*, and *fluid dialogue*.
 - **Co-editable living notes + plain local folders**: Work directly inside existing user folders (PDFs, spreadsheets, docs, images, code) and co-edit notes without overwriting human edits (`base_revision` locking).
 - **Act-first reversible / 1-card irreversible**: Internal reversible edits execute immediately with 1-click conflict-safe undo; external/money/irreversible actions advance to the last inch and present one clean confirmation card.
-- **D6 Comparison Samples**: When intent is hard to verbalize ("feels off"), present 2–3 single-dimension samples to choose from and persist the revealed tacit preference inside that specific space.
+- **Preference Calibration Samples** (optional preference feature): When intent is hard to verbalize ("feels off"), present 2–3 single-dimension contrast samples to choose from and persist the revealed tacit preference inside that specific space.
 
 ### Pillar 2 — Compounding Cross-Context Brain
 - **Zero re-explaining**: Tracks active progress, recent file edits, open blockers, and per-space style across restarts, devices, and model switches.
 - **Judgment lineage & flip alerts**: Records rejected alternatives, supporting evidence, and explicit flip conditions; when new facts break an earlier assumption, alerts you and auto-revokes stale undispatched approvals.
 - **Zero-keyword cross-domain recall**: Recognizes structural analogies across unrelated spaces without shared keywords; stays silent when no genuine match exists.
-- **"Half-Step Margin" (合页半步)**: Event-driven quiet margin notes triggered on draft close, new folder material, or review date—never edits main drafts, never pops up, auto-archives after 2 ignores.
+- **Quiet Margin Notes**: Event-driven quiet margin annotations triggered on draft close, new folder material, or review date—never edits main drafts, never pops up, auto-archives after 2 ignores (UI interaction requires dedicated calm design in Track A-0).
 - **White-box, space-isolated, genuinely forgettable**: Visible citations per turn, strict per-space isolation by default, instant edit/pause, and verified cryptographic erasure ("forget" means zero residual recall).
 
 ### Pillar 3 — Omni-Entry Capture & Multi-Device Continuity
@@ -42,22 +42,22 @@ Silan is a **local-first personal Agent OS** that governs your **context** and *
 - **Periodic reflection review**: Weekly/project digest of key judgments, assumptions validated or overturned, and open commitments—turning daily work into human cognitive growth.
 - **Transparent routing & spend guardrails**: Automatic light/heavy model routing, clear token/cost ledger per space/task, daily spend caps, and graceful offline/rate-limit degradation.
 
-### Pillar 5 — Neutral Multi-AI Relay & Lightweight Personas
+### Pillar 5 — Neutral Multi-AI Relay & Clean-Room Multi-Agent Abstraction
 - **Zero vendor lock-in**: Mix API keys and existing coding-agent subscriptions (`Codex`, `Claude Code`, `Pi`, `Antigravity`); switch providers mid-task without losing memory, judgment history, or file progress.
-- **Personas as living notes**: No bloated bot-admin consoles—each persona is a human-editable skill/experience note + 3 intuitive authority tiers (Read-Only Advisor / Isolated Worker / Coordinator); invoke anywhere via `@persona`; rejection feedback automatically updates its skill note.
+- **Clean-room Multi-Agent delegation (redesigning pre-`v0.4`)**: Retire legacy persona/bot-admin paradigms in favor of a fresh, first-principles multi-agent delegation and verification abstraction with strict attention isolation and bounded delegation depth.
 - **Unanchored counter-review & trust amortization**: Independent blind review on high-stakes outputs; verification intensity automatically amortizes down as track record succeeds, keeping routine turns fast and inexpensive.
 
-### Pillar 6 — Real-World Execution, Engineering Workbench & Team Repeatable Playbooks
+### Pillar 6 — Real-World Execution, On-Demand Code Support & Team Repeatable Playbooks
 - **Self-hosted 80% daily loop (`S2`)**: Deep reading, script recalculation, and multi-document updates work cleanly even with zero external CLIs installed.
 - **Real-world connectors & browser delegation**: Email, Calendar, mainstream MCP tools, and managed Playwright browser (stopping before final submission/payment).
-- **On-demand Engineering Workbench**: Appears **only** inside code-repository-mounted spaces (multi-wave concurrent progress, syntax-highlighted Diff, sealed 2-model code review, remote gate/eval runs, leak-checked fast-forward merge).
+- **On-demand Code & Remote Compute Support**: Appears **only** inside code-repository-mounted spaces (syntax-highlighted Diff, sealed 2-model code review, Colab / remote compute gates, leak-checked fast-forward merge)—subservient to personal Agent OS calm, never turning Silan into a heavy multi-agent IDE console.
 - **Multi-machine Nodes**: Route heavy runs from phone/laptop to desktop/VPS execution nodes.
 - **High-difficulty repeatable Playbooks & Small-Team Shared Spaces**: Turn recurring complex workflows into adaptive reusable Playbooks; 3–5 person teams share a Space, Playbooks, and acceptance standards while every member's private memory stays strictly personal.
 
 ### Pillar 7 — Commitments, Privacy Console & Credential Vault
 - **Bidirectional Commitment Ledger**: Unified tracking of "promised by me" and "owed to me" across 4 postures (*drive / watch / prep-to-last-inch / witness-only*); surfaces only on real change or deadline.
 - **User-visible Privacy & Audit Console**: One clear view of every connected device, IME, persona, and external tool—what memories they accessed, what files they touched, one-click revoke, and one-click erase.
-- **Zero-plaintext Credential Vault**: Dedicated secure cards or 1Password refs; pre-send secret interception; honest rotation warning + full local scrub if pasted by mistake; local secrets never sync off-machine.
+- **Zero-plaintext Credential Vault**: Dedicated secure cards or external secret refs; pre-send secret interception; honest rotation warning + full local scrub if pasted by mistake; local secrets never sync off-machine.
 - **Data sovereignty**: One-click encrypted backup, lossless machine restore, and open Markdown+JSON export at any time.
 
 ### Pillar 8 — Cross-Person Agent OS Collaboration
@@ -74,5 +74,5 @@ Silan is a **local-first personal Agent OS** that governs your **context** and *
 | "Reversible edits happen immediately and never clobber my manual edits" | Ring-0 2PC atomic staging + encrypted pre-image snapshot + CAS `.silan-conflict-*` |
 | "If I change my mind, pending actions stop immediately" | Mandate flip advances Ring-0 `authority_epoch` + `v0.1.1` lease/hash/state checks |
 | "My keyboard helps everywhere without seeing my PC files or private vault" | Narrow `ime:*` capabilities + hardware-bound ES256 DPoP + instant revocation |
-| "Heavy agents and self-hosting won't leak private docs or corrupt main" | Isolated worktrees + `bwrap` read-only referee + dual-repo leak firewall + RAM-only credential leases |
+| "Heavy agents and self-hosting won't leak private docs or corrupt main" | Isolated worktrees + `bwrap` read-only referee + outbound leak firewall + RAM-only credential leases |
 | "The interface stays refined, calm, and coherent" | Track A-0 paradigm redesign + Lev prototype approval gate before React code |
