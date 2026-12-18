@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createDaemon, type DaemonHandle } from "../../daemon/src/index.ts";
+import {
+  createDaemon,
+  isLoopbackHost,
+  loadOrCreateLocalToken,
+  type DaemonHandle,
+} from "../../daemon/src/index.ts";
 import type { OutputRedactor } from "../../../packages/secrets/src/index.ts";
 import {
   CliUsageError,
@@ -69,7 +74,22 @@ export async function handleDaemonCommand(ctx: CommandContext, rest: readonly st
   }
   const host = getStringFlag(ctx.parsed, "host") ?? "127.0.0.1";
   const allowNonLoopback = hasBoolFlag(ctx.parsed, "allow-non-loopback");
+  const env = ctx.deps.env ?? process.env;
+  const defaultProvider = (getStringFlag(ctx.parsed, "default-provider") ?? env.SILAN_DEFAULT_PROVIDER)?.trim() || undefined;
+  const defaultModelId = (getStringFlag(ctx.parsed, "default-model") ?? env.SILAN_DEFAULT_MODEL)?.trim() || undefined;
+  if (Boolean(defaultProvider) !== Boolean(defaultModelId)) {
+    throw new CliUsageError(
+      "IncompleteDefaultModel: provide both --default-provider (SILAN_DEFAULT_PROVIDER) and --default-model (SILAN_DEFAULT_MODEL)",
+    );
+  }
   const resolvedDataDir = path.resolve(dataDir);
+  let explicitNonLoopbackToken: string | undefined;
+  if (!isLoopbackHost(host) && allowNonLoopback) {
+    const secretsDir = path.join(resolvedDataDir, "secrets");
+    fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
+    explicitNonLoopbackToken = loadOrCreateLocalToken(secretsDir);
+    ctx.redactor.register("DAEMON_TOKEN", explicitNonLoopbackToken);
+  }
   const startFn = ctx.deps.createDaemonImpl ?? createDaemon;
 
   const handle: DaemonHandle = await startFn({
@@ -77,6 +97,10 @@ export async function handleDaemonCommand(ctx: CommandContext, rest: readonly st
     host,
     port,
     allowNonLoopback,
+    ...(explicitNonLoopbackToken ? { authToken: explicitNonLoopbackToken } : {}),
+    ...(defaultProvider && defaultModelId
+      ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
+      : {}),
   });
 
   // Security invariant: NEVER print plaintext handle.authToken to stdout/stderr/logs!
@@ -92,6 +116,7 @@ export async function handleDaemonCommand(ctx: CommandContext, rest: readonly st
     wsUrl: handle.wsUrl,
     dataDir: resolvedDataDir,
     tokenFile,
+    defaultModel: defaultProvider && defaultModelId ? `${defaultProvider}/${defaultModelId}` : null,
     chainValid: handle.startupReport.chainValid,
     chainCount: handle.startupReport.chainCount,
     unlockedKekCount: handle.startupReport.unlockedKekIds.length,
@@ -106,6 +131,7 @@ export async function handleDaemonCommand(ctx: CommandContext, rest: readonly st
         ["WS URL", info.wsUrl],
         ["Data Dir", info.dataDir],
         ["Token File", info.tokenFile ?? "(custom authenticator; 0600 file unused)"],
+        ["Default Model", info.defaultModel ?? "(not set)"],
         ["Ring-0 Chain", `valid=${info.chainValid} records=${info.chainCount}`],
         ["Unlocked KEKs", info.unlockedKekCount],
         ["Reconciled", info.reconciledCount],

@@ -21,6 +21,11 @@ export const DEFAULT_PROVIDER_PROBE_DESCRIPTORS: readonly ProviderProbeDescripto
     vaultNames: ["openai_api_key", "OPENAI_API_KEY", "openai"],
   },
   {
+    provider: "openai-compatible",
+    envVars: ["SILAN_OPENAI_API_KEY"],
+    vaultNames: ["silan_openai_api_key", "SILAN_OPENAI_API_KEY", "openai-compatible"],
+  },
+  {
     provider: "anthropic",
     envVars: ["ANTHROPIC_API_KEY"],
     vaultNames: ["anthropic_api_key", "ANTHROPIC_API_KEY", "anthropic"],
