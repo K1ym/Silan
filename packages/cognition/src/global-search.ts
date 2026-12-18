@@ -10,7 +10,15 @@ import type {
   GlobalSearchEntityKind,
   GlobalSearchHit,
 } from "../../contracts/src/v03-cognition.ts";
-import { runStrictWalTruncateAndVacuum } from "../../memory/src/index.ts";
+import {
+  buildTokenLikeFilter,
+  ftsTableNeedsTrigramUpgrade,
+  parseSearchQuery,
+  quoteFtsTerm,
+  runFtsMigrationInSavepoint,
+  runStrictWalTruncateAndVacuum,
+  scoreTextMatch,
+} from "../../memory/src/index.ts";
 import type { MemoryProjectionStore } from "../../memory/src/index.ts";
 import type { NoteStore } from "../../notes/src/index.ts";
 import type { CommitmentStore } from "./commitments.ts";
@@ -23,15 +31,6 @@ const REDACTED_COMPARTMENT = "[REDACTED]";
 const REDACTED_TITLE = "[Redacted cross-space result]";
 const REDACTED_SNIPPET = "[Redacted: explicit cross-space disclosure required]";
 
-function extractTokens(query: string): string[] {
-  const m = query.match(/[\p{L}\p{N}_]+/gu);
-  return m ? [...new Set(m.map((t) => t.trim()).filter(Boolean))] : [];
-}
-
-function escapeSqlLike(term: string): string {
-  return term.replace(/[\\%_]/g, (c) => `\\${c}`);
-}
-
 function escapeRegex(term: string): string {
   return term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -39,7 +38,7 @@ function escapeRegex(term: string): string {
 function highlightSnippet(text: string, query: string): string {
   const collapsed = text.replace(/\s+/g, " ").trim();
   if (!collapsed) return "";
-  const tokens = extractTokens(query).sort((a, b) => b.length - a.length);
+  const tokens = parseSearchQuery(query).allTokens.sort((a, b) => b.length - a.length);
   const lower = collapsed.toLowerCase();
   let firstIdx = -1;
   for (const tok of tokens) {
@@ -67,9 +66,77 @@ interface DeliberationDocRow {
   updated_at_ms: number;
 }
 
+const DELIB_FTS_LIKE_COLS = ["f.question", "f.chosen_option", "f.rationale", "f.assumptions"] as const;
+const DELIB_DOC_LIKE_COLS = ["d.question", "d.chosen_option", "d.rationale"] as const;
+
+function createDeliberationFtsTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS deliberation_fts USING fts5(
+      deliberation_id UNINDEXED,
+      space_id UNINDEXED,
+      compartment_id UNINDEXED,
+      question,
+      chosen_option,
+      rationale,
+      assumptions,
+      tokenize = 'trigram'
+    );
+  `);
+}
+
+function ensureDeliberationFtsTrigram(db: DatabaseSync): void {
+  const status = ftsTableNeedsTrigramUpgrade(db, "deliberation_fts");
+  if (!status.exists) {
+    createDeliberationFtsTable(db);
+    return;
+  }
+  if (!status.needsUpgrade) return;
+
+  runFtsMigrationInSavepoint(db, "sp_upgrade_deliberation_fts_trigram", () => {
+    const savedAssumptions = new Map<string, string>();
+    try {
+      const oldRows = db
+        .prepare(`SELECT deliberation_id, assumptions FROM deliberation_fts`)
+        .all() as unknown as Array<{ deliberation_id: string; assumptions: string }>;
+      for (const r of oldRows) savedAssumptions.set(r.deliberation_id, r.assumptions ?? "");
+    } catch {
+      // Fallback gracefully if old FTS shadow cannot be read
+    }
+
+    db.exec(`DROP TABLE deliberation_fts`);
+    createDeliberationFtsTable(db);
+
+    const docs = db
+      .prepare(`SELECT id, space_id, compartment_id, question, chosen_option, rationale FROM deliberation_search_docs`)
+      .all() as unknown as Array<{
+      id: string;
+      space_id: string;
+      compartment_id: string;
+      question: string;
+      chosen_option: string;
+      rationale: string;
+    }>;
+    const insertFts = db.prepare(
+      `INSERT INTO deliberation_fts(deliberation_id, space_id, compartment_id, question, chosen_option, rationale, assumptions)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const d of docs) {
+      insertFts.run(
+        d.id,
+        d.space_id,
+        d.compartment_id,
+        d.question,
+        d.chosen_option,
+        d.rationale,
+        savedAssumptions.get(d.id) ?? "",
+      );
+    }
+  });
+}
+
 /**
- * Lightweight SQLite FTS5 index for Deliberation entries so Global Search executes
- * millisecond FTS5 queries uniformly across Notes, Memories, Commitments, and Deliberations.
+ * Lightweight SQLite FTS5 trigram index for Deliberation entries so Global Search executes
+ * millisecond CJK/Latin queries uniformly across Notes, Memories, Commitments, and Deliberations.
  */
 export class DeliberationSearchStore {
   private readonly db: DatabaseSync;
@@ -95,17 +162,8 @@ export class DeliberationSearchStore {
       );
       CREATE INDEX IF NOT EXISTS idx_delib_search_space ON deliberation_search_docs(space_id);
       CREATE INDEX IF NOT EXISTS idx_delib_search_compartment ON deliberation_search_docs(compartment_id);
-      CREATE VIRTUAL TABLE IF NOT EXISTS deliberation_fts USING fts5(
-        deliberation_id UNINDEXED,
-        space_id UNINDEXED,
-        compartment_id UNINDEXED,
-        question,
-        chosen_option,
-        rationale,
-        assumptions,
-        tokenize = 'unicode61'
-      );
     `);
+    ensureDeliberationFtsTrigram(this.db);
   }
 
   indexDeliberation(deliberation: Deliberation, compartmentId: string): void {
@@ -148,9 +206,10 @@ export class DeliberationSearchStore {
     compartmentId?: string;
     limit?: number;
   }): Array<{ doc: DeliberationDocRow; score: number }> {
-    const trimmed = params.query.trim();
-    if (!trimmed) return [];
+    const parsed = parseSearchQuery(params.query);
+    if (!parsed.raw) return [];
     const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 20)));
+    const fetchLimit = Math.min(250, Math.max(limit * 3, 30));
     const where: string[] = [];
     const sqlParams: Array<string | number> = [];
 
@@ -164,38 +223,75 @@ export class DeliberationSearchStore {
       sqlParams.push(params.compartmentId);
     }
     const extraWhere = where.length > 0 ? `AND ${where.join(" AND ")}` : "";
-    const tokens = extractTokens(trimmed);
-    const hits: Array<{ doc: DeliberationDocRow; score: number }> = [];
+    const baseWhere = where.length > 0 ? `${where.join(" AND ")} AND` : "";
+    const hitMap = new Map<string, { doc: DeliberationDocRow; score: number }>();
 
-    const runFts = (expr: string) =>
-      this.db
+    const addDoc = (doc: DeliberationDocRow, bm25Rank?: number) => {
+      const score = scoreTextMatch(
+        { title: doc.question, body: `${doc.chosen_option} ${doc.rationale}` },
+        parsed,
+        { bm25Rank },
+      );
+      const prev = hitMap.get(doc.id);
+      if (!prev || score > prev.score) hitMap.set(doc.id, { doc, score });
+    };
+
+    const runFts = (expr: string, shortTokens?: readonly string[], shortMode: "AND" | "OR" = "AND") => {
+      const like =
+        shortTokens && shortTokens.length > 0 ? buildTokenLikeFilter(DELIB_FTS_LIKE_COLS, shortTokens, shortMode) : null;
+      const likeWhere = like ? `AND ${like.clause}` : "";
+      const rows = this.db
         .prepare(
           `SELECT d.*, bm25(deliberation_fts) AS bm25_rank FROM deliberation_fts f
            JOIN deliberation_search_docs d ON d.id = f.deliberation_id
-           WHERE deliberation_fts MATCH ? ${extraWhere}
+           WHERE deliberation_fts MATCH ? ${extraWhere} ${likeWhere}
            ORDER BY bm25_rank ASC, d.updated_at_ms DESC LIMIT ?`,
         )
-        .all(expr, ...sqlParams, limit) as unknown as Array<DeliberationDocRow & { bm25_rank: number }>;
+        .all(expr, ...sqlParams, ...(like?.params ?? []), fetchLimit) as unknown as Array<
+        DeliberationDocRow & { bm25_rank: number }
+      >;
+      for (const r of rows) addDoc(r, r.bm25_rank);
+    };
 
-    if (tokens.length > 0) {
-      let rows = runFts(tokens.map((t) => `"${t}"`).join(" "));
-      if (rows.length === 0 && tokens.length > 1) rows = runFts(tokens.map((t) => `"${t}"`).join(" OR "));
-      for (const r of rows) hits.push({ doc: r, score: 1 / (1 + Math.exp(r.bm25_rank * 0.5)) });
-    }
-
-    if (hits.length === 0) {
-      const likeTerm = `%${escapeSqlLike(trimmed)}%`;
-      const baseWhere = where.length > 0 ? `${where.join(" AND ")} AND` : "";
+    const runTokenLike = (tokens: readonly string[], mode: "AND" | "OR") => {
+      if (tokens.length === 0) return;
+      const like = buildTokenLikeFilter(DELIB_DOC_LIKE_COLS, tokens, mode);
       const rows = this.db
         .prepare(
           `SELECT d.* FROM deliberation_search_docs d
-           WHERE ${baseWhere} (d.question LIKE ? ESCAPE '\\' OR d.chosen_option LIKE ? ESCAPE '\\' OR d.rationale LIKE ? ESCAPE '\\')
+           WHERE ${baseWhere} ${like.clause}
            ORDER BY d.updated_at_ms DESC LIMIT ?`,
         )
-        .all(...sqlParams, likeTerm, likeTerm, likeTerm, limit) as unknown as DeliberationDocRow[];
-      for (const r of rows) hits.push({ doc: r, score: 0.45 });
+        .all(...sqlParams, ...like.params, fetchLimit) as unknown as DeliberationDocRow[];
+      for (const r of rows) addDoc(r);
+    };
+
+    if (parsed.longTokens.length > 0) {
+      const andExpr = parsed.longTokens.map(quoteFtsTerm).join(" ");
+      runFts(andExpr, parsed.shortTokens, "AND");
+      if (hitMap.size < limit && parsed.longTokens.length > 1) {
+        runFts(parsed.longTokens.map(quoteFtsTerm).join(" OR "));
+      } else if (hitMap.size < limit && parsed.shortTokens.length > 0) {
+        runFts(andExpr);
+      }
+      if (hitMap.size < limit && parsed.cjkTrigrams.length > 0) {
+        runFts(parsed.cjkTrigrams.map(quoteFtsTerm).join(" OR "));
+      }
+      if (hitMap.size < limit && parsed.shortTokens.length > 0) {
+        runTokenLike(parsed.shortTokens, "AND");
+        if (hitMap.size < limit && parsed.shortTokens.length > 1) runTokenLike(parsed.shortTokens, "OR");
+      }
+      if (hitMap.size === 0 && parsed.cjkBigrams.length > 0) {
+        runTokenLike(parsed.cjkBigrams, "OR");
+      }
+    } else if (parsed.shortTokens.length > 0) {
+      runTokenLike(parsed.shortTokens, "AND");
+      if (hitMap.size < limit && parsed.shortTokens.length > 1) runTokenLike(parsed.shortTokens, "OR");
     }
-    return hits;
+
+    return [...hitMap.values()]
+      .sort((a, b) => b.score - a.score || b.doc.updated_at_ms - a.doc.updated_at_ms)
+      .slice(0, limit);
   }
 
   purgeCompartment(compartmentId: string, opts?: { inExistingTx?: boolean; skipVacuum?: boolean }): number {
@@ -280,7 +376,8 @@ function applyCrossSpaceRedaction(
   callerSpaceId: string | null,
   discloseCrossSpace: boolean,
 ): GlobalSearchHit {
-  const isGlobalUnscoped = hit.spaceId === "global";
+  // Explicit unscoped-global check: NEVER confuse a real Space literally named "global" with unscoped global memory!
+  const isGlobalUnscoped = hit.isGlobalScope === true && hit.spaceId === null;
   const crossSpace = !isGlobalUnscoped && (callerSpaceId === null || hit.spaceId !== callerSpaceId);
   if (!crossSpace || discloseCrossSpace) {
     return GlobalSearchHitSchema.parse({ ...hit, crossSpace, redacted: false });
@@ -289,6 +386,7 @@ function applyCrossSpaceRedaction(
     entityKind: hit.entityKind,
     entityId: REDACTED_ID,
     spaceId: REDACTED_SPACE,
+    isGlobalScope: false,
     compartmentId: REDACTED_COMPARTMENT,
     title: REDACTED_TITLE,
     snippet: REDACTED_SNIPPET,
@@ -302,7 +400,7 @@ function applyCrossSpaceRedaction(
 
 /**
  * Cross-Entity Global Search (`F-03.03`):
- * Unifies millisecond FTS5 retrieval across Notes, Memories, Commitments, and Deliberations
+ * Unifies millisecond FTS5 trigram retrieval across Notes, Memories, Commitments, and Deliberations
  * with strict space/compartment access control and default cross-space redaction.
  */
 export function executeGlobalSearch(
@@ -330,7 +428,6 @@ export function executeGlobalSearch(
   const discloseCrossSpace = ctx.discloseCrossSpace === true;
   const rawHits: Array<Omit<GlobalSearchHit, "crossSpace" | "redacted">> = [];
 
-  // 1. Notes (FTS5)
   if (searchedKinds.includes("note") && sources.noteStore && (allowedSpaces === undefined || allowedSpaces.length > 0)) {
     const noteHits = sources.noteStore.searchNotes({
       query,
@@ -343,6 +440,7 @@ export function executeGlobalSearch(
         entityKind: "note",
         entityId: h.noteId,
         spaceId: h.spaceId,
+        isGlobalScope: false,
         compartmentId: h.compartmentId,
         title: h.title,
         snippet: highlightSnippet(h.snippet, query),
@@ -353,7 +451,6 @@ export function executeGlobalSearch(
     }
   }
 
-  // 2. Memories (FTS5 + real-name audit + memory_suppressions)
   if (searchedKinds.includes("memory") && sources.memoryStore) {
     const emptyAllowedCeiling = allowedSpaces !== undefined && allowedSpaces.length === 0;
     const memAllowCrossSpace = emptyAllowedCeiling ? false : allowCrossSpace;
@@ -373,10 +470,13 @@ export function executeGlobalSearch(
     for (const h of memHits) {
       if (compartmentFilter && h.entry.compartmentId !== compartmentFilter) continue;
       if (allowedSpaces !== undefined && h.entry.spaceId && !allowedSpaces.includes(h.entry.spaceId)) continue;
+      const entrySpaceId = h.entry.spaceId ?? null;
+      const isGlobalScope = h.entry.scope === "global" && entrySpaceId === null;
       rawHits.push({
         entityKind: "memory",
         entityId: h.entry.id,
-        spaceId: h.entry.spaceId ?? "global",
+        spaceId: entrySpaceId,
+        isGlobalScope,
         compartmentId: h.entry.compartmentId,
         title: h.entry.title,
         snippet: highlightSnippet(h.entry.content, query),
@@ -387,7 +487,6 @@ export function executeGlobalSearch(
     }
   }
 
-  // 3. Commitments (FTS5)
   if (searchedKinds.includes("commitment") && sources.commitmentStore && (allowedSpaces === undefined || allowedSpaces.length > 0)) {
     const cmtHits = sources.commitmentStore.searchCommitments({
       query,
@@ -401,6 +500,7 @@ export function executeGlobalSearch(
         entityKind: "commitment",
         entityId: c.id,
         spaceId: c.spaceId,
+        isGlobalScope: false,
         compartmentId: c.compartmentId,
         title: c.title,
         snippet: highlightSnippet(`${c.title} ${c.counterparty ?? ""} ${c.description ?? ""}`, query),
@@ -411,7 +511,6 @@ export function executeGlobalSearch(
     }
   }
 
-  // 4. Deliberations (FTS5 store + optional direct list)
   if (searchedKinds.includes("deliberation") && (allowedSpaces === undefined || allowedSpaces.length > 0)) {
     const seenDelibIds = new Set<string>();
     if (sources.deliberationStore) {
@@ -427,6 +526,7 @@ export function executeGlobalSearch(
           entityKind: "deliberation",
           entityId: doc.id,
           spaceId: doc.space_id,
+          isGlobalScope: false,
           compartmentId: doc.compartment_id,
           title: doc.question,
           snippet: highlightSnippet(`${doc.chosen_option} — ${doc.rationale}`, query),
@@ -437,23 +537,32 @@ export function executeGlobalSearch(
       }
     }
     if (sources.deliberations) {
-      const tokens = extractTokens(query.toLowerCase());
+      const parsedQuery = parseSearchQuery(query);
       for (const item of sources.deliberations) {
         const d = item.deliberation;
         if (seenDelibIds.has(d.id)) continue;
         if (allowedSpaces !== undefined && !allowedSpaces.includes(d.spaceId)) continue;
         if (compartmentFilter && item.compartmentId !== compartmentFilter) continue;
         const text = `${d.question} ${d.chosenOption} ${d.rationale} ${d.assumptions.join(" ")}`.toLowerCase();
-        const matches = tokens.length > 0 ? tokens.filter((t) => text.includes(t)).length : text.includes(query.toLowerCase()) ? 1 : 0;
+        const matches =
+          parsedQuery.allTokens.length > 0
+            ? parsedQuery.allTokens.filter((t) => text.includes(t.toLowerCase())).length
+            : text.includes(query.toLowerCase())
+              ? 1
+              : 0;
         if (matches === 0) continue;
         rawHits.push({
           entityKind: "deliberation",
           entityId: d.id,
           spaceId: d.spaceId,
+          isGlobalScope: false,
           compartmentId: item.compartmentId,
           title: d.question,
           snippet: highlightSnippet(`${d.chosenOption} — ${d.rationale}`, query),
-          score: Math.min(1, 0.4 + 0.5 * (matches / Math.max(1, tokens.length))),
+          score: scoreTextMatch(
+            { title: d.question, body: `${d.chosenOption} ${d.rationale}`, extra: d.assumptions.join(" ") },
+            parsedQuery,
+          ),
           updatedAtMs: d.updatedAtMs,
           metadata: { status: d.status, chosenOption: d.chosenOption },
         });

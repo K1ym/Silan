@@ -51,6 +51,7 @@ import { registerMemoryConsolidationRoutes } from "./routes-memory-consolidation
 import { registerMemoryRoutes } from "./routes-memory.ts";
 import { registerNoteRoutes } from "./routes-notes.ts";
 import { registerRuntimeRoutes } from "./routes-runtime.ts";
+import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
 import { registerSecurityRoutes } from "./routes-security.ts";
 import { registerSovereigntyRoutes } from "./routes-sovereignty.ts";
 import type { DaemonStore } from "./store.ts";
@@ -122,7 +123,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     return c.json({
       ok: true,
       status: "ready",
-      version: "0.3.0-backend",
+      version: "0.3.1-backend",
       chainValid: deps.startupReport.chainValid,
       startupPhases: deps.startupReport.phases,
       reconciledCount: deps.startupReport.reconciledEffects.length,
@@ -227,6 +228,39 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     }
     const parsed = await parseJsonBody(c.req.raw, CreateSpaceInputSchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    if (parsed.data.compartmentId === "cmp_global") {
+      return c.json({ error: "ReservedCompartmentId: 'cmp_global' is reserved for unscoped global memory" }, 403);
+    }
+    const targetCompartmentId =
+      parsed.data.compartmentId ??
+      (parsed.data.id ? (parsed.data.id === "global" ? "cmp_space_global" : `cmp_${parsed.data.id}`) : null);
+    if (targetCompartmentId) {
+      if (
+        deps.memoryStore.isCompartmentShredded(targetCompartmentId) ||
+        deps.store.isCompartmentShredded(targetCompartmentId) ||
+        deps.store.getPendingShredCompartment(targetCompartmentId) !== null
+      ) {
+        return c.json(
+          {
+            error: `CompartmentAlreadyShredded: compartment '${targetCompartmentId}' was crypto-shredded and cannot be reused`,
+          },
+          409,
+        );
+      }
+      const cognitionDb = deps.memoryStore.getDatabase();
+      const existingGlobalEntry = cognitionDb
+        .prepare(`SELECT 1 FROM memory_entries WHERE compartment_id = ? AND space_id IS NULL LIMIT 1`)
+        .get(targetCompartmentId);
+      const existingGlobalSup = cognitionDb
+        .prepare(`SELECT 1 FROM memory_suppressions WHERE compartment_id = ? AND space_id IS NULL LIMIT 1`)
+        .get(targetCompartmentId);
+      if (existingGlobalEntry !== undefined || existingGlobalSup !== undefined) {
+        return c.json(
+          { error: "CompartmentInUseByGlobalMemory: cannot bind a Space to a compartment holding unscoped global memory" },
+          409,
+        );
+      }
+    }
     try {
       const space = deps.store.createSpace(parsed.data, deps.kernel.getAuthorityEpoch());
       deps.kekManager.ensureCompartmentKek(deps.kernel, space.compartmentId);
@@ -331,8 +365,12 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const scope = resolveAuthorizedSpaceId(auth, parsed.data.spaceId);
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    if (!deps.store.getSpace(parsed.data.spaceId)) {
+    const targetSpace = deps.store.getSpace(parsed.data.spaceId);
+    if (!targetSpace) {
       return c.json({ error: "SpaceNotFound" }, 404);
+    }
+    if (isSpaceCompartmentShredded(deps, targetSpace)) {
+      return c.json({ error: `CompartmentShredded: compartment '${targetSpace.compartmentId}' was crypto-shredded` }, 410);
     }
     try {
       const mandate = deps.store.createMandate(parsed.data, deps.kernel.getAuthorityEpoch());
@@ -385,13 +423,20 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
 
   // --- Deliberations ---
   app.post("/api/deliberations", async (c) => {
+    const auth = c.get("auth");
+    if (!auth.isHuman) {
+      return c.json({ error: "SovereignGateDenied: deliberation creation requires human authority" }, 403);
+    }
     const parsed = await parseJsonBody(c.req.raw, CreateDeliberationInputSchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
-    const scope = resolveAuthorizedSpaceId(c.get("auth"), parsed.data.spaceId);
+    const scope = resolveAuthorizedSpaceId(auth, parsed.data.spaceId);
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     const targetSpace = deps.store.getSpace(parsed.data.spaceId);
     if (!targetSpace) {
       return c.json({ error: "SpaceNotFound" }, 404);
+    }
+    if (isSpaceCompartmentShredded(deps, targetSpace)) {
+      return c.json({ error: `CompartmentShredded: compartment '${targetSpace.compartmentId}' was crypto-shredded` }, 410);
     }
     if (parsed.data.flipConditions.some((fc) => fc.triggered)) {
       return c.json({ error: "ValidationError: new deliberation flipConditions cannot be pre-triggered" }, 400);
@@ -442,12 +487,18 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     if (!existing.flipConditions.some((fc) => fc.id === parsed.data.flipConditionId)) {
       return c.json({ error: "FlipConditionNotFound" }, 404);
     }
+    if (existing.status !== "active") {
+      return c.json({ error: "DeliberationAlreadyFlipped" }, 409);
+    }
 
     const previousEpoch = deps.kernel.getAuthorityEpoch();
     const authorityEpoch = deps.kernel.bumpAuthorityEpoch(true);
     const flipped = deps.store.flipDeliberation(existing.id, parsed.data, authorityEpoch);
+    if (!flipped) {
+      return c.json({ error: "DeliberationAlreadyFlipped" }, 409);
+    }
     const space = deps.store.getSpace(existing.spaceId);
-    if (flipped && space) {
+    if (space) {
       deps.deliberationSearchStore.indexDeliberation(flipped.deliberation, space.compartmentId);
     }
     return c.json({ ...flipped, previousEpoch, authorityEpoch });

@@ -84,6 +84,18 @@ export class MemorySuppressedError extends Error {
   }
 }
 
+export class CompartmentShreddedError extends Error {
+  readonly compartmentId: string;
+  readonly operation: string;
+
+  constructor(compartmentId: string, operation = "write") {
+    super(`CompartmentShredded: compartment '${compartmentId}' was crypto-shredded; ${operation} rejected`);
+    this.name = "CompartmentShreddedError";
+    this.compartmentId = compartmentId;
+    this.operation = operation;
+  }
+}
+
 export class IncompletePurgeError extends Error {
   readonly busy: number;
   readonly logPages: number;

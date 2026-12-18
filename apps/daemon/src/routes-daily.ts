@@ -29,6 +29,7 @@ import {
   resolveAuthorizedSpaceId,
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
 
 const CreateSpaceCommitmentBodySchema = z
   .object({
@@ -191,6 +192,9 @@ export function registerDailyRoutes(
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     const space = deps.store.getSpace(spaceId);
     if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    if (isSpaceCompartmentShredded(deps, space)) {
+      return c.json({ error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` }, 410);
+    }
 
     const scanRes = scanPayload(
       auth,
@@ -221,7 +225,7 @@ export function registerDailyRoutes(
         spaceId: space.id,
         entityId: commitment.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { status: commitment.status, posture: commitment.posture, dueAtMs: commitment.dueAtMs ?? null },
+        payload: { title: commitment.title, status: commitment.status, posture: commitment.posture, dueAtMs: commitment.dueAtMs ?? null },
       });
       return c.json({ commitment }, 201);
     } catch (err) {
@@ -297,6 +301,15 @@ export function registerDailyRoutes(
     return c.json({ items });
   });
 
+  app.get("/api/commitments/:id", (c) => {
+    const auth = c.get("auth");
+    const existing = deps.commitmentStore.getCommitment(c.req.param("id"));
+    if (!existing) return c.json({ error: "CommitmentNotFound" }, 404);
+    const scope = resolveAuthorizedSpaceId(auth, existing.spaceId);
+    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
+    return c.json({ commitment: existing });
+  });
+
   app.patch("/api/commitments/:id", async (c) => {
     const auth = c.get("auth");
     const id = c.req.param("id");
@@ -347,7 +360,7 @@ export function registerDailyRoutes(
         spaceId: current.spaceId,
         entityId: current.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { status: current.status, posture: current.posture, revision: current.revision },
+        payload: { title: current.title, status: current.status, posture: current.posture, revision: current.revision },
       });
       return c.json({ commitment: current });
     } catch (err) {
@@ -367,6 +380,9 @@ export function registerDailyRoutes(
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     const space = deps.store.getSpace(spaceId);
     if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    if (isSpaceCompartmentShredded(deps, space)) {
+      return c.json({ error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` }, 410);
+    }
 
     const parsed = await parseJsonBody(c.req.raw, TriggerMarginNoteBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);

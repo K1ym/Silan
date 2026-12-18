@@ -1,4 +1,5 @@
 import type { Commitment, Deliberation } from "../../contracts/src/index.ts";
+import type { FlipConditionMatchKind } from "./flip-matcher.ts";
 import type { ToolResultVault } from "./tool-compaction.ts";
 
 export type SignalKind =
@@ -30,6 +31,8 @@ export interface InboundSignal {
   receivedAtMs?: number;
   /** Explicitly treat this signal's payloadText as counter-evidence/observation for Reflection Beat. */
   isEvidence?: boolean;
+  /** Only authenticated human-originated signals may authorize advancing Ring-0 authority_epoch (default true for direct SDK calls). */
+  allowAuthorityEpochBump?: boolean;
 }
 
 export interface SignalBeatResult {
@@ -48,6 +51,10 @@ export interface EvidenceObservation {
   source: string;
   text: string;
   observedAtMs: number;
+  /** False when ingested by a non-human principal; restricts matches to needs_review only. */
+  allowAuthorityEpochBump?: boolean;
+  /** True for freeform chat prompts: only explicit `evidencePattern` hits may auto-flip; prose hits stay review-only. */
+  strictPatternOnly?: boolean;
 }
 
 export interface WorkBeatToolCall {
@@ -103,6 +110,18 @@ export interface AuthorityFlipEvent {
   triggerEvidence: string;
   reviewStatus: "needs_review";
   triggeredAtMs: number;
+  matchKind?: FlipConditionMatchKind;
+  allowAuthorityEpochBump?: boolean;
+}
+
+export interface ReviewFlaggedDeliberation {
+  deliberationId: string;
+  flipConditionId: string;
+  condition: string;
+  triggerEvidence: string;
+  matchKind: FlipConditionMatchKind;
+  reviewStatus: "needs_review";
+  reason: "loose_text_match" | "non_human_evidence_or_caller" | "chat_prompt_requires_explicit_evidence";
 }
 
 export interface FlipDetectionOutcome {
@@ -123,6 +142,8 @@ export interface ReflectionBeatInput {
   nowMs?: number;
   /** Commitments due within this horizon (default 24h) are flagged as dueSoon. */
   dueSoonWindowMs?: number;
+  /** Only authenticated human calls may advance Ring-0 authority_epoch (default true for direct SDK calls). */
+  allowAuthorityEpochBump?: boolean;
 }
 
 export interface ReflectionBeatResult {
@@ -131,7 +152,10 @@ export interface ReflectionBeatResult {
   overdueCommitments: Commitment[];
   dueSoonCommitments: Commitment[];
   triggeredFlips: FlipDetectionOutcome[];
+  reviewFlaggedDeliberations: ReviewFlaggedDeliberation[];
   updatedDeliberations: Deliberation[];
+  /** True when the per-beat wall-clock safety budget truncated remaining non-human/overflow evaluation; unevaluated queued items remain pending. */
+  budgetExhausted?: boolean;
 }
 
 export interface CognitiveRuntimeOptions {
@@ -139,10 +163,10 @@ export interface CognitiveRuntimeOptions {
   maxDedupEntries?: number;
   dedupWindowMs?: number;
   /**
-   * Callback triggered when new evidence hits an active Deliberation.flipConditions.
+   * Callback triggered when authoritative evidence hits an active Deliberation.flipConditions.
    * Typically calls Ring-0 kernel.bumpAuthorityEpoch(true) and returns the new authority_epoch
-   * so stale undispatched approvals automatically fail with RevokedPreDispatch.
+   * (or null when CAS detects the deliberation was already flipped concurrently).
    */
-  onAuthorityFlip?: (event: AuthorityFlipEvent) => Promise<number | void> | number | void;
+  onAuthorityFlip?: (event: AuthorityFlipEvent) => Promise<number | null | void> | number | null | void;
   estimateTokens?: (text: string) => number;
 }

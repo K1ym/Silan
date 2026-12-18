@@ -11,6 +11,7 @@ import {
   WorldScopeSchema,
 } from "../../../packages/contracts/src/index.ts";
 import {
+  CompartmentShreddedError,
   computeMemoryBudgets,
   CrossSpaceCheckpointError,
   CrossSpaceMemoryAccessError,
@@ -115,6 +116,16 @@ export function registerMemoryRoutes(
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const body = parsed.data;
 
+    if (body.scope === "bot" || body.scope === "botInSpace") {
+      return c.json(
+        {
+          error:
+            "LegacyScopeFrozen: scopes 'bot' and 'botInSpace' are frozen for new writes; use 'space', 'conversation', or 'global'",
+        },
+        400,
+      );
+    }
+
     // Server-derived provenance enforcement: non-human principals cannot forge human 'stated' or 'verified' provenance.
     if (!auth.isHuman && (body.provenance === "stated" || body.provenance === "verified")) {
       return c.json(
@@ -147,6 +158,20 @@ export function registerMemoryRoutes(
       if (isReservedCompartmentId(compartmentId)) {
         return c.json({ error: "ReservedCompartmentId" }, 403);
       }
+      if (deps.store.getSpaceByCompartment(compartmentId)) {
+        return c.json(
+          { error: "CompartmentMismatch: unscoped global memory cannot target a Space-owned compartment" },
+          403,
+        );
+      }
+    }
+
+    if (
+      deps.memoryStore.isCompartmentShredded(compartmentId) ||
+      deps.store.isCompartmentShredded(compartmentId) ||
+      deps.store.getPendingShredCompartment(compartmentId) !== null
+    ) {
+      return c.json({ error: `CompartmentShredded: compartment '${compartmentId}' was crypto-shredded` }, 410);
     }
 
     const scannerToUse = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
@@ -191,10 +216,18 @@ export function registerMemoryRoutes(
         spaceId: entry.spaceId ?? null,
         entityId: entry.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { scope: entry.scope, layer: entry.layer, revision: entry.revision },
+        payload: {
+          compartmentId: entry.compartmentId,
+          scope: entry.scope,
+          layer: entry.layer,
+          revision: entry.revision,
+        },
       });
       return c.json({ entry }, 201);
     } catch (err) {
+      if (err instanceof CompartmentShreddedError) {
+        return c.json({ error: err.message }, 410);
+      }
       if (err instanceof MemorySuppressedError) {
         return c.json({ error: "MemorySuppressed" }, 409);
       }
@@ -314,6 +347,12 @@ export function registerMemoryRoutes(
       }
       compartmentId = body.compartmentId ?? "cmp_global";
       if (isReservedCompartmentId(compartmentId)) return c.json({ error: "ReservedCompartmentId" }, 403);
+      if (deps.store.getSpaceByCompartment(compartmentId)) {
+        return c.json(
+          { error: "CompartmentMismatch: global suppression cannot target a Space-owned compartment" },
+          403,
+        );
+      }
     }
 
     try {
@@ -334,7 +373,11 @@ export function registerMemoryRoutes(
         spaceId: effectiveSpaceId,
         entityId: suppression.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { scope: suppression.scope, blockAllProvenance: suppression.blockAllProvenance },
+        payload: {
+          compartmentId: suppression.compartmentId,
+          scope: suppression.scope,
+          blockAllProvenance: suppression.blockAllProvenance,
+        },
       });
       return c.json({ suppression }, 201);
     } catch (err) {
@@ -376,6 +419,16 @@ export function registerMemoryRoutes(
     if (scopeCheck.spaceId) {
       const space = deps.store.getSpace(scopeCheck.spaceId);
       if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+      if (
+        deps.memoryStore.isCompartmentShredded(space.compartmentId) ||
+        deps.store.isCompartmentShredded(space.compartmentId) ||
+        deps.store.getPendingShredCompartment(space.compartmentId) !== null
+      ) {
+        return c.json(
+          { error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` },
+          410,
+        );
+      }
       touched.push(space.compartmentId);
     }
     try {
@@ -388,6 +441,7 @@ export function registerMemoryRoutes(
       });
       return c.json({ checkpoint }, 201);
     } catch (err) {
+      if (err instanceof CompartmentShreddedError) return c.json({ error: err.message }, 410);
       if (err instanceof CrossSpaceCheckpointError) return c.json({ error: err.message }, 403);
       return c.json({ error: err instanceof Error ? err.message : "SaveCheckpointFailed" }, 400);
     }

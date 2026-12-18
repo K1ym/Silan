@@ -230,6 +230,7 @@ export const SituationFrameSchema = z
     recentFileChanges: z.array(SituationFileChangeSchema).max(12).default([]),
     openCommitments: z.array(SituationCommitmentRefSchema).max(8).default([]),
     latestDeliberation: SituationDeliberationRefSchema.optional(),
+    flipAlerts: z.array(z.string().trim().min(1).max(160)).max(4).optional(),
     activeBlockers: z.array(z.string().trim().min(1).max(160)).max(6).default([]),
   })
   .strict()

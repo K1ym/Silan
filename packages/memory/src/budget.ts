@@ -58,7 +58,7 @@ function truncateCodePoints(text: string, maxChars: number): string {
   return `${chars.slice(0, maxChars - 1).join("")}…`;
 }
 
-function formatL0EntryBlock(entry: ProjectedMemoryEntry): string {
+export function formatL0EntryBlock(entry: ProjectedMemoryEntry): string {
   const scopeTag = entry.spaceId ? `${entry.scope}:${entry.spaceId}` : entry.scope;
   const pinMark = entry.pinned ? " [pinned]" : "";
   const title = collapseWhitespace(entry.title);
@@ -67,7 +67,7 @@ function formatL0EntryBlock(entry: ProjectedMemoryEntry): string {
   return `- [${entry.id}@r${entry.revision}] (${scopeTag})${pinMark} ${title}: ${content} (evidence: "${quote}")`;
 }
 
-function formatL1SingleLine(entry: ProjectedMemoryEntry): string {
+export function formatL1SingleLine(entry: ProjectedMemoryEntry): string {
   const scopeTag = entry.spaceId ? `${entry.scope}:${entry.spaceId}` : entry.scope;
   const title = truncateCodePoints(collapseWhitespace(entry.title), 72);
   const preview = truncateCodePoints(collapseWhitespace(entry.content), 96);
@@ -75,7 +75,7 @@ function formatL1SingleLine(entry: ProjectedMemoryEntry): string {
   return `- [${entry.id}] (${scopeTag}) ${title} — ${preview}${tags}`;
 }
 
-function buildL1OverflowHint(truncatedCount: number): string {
+export function buildL1OverflowHint(truncatedCount: number): string {
   return `[+${truncatedCount} more memories truncated; call searchMemory or openMemory to inspect]`;
 }
 
@@ -86,7 +86,9 @@ export function assembleL0WithinBudget(
   candidates: readonly ProjectedMemoryEntry[],
   budgetTokens: number,
   tokenEstimator: (text: string) => number = estimateMemoryTokens,
+  totalCandidateCount?: number,
 ): AssembledL0Result {
+  const effectiveTotal = Math.max(candidates.length, totalCandidateCount ?? candidates.length);
   const selected: ProjectedMemoryEntry[] = [];
   const blocks: string[] = [];
 
@@ -115,7 +117,7 @@ export function assembleL0WithinBudget(
     budgetTokens,
     usedTokens: tokenEstimator(text),
     entries: selected,
-    truncatedCount: Math.max(0, candidates.length - selected.length),
+    truncatedCount: Math.max(0, effectiveTotal - selected.length),
     text,
   };
 }
@@ -128,14 +130,16 @@ export function assembleL1CatalogWithinBudget(
   candidates: readonly ProjectedMemoryEntry[],
   budgetTokens: number,
   tokenEstimator: (text: string) => number = estimateMemoryTokens,
+  totalCandidateCount?: number,
 ): AssembledL1Result {
+  const effectiveTotal = Math.max(candidates.length, totalCandidateCount ?? candidates.length);
   const items: L1CatalogItem[] = [];
   const lines: string[] = [];
 
   for (let i = 0; i < candidates.length; i++) {
     const entry = candidates[i];
     const line = formatL1SingleLine(entry);
-    const remainingIfAdded = candidates.length - (i + 1);
+    const remainingIfAdded = effectiveTotal - (i + 1);
     const trialLines = [...lines, line];
     if (remainingIfAdded > 0) {
       trialLines.push(buildL1OverflowHint(remainingIfAdded));
@@ -158,7 +162,7 @@ export function assembleL1CatalogWithinBudget(
     }
   }
 
-  const truncatedCount = Math.max(0, candidates.length - items.length);
+  const truncatedCount = Math.max(0, effectiveTotal - items.length);
   let overflowHint: string | null = null;
   if (truncatedCount > 0) {
     const hint = buildL1OverflowHint(truncatedCount);
@@ -171,7 +175,7 @@ export function assembleL1CatalogWithinBudget(
       while (items.length > 0) {
         items.pop();
         lines.pop();
-        const nextTruncated = candidates.length - items.length;
+        const nextTruncated = effectiveTotal - items.length;
         const nextHint = buildL1OverflowHint(nextTruncated);
         const candidateText = lines.length > 0 ? `${lines.join("\n")}\n${nextHint}` : nextHint;
         if (tokenEstimator(candidateText) <= budgetTokens) {
@@ -181,7 +185,7 @@ export function assembleL1CatalogWithinBudget(
         }
       }
       if (!overflowHint) {
-        const finalHint = buildL1OverflowHint(candidates.length - items.length);
+        const finalHint = buildL1OverflowHint(effectiveTotal - items.length);
         overflowHint = finalHint;
         if (tokenEstimator(finalHint) <= budgetTokens) {
           lines.push(finalHint);
@@ -195,7 +199,7 @@ export function assembleL1CatalogWithinBudget(
     budgetTokens,
     usedTokens: tokenEstimator(text),
     items,
-    truncatedCount: Math.max(0, candidates.length - items.length),
+    truncatedCount: Math.max(0, effectiveTotal - items.length),
     overflowHint,
     text,
   };

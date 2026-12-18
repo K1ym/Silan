@@ -280,13 +280,13 @@ export function inspectRing0AuditSummary(
 }
 
 /**
- * Unified atomic compartment crypto-shredding across ALL stores in dataDir:
- *  1. Ring-0 Microkernel records + KEK destruction (preserving KEK and upper-layer space data if ANY legal hold survives per B08,
- *     and recording `pending_shred_compartments` in DaemonStore per R3-NB-3)
+ * Multi-DB staged compartment crypto-shredding with durable pre-shred recovery intent across ALL stores in dataDir:
+ *  0. Persist `pending_shred_compartments` intent BEFORE the first irreversible Ring-0 shred call (closes crash window)
+ *  1. Ring-0 Microkernel records + KEK destruction (preserving KEK and upper-layer space data if ANY legal hold survives per B08)
  *  2. Hardened pre-image snapshots (`R3-NB-1`) & full space vault credential metadata + `.sec` purge (`R3-NB-2`)
- *  3. Ring-1.5 cognition.sqlite (Memory + FTS5 + Synthesis + Tensions + Notes/FTS5 + Commitments/FTS5 + MarginNotes + DeliberationSearch + PreferenceSamples + WAL TRUNCATE + VACUUM)
+ *  3. Ring-1.5 cognition.sqlite (Memory + FTS5 trigram + Synthesis + Tensions + Notes/FTS5 + Commitments/FTS5 + MarginNotes + DeliberationSearch + PreferenceSamples + shred tombstone + WAL TRUNCATE + VACUUM)
  *  4. IME inbox (`ime.sqlite`) + WebClipper (`clipper.sqlite`) + WAL TRUNCATE + VACUUM
- *  5. DaemonStore daemon.sqlite (mandates, deliberations, commitments, chat_turns, daemon_events, tombstoned space row, pending_shred + WAL TRUNCATE + VACUUM)
+ *  5. DaemonStore daemon.sqlite (mandates, deliberations, commitments, chat_turns, daemon_events, tombstoned space row, shred tombstone + WAL TRUNCATE + VACUUM; clears pending_shred ONLY after every stage passes)
  *  6. In-memory CognitiveRuntime pending evidence for the owning Space
  */
 export function executeCompartmentShred(params: {
@@ -342,6 +342,13 @@ export function executeCompartmentShred(params: {
 
   const shreddedRecordIds: string[] = [];
   const pendingHoldRecordIds: string[] = [];
+
+  // Persist durable shred intent BEFORE the first irreversible Ring-0 shredRecord() call
+  // so crash recovery on reboot always finishes staged multi-DB erasure.
+  store.markPendingShredCompartment(compartmentId, owningSpace?.id ?? null, [
+    ...heldTargets,
+    ...shreddableTargets,
+  ]);
 
   for (const rid of heldTargets) {
     const res = kernel.shredRecord(rid, { skipVacuum: true });

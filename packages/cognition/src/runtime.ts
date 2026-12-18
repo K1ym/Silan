@@ -1,11 +1,18 @@
 import crypto from "node:crypto";
-import type { Commitment, Deliberation, FlipCondition } from "../../contracts/src/index.ts";
+import type { Commitment, Deliberation } from "../../contracts/src/index.ts";
 import { DeliberationSchema } from "../../contracts/src/index.ts";
+import {
+  evaluateFlipConditionMatch,
+  isHypotheticalOrInterrogative,
+  isStructuredTelemetryEnvelope,
+  matchesFlipCondition,
+  normalizeFlipText,
+  type FlipConditionMatchKind,
+} from "./flip-matcher.ts";
+import { evaluateReflectionDeliberations } from "./reflection-beat.ts";
 import type {
-  AuthorityFlipEvent,
   CognitiveRuntimeOptions,
   EvidenceObservation,
-  FlipDetectionOutcome,
   InboundSignal,
   ReflectionBeatInput,
   ReflectionBeatResult,
@@ -19,92 +26,31 @@ import type {
 import { ToolResultNotFoundError, ToolResultVault } from "./tool-compaction.ts";
 import type { ToolResultVaultOptions } from "./tool-compaction.ts";
 
+export {
+  evaluateFlipConditionMatch,
+  isHypotheticalOrInterrogative,
+  isStructuredTelemetryEnvelope,
+  matchesFlipCondition,
+  type FlipConditionMatchKind,
+};
 export * from "./runtime-types.ts";
 
 const CLOSED_COMMITMENTS = new Set<Commitment["status"]>(["fulfilled", "released", "cancelled"]);
-
-const CONDITION_STOPWORDS = new Set([
-  "the", "and", "for", "that", "with", "this", "from", "into", "when", "than", "then",
-  "are", "was", "were", "will", "would", "could", "should", "have", "has", "been",
-  "exceeds", "exceed", "above", "below", "under", "over", "if", "is", "be", "to", "of", "in", "on", "at",
-]);
-
-function normalizeText(value: string): string {
-  return value.toLowerCase().replace(/\s+/g, " ").trim();
-}
+const MAX_HUMAN_PENDING_PER_SPACE = 64;
+const MAX_HUMAN_PENDING_GLOBAL = 256;
+const MAX_BOT_PENDING_PER_SPACE = 16;
+const MAX_BOT_PENDING_GLOBAL = 64;
 
 function classifySignal(signal: InboundSignal): { category: SignalCategory; urgency: SignalUrgency } {
-  switch (signal.kind) {
-    case "user_message":
-      return { category: "user_turn", urgency: "high" };
-    case "evidence_observation":
-      return { category: "evidence", urgency: "high" };
-    case "approval_event":
-      return { category: "approval", urgency: "high" };
-    case "commitment_update":
-      return { category: "commitment", urgency: "normal" };
-    case "file_change":
-      return { category: "file_change", urgency: "normal" };
-    case "timer_tick":
-      return { category: "system_tick", urgency: "low" };
-  }
-}
-
-function isSafeRegexPattern(pattern: string): boolean {
-  if (pattern.length === 0 || pattern.length > 200) return false;
-  if (/\([^)]*[+*][^)]*\)[+*{]/.test(pattern)) return false;
-  if (/\(\?:[^)]*[+*][^)]*\)[+*{]/.test(pattern)) return false;
-  return true;
-}
-
-function extractSignificantTokens(text: string): string[] {
-  const raw = text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
-  return [...new Set(raw.filter((t) => t.length >= 2 && !CONDITION_STOPWORDS.has(t)))];
-}
-
-/**
- * Deterministic zero-LLM matcher evaluating whether an evidence observation triggers a FlipCondition.
- */
-export function matchesFlipCondition(condition: FlipCondition, evidenceText: string): boolean {
-  const normalizedEvidence = normalizeText(evidenceText);
-  if (!normalizedEvidence) return false;
-
-  if (condition.evidencePattern && condition.evidencePattern.trim().length > 0) {
-    const rawPattern = condition.evidencePattern.trim();
-    const regexLiteral = /^\/(.+)\/([gimsuy]*)$/.exec(rawPattern);
-    if (regexLiteral) {
-      const body = regexLiteral[1];
-      const flags = regexLiteral[2].replace(/[gy]/g, "");
-      if (isSafeRegexPattern(body)) {
-        try {
-          return new RegExp(body, flags || "i").test(evidenceText);
-        } catch {
-          // Fall through to literal match on invalid regex syntax
-        }
-      }
-    }
-
-    const normalizedPattern = normalizeText(rawPattern);
-    if (normalizedEvidence.includes(normalizedPattern)) return true;
-
-    const patTokens = extractSignificantTokens(rawPattern);
-    if (patTokens.length >= 2 && patTokens.every((t) => normalizedEvidence.includes(t))) {
-      return true;
-    }
-    return false;
-  }
-
-  const normalizedCond = normalizeText(condition.condition);
-  if (normalizedEvidence.includes(normalizedCond)) return true;
-
-  const condTokens = extractSignificantTokens(condition.condition);
-  if (condTokens.length === 0) return false;
-  let hits = 0;
-  for (const tok of condTokens) {
-    if (normalizedEvidence.includes(tok)) hits += 1;
-  }
-  const required = condTokens.length === 1 ? 1 : Math.max(2, Math.ceil(condTokens.length * 0.6));
-  return hits >= required;
+  const map: Record<InboundSignal["kind"], { category: SignalCategory; urgency: SignalUrgency }> = {
+    user_message: { category: "user_turn", urgency: "high" },
+    evidence_observation: { category: "evidence", urgency: "high" },
+    approval_event: { category: "approval", urgency: "high" },
+    commitment_update: { category: "commitment", urgency: "normal" },
+    file_change: { category: "file_change", urgency: "normal" },
+    timer_tick: { category: "system_tick", urgency: "low" },
+  };
+  return map[signal.kind];
 }
 
 /**
@@ -121,8 +67,11 @@ export class CognitiveRuntime {
   private readonly dedupWindowMs: number;
   private readonly onAuthorityFlip?: CognitiveRuntimeOptions["onAuthorityFlip"];
   private readonly estimateTokens?: (text: string) => number;
-  private readonly seenSignals = new Map<string, number>();
-  private readonly pendingEvidence: EvidenceObservation[] = [];
+  private readonly seenHumanSignals = new Map<string, number>();
+  private readonly seenBotSignals = new Map<string, number>();
+  private readonly pendingHumanEvidence: EvidenceObservation[] = [];
+  private readonly pendingBotEvidence: EvidenceObservation[] = [];
+  private readonly evaluatedCondKeysByEvidence = new WeakMap<EvidenceObservation, Set<string>>();
   private readonly reviewStatusByDeliberation = new Map<string, "ok" | "needs_review">();
 
   constructor(opts: CognitiveRuntimeOptions = {}) {
@@ -142,42 +91,50 @@ export class CognitiveRuntime {
   }
 
   getPendingEvidenceCount(spaceId?: string): number {
-    if (!spaceId) return this.pendingEvidence.length;
-    return this.pendingEvidence.filter((e) => e.spaceId === spaceId).length;
+    if (!spaceId) return this.pendingHumanEvidence.length + this.pendingBotEvidence.length;
+    return (
+      this.pendingHumanEvidence.filter((e) => e.spaceId === spaceId).length +
+      this.pendingBotEvidence.filter((e) => e.spaceId === spaceId).length
+    );
   }
 
   /** Clears queued in-memory evidence & cached review flags for a shredded space. */
   purgeSpaceState(spaceId: string, deliberationIds?: readonly string[]): number {
-    const before = this.pendingEvidence.length;
-    let writeIdx = 0;
-    for (let i = 0; i < this.pendingEvidence.length; i++) {
-      if (this.pendingEvidence[i].spaceId !== spaceId) {
-        this.pendingEvidence[writeIdx++] = this.pendingEvidence[i];
+    const before = this.pendingHumanEvidence.length + this.pendingBotEvidence.length;
+    for (const queue of [this.pendingHumanEvidence, this.pendingBotEvidence]) {
+      let writeIdx = 0;
+      for (let i = 0; i < queue.length; i++) {
+        if (queue[i].spaceId !== spaceId) {
+          queue[writeIdx++] = queue[i];
+        }
       }
+      queue.length = writeIdx;
     }
-    this.pendingEvidence.length = writeIdx;
     if (deliberationIds) {
       for (const id of deliberationIds) {
         this.reviewStatusByDeliberation.delete(id);
       }
     }
-    return before - this.pendingEvidence.length;
+    return before - (this.pendingHumanEvidence.length + this.pendingBotEvidence.length);
   }
 
   /** Signal Beat: deterministic inbound dedup & classification (0 LLM calls). */
   ingestSignal(signal: InboundSignal): SignalBeatResult {
     const now = signal.receivedAtMs ?? this.nowMs();
     const signalId = signal.id ?? `sig_${crypto.randomUUID().slice(0, 12)}`;
+    const isHumanLane = signal.allowAuthorityEpochBump !== false;
+    const laneTag = isHumanLane ? "human" : "bot";
     const dedupKey = signal.idempotencyKey
-      ? `idem:${signal.spaceId}:${signal.idempotencyKey}`
-      : `hash:${crypto
+      ? `idem:${laneTag}:${signal.spaceId}:${signal.idempotencyKey}`
+      : `hash:${laneTag}:${crypto
           .createHash("sha256")
-          .update(`${signal.spaceId}|${signal.kind}|${signal.source}|${normalizeText(signal.payloadText)}`)
+          .update(`${laneTag}|${signal.spaceId}|${signal.kind}|${signal.source}|${normalizeFlipText(signal.payloadText)}`)
           .digest("hex")
           .slice(0, 24)}`;
 
+    const seenMap = isHumanLane ? this.seenHumanSignals : this.seenBotSignals;
     const { category, urgency } = classifySignal(signal);
-    const prevTs = this.seenSignals.get(dedupKey);
+    const prevTs = seenMap.get(dedupKey);
     if (prevTs !== undefined && (this.dedupWindowMs === 0 || now - prevTs <= this.dedupWindowMs)) {
       return {
         signalId,
@@ -190,27 +147,45 @@ export class CognitiveRuntime {
       };
     }
 
-    if (this.seenSignals.size >= this.maxDedupEntries) {
-      for (const [k, ts] of this.seenSignals.entries()) {
+    if (seenMap.size >= this.maxDedupEntries) {
+      for (const [k, ts] of seenMap.entries()) {
         if (this.dedupWindowMs > 0 && now - ts > this.dedupWindowMs) {
-          this.seenSignals.delete(k);
+          seenMap.delete(k);
         }
       }
-      if (this.seenSignals.size >= this.maxDedupEntries) {
-        const oldestKey = this.seenSignals.keys().next().value;
-        if (oldestKey !== undefined) this.seenSignals.delete(oldestKey);
+      if (seenMap.size >= this.maxDedupEntries) {
+        const oldestKey = seenMap.keys().next().value;
+        if (oldestKey !== undefined) seenMap.delete(oldestKey);
       }
     }
-    this.seenSignals.set(dedupKey, now);
+    seenMap.set(dedupKey, now);
 
     const isEvidence = category === "evidence" || signal.isEvidence === true;
     if (isEvidence && signal.payloadText.trim().length > 0) {
-      this.pendingEvidence.push({
+      // Physically separate human vs non-human queue arrays: non-human evidence can NEVER evict,
+      // collide with, or touch human evidence even if caller-supplied `signal.id` matches!
+      const queue = isHumanLane ? this.pendingHumanEvidence : this.pendingBotEvidence;
+      const spaceCap = isHumanLane ? MAX_HUMAN_PENDING_PER_SPACE : MAX_BOT_PENDING_PER_SPACE;
+      const globalCap = isHumanLane ? MAX_HUMAN_PENDING_GLOBAL : MAX_BOT_PENDING_GLOBAL;
+      let laneSpaceCount = 0;
+      for (const item of queue) {
+        if (item.spaceId === signal.spaceId) laneSpaceCount += 1;
+      }
+      if (laneSpaceCount >= spaceCap) {
+        const oldestInSpace = queue.findIndex((item) => item.spaceId === signal.spaceId);
+        if (oldestInSpace !== -1) queue.splice(oldestInSpace, 1);
+      } else if (queue.length >= globalCap) {
+        queue.shift();
+      }
+      queue.push({
         id: signalId,
         spaceId: signal.spaceId,
         source: signal.source,
         text: signal.payloadText.trim(),
         observedAtMs: now,
+        ...(signal.allowAuthorityEpochBump !== undefined
+          ? { allowAuthorityEpochBump: signal.allowAuthorityEpochBump }
+          : {}),
       });
     }
 
@@ -386,15 +361,19 @@ export class CognitiveRuntime {
     }
   }
 
-  private dropConsumedEvidenceIds(ids: ReadonlySet<string>): void {
-    if (ids.size === 0) return;
-    let writeIdx = 0;
-    for (let i = 0; i < this.pendingEvidence.length; i++) {
-      if (!ids.has(this.pendingEvidence[i].id)) {
-        this.pendingEvidence[writeIdx++] = this.pendingEvidence[i];
+  private dropConsumedEvidence(consumed: ReadonlySet<EvidenceObservation>, includeHuman: boolean): void {
+    if (consumed.size === 0) return;
+    const compact = (queue: EvidenceObservation[]) => {
+      let writeIdx = 0;
+      for (let i = 0; i < queue.length; i++) {
+        if (!consumed.has(queue[i])) {
+          queue[writeIdx++] = queue[i];
+        }
       }
-    }
-    this.pendingEvidence.length = writeIdx;
+      queue.length = writeIdx;
+    };
+    if (includeHuman) compact(this.pendingHumanEvidence);
+    compact(this.pendingBotEvidence);
   }
 
   /**
@@ -428,6 +407,7 @@ export class CognitiveRuntime {
         overdueCommitments,
         dueSoonCommitments,
         triggeredFlips: [],
+        reviewFlaggedDeliberations: [],
         updatedDeliberations: [],
       };
     }
@@ -439,112 +419,36 @@ export class CognitiveRuntime {
       if (d.status === "active") evaluatedSpaces.add(d.spaceId);
     }
 
-    const queuedCandidates = this.pendingEvidence.filter(
-      (ev) => (!input.spaceId || ev.spaceId === input.spaceId) && evaluatedSpaces.has(ev.spaceId),
-    );
-    const queuedIdSet = new Set(queuedCandidates.map((e) => e.id));
-    const allEvidence = [...queuedCandidates, ...(input.evidence ?? [])];
-
-    const triggeredFlips: FlipDetectionOutcome[] = [];
-    const updatedDeliberations: Deliberation[] = [];
-    const consumedQueuedIds = new Set<string>();
-
+    const callerCanAdvanceEpoch = input.allowAuthorityEpochBump !== false;
+    const matchesSpace = (ev: EvidenceObservation) =>
+      (!input.spaceId || ev.spaceId === input.spaceId) && evaluatedSpaces.has(ev.spaceId);
+    const queuedCandidates: EvidenceObservation[] = callerCanAdvanceEpoch
+      ? [...this.pendingHumanEvidence.filter(matchesSpace), ...this.pendingBotEvidence.filter(matchesSpace)]
+      : this.pendingBotEvidence.filter(matchesSpace);
+    let consumedQueued = new Set<EvidenceObservation>();
     try {
-      for (const dlb of parsedDeliberations) {
-        if ((input.spaceId && dlb.spaceId !== input.spaceId) || dlb.status !== "active") {
-          updatedDeliberations.push(dlb);
-          continue;
-        }
-
-        const spaceEvidence = allEvidence.filter((e) => e.spaceId === dlb.spaceId);
-        let matchedCond: FlipCondition | null = null;
-        let matchedEvidence: EvidenceObservation | null = null;
-
-        outer: for (const cond of dlb.flipConditions) {
-          if (cond.triggered) continue;
-          for (const ev of spaceEvidence) {
-            if (matchesFlipCondition(cond, ev.text)) {
-              matchedCond = cond;
-              matchedEvidence = ev;
-              break outer;
-            }
-          }
-        }
-
-        if (!matchedCond || !matchedEvidence) {
-          updatedDeliberations.push(dlb);
-          continue;
-        }
-
-        const flipEvent: AuthorityFlipEvent = {
-          spaceId: dlb.spaceId,
-          deliberationId: dlb.id,
-          mandateId: dlb.mandateId,
-          flipConditionId: matchedCond.id,
-          condition: matchedCond.condition,
-          triggerEvidence: matchedEvidence.text,
-          reviewStatus: "needs_review",
-          triggeredAtMs: now,
-        };
-
-        // Invoke callback BEFORE marking queued evidence consumed so retries never lose evidence on failure.
-        const maybeEpoch = this.onAuthorityFlip ? await this.onAuthorityFlip(flipEvent) : undefined;
-        const newAuthorityEpoch =
-          typeof maybeEpoch === "number" && Number.isInteger(maybeEpoch) && maybeEpoch >= 1
-            ? maybeEpoch
-            : undefined;
-
-        this.reviewStatusByDeliberation.set(dlb.id, "needs_review");
-        if (queuedIdSet.has(matchedEvidence.id)) {
-          consumedQueuedIds.add(matchedEvidence.id);
-        }
-
-        const updatedConditions: FlipCondition[] = dlb.flipConditions.map((c) =>
-          c.id === matchedCond!.id
-            ? {
-                ...c,
-                triggered: true,
-                triggeredAtMs: now,
-                triggerEvidence: matchedEvidence!.text,
-              }
-            : c,
-        );
-
-        const flippedDlb = DeliberationSchema.parse({
-          ...dlb,
-          status: "flipped",
-          authorityEpoch: newAuthorityEpoch ?? dlb.authorityEpoch,
-          flipConditions: updatedConditions,
-          updatedAtMs: Math.max(dlb.updatedAtMs, now),
-        });
-
-        updatedDeliberations.push(flippedDlb);
-        triggeredFlips.push({
-          deliberation: flippedDlb,
-          flipConditionId: matchedCond.id,
-          condition: matchedCond.condition,
-          triggerEvidence: matchedEvidence.text,
-          reviewStatus: "needs_review",
-          authorityEpochAdvanced: newAuthorityEpoch !== undefined,
-          newAuthorityEpoch,
-        });
-      }
-
-      // All active deliberations completed cleanly -> mark all evaluated queued items consumed.
-      for (const ev of queuedCandidates) {
-        consumedQueuedIds.add(ev.id);
-      }
+      const outcome = await evaluateReflectionDeliberations({
+        input,
+        parsedDeliberations,
+        queuedCandidates,
+        now,
+        evaluatedCondKeysByEvidence: this.evaluatedCondKeysByEvidence,
+        onAuthorityFlip: this.onAuthorityFlip,
+        setReviewStatus: (id, st) => this.reviewStatusByDeliberation.set(id, st),
+      });
+      consumedQueued = outcome.consumedQueued;
+      return {
+        llmCalls: 0,
+        checkedAtMs: now,
+        overdueCommitments,
+        dueSoonCommitments,
+        triggeredFlips: outcome.triggeredFlips,
+        reviewFlaggedDeliberations: outcome.reviewFlaggedDeliberations,
+        updatedDeliberations: outcome.updatedDeliberations,
+        ...(outcome.budgetExhausted ? { budgetExhausted: true } : {}),
+      };
     } finally {
-      this.dropConsumedEvidenceIds(consumedQueuedIds);
+      this.dropConsumedEvidence(consumedQueued, callerCanAdvanceEpoch);
     }
-
-    return {
-      llmCalls: 0,
-      checkedAtMs: now,
-      overdueCommitments,
-      dueSoonCommitments,
-      triggeredFlips,
-      updatedDeliberations,
-    };
   }
 }

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { IdSchema } from "../../contracts/src/index.ts";
 import type { CheckpointRow } from "./schema.ts";
-import { CrossSpaceCheckpointError, IncompletePurgeError } from "./types.ts";
+import { CompartmentShreddedError, CrossSpaceCheckpointError, IncompletePurgeError } from "./types.ts";
 import type {
   ConversationCheckpoint,
   PurgeCompartmentResult,
@@ -48,6 +48,14 @@ export function runStrictWalTruncateAndVacuum(
   }
 }
 
+export function isCompartmentShreddedInDb(db: DatabaseSync, compartmentId: string): boolean {
+  return (
+    db
+      .prepare(`SELECT compartment_id FROM memory_shredded_compartments WHERE compartment_id = ?`)
+      .get(compartmentId) !== undefined
+  );
+}
+
 export function linkExistingCheckpointCompartment(
   db: DatabaseSync,
   conversationId: string,
@@ -56,10 +64,14 @@ export function linkExistingCheckpointCompartment(
   tsMs: number,
   callerSpaceId?: string | null,
 ): void {
+  if (isCompartmentShreddedInDb(db, compartmentId)) return;
   const exists = db
-    .prepare(`SELECT conversation_id, space_id FROM conversation_checkpoints WHERE conversation_id = ?`)
-    .get(conversationId) as { conversation_id: string; space_id: string | null } | undefined;
+    .prepare(`SELECT conversation_id, space_id, valid, invalidated_reason FROM conversation_checkpoints WHERE conversation_id = ?`)
+    .get(conversationId) as
+    | { conversation_id: string; space_id: string | null; valid: number; invalidated_reason: string | null }
+    | undefined;
   if (!exists) return;
+  if (exists.valid === 0 && exists.invalidated_reason === "compartment_shred") return;
   // Never allow another space's memory write or read to attach its compartment to a foreign checkpoint.
   if (callerSpaceId !== undefined && (exists.space_id ?? null) !== (callerSpaceId ?? null)) {
     return;
@@ -104,11 +116,98 @@ export function saveCheckpointInTx(
   const spaceId = input.spaceId ?? null;
 
   const existing = db
-    .prepare(`SELECT space_id, checkpoint_version, created_at_ms FROM conversation_checkpoints WHERE conversation_id = ?`)
-    .get(conversationId) as { space_id: string | null; checkpoint_version: number; created_at_ms: number } | undefined;
+    .prepare(
+      `SELECT space_id, checkpoint_version, created_at_ms, valid, invalidated_reason
+       FROM conversation_checkpoints WHERE conversation_id = ?`,
+    )
+    .get(conversationId) as
+    | {
+        space_id: string | null;
+        checkpoint_version: number;
+        created_at_ms: number;
+        valid: number;
+        invalidated_reason: string | null;
+      }
+    | undefined;
 
+  if (existing && existing.valid === 0 && existing.invalidated_reason === "compartment_shred") {
+    const safeRef = existing.space_id === spaceId ? (input.touchedCompartments?.[0] ?? spaceId ?? conversationId) : conversationId;
+    throw new CompartmentShreddedError(safeRef, "checkpoint_save");
+  }
   if (existing && existing.space_id !== spaceId) {
     throw new CrossSpaceCheckpointError(conversationId);
+  }
+
+  const readCompartments = new Set<string>(input.touchedCompartments ?? []);
+  const existingLinks = db
+    .prepare(`SELECT DISTINCT compartment_id FROM checkpoint_compartments WHERE conversation_id = ?`)
+    .all(conversationId) as Array<{ compartment_id: string }>;
+  for (const r of existingLinks) readCompartments.add(r.compartment_id);
+
+  const readRows = (
+    spaceId !== null
+      ? db
+          .prepare(
+            `SELECT DISTINCT target_compartment_id FROM memory_access_log
+             WHERE caller_conversation_id = ? AND allowed = 1 AND target_compartment_id IS NOT NULL
+               AND (caller_space_id = ? OR caller_space_id IS NULL)`,
+          )
+          .all(conversationId, spaceId)
+      : db
+          .prepare(
+            `SELECT DISTINCT target_compartment_id FROM memory_access_log
+             WHERE caller_conversation_id = ? AND allowed = 1 AND target_compartment_id IS NOT NULL`,
+          )
+          .all(conversationId)
+  ) as Array<{ target_compartment_id: string }>;
+  for (const r of readRows) readCompartments.add(r.target_compartment_id);
+
+  const producedRows = (
+    spaceId !== null
+      ? db
+          .prepare(
+            `SELECT DISTINCT compartment_id FROM memory_entries
+             WHERE conversation_id = ? AND (space_id = ? OR space_id IS NULL)`,
+          )
+          .all(conversationId, spaceId)
+      : db
+          .prepare(`SELECT DISTINCT compartment_id FROM memory_entries WHERE conversation_id = ?`)
+          .all(conversationId)
+  ) as Array<{ compartment_id: string }>;
+
+  // Fail closed BEFORE writing any checkpoint plaintext if ANY compartment ever touched by this conversation was shredded
+  // (checked across all spaces so passing a different or omitted spaceId cannot bypass late-checkpoint rejection).
+  for (const cmpId of readCompartments) {
+    if (isCompartmentShreddedInDb(db, cmpId)) {
+      throw new CompartmentShreddedError(cmpId, "checkpoint_save");
+    }
+  }
+  for (const r of producedRows) {
+    if (isCompartmentShreddedInDb(db, r.compartment_id)) {
+      throw new CompartmentShreddedError(r.compartment_id, "checkpoint_save");
+    }
+  }
+  const anyReadShredded = db
+    .prepare(
+      `SELECT 1 FROM memory_access_log l
+       INNER JOIN memory_shredded_compartments s ON s.compartment_id = l.target_compartment_id
+       WHERE l.caller_conversation_id = ? AND l.allowed = 1 AND l.target_compartment_id IS NOT NULL
+       LIMIT 1`,
+    )
+    .get(conversationId);
+  if (anyReadShredded !== undefined) {
+    throw new CompartmentShreddedError(conversationId, "checkpoint_save");
+  }
+  const anyEntryShredded = db
+    .prepare(
+      `SELECT 1 FROM memory_entries e
+       INNER JOIN memory_shredded_compartments s ON s.compartment_id = e.compartment_id
+       WHERE e.conversation_id = ?
+       LIMIT 1`,
+    )
+    .get(conversationId);
+  if (anyEntryShredded !== undefined) {
+    throw new CompartmentShreddedError(conversationId, "checkpoint_save");
   }
 
   const nextVersion = existing ? existing.checkpoint_version + 1 : 1;
@@ -137,36 +236,6 @@ export function saveCheckpointInTx(
     createdAtMs,
     now,
   );
-
-  const readCompartments = new Set<string>(input.touchedCompartments ?? []);
-  const readRows = (
-    spaceId !== null
-      ? db
-          .prepare(
-            `SELECT DISTINCT target_compartment_id FROM memory_access_log
-             WHERE caller_conversation_id = ? AND allowed = 1 AND target_compartment_id IS NOT NULL
-               AND caller_space_id = ?`,
-          )
-          .all(conversationId, spaceId)
-      : db
-          .prepare(
-            `SELECT DISTINCT target_compartment_id FROM memory_access_log
-             WHERE caller_conversation_id = ? AND allowed = 1 AND target_compartment_id IS NOT NULL
-               AND caller_space_id IS NULL`,
-          )
-          .all(conversationId)
-  ) as Array<{ target_compartment_id: string }>;
-  for (const r of readRows) readCompartments.add(r.target_compartment_id);
-
-  const producedRows = (
-    spaceId !== null
-      ? db
-          .prepare(`SELECT DISTINCT compartment_id FROM memory_entries WHERE conversation_id = ? AND space_id = ?`)
-          .all(conversationId, spaceId)
-      : db
-          .prepare(`SELECT DISTINCT compartment_id FROM memory_entries WHERE conversation_id = ? AND space_id IS NULL`)
-          .all(conversationId)
-  ) as Array<{ compartment_id: string }>;
 
   for (const cmpId of readCompartments) {
     db.prepare(
@@ -248,6 +317,9 @@ export function purgeCompartmentInTx(
   }
 
   db.prepare(`DELETE FROM checkpoint_compartments WHERE compartment_id = ?`).run(validCompartment);
+  db.prepare(
+    `INSERT OR REPLACE INTO memory_shredded_compartments(compartment_id, shredded_at_ms) VALUES (?, ?)`,
+  ).run(validCompartment, now);
   onPurgeCompartmentInTx?.(validCompartment, db);
 
   // Merge FTS5 segments in the same transaction to purge inverted-index shadow tables

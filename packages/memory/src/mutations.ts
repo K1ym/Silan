@@ -1,11 +1,11 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { IdSchema, MemoryEntrySchema, MemoryScopeSchema } from "../../contracts/src/index.ts";
-import { linkExistingCheckpointCompartment } from "./checkpoints.ts";
+import { isCompartmentShreddedInDb, linkExistingCheckpointCompartment } from "./checkpoints.ts";
 import { findMatchingSuppression, normalizeForMatch } from "./query.ts";
 import { mapMemoryEntryRow, mapSuppressionRow } from "./schema.ts";
 import type { MemoryEntryRow, SuppressionRow } from "./schema.ts";
-import { MemorySuppressedError, MemoryValidationError } from "./types.ts";
+import { CompartmentShreddedError, MemorySuppressedError, MemoryValidationError } from "./types.ts";
 import type {
   MemorySuppression,
   MemorySuppressionInput,
@@ -60,6 +60,10 @@ export function upsertMemoryEntryInTx(
     decayScore: input.decayScore ?? 1,
     tags: input.tags ?? [],
   });
+
+  if (isCompartmentShreddedInDb(db, canonical.compartmentId)) {
+    throw new CompartmentShreddedError(canonical.compartmentId, "memory_upsert");
+  }
 
   const matchedSuppression = findMatchingSuppression(db, canonical);
   if (matchedSuppression) {

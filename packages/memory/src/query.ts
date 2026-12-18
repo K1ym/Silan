@@ -1,4 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
+import { formatL0EntryBlock, formatL1SingleLine } from "./budget.ts";
+import { escapeSqlLike, parseSearchQuery } from "./fts.ts";
 import { mapAccessLogRow, mapMemoryEntryRow, mapSuppressionRow } from "./schema.ts";
 import type { AccessLogRow, MemoryEntryRow, SuppressionRow } from "./schema.ts";
 import { MemoryValidationError } from "./types.ts";
@@ -9,9 +11,9 @@ import type {
   MemoryLayer,
   MemorySuppression,
   ProjectedMemoryEntry,
-  SearchMemoryHit,
-  SearchMemoryParams,
 } from "./types.ts";
+
+export { escapeSqlLike };
 
 export interface NormalizedAccessContext {
   actorId: string;
@@ -20,6 +22,23 @@ export interface NormalizedAccessContext {
   botId: string | null;
   allowCrossSpace: boolean;
   targetSpaceIds: string[] | null;
+}
+
+export interface CompiledSuppression {
+  suppression: MemorySuppression;
+  normalizedPattern: string;
+}
+
+export interface SuppressionCandidate {
+  scope: ProjectedMemoryEntry["scope"];
+  spaceId?: string | null;
+  conversationId?: string | null;
+  botId?: string | null;
+  provenance: ProjectedMemoryEntry["provenance"];
+  title: string;
+  content: string;
+  evidenceQuote: string;
+  tags: readonly string[];
 }
 
 const ZERO_WIDTH_AND_FORMAT_RX =
@@ -36,14 +55,8 @@ export function normalizeForMatch(value: string): string {
     .trim();
 }
 
-export function escapeSqlLike(term: string): string {
-  return term.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-}
-
 export function extractQueryTokens(rawQuery: string): string[] {
-  const matches = rawQuery.match(/[\p{L}\p{N}_]+/gu);
-  if (!matches) return [];
-  return [...new Set(matches.map((t) => t.trim()).filter((t) => t.length > 0))];
+  return parseSearchQuery(rawQuery).allTokens;
 }
 
 export function assertValidContext(ctx: MemoryAccessContext): NormalizedAccessContext {
@@ -72,6 +85,22 @@ export function listActiveSuppressions(db: DatabaseSync): MemorySuppression[] {
     .prepare(`SELECT * FROM memory_suppressions WHERE active = 1 ORDER BY created_at_ms ASC`)
     .all() as unknown as SuppressionRow[];
   return rows.map(mapSuppressionRow);
+}
+
+/**
+ * Loads and precompiles all active suppression rules once per query, preserving full
+ * NFKD -> Mn strip -> NFKC -> zero-width normalization without O(N*M) per-row DB reloads.
+ */
+export function loadCompiledSuppressions(db: DatabaseSync): CompiledSuppression[] {
+  const active = listActiveSuppressions(db);
+  const compiled: CompiledSuppression[] = [];
+  for (const suppression of active) {
+    const normalizedPattern = normalizeForMatch(suppression.topicPattern);
+    if (normalizedPattern.length > 0) {
+      compiled.push({ suppression, normalizedPattern });
+    }
+  }
+  return compiled;
 }
 
 function suppressionAppliesTo(
@@ -106,38 +135,41 @@ function suppressionAppliesTo(
   }
 }
 
-export function findMatchingSuppression(
-  db: DatabaseSync,
-  candidate: {
-    scope: ProjectedMemoryEntry["scope"];
-    spaceId?: string | null;
-    conversationId?: string | null;
-    botId?: string | null;
-    provenance: ProjectedMemoryEntry["provenance"];
-    title: string;
-    content: string;
-    evidenceQuote: string;
-    tags: readonly string[];
-  },
+export function matchesCompiledSuppression(
+  compiled: readonly CompiledSuppression[],
+  candidate: SuppressionCandidate,
 ): MemorySuppression | null {
-  const suppressions = listActiveSuppressions(db);
-  if (suppressions.length === 0) return null;
-  const haystack = normalizeForMatch(
-    `${candidate.title} ${candidate.content} ${candidate.evidenceQuote} ${candidate.tags.join(" ")}`,
-  );
+  if (compiled.length === 0) return null;
   const isUnverifiedOrAgent =
     candidate.provenance === "inferred" ||
     candidate.provenance === "claimed" ||
     candidate.provenance === "peer";
-  for (const sup of suppressions) {
-    if (!isUnverifiedOrAgent && !sup.blockAllProvenance) continue;
-    if (!suppressionAppliesTo(sup, candidate)) continue;
-    const needle = normalizeForMatch(sup.topicPattern);
-    if (needle.length > 0 && haystack.includes(needle)) {
-      return sup;
+
+  let applicable: CompiledSuppression[] | null = null;
+  for (const item of compiled) {
+    if (!isUnverifiedOrAgent && !item.suppression.blockAllProvenance) continue;
+    if (!suppressionAppliesTo(item.suppression, candidate)) continue;
+    if (!applicable) applicable = [];
+    applicable.push(item);
+  }
+  if (!applicable) return null;
+
+  const haystack = normalizeForMatch(
+    `${candidate.title} ${candidate.content} ${candidate.evidenceQuote} ${candidate.tags.join(" ")}`,
+  );
+  for (const item of applicable) {
+    if (haystack.includes(item.normalizedPattern)) {
+      return item.suppression;
     }
   }
   return null;
+}
+
+export function findMatchingSuppression(
+  db: DatabaseSync,
+  candidate: SuppressionCandidate,
+): MemorySuppression | null {
+  return matchesCompiledSuppression(loadCompiledSuppressions(db), candidate);
 }
 
 export function buildScopeVisibilitySql(
@@ -153,7 +185,6 @@ export function buildScopeVisibilitySql(
       ? [...new Set([...(ctx.spaceId ? [ctx.spaceId] : []), ...ctx.targetSpaceIds])]
       : null;
 
-  // 1. global scope: never leak global entries tagged with a foreign spaceId unless allowCrossSpace is set
   if (ctx.allowCrossSpace) {
     if (effectiveTargetSpaces) {
       const ph = effectiveTargetSpaces.map(() => "?").join(", ");
@@ -169,7 +200,6 @@ export function buildScopeVisibilitySql(
     clauses.push(`(${p("scope")} = 'global' AND ${p("space_id")} IS NULL)`);
   }
 
-  // 2. space scope
   if (ctx.allowCrossSpace) {
     if (effectiveTargetSpaces) {
       const ph = effectiveTargetSpaces.map(() => "?").join(", ");
@@ -183,7 +213,6 @@ export function buildScopeVisibilitySql(
     params.push(ctx.spaceId);
   }
 
-  // 3. conversation scope (always bound to caller's conversationId)
   if (ctx.conversationId !== null) {
     if (ctx.allowCrossSpace) {
       if (effectiveTargetSpaces) {
@@ -207,7 +236,6 @@ export function buildScopeVisibilitySql(
     }
   }
 
-  // 4. bot & botInSpace scopes (always bound to caller's botId, and space-isolated unless allowCrossSpace)
   if (ctx.botId !== null) {
     if (ctx.allowCrossSpace) {
       if (effectiveTargetSpaces) {
@@ -238,12 +266,11 @@ export function buildScopeVisibilitySql(
   return { clause: `(${clauses.join(" OR ")})`, params };
 }
 
-export function queryVisibleEntries(
-  db: DatabaseSync,
+export function buildVisibilityWhere(
   ctx: NormalizedAccessContext,
   asOfMs: number,
   opts?: { layers?: readonly MemoryLayer[]; scopes?: readonly ProjectedMemoryEntry["scope"][]; includeHistory?: boolean },
-): ProjectedMemoryEntry[] {
+): { whereSql: string; params: Array<string | number> } {
   const scopeSql = buildScopeVisibilitySql(ctx, "e");
   const where: string[] = [scopeSql.clause];
   const params: Array<string | number> = [...scopeSql.params];
@@ -266,106 +293,139 @@ export function queryVisibleEntries(
     where.push(`e.scope IN (${opts.scopes.map(() => "?").join(", ")})`);
     params.push(...opts.scopes);
   }
-
-  const sql = `
-    SELECT e.* FROM memory_entries e
-    WHERE ${where.join(" AND ")}
-    ORDER BY e.pinned DESC, (e.confidence * e.decay_score) DESC, e.recorded_at DESC, e.id ASC
-  `;
-  const rows = db.prepare(sql).all(...params) as unknown as MemoryEntryRow[];
-  return rows.map(mapMemoryEntryRow).filter((entry) => findMatchingSuppression(db, entry) === null);
+  return { whereSql: where.join(" AND "), params };
 }
 
-export function executeMemorySearch(
+export const RANK_ORDER_SQL = `e.pinned DESC, (e.confidence * e.decay_score) DESC, e.recorded_at DESC, e.id ASC`;
+
+export function queryVisibleEntries(
   db: DatabaseSync,
-  params: SearchMemoryParams,
   ctx: NormalizedAccessContext,
   asOfMs: number,
-): SearchMemoryHit[] {
-  const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 20)));
-  const trimmed = params.query.trim();
-  if (!trimmed) return [];
-
-  const scopeSql = buildScopeVisibilitySql(ctx, "e");
-  const baseWhere: string[] = [scopeSql.clause];
-  const baseParams: Array<string | number> = [...scopeSql.params];
-
-  if (!params.includeHistory) {
-    baseWhere.push(
-      `e.is_head = 1`,
-      `e.superseded_at IS NULL`,
-      `e.valid_from <= ?`,
-      `(e.valid_until IS NULL OR e.valid_until > ?)`,
-      `(e.expires_at IS NULL OR e.expires_at > ?)`,
-    );
-    baseParams.push(asOfMs, asOfMs, asOfMs);
-  }
-  if (params.layers && params.layers.length > 0) {
-    baseWhere.push(`e.layer IN (${params.layers.map(() => "?").join(", ")})`);
-    baseParams.push(...params.layers);
-  }
-  if (params.scopes && params.scopes.length > 0) {
-    baseWhere.push(`e.scope IN (${params.scopes.map(() => "?").join(", ")})`);
-    baseParams.push(...params.scopes);
-  }
-
-  const tokens = extractQueryTokens(trimmed);
-  const hits: SearchMemoryHit[] = [];
-
-  const runFtsQuery = (matchExpr: string): Array<MemoryEntryRow & { bm25_rank: number }> => {
-    const sql = `
-      SELECT e.*, bm25(memory_fts) AS bm25_rank
-      FROM memory_fts
-      JOIN memory_entries e ON e.id = memory_fts.entry_id
-      WHERE memory_fts MATCH ? AND ${baseWhere.join(" AND ")}
-      ORDER BY bm25_rank ASC, e.pinned DESC, (e.confidence * e.decay_score) DESC
-      LIMIT ?
-    `;
-    return db.prepare(sql).all(matchExpr, ...baseParams, limit) as unknown as Array<
-      MemoryEntryRow & { bm25_rank: number }
-    >;
-  };
-
-  if (tokens.length > 0) {
-    const andExpr = tokens.map((t) => `"${t}"`).join(" ");
-    let ftsRows = runFtsQuery(andExpr);
-    if (ftsRows.length === 0 && tokens.length > 1) {
-      const orExpr = tokens.map((t) => `"${t}"`).join(" OR ");
-      ftsRows = runFtsQuery(orExpr);
+  opts?: { layers?: readonly MemoryLayer[]; scopes?: readonly ProjectedMemoryEntry["scope"][]; includeHistory?: boolean },
+): ProjectedMemoryEntry[] {
+  const { whereSql, params } = buildVisibilityWhere(ctx, asOfMs, opts);
+  const compiledSuppressions = loadCompiledSuppressions(db);
+  const sql = `SELECT e.* FROM memory_entries e WHERE ${whereSql} ORDER BY ${RANK_ORDER_SQL}`;
+  const rows = db.prepare(sql).all(...params) as unknown as MemoryEntryRow[];
+  const out: ProjectedMemoryEntry[] = [];
+  for (const row of rows) {
+    const entry = mapMemoryEntryRow(row);
+    if (matchesCompiledSuppression(compiledSuppressions, entry) === null) {
+      out.push(entry);
     }
-    for (const row of ftsRows) {
+  }
+  return out;
+}
+
+/**
+ * Progressive index-ordered scan for L0/L1 budget assembly:
+ * loads & precompiles active suppressions once, fetches rows in ranked batches using
+ * `idx_memory_entries_layer_rank`, enforces full NFKC/zero-width suppression matching on
+ * every inspected row, and halts as soon as the token budget overflows with a real entry.
+ */
+export function scanVisibleEntriesForBudget(
+  db: DatabaseSync,
+  ctx: NormalizedAccessContext,
+  asOfMs: number,
+  opts: {
+    layer: "L0" | "L1";
+    budgetTokens: number;
+    tokenEstimator: (text: string) => number;
+  },
+): { entries: ProjectedMemoryEntry[]; totalVisibleCount: number } {
+  const { whereSql, params } = buildVisibilityWhere(ctx, asOfMs, { layers: [opts.layer] });
+  const compiledSuppressions = loadCompiledSuppressions(db);
+  const pageStmt = db.prepare(
+    `SELECT e.* FROM memory_entries e WHERE ${whereSql} ORDER BY ${RANK_ORDER_SQL} LIMIT ? OFFSET ?`,
+  );
+
+  const accepted: ProjectedMemoryEntry[] = [];
+  const renderedLines: string[] = [];
+  let offset = 0;
+  let batchSize = 128;
+  let scannedSqlRows = 0;
+  let budgetExceeded = false;
+
+  while (!budgetExceeded) {
+    const batch = pageStmt.all(...params, batchSize, offset) as unknown as MemoryEntryRow[];
+    if (batch.length === 0) break;
+
+    for (const row of batch) {
+      scannedSqlRows += 1;
       const entry = mapMemoryEntryRow(row);
-      if (findMatchingSuppression(db, entry) !== null) continue;
-      const score = 1 / (1 + Math.exp(row.bm25_rank * 0.5));
-      hits.push({ entry, score, matchKind: "fts5" });
+      if (matchesCompiledSuppression(compiledSuppressions, entry) !== null) {
+        continue;
+      }
+      accepted.push(entry);
+      const formatted = opts.layer === "L0" ? formatL0EntryBlock(entry) : formatL1SingleLine(entry);
+      const trialText = renderedLines.length === 0 ? formatted : `${renderedLines.join("\n")}\n${formatted}`;
+      if (opts.tokenEstimator(trialText) <= opts.budgetTokens) {
+        renderedLines.push(formatted);
+      } else {
+        budgetExceeded = true;
+        break;
+      }
     }
+
+    if (budgetExceeded || batch.length < batchSize) break;
+    offset += batch.length;
+    batchSize = Math.min(1024, batchSize * 2);
   }
 
-  if (hits.length === 0) {
-    const likeTerm = `%${escapeSqlLike(trimmed)}%`;
-    const sql = `
-      SELECT e.* FROM memory_entries e
-      WHERE ${baseWhere.join(" AND ")}
-        AND (
-          e.title LIKE ? ESCAPE '\\' OR
-          e.content LIKE ? ESCAPE '\\' OR
-          e.tags_json LIKE ? ESCAPE '\\' OR
-          e.evidence_quote LIKE ? ESCAPE '\\'
-        )
-      ORDER BY e.pinned DESC, (e.confidence * e.decay_score) DESC, e.recorded_at DESC
-      LIMIT ?
-    `;
-    const fallbackRows = db
-      .prepare(sql)
-      .all(...baseParams, likeTerm, likeTerm, likeTerm, likeTerm, limit) as unknown as MemoryEntryRow[];
-    for (const row of fallbackRows) {
-      const entry = mapMemoryEntryRow(row);
-      if (findMatchingSuppression(db, entry) !== null) continue;
-      hits.push({ entry, score: 0.5 * entry.confidence * entry.decayScore, matchKind: "substring_fallback" });
-    }
+  if (!budgetExceeded) {
+    return { entries: accepted, totalVisibleCount: accepted.length };
   }
 
-  return hits;
+  const totalRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM memory_entries e WHERE ${whereSql}`)
+    .get(...params) as { cnt: number };
+  const remainingSqlRows = Math.max(0, Number(totalRow.cnt) - scannedSqlRows);
+
+  if (remainingSqlRows === 0 || compiledSuppressions.length === 0) {
+    return { entries: accepted, totalVisibleCount: accepted.length + remainingSqlRows };
+  }
+
+  // Exact remaining non-suppressed count on small/medium tails; O(1) safe upper bound on huge 10k+ tails.
+  if (remainingSqlRows <= 500) {
+    const tailRows = db
+      .prepare(
+        `SELECT e.scope, e.space_id, e.conversation_id, e.bot_id, e.provenance,
+                e.title, e.content, e.evidence_quote, e.tags_json
+         FROM memory_entries e WHERE ${whereSql} ORDER BY ${RANK_ORDER_SQL} LIMIT ? OFFSET ?`,
+      )
+      .all(...params, remainingSqlRows, scannedSqlRows) as unknown as Array<{
+      scope: ProjectedMemoryEntry["scope"];
+      space_id: string | null;
+      conversation_id: string | null;
+      bot_id: string | null;
+      provenance: ProjectedMemoryEntry["provenance"];
+      title: string;
+      content: string;
+      evidence_quote: string;
+      tags_json: string;
+    }>;
+    let extraVisible = 0;
+    for (const r of tailRows) {
+      const candidate: SuppressionCandidate = {
+        scope: r.scope,
+        spaceId: r.space_id,
+        conversationId: r.conversation_id,
+        botId: r.bot_id,
+        provenance: r.provenance,
+        title: r.title,
+        content: r.content,
+        evidenceQuote: r.evidence_quote,
+        tags: JSON.parse(r.tags_json) as string[],
+      };
+      if (matchesCompiledSuppression(compiledSuppressions, candidate) === null) {
+        extraVisible += 1;
+      }
+    }
+    return { entries: accepted, totalVisibleCount: accepted.length + extraVisible };
+  }
+
+  return { entries: accepted, totalVisibleCount: accepted.length + remainingSqlRows };
 }
 
 export function queryAccessLogRows(

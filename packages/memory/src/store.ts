@@ -6,6 +6,7 @@ import {
   estimateMemoryTokens,
 } from "./budget.ts";
 import {
+  isCompartmentShreddedInDb,
   linkExistingCheckpointCompartment,
   purgeCompartmentInTx,
   readCheckpoint,
@@ -24,15 +25,15 @@ import {
 import { insertMemorySuppression, upsertMemoryEntryInTx } from "./mutations.ts";
 import {
   assertValidContext,
-  executeMemorySearch,
   findMatchingSuppression,
   isForeignSpaceEntry,
   listActiveSuppressions,
   queryAccessLogRows,
-  queryVisibleEntries,
   recordAccessLogEntry,
+  scanVisibleEntriesForBudget,
 } from "./query.ts";
 import type { NormalizedAccessContext } from "./query.ts";
+import { executeMemorySearch } from "./search.ts";
 import { initMemorySchema, mapMemoryEntryRow, mapSuppressionRow } from "./schema.ts";
 import type { MemoryEntryRow, SuppressionRow } from "./schema.ts";
 import { CrossSpaceMemoryAccessError, MemoryValidationError } from "./types.ts";
@@ -64,7 +65,7 @@ import type {
 
 /**
  * Ring-1.5 Rebuildable 5-Scope Memory Projection Store.
- * Owns memory_entries (single-head lineage + bitemporal), memory_fts (FTS5 unicode61),
+ * Owns memory_entries (single-head lineage + bitemporal), memory_fts (FTS5 trigram),
  * memory_access_log (real-name L0/L1/L2 & cross-space audit), memory_suppressions,
  * conversation_checkpoints, and atomic Ring-0-coupled compartment purge.
  */
@@ -254,8 +255,12 @@ export class MemoryProjectionStore {
     const ctx = assertValidContext(rawCtx);
     const asOfMs = rawCtx.asOfMs ?? this.nowMs();
     const { l0BudgetTokens } = computeMemoryBudgets(contextWindowTokens);
-    const candidates = queryVisibleEntries(this.db, ctx, asOfMs, { layers: ["L0"] });
-    const result = assembleL0WithinBudget(candidates, l0BudgetTokens, this.tokenEstimator);
+    const { entries, totalVisibleCount } = scanVisibleEntriesForBudget(this.db, ctx, asOfMs, {
+      layer: "L0",
+      budgetTokens: l0BudgetTokens,
+      tokenEstimator: this.tokenEstimator,
+    });
+    const result = assembleL0WithinBudget(entries, l0BudgetTokens, this.tokenEstimator, totalVisibleCount);
     this.auditBatchRead(ctx, "assemble_l0", "L0", result.entries);
     return result;
   }
@@ -264,16 +269,24 @@ export class MemoryProjectionStore {
     const ctx = assertValidContext(rawCtx);
     const asOfMs = rawCtx.asOfMs ?? this.nowMs();
     const { l1BudgetTokens } = computeMemoryBudgets(contextWindowTokens);
-    const candidates = queryVisibleEntries(this.db, ctx, asOfMs, { layers: ["L1"] });
-    const result = assembleL1CatalogWithinBudget(candidates, l1BudgetTokens, this.tokenEstimator);
+    const { entries, totalVisibleCount } = scanVisibleEntriesForBudget(this.db, ctx, asOfMs, {
+      layer: "L1",
+      budgetTokens: l1BudgetTokens,
+      tokenEstimator: this.tokenEstimator,
+    });
+    const result = assembleL1CatalogWithinBudget(entries, l1BudgetTokens, this.tokenEstimator, totalVisibleCount);
     const selectedIds = new Set(result.items.map((i) => i.id));
     this.auditBatchRead(
       ctx,
       "assemble_l1",
       "L1",
-      candidates.filter((c) => selectedIds.has(c.id)),
+      entries.filter((c) => selectedIds.has(c.id)),
     );
     return result;
+  }
+
+  isCompartmentShredded(compartmentId: string): boolean {
+    return isCompartmentShreddedInDb(this.db, compartmentId);
   }
 
   private resolveAuthorizedDirectEntry(

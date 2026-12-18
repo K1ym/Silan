@@ -17,6 +17,7 @@ export interface CliDeps {
   authToken?: string;
   baseUrl?: string;
   dataDir?: string;
+  cwd?: string;
   daemon?: DaemonHandle;
   fetchImpl?: typeof fetch;
   stdin?: string | (() => Promise<string>);

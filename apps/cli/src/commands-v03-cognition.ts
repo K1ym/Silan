@@ -275,7 +275,7 @@ export async function handleSearchCommand(ctx: CommandContext, rest: readonly st
     data: res,
     text: formatTable(
       ["KIND", "SPACE", "SCORE", "REDACTED", "TITLE"],
-      res.hits.map((h) => [h.entityKind, h.spaceId, h.score.toFixed(2), h.redacted ? "yes" : "no", h.title]),
+      res.hits.map((h) => [h.entityKind, h.spaceId ?? "(global)", h.score.toFixed(2), h.redacted ? "yes" : "no", h.title]),
     ),
   };
 }

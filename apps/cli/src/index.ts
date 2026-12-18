@@ -21,6 +21,12 @@ import {
 } from "./commands-core.ts";
 import { handleMemoryCommand } from "./commands-memory.ts";
 import {
+  handleBriefCommand,
+  handleDecideCommand,
+  handleGetCommand,
+  handleRememberCommand,
+} from "./commands-relay.ts";
+import {
   handleFileCommand,
   handleForgetCommand,
   handleSecretCommand,
@@ -53,11 +59,15 @@ export * from "./format.ts";
 export * from "./types.ts";
 
 const HELP_TEXT = [
-  "Silan Headless CLI (v0.3)",
+  "Silan Headless CLI (v0.3.1)",
   "",
   "Usage: silan <command> [subcommand] [args] [global options]",
   "",
   "Commands:",
+  "  brief <space> [--since <c>] [--cursor-file <p>] [--save-cursor]  Deterministic cross-window brief & delta pointers",
+  "  get <deliberation|memory|note|commitment|mandate> <id> [--section <s>]  On-demand pull of exact record",
+  "  decide --space <id> --question <q> --chosen <o> --rationale <r> --flip <c>  Submit ruling with flipConditions >= 1",
+  "  remember --space <id> --title <t> --content <c> --evidence <q>  Submit evidence-backed memory (no bot/botInSpace)",
   "  daemon start --data-dir <dir> [--port <p>]   Start single-authority daemon in foreground",
   "  probe [--space <id>]                         Probe configured providers (0 plaintext keys)",
   "  pair [--ime] [--origin <url>] [--scope <s>]  Issue narrow-scope silan-ime M5 QR pairing URL",
@@ -162,6 +172,18 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
 
     let out: CommandOutput;
     switch (cmd) {
+      case "brief":
+        out = await handleBriefCommand(ctx, rest);
+        break;
+      case "get":
+        out = await handleGetCommand(ctx, rest);
+        break;
+      case "decide":
+        out = await handleDecideCommand(ctx);
+        break;
+      case "remember":
+        out = await handleRememberCommand(ctx);
+        break;
       case "daemon":
         out = await handleDaemonCommand(ctx, rest);
         break;

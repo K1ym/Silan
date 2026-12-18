@@ -31,16 +31,22 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import type { SpendPersistenceStore } from "../../../packages/ports/src/model/index.ts";
 import {
+  clearCompartmentRecordsInDb,
   clearPendingShredCompartmentInDb,
   createCommitmentInDb,
   getCommitmentInDb,
   getPendingShredCompartmentInDb,
+  isDaemonCompartmentShreddedInDb,
   listChatTurnsInDb,
   listCommitmentsInDb,
+  listCompartmentRecordsInDb,
   listPendingShredCompartmentsInDb,
   markPendingShredCompartmentInDb,
   purgeDaemonCompartmentData,
   recordChatTurnInDb,
+  removeCompartmentRecordInDb,
+  trackCompartmentRecordInDb,
+  truncateEventText,
   updateCommitmentInDb,
   type CreateCommitmentInput,
   type PurgeDaemonCompartmentResult,
@@ -178,9 +184,9 @@ export class DaemonStore {
     const input = CreateSpaceInputSchema.parse(raw);
     const now = this.nowMs();
     const id = input.id ?? `spc_${crypto.randomUUID()}`;
-    const compartmentId = input.compartmentId ?? `cmp_${id}`;
-    if (compartmentId.startsWith("system:")) {
-      throw new Error(`ReservedCompartmentId: '${compartmentId}' is reserved for system internals`);
+    const compartmentId = input.compartmentId ?? (id === "global" ? "cmp_space_global" : `cmp_${id}`);
+    if (compartmentId.startsWith("system:") || compartmentId === "cmp_global") {
+      throw new Error(`ReservedCompartmentId: '${compartmentId}' is reserved for system/global internals`);
     }
 
     return this.runInTx(() => {
@@ -367,7 +373,11 @@ export class DaemonStore {
         spaceId: mandate.spaceId,
         entityId: mandate.id,
         authorityEpoch: newAuthorityEpoch,
-        payload: { reason: input.reason, authorityEpoch: newAuthorityEpoch },
+        payload: {
+          title: mandate.title,
+          reason: truncateEventText(input.reason, 200),
+          authorityEpoch: newAuthorityEpoch,
+        },
       });
       return { result: mandate, events: [ev] };
     });
@@ -418,7 +428,7 @@ export class DaemonStore {
         spaceId: dlb.spaceId,
         entityId: dlb.id,
         authorityEpoch,
-        payload: { chosenOption: dlb.chosenOption, flipConditionCount: dlb.flipConditions.length },
+        payload: { question: dlb.question, chosenOption: dlb.chosenOption, flipConditionCount: dlb.flipConditions.length },
       });
       return { result: dlb, events: [ev] };
     });
@@ -449,7 +459,7 @@ export class DaemonStore {
       const existing = this.db.prepare(`SELECT * FROM deliberations WHERE id = ?`).get(id) as
         | DeliberationRow
         | undefined;
-      if (!existing) return { result: undefined, events: [] };
+      if (!existing || existing.status !== "active") return { result: undefined, events: [] };
 
       const conditions = JSON.parse(existing.flip_conditions_json) as FlipCondition[];
       const target = conditions.find((c) => c.id === input.flipConditionId);
@@ -458,13 +468,14 @@ export class DaemonStore {
       target.triggeredAtMs = now;
       target.triggerEvidence = input.triggerEvidence;
 
-      this.db
+      const upd = this.db
         .prepare(
           `UPDATE deliberations
            SET flip_conditions_json = ?, status = 'flipped', authority_epoch = ?, updated_at_ms = ?
-           WHERE id = ?`,
+           WHERE id = ? AND status = 'active'`,
         )
         .run(JSON.stringify(conditions), newAuthorityEpoch, now, id);
+      if (Number(upd.changes) === 0) return { result: undefined, events: [] };
 
       const dlb = mapDeliberationRow(
         this.db.prepare(`SELECT * FROM deliberations WHERE id = ?`).get(id) as unknown as DeliberationRow,
@@ -476,8 +487,10 @@ export class DaemonStore {
           entityId: dlb.id,
           authorityEpoch: newAuthorityEpoch,
           payload: {
+            question: truncateEventText(dlb.question, 160),
+            chosenOption: truncateEventText(dlb.chosenOption, 160),
             flipConditionId: input.flipConditionId,
-            triggerEvidence: input.triggerEvidence,
+            triggerEvidence: truncateEventText(input.triggerEvidence, 200),
             authorityEpoch: newAuthorityEpoch,
           },
         }),
@@ -497,7 +510,7 @@ export class DaemonStore {
             )
             .run(
               newAuthorityEpoch,
-              `Deliberation ${dlb.id} flip: ${input.triggerEvidence}`,
+              `Deliberation ${dlb.id} flip: ${truncateEventText(input.triggerEvidence, 400)}`,
               now,
               now,
               dlb.mandateId,
@@ -512,7 +525,11 @@ export class DaemonStore {
               spaceId: flippedMandate.spaceId,
               entityId: flippedMandate.id,
               authorityEpoch: newAuthorityEpoch,
-              payload: { reason: flippedMandate.flippedReason, authorityEpoch: newAuthorityEpoch },
+              payload: {
+                title: flippedMandate.title,
+                reason: truncateEventText(flippedMandate.flippedReason ?? "", 200),
+                authorityEpoch: newAuthorityEpoch,
+              },
             }),
           );
         }
@@ -523,23 +540,15 @@ export class DaemonStore {
   }
 
   private txHelpers(): StoreTxHelpers {
-    return {
-      db: this.db,
-      nowMs: this.nowMs,
-      runInTx: (fn) => this.runInTx(fn),
-      insertEventInTx: (p) => this.insertEventInTx(p),
-    };
+    return { db: this.db, nowMs: this.nowMs, runInTx: (fn) => this.runInTx(fn), insertEventInTx: (p) => this.insertEventInTx(p) };
   }
 
   getSpendBudget(): SpendBudgetConfig { return readSpendBudget(this.db); }
   setSpendBudget(raw: SpendBudgetConfig): SpendBudgetConfig { return writeSpendBudget(this.db, raw); }
-  recordSpend(raw: SpendRecord, authorityEpoch: number, opts?: { enforceBudget?: boolean }): SpendRecord {
-    return insertSpendRecord(this.txHelpers(), raw, authorityEpoch, opts);
-  }
+  recordSpend(raw: SpendRecord, authorityEpoch: number, opts?: { enforceBudget?: boolean }): SpendRecord { return insertSpendRecord(this.txHelpers(), raw, authorityEpoch, opts); }
   getSpendSummary(opts?: { spaceId?: string | null; utcDay?: string }) { return querySpendSummary(this.db, this.nowMs, opts); }
   getDailySpendUsd(utcDay: string): number { return queryDailySpendUsd(this.db, utcDay); }
   getTaskSpendUsd(taskId: string): number { return queryTaskSpendUsd(this.db, taskId); }
-
   createSpendStore(getAuthorityEpoch: () => number): SpendPersistenceStore {
     return {
       getDailySpendUsd: (utcDay: string) => this.getDailySpendUsd(utcDay),
@@ -548,40 +557,19 @@ export class DaemonStore {
       getRecords: () => this.getSpendSummary().records,
     };
   }
-
-  createCommitment(raw: CreateCommitmentInput, authorityEpoch: number): Commitment {
-    return createCommitmentInDb(this.txHelpers(), raw, authorityEpoch);
-  }
+  createCommitment(raw: CreateCommitmentInput, authorityEpoch: number): Commitment { return createCommitmentInDb(this.txHelpers(), raw, authorityEpoch); }
   listCommitments(spaceId?: string): Commitment[] { return listCommitmentsInDb(this.db, spaceId); }
   getCommitment(id: string): Commitment | undefined { return getCommitmentInDb(this.db, id); }
-  updateCommitment(id: string, raw: UpdateCommitmentInput, authorityEpoch: number): Commitment | undefined {
-    return updateCommitmentInDb(this.txHelpers(), id, raw, authorityEpoch);
-  }
-  recordChatTurn(input: Omit<ChatTurnRecord, "id" | "createdAtMs"> & { id?: string }): ChatTurnRecord {
-    return recordChatTurnInDb(this.db, { ...input, createdAtMs: this.nowMs() });
-  }
-  listChatTurns(spaceId: string, conversationId?: string, limit = 50): ChatTurnRecord[] {
-    return listChatTurnsInDb(this.db, spaceId, conversationId, limit);
-  }
-  purgeCompartmentData(compartmentId: string, spaceId: string | null): PurgeDaemonCompartmentResult {
-    return purgeDaemonCompartmentData(this.db, compartmentId, spaceId);
-  }
-
-  trackCompartmentRecord(compartmentId: string, recordId: string): void {
-    this.db.prepare(`INSERT OR IGNORE INTO compartment_records(compartment_id, record_id, created_at_ms) VALUES (?, ?, ?)`).run(compartmentId, recordId, this.nowMs());
-  }
-  listCompartmentRecords(compartmentId: string): string[] {
-    return (this.db.prepare(`SELECT record_id FROM compartment_records WHERE compartment_id = ? ORDER BY created_at_ms ASC`).all(compartmentId) as Array<{ record_id: string }>).map((r) => r.record_id);
-  }
-  removeCompartmentRecord(compartmentId: string, recordId: string): void {
-    this.db.prepare(`DELETE FROM compartment_records WHERE compartment_id = ? AND record_id = ?`).run(compartmentId, recordId);
-  }
-  clearCompartmentRecords(compartmentId: string): void {
-    this.db.prepare(`DELETE FROM compartment_records WHERE compartment_id = ?`).run(compartmentId);
-  }
-  markPendingShredCompartment(compartmentId: string, spaceId: string | null, pendingRecordIds: readonly string[]) {
-    return markPendingShredCompartmentInDb(this.db, compartmentId, spaceId, pendingRecordIds, this.nowMs());
-  }
+  updateCommitment(id: string, raw: UpdateCommitmentInput, authorityEpoch: number): Commitment | undefined { return updateCommitmentInDb(this.txHelpers(), id, raw, authorityEpoch); }
+  recordChatTurn(input: Omit<ChatTurnRecord, "id" | "createdAtMs"> & { id?: string }): ChatTurnRecord { return recordChatTurnInDb(this.db, { ...input, createdAtMs: this.nowMs() }); }
+  listChatTurns(spaceId: string, conversationId?: string, limit = 50): ChatTurnRecord[] { return listChatTurnsInDb(this.db, spaceId, conversationId, limit); }
+  purgeCompartmentData(compartmentId: string, spaceId: string | null): PurgeDaemonCompartmentResult { return purgeDaemonCompartmentData(this.db, compartmentId, spaceId); }
+  isCompartmentShredded(compartmentId: string): boolean { return isDaemonCompartmentShreddedInDb(this.db, compartmentId); }
+  trackCompartmentRecord(compartmentId: string, recordId: string): void { trackCompartmentRecordInDb(this.db, compartmentId, recordId, this.nowMs()); }
+  listCompartmentRecords(compartmentId: string): string[] { return listCompartmentRecordsInDb(this.db, compartmentId); }
+  removeCompartmentRecord(compartmentId: string, recordId: string): void { removeCompartmentRecordInDb(this.db, compartmentId, recordId); }
+  clearCompartmentRecords(compartmentId: string): void { clearCompartmentRecordsInDb(this.db, compartmentId); }
+  markPendingShredCompartment(compartmentId: string, spaceId: string | null, pendingRecordIds: readonly string[]) { return markPendingShredCompartmentInDb(this.db, compartmentId, spaceId, pendingRecordIds, this.nowMs()); }
   clearPendingShredCompartment(compartmentId: string): boolean { return clearPendingShredCompartmentInDb(this.db, compartmentId); }
   getPendingShredCompartment(compartmentId: string) { return getPendingShredCompartmentInDb(this.db, compartmentId); }
   listPendingShredCompartments() { return listPendingShredCompartmentsInDb(this.db); }

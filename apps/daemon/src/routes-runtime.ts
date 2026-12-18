@@ -1,17 +1,10 @@
 import crypto from "node:crypto";
 import type { Hono } from "hono";
-import { z } from "zod";
 import {
   buildResumeContext,
   buildSituationFrame,
   renderSituationFrameDynamicSlot,
 } from "../../../packages/cognition/src/index.ts";
-import {
-  IdSchema,
-  SpaceIdSchema,
-  ThinkingEffortSchema,
-  TurnWeightSchema,
-} from "../../../packages/contracts/src/index.ts";
 import {
   BudgetExceededError,
   classifyOperationAvailability,
@@ -28,7 +21,16 @@ import {
 } from "./route-helpers.ts";
 import { redactCrossSpaceTensionHits } from "./routes-cognition.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
-import { parseRuntimeAttachments, RuntimeAttachmentInputSchema } from "./runtime-attachments.ts";
+import { parseRuntimeAttachments } from "./runtime-attachments.ts";
+import {
+  buildStaleRunBasisPayload,
+  captureRunBasis,
+  isSpaceCompartmentShredded,
+  ReflectBodySchema,
+  RuntimeTurnBodySchema,
+  SignalBodySchema,
+  validateRunBasis,
+} from "./runtime-basis.ts";
 import {
   buildTurnRedactor,
   formatSseFrame,
@@ -38,58 +40,6 @@ import {
 } from "./runtime-tools.ts";
 
 export { SILAN_TURN_TOOLS, STATIC_SILAN_SYSTEM_PREFIX };
-
-const SignalBodySchema = z
-  .object({
-    id: IdSchema.optional(),
-    idempotencyKey: z.string().trim().min(1).max(128).optional(),
-    spaceId: SpaceIdSchema,
-    kind: z.enum(["user_message", "evidence_observation", "file_change", "commitment_update", "approval_event", "timer_tick"]),
-    source: z.string().trim().min(1).max(128).optional(),
-    payloadText: z.string().max(16_000),
-    isEvidence: z.boolean().optional(),
-  })
-  .strict();
-
-const ReflectBodySchema = z
-  .object({
-    spaceId: SpaceIdSchema,
-    evidence: z
-      .array(
-        z
-          .object({
-            id: IdSchema.optional(),
-            source: z.string().trim().min(1).max(128).optional(),
-            text: z.string().trim().min(1).max(8000),
-          })
-          .strict(),
-      )
-      .max(32)
-      .optional(),
-    dueSoonWindowMs: z.number().int().nonnegative().max(30 * 86_400_000).optional(),
-  })
-  .strict();
-
-const RuntimeTurnBodySchema = z
-  .object({
-    spaceId: SpaceIdSchema,
-    conversationId: IdSchema.optional(),
-    prompt: z.string().trim().min(1).max(200_000),
-    explicitWeight: TurnWeightSchema.optional(),
-    provider: z.string().trim().min(1).max(64).optional(),
-    modelId: z.string().trim().min(1).max(128).optional(),
-    thinkingEffort: ThinkingEffortSchema.optional(),
-    maxTokens: z.number().int().min(16).max(32_000).optional(),
-    contextWindowTokens: z.number().int().min(1000).max(10_000_000).default(128_000),
-    includeTensions: z.boolean().optional(),
-    runReflect: z.boolean().default(true),
-    stream: z.boolean().default(false),
-    taskId: IdSchema.optional(),
-    hasAttachments: z.boolean().default(false),
-    attachments: z.array(RuntimeAttachmentInputSchema).max(8).optional(),
-    locale: z.enum(["zh", "en"]).default("zh"),
-  })
-  .strict();
 
 export function registerRuntimeRoutes(
   app: Hono<{ Variables: DaemonVariables }>,
@@ -124,12 +74,13 @@ export function registerRuntimeRoutes(
       source: auth.isHuman ? (parsed.data.source ?? serverActor) : serverActor,
       payloadText: parsed.data.payloadText,
       isEvidence: parsed.data.isEvidence,
+      allowAuthorityEpochBump: auth.isHuman === true,
       receivedAtMs: deps.nowMs(),
     });
     return c.json({ signal }, 201);
   });
 
-  // --- Reflection Beat (strictly 0 LLM spend; auto-bumps Ring-0 authority_epoch on flips) ---
+  // --- Reflection Beat (strictly 0 LLM spend; only authenticated humans may advance Ring-0 authority_epoch) ---
   app.post("/api/runtime/reflect", async (c) => {
     const auth = c.get("auth");
     const parsed = await parseJsonBody(c.req.raw, ReflectBodySchema);
@@ -141,6 +92,7 @@ export function registerRuntimeRoutes(
 
     const now = deps.nowMs();
     const actor = deriveActorId(auth);
+    const isHumanCaller = auth.isHuman === true;
     const previousEpoch = deps.kernel.getAuthorityEpoch();
     const result = await deps.cognitiveRuntime.runReflectionBeat({
       spaceId: space.id,
@@ -149,12 +101,14 @@ export function registerRuntimeRoutes(
       evidence: parsed.data.evidence?.map((ev) => ({
         id: ev.id ?? `ev_${crypto.randomUUID().slice(0, 12)}`,
         spaceId: space.id,
-        source: auth.isHuman ? (ev.source ?? actor) : actor,
+        source: isHumanCaller ? (ev.source ?? actor) : actor,
         text: ev.text,
         observedAtMs: now,
+        allowAuthorityEpochBump: isHumanCaller,
       })),
       nowMs: now,
       dueSoonWindowMs: parsed.data.dueSoonWindowMs,
+      allowAuthorityEpochBump: isHumanCaller,
     });
     const authorityEpoch = deps.kernel.getAuthorityEpoch();
 
@@ -167,6 +121,8 @@ export function registerRuntimeRoutes(
         overdueCount: result.overdueCommitments.length,
         dueSoonCount: result.dueSoonCommitments.length,
         flipCount: result.triggeredFlips.length,
+        reviewFlagCount: result.reviewFlaggedDeliberations.length,
+        ...(result.budgetExhausted ? { budgetExhausted: true } : {}),
       },
     });
     return c.json({ ...result, previousEpoch, authorityEpoch });
@@ -183,6 +139,12 @@ export function registerRuntimeRoutes(
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     const space = deps.store.getSpace(body.spaceId);
     if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    if (isSpaceCompartmentShredded(deps, space)) {
+      return c.json(
+        { error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` },
+        410,
+      );
+    }
 
     // 1. Parse optional multimodal attachments (`F-03.01`) & pre-send secret scan (ZERO echo, ZERO persistence)
     let parsedAttachments: Awaited<ReturnType<typeof parseRuntimeAttachments>> | null = null;
@@ -209,7 +171,8 @@ export function registerRuntimeRoutes(
     const turnStartMs = performance.now();
     const now = deps.nowMs();
     const actorId = deriveActorId(auth);
-    const conversationId = body.conversationId ?? `conv_${space.id}`;
+    const isHumanCaller = auth.isHuman === true;
+    const conversationId = body.conversationId ?? `conv_${crypto.randomUUID()}`;
     const turnId = `turn_${crypto.randomUUID()}`;
 
     // 2. Turn weight classification & 2-tier lazy tool mounting (< 1500t lightweight)
@@ -221,7 +184,32 @@ export function registerRuntimeRoutes(
     });
     const toolSelection = selectTurnTools(SILAN_TURN_TOOLS, turnWeight);
 
-    // 3. Zero-LLM deterministic context assembly (dynamic slot ONLY — static prefix untouched!)
+    // 3. Deterministic 0-LLM Reflection Beat FIRST so post-flip state & RunBasis align with model context!
+    const epochBefore = deps.kernel.getAuthorityEpoch();
+    const reflection = body.runReflect
+      ? await deps.cognitiveRuntime.runReflectionBeat({
+          spaceId: space.id,
+          commitments: deps.commitmentStore.listCommitments({ spaceId: space.id }),
+          deliberations: deps.store.listDeliberations(space.id),
+          evidence: [
+            {
+              id: `ev_${turnId}`,
+              spaceId: space.id,
+              source: actorId,
+              text: body.prompt,
+              observedAtMs: now,
+              allowAuthorityEpochBump: isHumanCaller,
+              strictPatternOnly: true,
+            },
+          ],
+          nowMs: now,
+          allowAuthorityEpochBump: isHumanCaller,
+        })
+      : null;
+    const runBasis = captureRunBasis(deps, space);
+    const authorityEpoch = runBasis.authorityEpoch;
+
+    // 4. Zero-LLM deterministic context assembly AFTER Reflection Beat (dynamic slot ONLY — static prefix untouched!)
     const sitStartMs = performance.now();
     const situationFrame = buildSituationFrame({
       spaceId: space.id,
@@ -286,19 +274,6 @@ export function registerRuntimeRoutes(
       dynamicParts.push(parsedAttachments.dynamicContextBlock);
     }
     const dynamicContext = dynamicParts.join("\n\n");
-
-    // 4. Deterministic 0-LLM Reflection Beat (auto-flips triggered Deliberations -> Ring-0 epoch bump!)
-    const epochBefore = deps.kernel.getAuthorityEpoch();
-    const reflection = body.runReflect
-      ? await deps.cognitiveRuntime.runReflectionBeat({
-          spaceId: space.id,
-          commitments: deps.commitmentStore.listCommitments({ spaceId: space.id }),
-          deliberations: deps.store.listDeliberations(space.id),
-          evidence: [{ id: `ev_${turnId}`, spaceId: space.id, source: actorId, text: body.prompt, observedAtMs: now }],
-          nowMs: now,
-        })
-      : null;
-    const authorityEpoch = deps.kernel.getAuthorityEpoch();
     const assemblyLatencyMs = Number((performance.now() - turnStartMs).toFixed(2));
 
     // 5. Resolve model execution (injected faux/live provider or honest local-context-only fallback)
@@ -334,7 +309,11 @@ export function registerRuntimeRoutes(
       return lines.join("\n");
     };
 
-    const emitTurnAudit = (mode: "model" | "local_context_only", replyText: string) => {
+    const commitTurnIfBasisValid = (mode: "model" | "local_context_only", replyText: string) => {
+      const check = validateRunBasis(deps, runBasis);
+      if (!check.ok) {
+        return { ok: false as const, stalePayload: buildStaleRunBasisPayload(runBasis, check) };
+      }
       const redactor = deps.getRedactorForAuth(auth);
       const safePrompt = redactor.size() > 0 ? redactor.redactText(body.prompt) : body.prompt;
       const safeReply = redactor.size() > 0 ? redactor.redactText(replyText) : replyText;
@@ -353,15 +332,17 @@ export function registerRuntimeRoutes(
         type: "runtime.turn",
         spaceId: space.id,
         entityId: turnId,
-        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        authorityEpoch: runBasis.authorityEpoch,
         payload: {
           turnWeight,
           mode,
           mountedToolCount: toolSelection.tools.length,
           estimatedToolSchemaTokens: toolSelection.estimatedTokens,
           flipCount: reflection?.triggeredFlips.length ?? 0,
+          ...(reflection?.budgetExhausted ? { budgetExhausted: true } : {}),
         },
       });
+      return { ok: true as const };
     };
 
     const meta = {
@@ -369,6 +350,10 @@ export function registerRuntimeRoutes(
       spaceId: space.id,
       conversationId,
       turnWeight,
+      runBasis: {
+        authorityEpoch: runBasis.authorityEpoch,
+        compartmentGeneration: runBasis.compartmentGeneration,
+      },
       staticSystemPrefixSafe: true,
       toolSelection: {
         weight: toolSelection.weight,
@@ -386,9 +371,11 @@ export function registerRuntimeRoutes(
         ? {
             llmCalls: reflection.llmCalls,
             triggeredFlips: reflection.triggeredFlips,
+            reviewFlaggedDeliberations: reflection.reviewFlaggedDeliberations,
             overdueCount: reflection.overdueCommitments.length,
             previousEpoch: epochBefore,
             authorityEpoch,
+            budgetExhausted: reflection.budgetExhausted === true,
           }
         : null,
       assemblyLatencyMs,
@@ -396,7 +383,11 @@ export function registerRuntimeRoutes(
 
     if (!canCallModel) {
       const replyText = turnRedactor.redactText(buildLocalReply());
-      emitTurnAudit("local_context_only", replyText);
+      const committed = commitTurnIfBasisValid("local_context_only", replyText);
+      if (!committed.ok) {
+        turnRedactor.clear();
+        return c.json(committed.stalePayload, 409);
+      }
       const payload = turnRedactor.redactUnknown({ ...meta, mode: "local_context_only" as const, modelResult: null, replyText });
       turnRedactor.clear();
       if (body.stream) {
@@ -468,17 +459,21 @@ export function registerRuntimeRoutes(
                   const tailText = turnRedactor.flushText();
                   if (tailText) controller.enqueue(enc.encode(formatSseFrame("text_delta", { delta: tailText })));
                   const safeResult = turnRedactor.redactUnknown(ev.result);
-                  emitTurnAudit("model", safeResult.text);
-                  controller.enqueue(
-                    enc.encode(
-                      formatSseFrame("done", {
-                        ...safeMeta,
-                        mode: "model",
-                        modelResult: safeResult,
-                        replyText: safeResult.text,
-                      }),
-                    ),
-                  );
+                  const committed = commitTurnIfBasisValid("model", safeResult.text);
+                  if (!committed.ok) {
+                    controller.enqueue(enc.encode(formatSseFrame("error", { ...committed.stalePayload, status: 409 })));
+                  } else {
+                    controller.enqueue(
+                      enc.encode(
+                        formatSseFrame("done", {
+                          ...safeMeta,
+                          mode: "model",
+                          modelResult: safeResult,
+                          replyText: safeResult.text,
+                        }),
+                      ),
+                    );
+                  }
                 } else if (ev.type === "error") {
                   const tailText = turnRedactor.flushText();
                   if (tailText) controller.enqueue(enc.encode(formatSseFrame("text_delta", { delta: tailText })));
@@ -532,7 +527,10 @@ export function registerRuntimeRoutes(
       const safeResult = turnRedactor.redactUnknown(rawResult);
       const safeMeta = turnRedactor.redactUnknown(meta);
       turnRedactor.clear();
-      emitTurnAudit("model", safeResult.text);
+      const committed = commitTurnIfBasisValid("model", safeResult.text);
+      if (!committed.ok) {
+        return c.json(committed.stalePayload, 409);
+      }
       return c.json({
         ...safeMeta,
         mode: "model" as const,

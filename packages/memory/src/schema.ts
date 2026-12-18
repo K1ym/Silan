@@ -4,6 +4,7 @@ import {
   ConsolidationBatchSummarySchema,
   MemoryConflictCandidateSchema,
 } from "../../contracts/src/v03-cognition.ts";
+import { ftsTableNeedsTrigramUpgrade, runFtsMigrationInSavepoint } from "./fts.ts";
 import type {
   ConsolidationBatchSummary,
   MemoryAccessLogEntry,
@@ -173,18 +174,11 @@ export function initMemorySchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_memory_entries_scope_space_layer
       ON memory_entries(scope, space_id, layer, is_head);
 
+    CREATE INDEX IF NOT EXISTS idx_memory_entries_layer_rank
+      ON memory_entries(layer, is_head, pinned DESC, (confidence * decay_score) DESC, recorded_at DESC, id ASC);
+
     CREATE INDEX IF NOT EXISTS idx_memory_entries_conversation
       ON memory_entries(conversation_id);
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-      entry_id UNINDEXED,
-      compartment_id UNINDEXED,
-      title,
-      content,
-      tags,
-      evidence_quote,
-      tokenize = 'unicode61'
-    );
 
     CREATE TABLE IF NOT EXISTS memory_access_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -318,6 +312,63 @@ export function initMemorySchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_consolidation_spend_day
       ON memory_consolidation_spend_ledger(day_key);
   `);
+
+  ensureMemoryFtsTrigram(db);
+}
+
+function createMemoryFtsTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+      entry_id UNINDEXED,
+      compartment_id UNINDEXED,
+      title,
+      content,
+      tags,
+      evidence_quote,
+      tokenize = 'trigram'
+    );
+  `);
+}
+
+function ensureMemoryFtsTrigram(db: DatabaseSync): void {
+  const status = ftsTableNeedsTrigramUpgrade(db, "memory_fts");
+  if (!status.exists) {
+    createMemoryFtsTable(db);
+    return;
+  }
+  if (!status.needsUpgrade) return;
+
+  runFtsMigrationInSavepoint(db, "sp_upgrade_memory_fts_trigram", () => {
+    db.exec(`DROP TABLE memory_fts`);
+    createMemoryFtsTable(db);
+    const heads = db
+      .prepare(
+        `SELECT id, compartment_id, title, content, tags_json, evidence_quote
+         FROM memory_entries WHERE is_head = 1`,
+      )
+      .all() as unknown as Array<{
+      id: string;
+      compartment_id: string;
+      title: string;
+      content: string;
+      tags_json: string;
+      evidence_quote: string;
+    }>;
+    const insertFts = db.prepare(
+      `INSERT INTO memory_fts(entry_id, compartment_id, title, content, tags, evidence_quote)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const row of heads) {
+      let tagsText = "";
+      try {
+        const parsed = JSON.parse(row.tags_json) as unknown;
+        if (Array.isArray(parsed)) tagsText = parsed.map((t) => String(t)).join(" ");
+      } catch {
+        tagsText = "";
+      }
+      insertFts.run(row.id, row.compartment_id, row.title, row.content, tagsText, row.evidence_quote);
+    }
+  });
 }
 
 export function mapMemoryEntryRow(row: MemoryEntryRow): ProjectedMemoryEntry {

@@ -4,6 +4,7 @@ import {
   NoteDocumentSchema,
   NoteSectionSchema,
 } from "../../contracts/src/v03-cognition.ts";
+import { ftsTableNeedsTrigramUpgrade, runFtsMigrationInSavepoint } from "../../memory/src/index.ts";
 import type {
   NoteBlock,
   NoteBlockAuthor,
@@ -129,7 +130,13 @@ export function initNotesSchema(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_note_blocks_compartment
       ON note_blocks(compartment_id);
+  `);
 
+  ensureNoteFtsTrigram(db);
+}
+
+function createNoteFtsTable(db: DatabaseSync): void {
+  db.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
       note_id UNINDEXED,
       block_id UNINDEXED,
@@ -139,9 +146,85 @@ export function initNotesSchema(db: DatabaseSync): void {
       title,
       section_title,
       content,
-      tokenize = 'unicode61'
+      tokenize = 'trigram'
     );
   `);
+}
+
+function ensureNoteFtsTrigram(db: DatabaseSync): void {
+  const status = ftsTableNeedsTrigramUpgrade(db, "note_fts");
+  if (!status.exists) {
+    createNoteFtsTable(db);
+    return;
+  }
+  if (!status.needsUpgrade) return;
+
+  runFtsMigrationInSavepoint(db, "sp_upgrade_note_fts_trigram", () => {
+    db.exec(`DROP TABLE note_fts`);
+    createNoteFtsTable(db);
+
+    const noteRows = db
+      .prepare(`SELECT id, space_id, compartment_id, title FROM notes`)
+      .all() as unknown as Array<{ id: string; space_id: string; compartment_id: string; title: string }>;
+    const sectionRows = db
+      .prepare(`SELECT id, note_id, title, position FROM note_sections ORDER BY note_id ASC, position ASC`)
+      .all() as unknown as Array<{ id: string; note_id: string; title: string; position: number }>;
+    const blockRows = db
+      .prepare(`SELECT id, note_id, section_id, space_id, compartment_id, content FROM note_blocks ORDER BY note_id ASC, position ASC`)
+      .all() as unknown as Array<{
+      id: string;
+      note_id: string;
+      section_id: string | null;
+      space_id: string;
+      compartment_id: string;
+      content: string;
+    }>;
+
+    const noteMap = new Map(noteRows.map((n) => [n.id, n]));
+    const sectionTitleByKey = new Map<string, string>();
+    const firstSectionByNote = new Map<string, string>();
+    for (const sec of sectionRows) {
+      sectionTitleByKey.set(`${sec.note_id}:${sec.id}`, sec.title);
+      if (!firstSectionByNote.has(sec.note_id)) firstSectionByNote.set(sec.note_id, sec.id);
+    }
+
+    const insertFts = db.prepare(
+      `INSERT INTO note_fts(note_id, block_id, section_id, space_id, compartment_id, title, section_title, content)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const notesWithBlocks = new Set<string>();
+    for (const blk of blockRows) {
+      const note = noteMap.get(blk.note_id);
+      if (!note) continue;
+      notesWithBlocks.add(blk.note_id);
+      const secTitle = blk.section_id
+        ? (sectionTitleByKey.get(`${blk.note_id}:${blk.section_id}`) ?? note.title)
+        : note.title;
+      insertFts.run(
+        blk.note_id,
+        blk.id,
+        blk.section_id ?? "",
+        blk.space_id,
+        blk.compartment_id,
+        note.title,
+        secTitle,
+        blk.content,
+      );
+    }
+    for (const note of noteRows) {
+      if (notesWithBlocks.has(note.id)) continue;
+      insertFts.run(
+        note.id,
+        "",
+        firstSectionByNote.get(note.id) ?? "",
+        note.space_id,
+        note.compartment_id,
+        note.title,
+        note.title,
+        "",
+      );
+    }
+  });
 }
 
 export function mapNoteBlockRow(row: NoteBlockRow): NoteBlock {

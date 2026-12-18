@@ -2,6 +2,7 @@
 import { runCli } from "./index.ts";
 
 const result = await runCli(process.argv.slice(2), {
+  cwd: process.cwd(),
   stdout: (chunk) => {
     process.stdout.write(chunk);
   },

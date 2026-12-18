@@ -55,6 +55,8 @@ const BOOLEAN_FLAGS = new Set([
   "include-closed",
   "no-anchors",
   "no-mark",
+  "save-cursor",
+  "new-conversation",
 ]);
 
 export class CliUsageError extends Error {

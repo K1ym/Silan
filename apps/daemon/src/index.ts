@@ -260,20 +260,22 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     const cognitiveRuntime = new CognitiveRuntime({
       nowMs,
       onAuthorityFlip: (event) => {
+        if (!event.allowAuthorityEpochBump) return null;
+        const currentDlb = activeStoreRef.getDeliberation(event.deliberationId);
+        if (!currentDlb || currentDlb.status !== "active") return null;
+        if (!currentDlb.flipConditions.some((fc) => fc.id === event.flipConditionId)) return null;
+        const rawEv = event.triggerEvidence.trim();
+        const safeEv = rawEv.length <= 1000 ? rawEv : `${rawEv.slice(0, 997)}...`;
+        if (!safeEv) return null;
         const newEpoch = activeKernelRef.bumpAuthorityEpoch(true);
         const flipped = activeStoreRef.flipDeliberation(
           event.deliberationId,
-          {
-            flipConditionId: event.flipConditionId,
-            triggerEvidence: event.triggerEvidence,
-            flipLinkedMandate: true,
-          },
+          { flipConditionId: event.flipConditionId, triggerEvidence: safeEv, flipLinkedMandate: true },
           newEpoch,
         );
-        if (flipped) {
-          const sp = activeStoreRef.getSpace(flipped.deliberation.spaceId);
-          if (sp) activeDelibSearchRef.indexDeliberation(flipped.deliberation, sp.compartmentId);
-        }
+        if (!flipped) return null;
+        const sp = activeStoreRef.getSpace(flipped.deliberation.spaceId);
+        if (sp) activeDelibSearchRef.indexDeliberation(flipped.deliberation, sp.compartmentId);
         return newEpoch;
       },
     });
@@ -396,10 +398,10 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     const deferredPendingShreds: Array<{ compartmentId: string; error: string }> = [];
     for (const pending of store.listPendingShredCompartments()) {
       try {
-        const surviving = inspectRing0CompartmentRecords(kernel.dbPath, pending.compartmentId).filter(
-          (r) => r.holdShredState !== "Shredded",
+        const heldSurviving = inspectRing0CompartmentRecords(kernel.dbPath, pending.compartmentId).filter(
+          (r) => r.holdShredState !== "Shredded" && r.activeHolds > 0,
         );
-        if (surviving.length === 0) {
+        if (heldSurviving.length === 0) {
           executeCompartmentShred({
             kernel,
             kekManager,

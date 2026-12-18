@@ -1,3 +1,4 @@
+import path from "node:path";
 import { LIVING_SYNTHESIS_SECTIONS, type LivingSynthesis } from "../../../packages/contracts/src/index.ts";
 import {
   CliUsageError,
@@ -10,6 +11,11 @@ import { readLocalRegularFileUtf8, readStdinText } from "./client.ts";
 import type { CommandContext, CommandOutput } from "./commands-core.ts";
 import { resolveTargetSpace } from "./commands-sec-fs.ts";
 import { buildChatAttachmentsFromPaths } from "./commands-v03-extra.ts";
+import {
+  readConversationFile,
+  validateCursorFilePath,
+  writeConversationFileAtomic,
+} from "./cursor-store.ts";
 import { formatJson, formatKeyValues, formatTable } from "./format.ts";
 
 function renderSynthesisHuman(syn: LivingSynthesis): string {
@@ -397,7 +403,20 @@ export async function handleChatCommand(ctx: CommandContext, rest: readonly stri
     stream,
     runReflect: !hasBoolFlag(ctx.parsed, "no-reflect"),
   };
-  const conversationId = getStringFlag(ctx.parsed, "conversation");
+  const explicitConvId = getStringFlag(ctx.parsed, "conversation");
+  const envConvId = (ctx.deps.env?.SILAN_CONVERSATION_ID ?? process.env.SILAN_CONVERSATION_ID)?.trim() || undefined;
+  const newConversation = hasBoolFlag(ctx.parsed, "new-conversation");
+  const explicitConvFile = getStringFlag(ctx.parsed, "conversation-file");
+  const targetConvFile = explicitConvFile
+    ? validateCursorFilePath(explicitConvFile, ctx.deps.cwd ?? process.cwd())
+    : ctx.deps.cwd
+      ? validateCursorFilePath(path.join(".silan", "conversation"), ctx.deps.cwd)
+      : null;
+  const priorConv = targetConvFile
+    ? readConversationFile(targetConvFile, space.id)
+    : { store: Object.create(null) as Record<string, string>, conversationId: null };
+
+  const conversationId = explicitConvId ?? (newConversation ? undefined : envConvId ?? priorConv.conversationId ?? undefined);
   const explicitWeight = getStringFlag(ctx.parsed, "weight");
   const provider = getStringFlag(ctx.parsed, "provider");
   const modelId = getStringFlag(ctx.parsed, "model");
@@ -413,16 +432,26 @@ export async function handleChatCommand(ctx: CommandContext, rest: readonly stri
     body.attachments = buildChatAttachmentsFromPaths(attachPaths);
   }
 
+  const persistConvIfNeeded = (returnedConvId: unknown) => {
+    if (!targetConvFile || typeof returnedConvId !== "string" || !returnedConvId.trim()) return;
+    if ((explicitConvId || envConvId) && !explicitConvFile) return;
+    writeConversationFileAtomic(targetConvFile, priorConv.store, space.id, returnedConvId.trim());
+  };
+
   const client = ctx.getClient();
 
   if (stream) {
     let finalPayload: Record<string, unknown> | null = null;
+    let metaConvId: string | undefined;
     let streamedText = "";
     await client.streamSse(
       "/api/runtime/turn",
       body,
       (eventName, data) => {
-        if (eventName === "text_delta" && data && typeof data === "object" && "delta" in data) {
+        if (eventName === "meta" && data && typeof data === "object" && "conversationId" in data) {
+          const cid = (data as { conversationId: unknown }).conversationId;
+          if (typeof cid === "string") metaConvId = cid;
+        } else if (eventName === "text_delta" && data && typeof data === "object" && "delta" in data) {
           const delta = String((data as { delta: unknown }).delta);
           streamedText += delta;
           if (!ctx.globalOpts.json) ctx.emit(delta);
@@ -434,17 +463,43 @@ export async function handleChatCommand(ctx: CommandContext, rest: readonly stri
       },
       ctx.deps.signal,
     );
-    const outData = finalPayload ?? { replyText: streamedText, streamed: true };
+    const outData = finalPayload ?? { replyText: streamedText, streamed: true, ...(metaConvId ? { conversationId: metaConvId } : {}) };
+    const resolvedConvId =
+      typeof (outData as { conversationId?: unknown }).conversationId === "string"
+        ? String((outData as { conversationId?: unknown }).conversationId)
+        : metaConvId;
+    persistConvIfNeeded(resolvedConvId);
     if (ctx.globalOpts.json) {
       ctx.emit(formatJson(outData));
-    } else if (!streamedText.endsWith("\n")) {
-      ctx.emit("\n");
+    } else {
+      if (!streamedText.endsWith("\n")) ctx.emit("\n");
+      const doneObj = (finalPayload ?? {}) as {
+        turnWeight?: string;
+        mode?: string;
+        memoryCitations?: unknown[];
+        reflection?: { triggeredFlips: unknown[]; previousEpoch: number; authorityEpoch: number } | null;
+      };
+      const footerParts = [
+        ...(resolvedConvId ? [`conv=${resolvedConvId}`] : []),
+        ...(doneObj.turnWeight ? [`weight=${doneObj.turnWeight}`] : []),
+        ...(doneObj.mode ? [`mode=${doneObj.mode}`] : []),
+        ...(Array.isArray(doneObj.memoryCitations) ? [`citations=${doneObj.memoryCitations.length}`] : []),
+      ];
+      if (doneObj.reflection && doneObj.reflection.triggeredFlips.length > 0) {
+        footerParts.push(
+          `flips=${doneObj.reflection.triggeredFlips.length} (epoch ${doneObj.reflection.previousEpoch}->${doneObj.reflection.authorityEpoch})`,
+        );
+      }
+      if (footerParts.length > 0) {
+        ctx.emit(`[${footerParts.join(" | ")}]\n`);
+      }
     }
     return { data: outData, text: streamedText, alreadyEmitted: true };
   }
 
   const res = await client.requestJson<{
     turnId: string;
+    conversationId?: string;
     turnWeight: string;
     mode: string;
     replyText: string;
@@ -452,7 +507,14 @@ export async function handleChatCommand(ctx: CommandContext, rest: readonly stri
     memoryCitations: Array<{ id: string; title: string }>;
   }>("POST", "/api/runtime/turn", body);
 
-  const footerParts = [`weight=${res.turnWeight}`, `mode=${res.mode}`, `citations=${res.memoryCitations.length}`];
+  persistConvIfNeeded(res.conversationId);
+
+  const footerParts = [
+    ...(res.conversationId ? [`conv=${res.conversationId}`] : []),
+    `weight=${res.turnWeight}`,
+    `mode=${res.mode}`,
+    `citations=${res.memoryCitations.length}`,
+  ];
   if (res.reflection && res.reflection.triggeredFlips.length > 0) {
     footerParts.push(`flips=${res.reflection.triggeredFlips.length} (epoch ${res.reflection.previousEpoch}->${res.reflection.authorityEpoch})`);
   }

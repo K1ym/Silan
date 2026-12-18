@@ -16,7 +16,15 @@ import type {
   CommitmentSurfaceReason,
   LedgerCommitment,
 } from "../../contracts/src/v03-cognition.ts";
-import { runStrictWalTruncateAndVacuum } from "../../memory/src/index.ts";
+import {
+  buildTokenLikeFilter,
+  ftsTableNeedsTrigramUpgrade,
+  parseSearchQuery,
+  quoteFtsTerm,
+  runFtsMigrationInSavepoint,
+  runStrictWalTruncateAndVacuum,
+  scoreTextMatch,
+} from "../../memory/src/index.ts";
 
 export type { CommitmentSurfaceReason, LedgerCommitment };
 
@@ -132,13 +140,44 @@ function mapLedgerRow(row: CommitmentLedgerRow): LedgerCommitment {
   });
 }
 
-function extractTokens(query: string): string[] {
-  const m = query.match(/[\p{L}\p{N}_]+/gu);
-  return m ? [...new Set(m.map((t) => t.trim()).filter(Boolean))] : [];
+function createCommitmentFtsTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS commitment_fts USING fts5(
+      commitment_id UNINDEXED, space_id UNINDEXED, compartment_id UNINDEXED,
+      title, counterparty, description, tokenize = 'trigram'
+    );
+  `);
 }
 
-function escapeSqlLike(term: string): string {
-  return term.replace(/[\\%_]/g, (c) => `\\${c}`);
+function ensureCommitmentFtsTrigram(db: DatabaseSync): void {
+  const status = ftsTableNeedsTrigramUpgrade(db, "commitment_fts");
+  if (!status.exists) {
+    createCommitmentFtsTable(db);
+    return;
+  }
+  if (!status.needsUpgrade) return;
+
+  runFtsMigrationInSavepoint(db, "sp_upgrade_commitment_fts_trigram", () => {
+    db.exec(`DROP TABLE commitment_fts`);
+    createCommitmentFtsTable(db);
+    const rows = db
+      .prepare(`SELECT id, space_id, compartment_id, title, counterparty, description FROM commitment_ledger`)
+      .all() as unknown as Array<{
+      id: string;
+      space_id: string;
+      compartment_id: string;
+      title: string;
+      counterparty: string | null;
+      description: string | null;
+    }>;
+    const ins = db.prepare(
+      `INSERT INTO commitment_fts(commitment_id, space_id, compartment_id, title, counterparty, description)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const r of rows) {
+      ins.run(r.id, r.space_id, r.compartment_id, r.title, r.counterparty ?? "", r.description ?? "");
+    }
+  });
 }
 
 export function initCommitmentLedgerSchema(db: DatabaseSync): void {
@@ -168,11 +207,8 @@ export function initCommitmentLedgerSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_commitment_ledger_space ON commitment_ledger(space_id, status);
     CREATE INDEX IF NOT EXISTS idx_commitment_ledger_compartment ON commitment_ledger(compartment_id);
-    CREATE VIRTUAL TABLE IF NOT EXISTS commitment_fts USING fts5(
-      commitment_id UNINDEXED, space_id UNINDEXED, compartment_id UNINDEXED,
-      title, counterparty, description, tokenize = 'unicode61'
-    );
   `);
+  ensureCommitmentFtsTrigram(db);
 }
 
 export function purgeCompartmentCommitments(
@@ -435,9 +471,10 @@ export class CommitmentStore {
   }
 
   searchCommitments(params: SearchCommitmentsParams): CommitmentSearchHit[] {
-    const trimmed = params.query.trim();
-    if (!trimmed) return [];
+    const parsed = parseSearchQuery(params.query);
+    if (!parsed.raw) return [];
     const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? 20)));
+    const fetchLimit = Math.min(250, Math.max(limit * 3, 30));
     const where: string[] = [];
     const sqlParams: Array<string | number> = [];
 
@@ -450,42 +487,65 @@ export class CommitmentStore {
     if (params.compartmentId !== undefined) { where.push(`c.compartment_id = ?`); sqlParams.push(params.compartmentId); }
 
     const extraWhere = where.length > 0 ? `AND ${where.join(" AND ")}` : "";
-    const tokens = extractTokens(trimmed);
-    const hits: CommitmentSearchHit[] = [];
+    const baseWhere = where.length > 0 ? `${where.join(" AND ")} AND` : "";
+    const likeCols = ["c.title", "COALESCE(c.counterparty, '')", "COALESCE(c.description, '')"] as const;
+    const hitMap = new Map<string, CommitmentSearchHit>();
 
-    const runFts = (expr: string) =>
-      this.db
+    const addRow = (r: CommitmentLedgerRow, matchKind: "fts5" | "substring_fallback", bm25Rank?: number) => {
+      const commitment = mapLedgerRow(r);
+      const score = scoreTextMatch(
+        { title: commitment.title, body: `${commitment.counterparty ?? ""} ${commitment.description ?? ""}` },
+        parsed,
+        { bm25Rank },
+      );
+      const prev = hitMap.get(commitment.id);
+      if (!prev || score > prev.score || (prev.matchKind === "substring_fallback" && matchKind === "fts5")) {
+        hitMap.set(commitment.id, { commitment, score, matchKind });
+      }
+    };
+
+    const runFts = (expr: string, shortTokens?: readonly string[], shortMode: "AND" | "OR" = "AND") => {
+      const like = shortTokens && shortTokens.length > 0 ? buildTokenLikeFilter(likeCols, shortTokens, shortMode) : null;
+      const likeWhere = like ? `AND ${like.clause}` : "";
+      const rows = this.db
         .prepare(
           `SELECT c.*, bm25(commitment_fts) AS bm25_rank FROM commitment_fts f
            JOIN commitment_ledger c ON c.id = f.commitment_id
-           WHERE commitment_fts MATCH ? ${extraWhere}
+           WHERE commitment_fts MATCH ? ${extraWhere} ${likeWhere}
            ORDER BY bm25_rank ASC, c.updated_at_ms DESC LIMIT ?`,
         )
-        .all(expr, ...sqlParams, limit) as unknown as Array<CommitmentLedgerRow & { bm25_rank: number }>;
+        .all(expr, ...sqlParams, ...(like?.params ?? []), fetchLimit) as unknown as Array<CommitmentLedgerRow & { bm25_rank: number }>;
+      for (const r of rows) addRow(r, "fts5", r.bm25_rank);
+    };
 
-    if (tokens.length > 0) {
-      let rows = runFts(tokens.map((t) => `"${t}"`).join(" "));
-      if (rows.length === 0 && tokens.length > 1) rows = runFts(tokens.map((t) => `"${t}"`).join(" OR "));
-      for (const r of rows) {
-        hits.push({ commitment: mapLedgerRow(r), score: 1 / (1 + Math.exp(r.bm25_rank * 0.5)), matchKind: "fts5" });
-      }
-    }
-
-    if (hits.length === 0) {
-      const likeTerm = `%${escapeSqlLike(trimmed)}%`;
-      const baseWhere = where.length > 0 ? `${where.join(" AND ")} AND` : "";
+    const runTokenLike = (tokens: readonly string[], mode: "AND" | "OR") => {
+      if (tokens.length === 0) return;
+      const like = buildTokenLikeFilter(likeCols, tokens, mode);
       const rows = this.db
-        .prepare(
-          `SELECT c.* FROM commitment_ledger c
-           WHERE ${baseWhere} (c.title LIKE ? ESCAPE '\\' OR COALESCE(c.counterparty, '') LIKE ? ESCAPE '\\' OR COALESCE(c.description, '') LIKE ? ESCAPE '\\')
-           ORDER BY c.updated_at_ms DESC LIMIT ?`,
-        )
-        .all(...sqlParams, likeTerm, likeTerm, likeTerm, limit) as unknown as CommitmentLedgerRow[];
-      for (const r of rows) {
-        hits.push({ commitment: mapLedgerRow(r), score: 0.45, matchKind: "substring_fallback" });
+        .prepare(`SELECT c.* FROM commitment_ledger c WHERE ${baseWhere} ${like.clause} ORDER BY c.updated_at_ms DESC LIMIT ?`)
+        .all(...sqlParams, ...like.params, fetchLimit) as unknown as CommitmentLedgerRow[];
+      for (const r of rows) addRow(r, "substring_fallback");
+    };
+
+    if (parsed.longTokens.length > 0) {
+      const andExpr = parsed.longTokens.map(quoteFtsTerm).join(" ");
+      runFts(andExpr, parsed.shortTokens, "AND");
+      if (hitMap.size < limit && parsed.longTokens.length > 1) runFts(parsed.longTokens.map(quoteFtsTerm).join(" OR "));
+      else if (hitMap.size < limit && parsed.shortTokens.length > 0) runFts(andExpr);
+      if (hitMap.size < limit && parsed.cjkTrigrams.length > 0) runFts(parsed.cjkTrigrams.map(quoteFtsTerm).join(" OR "));
+      if (hitMap.size < limit && parsed.shortTokens.length > 0) {
+        runTokenLike(parsed.shortTokens, "AND");
+        if (hitMap.size < limit && parsed.shortTokens.length > 1) runTokenLike(parsed.shortTokens, "OR");
       }
+      if (hitMap.size === 0 && parsed.cjkBigrams.length > 0) runTokenLike(parsed.cjkBigrams, "OR");
+    } else if (parsed.shortTokens.length > 0) {
+      runTokenLike(parsed.shortTokens, "AND");
+      if (hitMap.size < limit && parsed.shortTokens.length > 1) runTokenLike(parsed.shortTokens, "OR");
     }
-    return hits;
+
+    return [...hitMap.values()]
+      .sort((a, b) => b.score - a.score || b.commitment.updatedAtMs - a.commitment.updatedAtMs)
+      .slice(0, limit);
   }
 
   purgeCompartmentCommitments(compartmentId: string, opts?: { inExistingTx?: boolean; skipVacuum?: boolean }) {

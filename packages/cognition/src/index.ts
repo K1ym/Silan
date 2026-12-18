@@ -1,4 +1,5 @@
 export * from "./commitments.ts";
+export * from "./flip-matcher.ts";
 export * from "./global-search.ts";
 export * from "./icebreaker.ts";
 export * from "./margin-notes.ts";

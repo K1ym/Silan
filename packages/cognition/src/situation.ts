@@ -152,8 +152,12 @@ function selectLatestDeliberation(
   if (!latest) return undefined;
 
   const triggered = latest.flipConditions.find((fc) => fc.triggered);
-  const flipWarning = triggered
-    ? truncateChars(`FLIPPED: ${triggered.condition}`, 200)
+  const isFlipped = latest.status === "flipped" || Boolean(triggered);
+  const flipWarning = isFlipped
+    ? truncateChars(
+        `FLIPPED: ${triggered?.condition ?? latest.flipConditions[0]?.condition ?? "Overturned judgment"}`,
+        200,
+      )
     : latest.flipConditions[0]
       ? truncateChars(`Flip if: ${latest.flipConditions[0].condition}`, 200)
       : undefined;
@@ -163,6 +167,41 @@ function selectLatestDeliberation(
     chosenOption: truncateChars(latest.chosenOption, 200),
     ...(flipWarning ? { flipWarning } : {}),
   };
+}
+
+function selectFlipAlerts(
+  spaceId: string,
+  deliberations: readonly Deliberation[],
+  mandates: readonly Mandate[],
+): string[] {
+  const alerts: Array<{ atMs: number; text: string }> = [];
+
+  for (const d of deliberations) {
+    if (d.spaceId !== spaceId) continue;
+    const triggered = d.flipConditions.find((fc) => fc.triggered);
+    if (d.status !== "flipped" && !triggered) continue;
+    const reason = triggered?.triggerEvidence ?? triggered?.condition ?? d.flipConditions[0]?.condition ?? "Overturned";
+    alerts.push({
+      atMs: Math.max(d.updatedAtMs, triggered?.triggeredAtMs ?? 0),
+      text: truncateChars(`FLIPPED Deliberation(${d.id}): ${reason}`, 160),
+    });
+  }
+
+  for (const m of mandates) {
+    if (m.spaceId !== spaceId) continue;
+    if (m.status !== "flipped" && m.status !== "revoked") continue;
+    const label = m.status === "revoked" ? "REVOKED" : "FLIPPED";
+    const reason = m.flippedReason ?? m.title;
+    alerts.push({
+      atMs: Math.max(m.updatedAtMs, m.flippedAtMs ?? 0),
+      text: truncateChars(`${label} Mandate(${m.id}): ${reason}`, 160),
+    });
+  }
+
+  return alerts
+    .sort((a, b) => b.atMs - a.atMs || a.text.localeCompare(b.text))
+    .slice(0, 4)
+    .map((a) => a.text);
 }
 
 function selectActiveBlockers(blockers: readonly string[] | undefined): string[] {
@@ -211,7 +250,8 @@ function shrinkFieldToFit(
 
 /**
  * Deterministically trims a candidate SituationFrame until JSON UTF-8 size <= 1536 bytes.
- * Sheds lowest-priority tail items first, preserving active mandate, top commitment, and latest deliberation.
+ * Sheds file changes, blockers, commitments, and long Mandates BEFORE ever touching overturned
+ * flip warnings or flipAlerts — and NEVER deletes a FLIPPED warning while leaving a stale chosenOption.
  */
 function enforceSituationByteCap(candidate: SituationFrame): SituationFrame {
   const frame: SituationFrame = {
@@ -221,11 +261,14 @@ function enforceSituationByteCap(candidate: SituationFrame): SituationFrame {
     recentFileChanges: candidate.recentFileChanges.map((f) => ({ ...f })),
     openCommitments: candidate.openCommitments.map((c) => ({ ...c })),
     ...(candidate.latestDeliberation ? { latestDeliberation: { ...candidate.latestDeliberation } } : {}),
+    ...(candidate.flipAlerts && candidate.flipAlerts.length > 0 ? { flipAlerts: [...candidate.flipAlerts] } : {}),
     activeBlockers: [...candidate.activeBlockers],
   };
 
   const size = () => measureUtf8Bytes(frame);
   if (size() <= SITUATION_FRAME_MAX_BYTES) return frame;
+
+  const hasOverturnedWarning = Boolean(frame.latestDeliberation?.flipWarning?.startsWith("FLIPPED:"));
 
   // Stage 1: Compact file paths, then drop oldest/tail file changes.
   for (const ch of frame.recentFileChanges) {
@@ -252,28 +295,7 @@ function enforceSituationByteCap(candidate: SituationFrame): SituationFrame {
   }
   if (size() <= SITUATION_FRAME_MAX_BYTES) return frame;
 
-  // Stage 4: Trim latestDeliberation fields.
-  if (frame.latestDeliberation) {
-    if (frame.latestDeliberation.flipWarning) {
-      frame.latestDeliberation.flipWarning = truncateChars(frame.latestDeliberation.flipWarning, 80);
-    }
-    if (size() > SITUATION_FRAME_MAX_BYTES && frame.latestDeliberation.flipWarning) {
-      delete frame.latestDeliberation.flipWarning;
-    }
-    if (size() > SITUATION_FRAME_MAX_BYTES) {
-      shrinkFieldToFit(
-        frame.latestDeliberation.chosenOption,
-        (v) => {
-          frame.latestDeliberation!.chosenOption = v;
-        },
-        size,
-        16,
-      );
-    }
-  }
-  if (size() <= SITUATION_FRAME_MAX_BYTES) return frame;
-
-  // Stage 5: Trim activeMandateSummary with binary search over code points.
+  // Stage 4: Trim activeMandateSummary BEFORE touching any overturned flip warning or flipAlerts.
   if (frame.activeMandateSummary) {
     shrinkFieldToFit(
       frame.activeMandateSummary,
@@ -286,15 +308,74 @@ function enforceSituationByteCap(candidate: SituationFrame): SituationFrame {
   }
   if (size() <= SITUATION_FRAME_MAX_BYTES) return frame;
 
-  // Stage 6: Last-resort shed remaining optional items until strictly <= 1536 bytes.
+  // Stage 5: Shed remaining optional commitment & long mandate to protect overturned warnings/alerts.
   while (size() > SITUATION_FRAME_MAX_BYTES && frame.openCommitments.length > 0) {
     frame.openCommitments.pop();
   }
-  if (size() > SITUATION_FRAME_MAX_BYTES && frame.latestDeliberation) {
-    delete frame.latestDeliberation;
+  if (size() <= SITUATION_FRAME_MAX_BYTES) return frame;
+
+  if (size() > SITUATION_FRAME_MAX_BYTES && frame.activeMandateSummary && (hasOverturnedWarning || frame.flipAlerts)) {
+    delete frame.activeMandateSummary;
   }
+  if (size() <= SITUATION_FRAME_MAX_BYTES) return frame;
+
+  // Stage 6: Compact latestDeliberation — NEVER drop an overturned "FLIPPED:" warning while keeping stale chosenOption.
+  if (frame.latestDeliberation) {
+    if (size() > SITUATION_FRAME_MAX_BYTES) {
+      shrinkFieldToFit(
+        frame.latestDeliberation.chosenOption,
+        (v) => {
+          frame.latestDeliberation!.chosenOption = v;
+        },
+        size,
+        16,
+      );
+    }
+    if (size() > SITUATION_FRAME_MAX_BYTES && frame.latestDeliberation.flipWarning) {
+      if (hasOverturnedWarning) {
+        shrinkFieldToFit(
+          frame.latestDeliberation.flipWarning,
+          (v) => {
+            frame.latestDeliberation!.flipWarning = v;
+          },
+          size,
+          24,
+        );
+      } else {
+        frame.latestDeliberation.flipWarning = truncateChars(frame.latestDeliberation.flipWarning, 80);
+        if (size() > SITUATION_FRAME_MAX_BYTES) {
+          delete frame.latestDeliberation.flipWarning;
+        }
+      }
+    }
+  }
+  if (size() <= SITUATION_FRAME_MAX_BYTES) return frame;
+
+  // Stage 7: Compact/shed secondary flipAlerts while always preserving top alert slot #1.
+  if (frame.flipAlerts && frame.flipAlerts.length > 0) {
+    frame.flipAlerts = frame.flipAlerts.map((a) => truncateChars(a, 96));
+    while (size() > SITUATION_FRAME_MAX_BYTES && frame.flipAlerts.length > 1) {
+      frame.flipAlerts.pop();
+    }
+    if (size() > SITUATION_FRAME_MAX_BYTES && frame.flipAlerts.length === 1) {
+      shrinkFieldToFit(
+        frame.flipAlerts[0],
+        (v) => {
+          frame.flipAlerts![0] = v;
+        },
+        size,
+        24,
+      );
+    }
+  }
+  if (size() <= SITUATION_FRAME_MAX_BYTES) return frame;
+
+  // Stage 8: Absolute last resort — drop activeMandateSummary or entire latestDeliberation (never strip FLIPPED warning alone).
   if (size() > SITUATION_FRAME_MAX_BYTES && frame.activeMandateSummary) {
     delete frame.activeMandateSummary;
+  }
+  if (size() > SITUATION_FRAME_MAX_BYTES && frame.latestDeliberation) {
+    delete frame.latestDeliberation;
   }
 
   return frame;
@@ -313,6 +394,7 @@ export function buildSituationFrame(input: BuildSituationFrameInput): SituationF
         })
       : [];
   const combinedChanges = [...providerChanges, ...(input.recentFileChanges ?? [])];
+  const flipAlerts = selectFlipAlerts(input.spaceId, input.deliberations ?? [], input.mandates ?? []);
 
   const raw: SituationFrame = {
     spaceId: input.spaceId,
@@ -321,6 +403,7 @@ export function buildSituationFrame(input: BuildSituationFrameInput): SituationF
     recentFileChanges: selectRecentFileChanges(combinedChanges),
     openCommitments: selectOpenCommitments(input.spaceId, input.commitments ?? []),
     latestDeliberation: selectLatestDeliberation(input.spaceId, input.deliberations ?? []),
+    ...(flipAlerts.length > 0 ? { flipAlerts } : {}),
     activeBlockers: selectActiveBlockers(input.activeBlockers),
   };
 
@@ -355,6 +438,9 @@ export async function collectSituationFrame(
 export function renderSituationFrameDynamicSlot(frame: SituationFrame, buildDurationMs = 0): SituationFrameDynamicSlot {
   const validated = SituationFrameSchema.parse(frame);
   const lines: string[] = [`[SituationFrame space=${validated.spaceId}]`];
+  if (validated.flipAlerts && validated.flipAlerts.length > 0) {
+    lines.push(`FlipAlerts: ${validated.flipAlerts.join(" | ")}`);
+  }
   if (validated.activeMandateSummary) {
     lines.push(`Mandate: ${validated.activeMandateSummary}`);
   }

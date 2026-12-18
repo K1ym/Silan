@@ -10,5 +10,6 @@ ballast.bin
 .env.*
 !.env.example
 .DS_Store
+.silan/
 .silan-tmp-*
 .silan-conflict-*

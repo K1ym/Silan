@@ -21,6 +21,7 @@ import {
   resolveAuthorizedSpaceId,
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
 import type { DaemonAuthContext } from "./types.ts";
 
 const NoteBlockKindSchema = z.enum(NOTE_BLOCK_KINDS);
@@ -226,6 +227,9 @@ export function registerNoteRoutes(
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     const space = deps.store.getSpace(spaceId);
     if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    if (isSpaceCompartmentShredded(deps, space)) {
+      return c.json({ error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` }, 410);
+    }
 
     const rawRead = await readRawJsonBody(c.req.raw);
     if (!rawRead.ok) return c.json({ error: rawRead.error }, 400);
@@ -282,7 +286,7 @@ export function registerNoteRoutes(
         spaceId: space.id,
         entityId: note.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { revision: note.revision, blockCount: note.blocks.length },
+        payload: { title: note.title, revision: note.revision, blockCount: note.blocks.length },
       });
       return c.json({ note }, 201);
     } catch (err) {
@@ -322,6 +326,10 @@ export function registerNoteRoutes(
     if (!noteId) return c.json({ error: "NoteNotFound" }, 404);
     const resolved = resolveNoteAndSpace(c, noteId, routeSpaceId);
     if (!resolved.ok) return resolved.res;
+    const targetSpace = deps.store.getSpace(resolved.spaceId);
+    if (targetSpace && isSpaceCompartmentShredded(deps, targetSpace)) {
+      return c.json({ error: `CompartmentShredded: compartment '${targetSpace.compartmentId}' was crypto-shredded` }, 410);
+    }
 
     const rawRead = await readRawJsonBody(c.req.raw);
     if (!rawRead.ok) return c.json({ error: rawRead.error }, 400);
@@ -366,7 +374,7 @@ export function registerNoteRoutes(
         spaceId: resolved.spaceId,
         entityId: note.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { revision: note.revision, blockCount: note.blocks.length },
+        payload: { title: note.title, revision: note.revision, blockCount: note.blocks.length },
       });
       return c.json({ note });
     } catch (err) {
@@ -403,6 +411,10 @@ export function registerNoteRoutes(
     if (!noteId) return c.json({ error: "NoteNotFound" }, 404);
     const resolved = resolveNoteAndSpace(c, noteId, routeSpaceId);
     if (!resolved.ok) return resolved.res;
+    const targetSpace = deps.store.getSpace(resolved.spaceId);
+    if (targetSpace && isSpaceCompartmentShredded(deps, targetSpace)) {
+      return c.json({ error: `CompartmentShredded: compartment '${targetSpace.compartmentId}' was crypto-shredded` }, 410);
+    }
 
     const rawRead = await readRawJsonBody(c.req.raw);
     if (!rawRead.ok) return c.json({ error: rawRead.error }, 400);
@@ -443,7 +455,7 @@ export function registerNoteRoutes(
         spaceId: resolved.spaceId,
         entityId: note.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { revision: note.revision, blockCount: note.blocks.length },
+        payload: { title: note.title, revision: note.revision, blockCount: note.blocks.length },
       });
       return c.json({ note });
     } catch (err) {

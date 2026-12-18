@@ -10,7 +10,7 @@ import {
   NonNegativeEpochMsSchema,
   SpaceIdSchema,
 } from "../../../packages/contracts/src/index.ts";
-import { runStrictWalTruncateAndVacuum } from "../../../packages/memory/src/index.ts";
+import { CompartmentShreddedError, runStrictWalTruncateAndVacuum } from "../../../packages/memory/src/index.ts";
 import type { ChatTurnRecord, ChatTurnRow, CommitmentRow } from "./store-mappers.ts";
 import { mapChatTurnRow, mapCommitmentRow } from "./store-mappers.ts";
 import type { PendingShredCompartment } from "./types.ts";
@@ -92,7 +92,7 @@ export function createCommitmentInDb(
       spaceId: cmt.spaceId,
       entityId: cmt.id,
       authorityEpoch,
-      payload: { status: cmt.status, posture: cmt.posture, dueAtMs: cmt.dueAtMs ?? null },
+      payload: { title: cmt.title, status: cmt.status, posture: cmt.posture, dueAtMs: cmt.dueAtMs ?? null },
     });
     return { result: cmt, events: [ev] };
   });
@@ -146,16 +146,34 @@ export function updateCommitmentInDb(
       spaceId: updated.spaceId,
       entityId: updated.id,
       authorityEpoch,
-      payload: { status: updated.status, posture: updated.posture },
+      payload: { title: updated.title, status: updated.status, posture: updated.posture },
     });
     return { result: updated, events: [ev] };
   });
+}
+
+export function isDaemonCompartmentShreddedInDb(db: DatabaseSync, compartmentId: string): boolean {
+  const metaHit = db
+    .prepare(`SELECT value FROM daemon_meta WHERE key = ?`)
+    .get(`shredded_compartment:${compartmentId}`);
+  if (metaHit !== undefined) return true;
+  const pendingHit = db
+    .prepare(`SELECT compartment_id FROM pending_shred_compartments WHERE compartment_id = ?`)
+    .get(compartmentId);
+  if (pendingHit !== undefined) return true;
+  const tombstoned = db
+    .prepare(`SELECT id FROM spaces WHERE compartment_id = ? AND status = 'dropped' AND name = '[shredded]'`)
+    .get(compartmentId);
+  return tombstoned !== undefined;
 }
 
 export function recordChatTurnInDb(
   db: DatabaseSync,
   input: Omit<ChatTurnRecord, "id" | "createdAtMs"> & { id?: string; createdAtMs: number },
 ): ChatTurnRecord {
+  if (isDaemonCompartmentShreddedInDb(db, input.compartmentId)) {
+    throw new CompartmentShreddedError(input.compartmentId, "chat_turn");
+  }
   const id = input.id ?? `turn_${crypto.randomUUID()}`;
   db.prepare(
     `INSERT INTO chat_turns(
@@ -188,13 +206,14 @@ export function listChatTurnsInDb(
     conversationId
       ? db
           .prepare(
-            `SELECT * FROM chat_turns WHERE space_id = ? AND conversation_id = ? ORDER BY created_at_ms ASC LIMIT ?`,
+            `SELECT * FROM chat_turns WHERE space_id = ? AND conversation_id = ? ORDER BY created_at_ms DESC, rowid DESC LIMIT ?`,
           )
           .all(spaceId, conversationId, safeLimit)
       : db
-          .prepare(`SELECT * FROM chat_turns WHERE space_id = ? ORDER BY created_at_ms ASC LIMIT ?`)
+          .prepare(`SELECT * FROM chat_turns WHERE space_id = ? ORDER BY created_at_ms DESC, rowid DESC LIMIT ?`)
           .all(spaceId, safeLimit)
   ) as unknown as ChatTurnRow[];
+  rows.reverse();
   return rows.map(mapChatTurnRow);
 }
 
@@ -236,8 +255,11 @@ export function purgeDaemonCompartmentData(
       );
       deletedEvents = Number(
         db
-          .prepare(`DELETE FROM daemon_events WHERE space_id = ? OR entity_id = ?`)
-          .run(spaceId, validCompartment).changes,
+          .prepare(
+            `DELETE FROM daemon_events
+             WHERE space_id = ? OR entity_id = ? OR json_extract(payload_json, '$.compartmentId') = ?`,
+          )
+          .run(spaceId, validCompartment, validCompartment).changes,
       );
       db.prepare(
         `UPDATE spaces
@@ -249,9 +271,19 @@ export function purgeDaemonCompartmentData(
         db.prepare(`DELETE FROM chat_turns WHERE compartment_id = ?`).run(validCompartment).changes,
       );
       deletedEvents = Number(
-        db.prepare(`DELETE FROM daemon_events WHERE entity_id = ?`).run(validCompartment).changes,
+        db
+          .prepare(
+            `DELETE FROM daemon_events
+             WHERE entity_id = ? OR json_extract(payload_json, '$.compartmentId') = ?`,
+          )
+          .run(validCompartment, validCompartment).changes,
       );
     }
+    // Record durable shredded-compartment tombstone (zero new tables) to block post-shred chat_turns writes.
+    db.prepare(`INSERT OR REPLACE INTO daemon_meta(key, value) VALUES (?, ?)`).run(
+      `shredded_compartment:${validCompartment}`,
+      String(Date.now()),
+    );
     // Do NOT delete pending_shred_compartments here: caller clears it ONLY after runStrictWalTruncateAndVacuum & all stages succeed (R2-B1).
     db.exec("COMMIT");
   } catch (err) {
@@ -330,4 +362,34 @@ export function listPendingShredCompartmentsInDb(db: DatabaseSync): PendingShred
     .prepare(`SELECT * FROM pending_shred_compartments ORDER BY requested_at_ms ASC`)
     .all() as unknown as PendingShredRow[];
   return rows.map(mapPendingShredRow);
+}
+
+export function truncateEventText(value: string, maxLen = 200): string {
+  const compact = value.replace(/\s+/g, " ").trim();
+  if (compact.length <= maxLen) return compact;
+  return `${compact.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+export function trackCompartmentRecordInDb(db: DatabaseSync, compartmentId: string, recordId: string, nowMs: number): void {
+  db.prepare(`INSERT OR IGNORE INTO compartment_records(compartment_id, record_id, created_at_ms) VALUES (?, ?, ?)`).run(
+    compartmentId,
+    recordId,
+    nowMs,
+  );
+}
+
+export function listCompartmentRecordsInDb(db: DatabaseSync, compartmentId: string): string[] {
+  return (
+    db
+      .prepare(`SELECT record_id FROM compartment_records WHERE compartment_id = ? ORDER BY created_at_ms ASC`)
+      .all(compartmentId) as Array<{ record_id: string }>
+  ).map((r) => r.record_id);
+}
+
+export function removeCompartmentRecordInDb(db: DatabaseSync, compartmentId: string, recordId: string): void {
+  db.prepare(`DELETE FROM compartment_records WHERE compartment_id = ? AND record_id = ?`).run(compartmentId, recordId);
+}
+
+export function clearCompartmentRecordsInDb(db: DatabaseSync, compartmentId: string): void {
+  db.prepare(`DELETE FROM compartment_records WHERE compartment_id = ?`).run(compartmentId);
 }

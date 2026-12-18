@@ -556,7 +556,8 @@ export const GlobalSearchHitSchema = z
   .object({
     entityKind: GlobalSearchEntityKindSchema,
     entityId: IdSchema,
-    spaceId: z.string().trim().min(1).max(128),
+    spaceId: z.string().trim().min(1).max(128).nullable(),
+    isGlobalScope: z.boolean().default(false),
     compartmentId: z.string().trim().min(1).max(128),
     title: z.string().trim().min(1).max(300),
     snippet: z.string().max(1000),
