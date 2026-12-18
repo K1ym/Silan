@@ -1,9 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MemoryEntrySchema } from "../../contracts/src/index.ts";
+import type { LifecycleState } from "../../contracts/src/index.ts";
 import {
   ConsolidationBatchSummarySchema,
   MemoryConflictCandidateSchema,
 } from "../../contracts/src/v03-cognition.ts";
+import { ensureMemoryLifecycleSchema } from "./disclosure.ts";
 import { ftsTableNeedsTrigramUpgrade, runFtsMigrationInSavepoint } from "./fts.ts";
 import type {
   ConsolidationBatchSummary,
@@ -39,6 +41,9 @@ export interface MemoryEntryRow {
   confidence: number;
   pinned: number;
   decay_score: number;
+  lifecycle_state?: LifecycleState;
+  archived_at_ms?: number | null;
+  pre_archive_decay_score?: number | null;
   tags_json: string;
   truth_record_id: string | null;
 }
@@ -157,6 +162,9 @@ export function initMemorySchema(db: DatabaseSync): void {
       confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1),
       pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
       decay_score REAL NOT NULL DEFAULT 1 CHECK(decay_score >= 0 AND decay_score <= 1),
+      lifecycle_state TEXT NOT NULL DEFAULT 'active' CHECK(lifecycle_state IN ('active', 'archived')),
+      archived_at_ms INTEGER,
+      pre_archive_decay_score REAL,
       tags_json TEXT NOT NULL DEFAULT '[]',
       truth_record_id TEXT
     );
@@ -313,6 +321,7 @@ export function initMemorySchema(db: DatabaseSync): void {
       ON memory_consolidation_spend_ledger(day_key);
   `);
 
+  ensureMemoryLifecycleSchema(db);
   ensureMemoryFtsTrigram(db);
 }
 
@@ -393,6 +402,8 @@ export function mapMemoryEntryRow(row: MemoryEntryRow): ProjectedMemoryEntry {
     confidence: row.confidence,
     pinned: row.pinned === 1,
     decayScore: row.decay_score,
+    lifecycleState: row.lifecycle_state ?? "active",
+    archivedAtMs: row.archived_at_ms ?? null,
     tags: JSON.parse(row.tags_json) as string[],
   });
   return {

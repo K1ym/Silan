@@ -421,11 +421,15 @@ export async function handleChatCommand(ctx: CommandContext, rest: readonly stri
   const provider = getStringFlag(ctx.parsed, "provider");
   const modelId = getStringFlag(ctx.parsed, "model");
   const taskId = getStringFlag(ctx.parsed, "task");
+  const targetBotId = getStringFlag(ctx.parsed, "bot");
   if (conversationId) body.conversationId = conversationId;
   if (explicitWeight) body.explicitWeight = explicitWeight;
   if (provider) body.provider = provider;
   if (modelId) body.modelId = modelId;
   if (taskId) body.taskId = taskId;
+  if (targetBotId) body.targetBotId = targetBotId;
+  if (hasBoolFlag(ctx.parsed, "cross-space")) body.allowCrossSpace = true;
+  if (hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived")) body.includeArchived = true;
   if (hasBoolFlag(ctx.parsed, "include-tensions")) body.includeTensions = true;
   const attachPaths = getMultiFlag(ctx.parsed, "attach");
   if (attachPaths.length > 0) {

@@ -85,6 +85,8 @@ function readDaemonTables(dataDir: string): {
           mountedFolders: JSON.parse(String(r.mounted_folders_json ?? "[]")) as string[],
           isCodeSpace: Number(r.is_code_space) === 1,
           tags: JSON.parse(String(r.tags_json ?? "[]")) as string[],
+          lifecycleState: (r.lifecycle_state === "archived" ? "archived" : "active") as Space["lifecycleState"],
+          archivedAtMs: r.archived_at_ms != null ? Number(r.archived_at_ms) : null,
           createdAtMs: Number(r.created_at_ms),
           updatedAtMs: Number(r.updated_at_ms),
         }))
@@ -173,6 +175,8 @@ function readCognitionTables(dataDir: string): {
           confidence: Number(r.confidence),
           pinned: Number(r.pinned) === 1,
           decayScore: Number(r.decay_score),
+          lifecycleState: (r.lifecycle_state === "archived" ? "archived" : "active") as MemoryEntry["lifecycleState"],
+          archivedAtMs: r.archived_at_ms != null ? Number(r.archived_at_ms) : null,
           tags: JSON.parse(String(r.tags_json ?? "[]")) as string[],
         }))
       : [];

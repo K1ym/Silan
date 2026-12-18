@@ -1,3 +1,4 @@
+export * from "./bot-context.ts";
 export * from "./commitments.ts";
 export * from "./flip-matcher.ts";
 export * from "./global-search.ts";

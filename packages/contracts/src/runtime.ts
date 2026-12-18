@@ -137,6 +137,19 @@ export const DAEMON_EVENT_TYPES = [
   "backup.exported",
   "backup.restored",
   "backup.open_exported",
+  "bot.created",
+  "bot.updated",
+  "bot.archived",
+  "bot.woken",
+  "space.archived",
+  "space.woken",
+  "space_bot.attached",
+  "space_bot.updated",
+  "space_bot.detached",
+  "workstream.bound",
+  "workstream.archived",
+  "memory.archived",
+  "memory.woken",
 ] as const;
 
 export const DaemonEventTypeSchema = z.enum(DAEMON_EVENT_TYPES);

@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { formatL0EntryBlock, formatL1SingleLine } from "./budget.ts";
+import { buildDisclosureSqlClauses, normalizeDisclosureAccess } from "./disclosure.ts";
+import type { NormalizedDisclosureAccess } from "./disclosure.ts";
 import { escapeSqlLike, parseSearchQuery } from "./fts.ts";
 import { mapAccessLogRow, mapMemoryEntryRow, mapSuppressionRow } from "./schema.ts";
 import type { AccessLogRow, MemoryEntryRow, SuppressionRow } from "./schema.ts";
@@ -22,6 +24,7 @@ export interface NormalizedAccessContext {
   botId: string | null;
   allowCrossSpace: boolean;
   targetSpaceIds: string[] | null;
+  disclosure: NormalizedDisclosureAccess;
 }
 
 export interface CompiledSuppression {
@@ -72,7 +75,8 @@ export function assertValidContext(ctx: MemoryAccessContext): NormalizedAccessCo
     ctx.targetSpaceIds && ctx.targetSpaceIds.length > 0
       ? [...new Set(ctx.targetSpaceIds.map((s) => s.trim()).filter(Boolean))]
       : null;
-  return { actorId, spaceId, conversationId, botId, allowCrossSpace, targetSpaceIds };
+  const disclosure = normalizeDisclosureAccess(ctx);
+  return { actorId, spaceId, conversationId, botId, allowCrossSpace, targetSpaceIds, disclosure };
 }
 
 export function isForeignSpaceEntry(entry: ProjectedMemoryEntry, callerSpaceId: string | null): boolean {
@@ -263,17 +267,31 @@ export function buildScopeVisibilitySql(
     }
   }
 
+  const extra = buildDisclosureSqlClauses(ctx, tableAlias);
+  clauses.push(...extra.extraScopeOrClauses);
+  params.push(...extra.extraScopeParams);
+
   return { clause: `(${clauses.join(" OR ")})`, params };
 }
 
 export function buildVisibilityWhere(
   ctx: NormalizedAccessContext,
   asOfMs: number,
-  opts?: { layers?: readonly MemoryLayer[]; scopes?: readonly ProjectedMemoryEntry["scope"][]; includeHistory?: boolean },
+  opts?: {
+    layers?: readonly MemoryLayer[];
+    scopes?: readonly ProjectedMemoryEntry["scope"][];
+    includeHistory?: boolean;
+    includeArchived?: boolean;
+  },
 ): { whereSql: string; params: Array<string | number> } {
-  const scopeSql = buildScopeVisibilitySql(ctx, "e");
-  const where: string[] = [scopeSql.clause];
-  const params: Array<string | number> = [...scopeSql.params];
+  const effectiveCtx =
+    opts?.includeArchived !== undefined && opts.includeArchived !== ctx.disclosure.includeArchived
+      ? { ...ctx, disclosure: { ...ctx.disclosure, includeArchived: opts.includeArchived } }
+      : ctx;
+  const scopeSql = buildScopeVisibilitySql(effectiveCtx, "e");
+  const disclosureSql = buildDisclosureSqlClauses(effectiveCtx, "e");
+  const where: string[] = [scopeSql.clause, ...disclosureSql.extraAndClauses];
+  const params: Array<string | number> = [...scopeSql.params, ...disclosureSql.extraAndParams];
 
   if (!opts?.includeHistory) {
     where.push(

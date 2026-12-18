@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type {
+  LifecycleState,
+  MemoryCallerMode,
   MemoryEntry,
   MemoryLayer,
   MemoryScope,
@@ -25,6 +27,8 @@ export type {
   MemoryEntry,
   MemoryLayer,
   MemoryScope,
+  LifecycleState,
+  MemoryCallerMode,
 };
 
 export const L0_MIN_TOKENS = 300;
@@ -175,6 +179,20 @@ export interface MemoryAccessContext {
   targetSpaceIds?: readonly string[];
   /** Optional point-in-time evaluation timestamp (defaults to store clock). */
   asOfMs?: number;
+  /** Caller governance role: All-Knowing Silan Brain or disclosure-governed Bot. */
+  callerMode?: MemoryCallerMode;
+  /** Formalized forgetting: archived entries are excluded by default unless explicitly woken/queried. */
+  includeArchived?: boolean;
+  /** Enables All-Knowing Brain inspection across all non-excluded Bot compartments. */
+  includeAllBots?: boolean;
+  /** For Bot callers inside a Space: whether the Bot's own global private compartment is included. */
+  shareOwnPrivateInSpaces?: boolean;
+  /** Compartments explicitly excluded from this read (e.g., locked compartments or shareWithBrain=false bots). */
+  excludedCompartmentIds?: readonly string[];
+  /** Explicit Brain-issued cross-compartment disclosure grants by memory ID. */
+  grantedMemoryIds?: readonly string[];
+  /** Explicit Brain-issued cross-compartment disclosure grants by compartment ID. */
+  grantedCompartmentIds?: readonly string[];
 }
 
 export type MemoryAccessOperation =
@@ -298,6 +316,7 @@ export interface SearchMemoryParams {
   layers?: readonly MemoryLayer[];
   scopes?: readonly MemoryScope[];
   includeHistory?: boolean;
+  includeArchived?: boolean;
 }
 
 export interface SearchMemoryHit {

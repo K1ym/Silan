@@ -28,7 +28,7 @@ Silan is a **local-first personal Agent OS** that governs your **context** and *
 - **Judgment lineage & flip alerts**: Records rejected alternatives, supporting evidence, and explicit flip conditions; when new facts break an earlier assumption, alerts you and auto-revokes stale undispatched approvals.
 - **Zero-keyword cross-domain recall**: Recognizes structural analogies across unrelated spaces without shared keywords; stays silent when no genuine match exists.
 - **Quiet Margin Notes**: Event-driven quiet margin annotations triggered on draft close, new folder material, or review date—never edits main drafts, never pops up, auto-archives after 2 ignores (UI interaction requires dedicated calm design in Track A-0).
-- **White-box, space-isolated, genuinely forgettable**: Visible citations per turn, strict per-space isolation by default, instant edit/pause, and verified cryptographic erasure ("forget" means zero residual recall).
+- **White-box, governable, archive-and-wake memory**: Visible citations per turn, clear ownership across Spaces and Bots, instant edit/archive/de-weight to keep active context clean (formalized forgetting: dormant by default and wakeable on demand, never destructive data loss), with physical cryptographic shredding reserved strictly for explicit sensitive-data/secret destruction.
 
 ### Pillar 3 — Omni-Entry Capture & Multi-Device Continuity
 - **60-second onboarding**: Auto-detect available models/keys; drop a messy folder in Minute 1 to get a usable living plan immediately.
@@ -42,10 +42,10 @@ Silan is a **local-first personal Agent OS** that governs your **context** and *
 - **Periodic reflection review**: Weekly/project digest of key judgments, assumptions validated or overturned, and open commitments—turning daily work into human cognitive growth.
 - **Transparent routing & spend guardrails**: Automatic light/heavy model routing, clear token/cost ledger per space/task, daily spend caps, and graceful offline/rate-limit degradation.
 
-### Pillar 5 — Neutral Multi-AI Relay & Clean-Room Multi-Agent Abstraction
-- **Zero vendor lock-in**: Mix API keys and existing coding-agent subscriptions (`Codex`, `Claude Code`, `Pi`, `Antigravity`); switch providers mid-task without losing memory, judgment history, or file progress.
-- **Clean-room Multi-Agent delegation (redesigning pre-`v0.4`)**: Retire legacy persona/bot-admin paradigms in favor of a fresh, first-principles multi-agent delegation and verification abstraction with strict attention isolation and bounded delegation depth.
-- **Unanchored counter-review & trust amortization**: Independent blind review on high-stakes outputs; verification intensity automatically amortizes down as track record succeeds, keeping routine turns fast and inexpensive.
+### Pillar 5 — Neutral Multi-AI Relay, First-Class Bots & Kernel-Backed Blind Review
+- **Zero vendor lock-in**: Mix API keys and existing coding-agent harnesses (`Codex`, `Claude Code`, `Pi`, `Antigravity`); switch providers mid-task without losing memory, judgment history, or file progress.
+- **First-Class Bots under one All-Knowing Silan Brain**: Bots stand alongside Spaces as first-class citizens with dedicated Ring-0 compartments, distinct personas, preferred models/harnesses, private long-term memory, and a calm **Bot Home** (neither a bloated ERP console nor a cramped config sheet). Start every Space zero-friction with Silan Brain alone, summon any Bot via `@Bot` on demand, and let the All-Knowing Brain govern cross-boundary disclosure and attenuated permissions downward.
+- **External-grounded heterogeneous multi-bot collaboration & blind review**: Multi-bot tasks stay grounded via real external evidence (files, browser captures, script/test runs), heterogeneous models/harnesses, and Ring-0 turn/budget ceilings—never empty AI group-chat theater. High-stakes reviews run inside kernel-attenuated sealed compartments (`SealedReviewInput`) with trust amortization over time.
 
 ### Pillar 6 — Real-World Execution, On-Demand Code Support & Team Repeatable Playbooks
 - **Self-hosted 80% daily loop (`S2`)**: Deep reading, script recalculation, and multi-document updates work cleanly even with zero external CLIs installed.
@@ -70,7 +70,7 @@ Silan is a **local-first personal Agent OS** that governs your **context** and *
 
 | User-Visible Product Promise | Underlying Enforced Mechanism |
 | :--- | :--- |
-| "When I say forget, it is truly gone" | Ring-0 compartment crypto-shredding + atomic Ring-1.5 projection/FTS5/checkpoint purge |
+| "Archived or paused context stays out of my way, yet can be woken on demand (and explicit sensitive-data destruction truly purges)" | Archive/decay active-context governance for everyday hygiene; Ring-0 compartment crypto-shredding + atomic Ring-1.5 projection purge reserved for explicit irreversible secret/NDA destruction |
 | "Reversible edits happen immediately and never clobber my manual edits" | Ring-0 2PC atomic staging + encrypted pre-image snapshot + CAS `.silan-conflict-*` |
 | "If I change my mind, pending actions stop immediately" | Mandate flip advances Ring-0 `authority_epoch` + `v0.1.1` lease/hash/state checks |
 | "My keyboard helps everywhere without seeing my PC files or private vault" | Narrow `ime:*` capabilities + hardware-bound ES256 DPoP + instant revocation |

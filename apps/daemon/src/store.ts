@@ -30,6 +30,7 @@ import {
   UpdateSpaceInputSchema,
 } from "../../../packages/contracts/src/index.ts";
 import type { SpendPersistenceStore } from "../../../packages/ports/src/model/index.ts";
+import { BotStore } from "./store-bots.ts";
 import {
   clearCompartmentRecordsInDb,
   clearPendingShredCompartmentInDb,
@@ -83,6 +84,7 @@ export interface DaemonStoreOptions {
  */
 export class DaemonStore {
   readonly dbPath: string;
+  readonly bots: BotStore;
   private readonly db: DatabaseSync;
   private readonly nowMs: () => number;
   private onEventCommitted?: (event: DaemonEvent) => void;
@@ -94,6 +96,7 @@ export class DaemonStore {
     this.nowMs = opts.nowMs ?? (() => Date.now());
     this.onEventCommitted = opts.onEventCommitted;
     initDaemonSchema(this.db, opts.initialBudget);
+    this.bots = new BotStore(this.txHelpers());
   }
 
   setEventListener(listener: (event: DaemonEvent) => void): void {
@@ -220,10 +223,11 @@ export class DaemonStore {
     });
   }
 
-  listSpaces(): Space[] {
-    return (this.db.prepare(`SELECT * FROM spaces ORDER BY created_at_ms ASC`).all() as unknown as SpaceRow[]).map(
-      mapSpaceRow,
-    );
+  listSpaces(opts?: { includeArchived?: boolean }): Space[] {
+    const sql = opts?.includeArchived
+      ? `SELECT * FROM spaces ORDER BY created_at_ms ASC`
+      : `SELECT * FROM spaces WHERE lifecycle_state = 'active' ORDER BY created_at_ms ASC`;
+    return (this.db.prepare(sql).all() as unknown as SpaceRow[]).map(mapSpaceRow);
   }
 
   getSpace(id: string): Space | undefined {

@@ -245,7 +245,7 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     deliberationSearchStore = new DeliberationSearchStore({ db: cognitionDb });
 
     // Backfill existing deliberations & legacy daemon commitments into Ring-1.5 FTS5 indexes
-    for (const sp of store.listSpaces()) {
+    for (const sp of store.listSpaces({ includeArchived: true })) {
       for (const dlb of store.listDeliberations(sp.id)) deliberationSearchStore.indexDeliberation(dlb, sp.compartmentId);
       for (const c of store.listCommitments(sp.id)) {
         if (!commitmentStore.getCommitment(c.id)) {

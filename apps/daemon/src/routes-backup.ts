@@ -146,7 +146,8 @@ export function registerPrivacyAndBackupRoutes(
     const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, Math.floor(rawLimit))) : 100;
 
     const ring0Audit = inspectRing0AuditSummary(deps.kernel.dbPath, Math.min(limit, 200));
-    const spaces = deps.store.listSpaces();
+    const spaces = deps.store.listSpaces({ includeArchived: true });
+    const bots = deps.store.bots.listBots({ includeArchived: true });
     const pendingShreds = deps.store.listPendingShredCompartments();
     const pendingMap = new Map(pendingShreds.map((p) => [p.compartmentId, p]));
 
@@ -164,9 +165,19 @@ export function registerPrivacyAndBackupRoutes(
         spaceId: s.id,
         spaceName: s.name,
         spaceStatus: s.status,
+        lifecycleState: s.lifecycleState,
         compartmentId: s.compartmentId,
         activeLegalHolds: ring0Audit.activeHoldsByCompartment[s.compartmentId] ?? 0,
         pendingShred: pendingMap.has(s.compartmentId),
+      })),
+      botCompartments: bots.map((b) => ({
+        botId: b.id,
+        botName: b.name,
+        handle: b.handle,
+        lifecycleState: b.lifecycleState,
+        compartmentId: b.compartmentId,
+        activeLegalHolds: ring0Audit.activeHoldsByCompartment[b.compartmentId] ?? 0,
+        pendingShred: pendingMap.has(b.compartmentId),
       })),
     });
   });

@@ -339,6 +339,9 @@ export interface GlobalSearchAccessContext {
   allowCrossSpace?: boolean;
   /** Must be explicitly true to reveal cross-space titles/snippets/ids. Default false (redacted by default). */
   discloseCrossSpace?: boolean;
+  includeArchived?: boolean;
+  callerMode?: "silan_brain" | "bot";
+  excludedCompartmentIds?: readonly string[];
   asOfMs?: number;
 }
 
@@ -456,7 +459,7 @@ export function executeGlobalSearch(
     const memAllowCrossSpace = emptyAllowedCeiling ? false : allowCrossSpace;
     const memTargetSpaces = emptyAllowedCeiling ? undefined : allowedSpaces;
     const memHits = sources.memoryStore.searchMemory(
-      { query, limit },
+      { query, limit, includeArchived: ctx.includeArchived },
       {
         actorId,
         spaceId: emptyAllowedCeiling ? null : callerSpaceId,
@@ -464,6 +467,9 @@ export function executeGlobalSearch(
         botId: ctx.botId ?? null,
         allowCrossSpace: memAllowCrossSpace,
         targetSpaceIds: memTargetSpaces,
+        callerMode: ctx.callerMode,
+        includeArchived: ctx.includeArchived,
+        excludedCompartmentIds: ctx.excludedCompartmentIds,
         asOfMs: ctx.asOfMs,
       },
     );

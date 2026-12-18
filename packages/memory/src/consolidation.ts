@@ -230,6 +230,7 @@ function queryActiveConsolidationRows(
 ): MemoryEntryRow[] {
   const where: string[] = [
     `is_head = 1`,
+    `lifecycle_state = 'active'`,
     `superseded_at IS NULL`,
     `valid_from <= ?`,
     `(valid_until IS NULL OR valid_until > ?)`,
@@ -248,19 +249,23 @@ function queryActiveConsolidationRows(
 function restoreEntryRowInTx(db: DatabaseSync, prev: MemoryEntryRow): void {
   const exists = db.prepare(`SELECT id FROM memory_entries WHERE id = ?`).get(prev.id) as { id: string } | undefined;
   if (exists) {
-    db.prepare(`UPDATE memory_entries SET is_head = ?, superseded_at = ? WHERE id = ?`).run(prev.is_head, prev.superseded_at, prev.id);
+    db.prepare(`UPDATE memory_entries SET is_head = ?, superseded_at = ?, decay_score = ?, lifecycle_state = ?, archived_at_ms = ?, pre_archive_decay_score = ? WHERE id = ?`).run(
+      prev.is_head, prev.superseded_at, prev.decay_score, prev.lifecycle_state ?? "active", prev.archived_at_ms ?? null, prev.pre_archive_decay_score ?? null, prev.id,
+    );
   } else {
     db.prepare(
       `INSERT INTO memory_entries(
          id, lineage_id, revision, is_head, compartment_id, scope, space_id, conversation_id, bot_id,
          layer, title, content, valid_from, valid_until, expires_at, recorded_at, superseded_at,
-         provenance, world_scope, evidence_quote, source_ref, confidence, pinned, decay_score, tags_json, truth_record_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         provenance, world_scope, evidence_quote, source_ref, confidence, pinned, decay_score,
+         lifecycle_state, archived_at_ms, pre_archive_decay_score, tags_json, truth_record_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       prev.id, prev.lineage_id, prev.revision, prev.is_head, prev.compartment_id, prev.scope, prev.space_id,
       prev.conversation_id, prev.bot_id, prev.layer, prev.title, prev.content, prev.valid_from, prev.valid_until,
       prev.expires_at, prev.recorded_at, prev.superseded_at, prev.provenance, prev.world_scope, prev.evidence_quote,
-      prev.source_ref, prev.confidence, prev.pinned, prev.decay_score, prev.tags_json, prev.truth_record_id,
+      prev.source_ref, prev.confidence, prev.pinned, prev.decay_score, prev.lifecycle_state ?? "active",
+      prev.archived_at_ms ?? null, prev.pre_archive_decay_score ?? null, prev.tags_json, prev.truth_record_id,
     );
   }
   db.prepare(`DELETE FROM memory_fts WHERE entry_id = ?`).run(prev.id);
@@ -537,10 +542,13 @@ export function undoConsolidationBatchInTx(db: DatabaseSync, batchId: string, no
     }
 
     for (const createdId of createdIds) {
-      const createdRow = db.prepare(`SELECT lineage_id, revision FROM memory_entries WHERE id = ?`).get(createdId) as
-        | { lineage_id: string; revision: number }
+      const createdRow = db.prepare(`SELECT lineage_id, revision, lifecycle_state FROM memory_entries WHERE id = ?`).get(createdId) as
+        | { lineage_id: string; revision: number; lifecycle_state?: string }
         | undefined;
       if (!createdRow) throw new ConsolidationBatchError(validBatchId, `Created entry '${createdId}' is missing; undo aborted`);
+      if (createdRow.lifecycle_state === "archived") {
+        throw new ConsolidationBatchError(validBatchId, `Created entry '${createdId}' was archived; undo aborted to prevent resurrection`);
+      }
       const maxRevRow = db.prepare(`SELECT MAX(revision) AS max_rev FROM memory_entries WHERE lineage_id = ?`).get(createdRow.lineage_id) as
         | { max_rev: number | null }
         | undefined;
@@ -550,6 +558,10 @@ export function undoConsolidationBatchInTx(db: DatabaseSync, batchId: string, no
     }
 
     for (const prev of beforeRows) {
+      const curPrev = db.prepare(`SELECT lifecycle_state FROM memory_entries WHERE id = ?`).get(prev.id) as { lifecycle_state?: string } | undefined;
+      if (curPrev?.lifecycle_state === "archived") {
+        throw new ConsolidationBatchError(validBatchId, `Source entry '${prev.id}' was archived; undo aborted to prevent resurrection`);
+      }
       const maxOther = (
         createdIds.length > 0
           ? db.prepare(`SELECT MAX(revision) AS max_rev FROM memory_entries WHERE lineage_id = ? AND id NOT IN (${createdIds.map(() => "?").join(", ")})`).get(prev.lineage_id, ...createdIds)

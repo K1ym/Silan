@@ -57,6 +57,9 @@ const BOOLEAN_FLAGS = new Set([
   "no-mark",
   "save-cursor",
   "new-conversation",
+  "archived",
+  "include-archived",
+  "private-from-brain",
 ]);
 
 export class CliUsageError extends Error {

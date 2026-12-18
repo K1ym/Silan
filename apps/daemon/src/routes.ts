@@ -42,6 +42,7 @@ import {
   type CognitionPurgeCounters,
 } from "./route-helpers.ts";
 import { registerPrivacyAndBackupRoutes } from "./routes-backup.ts";
+import { registerBotRoutes } from "./routes-bots.ts";
 import { registerCognitionV03Routes } from "./routes-cognition-v03.ts";
 import { registerCognitionRoutes } from "./routes-cognition.ts";
 import { registerDailyRoutes } from "./routes-daily.ts";
@@ -123,7 +124,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     return c.json({
       ok: true,
       status: "ready",
-      version: "0.3.1-backend",
+      version: "0.4.0-waveA-backend",
       chainValid: deps.startupReport.chainValid,
       startupPhases: deps.startupReport.phases,
       reconciledCount: deps.startupReport.reconciledEffects.length,
@@ -247,6 +248,9 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
           409,
         );
       }
+      if (deps.store.bots.getBotByCompartment(targetCompartmentId)) {
+        return c.json({ error: "CompartmentInUseByBot: cannot bind a Space to a Bot-owned compartment" }, 409);
+      }
       const cognitionDb = deps.memoryStore.getDatabase();
       const existingGlobalEntry = cognitionDb
         .prepare(`SELECT 1 FROM memory_entries WHERE compartment_id = ? AND space_id IS NULL LIMIT 1`)
@@ -275,14 +279,16 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
 
   app.get("/api/spaces", (c) => {
     const auth = c.get("auth");
+    const includeArchived = c.req.query("includeArchived") === "true";
     if (isUnrestrictedHuman(auth)) {
-      return c.json({ spaces: deps.store.listSpaces() });
+      return c.json({ spaces: deps.store.listSpaces({ includeArchived }) });
     }
     if (!auth.spaceId) {
       return c.json({ error: "SovereignGateDenied: principal lacks bound spaceId" }, 403);
     }
     const owned = deps.store.getSpace(auth.spaceId);
-    return c.json({ spaces: owned ? [owned] : [] });
+    if (!owned || (!includeArchived && owned.lifecycleState === "archived")) return c.json({ spaces: [] });
+    return c.json({ spaces: [owned] });
   });
 
   app.get("/api/spaces/:id", (c) => {
@@ -303,6 +309,11 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     const targetId = c.req.param("id");
     const check = resolveAuthorizedSpaceId(auth, targetId);
     if (!check.ok) return c.json({ error: check.error }, check.status);
+    const existing = deps.store.getSpace(targetId);
+    if (!existing) return c.json({ error: "SpaceNotFound" }, 404);
+    if (isSpaceCompartmentShredded(deps, existing)) {
+      return c.json({ error: `CompartmentShredded: space '${existing.id}' was crypto-shredded` }, 410);
+    }
     const parsed = await parseJsonBody(c.req.raw, UpdateSpaceInputSchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const updated = deps.store.updateSpace(targetId, parsed.data, deps.kernel.getAuthorityEpoch());
@@ -553,6 +564,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
   registerFileRoutes(app, deps);
   // Register static memory consolidation routes BEFORE parameterized `/api/memory/:id`
   registerMemoryConsolidationRoutes(app, deps);
+  registerBotRoutes(app, deps);
   registerMemoryRoutes(app, deps);
   registerNoteRoutes(app, deps);
   registerDailyRoutes(app, deps);

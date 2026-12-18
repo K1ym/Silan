@@ -22,6 +22,16 @@ import {
   runIdleConsolidationInTx,
   undoConsolidationBatchInTx,
 } from "./consolidation.ts";
+import {
+  archiveCompartmentMemoriesInTx,
+  archiveMemoryEntryInTx,
+  isEntryExplicitlyGranted,
+  isForeignBotEntry,
+  listArchivedMemoryRows,
+  wakeCompartmentMemoriesInTx,
+  wakeMemoryEntryInTx,
+} from "./disclosure.ts";
+import type { ArchiveMemoryResult, BulkLifecycleResult } from "./disclosure.ts";
 import { insertMemorySuppression, upsertMemoryEntryInTx } from "./mutations.ts";
 import {
   assertValidContext,
@@ -131,12 +141,22 @@ export class MemoryProjectionStore {
     layer: MemoryLayer,
     entries: readonly ProjectedMemoryEntry[],
   ): void {
-    const foreignEntries = entries.filter((e) => isForeignSpaceEntry(e, ctx.spaceId));
-    const localEntries = entries.filter((e) => !isForeignSpaceEntry(e, ctx.spaceId));
+    const foreignEntries = entries.filter(
+      (e) => isForeignSpaceEntry(e, ctx.spaceId) || isForeignBotEntry(e, ctx),
+    );
+    const localEntries = entries.filter(
+      (e) => !isForeignSpaceEntry(e, ctx.spaceId) && !isForeignBotEntry(e, ctx),
+    );
 
-    // Fail-closed defense in depth: foreign-space entries MUST never slip past without allowCrossSpace: true.
-    if (!ctx.allowCrossSpace && foreignEntries.length > 0) {
-      const offender = foreignEntries[0];
+    const unauthorizedForeign = foreignEntries.filter((e) => {
+      if (isEntryExplicitlyGranted(e, ctx.disclosure)) return false;
+      if (isForeignBotEntry(e, ctx)) return true;
+      return !ctx.allowCrossSpace;
+    });
+
+    // Fail-closed defense in depth: unauthorized foreign-space/bot entries MUST never slip past.
+    if (unauthorizedForeign.length > 0) {
+      const offender = unauthorizedForeign[0];
       this.logAccess({
         actorId: ctx.actorId,
         operation,
@@ -157,7 +177,7 @@ export class MemoryProjectionStore {
       });
     }
 
-    if (ctx.allowCrossSpace) {
+    if (ctx.allowCrossSpace || foreignEntries.length > 0) {
       if (foreignEntries.length > 0) {
         for (const foreign of foreignEntries) {
           this.logAccess({
@@ -295,6 +315,7 @@ export class MemoryProjectionStore {
     asOfMs: number,
     operation: "open_memory" | "read_evidence",
     includeExpired = false,
+    includeArchived = false,
   ): ProjectedMemoryEntry | null {
     const row = this.db.prepare(`SELECT * FROM memory_entries WHERE id = ?`).get(memoryId) as
       | MemoryEntryRow
@@ -302,7 +323,28 @@ export class MemoryProjectionStore {
     if (!row) return null;
     const entry = mapMemoryEntryRow(row);
     const foreignSpace = isForeignSpaceEntry(entry, ctx.spaceId);
+    const foreignBot = isForeignBotEntry(entry, ctx);
+    const explicitGrant = isEntryExplicitlyGranted(entry, ctx.disclosure);
+
+    if (ctx.disclosure.excludedCompartmentIds?.includes(entry.compartmentId)) {
+      this.logAccess({
+        actorId: ctx.actorId,
+        operation,
+        layer: "L2",
+        callerSpaceId: ctx.spaceId,
+        callerConversationId: ctx.conversationId,
+        targetMemoryId: entry.id,
+        targetSpaceId: entry.spaceId ?? null,
+        targetCompartmentId: entry.compartmentId,
+        crossSpace: foreignSpace || foreignBot,
+        allowed: false,
+        resultCount: 0,
+      });
+      return null;
+    }
+
     const crossSpaceDisallowed =
+      !explicitGrant &&
       foreignSpace &&
       (!ctx.allowCrossSpace || (ctx.targetSpaceIds !== null && !ctx.targetSpaceIds.includes(entry.spaceId!)));
 
@@ -328,8 +370,14 @@ export class MemoryProjectionStore {
     }
 
     const denyScope =
-      (entry.scope === "conversation" && entry.conversationId !== ctx.conversationId) ||
-      ((entry.scope === "bot" || entry.scope === "botInSpace") && entry.botId !== ctx.botId);
+      !explicitGrant &&
+      ((entry.scope === "conversation" && entry.conversationId !== ctx.conversationId) ||
+        foreignBot ||
+        ((ctx.disclosure.callerMode === "bot" || ctx.botId !== null) &&
+          !ctx.disclosure.shareOwnPrivateInSpaces &&
+          ctx.spaceId !== null &&
+          entry.scope === "bot" &&
+          entry.botId === ctx.botId));
 
     if (denyScope) {
       this.logAccess({
@@ -341,13 +389,16 @@ export class MemoryProjectionStore {
         targetMemoryId: entry.id,
         targetSpaceId: entry.spaceId ?? null,
         targetCompartmentId: entry.compartmentId,
-        crossSpace: foreignSpace,
+        crossSpace: foreignSpace || foreignBot,
         allowed: false,
         resultCount: 0,
       });
       return null;
     }
 
+    if (!includeArchived && entry.lifecycleState === "archived") {
+      return null;
+    }
     if (!includeExpired) {
       const isActive =
         entry.isHead &&
@@ -370,7 +421,7 @@ export class MemoryProjectionStore {
       targetMemoryId: entry.id,
       targetSpaceId: entry.spaceId ?? null,
       targetCompartmentId: entry.compartmentId,
-      crossSpace: foreignSpace,
+      crossSpace: foreignSpace || foreignBot || explicitGrant,
       allowed: true,
       resultCount: 1,
     });
@@ -380,7 +431,7 @@ export class MemoryProjectionStore {
   openMemory(
     memoryId: string,
     rawCtx: MemoryAccessContext,
-    opts?: { includeExpired?: boolean; includeHistory?: boolean },
+    opts?: { includeExpired?: boolean; includeHistory?: boolean; includeArchived?: boolean },
   ): ProjectedMemoryEntry | null {
     const ctx = assertValidContext(rawCtx);
     return this.resolveAuthorizedDirectEntry(
@@ -389,13 +440,14 @@ export class MemoryProjectionStore {
       rawCtx.asOfMs ?? this.nowMs(),
       "open_memory",
       Boolean(opts?.includeExpired || opts?.includeHistory),
+      Boolean(opts?.includeArchived || ctx.disclosure.includeArchived),
     );
   }
 
   readMemoryEvidence(
     memoryId: string,
     rawCtx: MemoryAccessContext,
-    opts?: { includeExpired?: boolean; includeHistory?: boolean },
+    opts?: { includeExpired?: boolean; includeHistory?: boolean; includeArchived?: boolean },
   ): MemoryEvidenceResult | null {
     const ctx = assertValidContext(rawCtx);
     const entry = this.resolveAuthorizedDirectEntry(
@@ -404,6 +456,7 @@ export class MemoryProjectionStore {
       rawCtx.asOfMs ?? this.nowMs(),
       "read_evidence",
       Boolean(opts?.includeExpired || opts?.includeHistory),
+      Boolean(opts?.includeArchived || ctx.disclosure.includeArchived),
     );
     if (!entry) return null;
     return {
@@ -477,6 +530,41 @@ export class MemoryProjectionStore {
 
   getDailyConsolidationSpendUsd(dayKeyOrNowMs?: string | number): number {
     return getDailyConsolidationSpendUsd(this.db, dayKeyOrNowMs ?? this.nowMs());
+  }
+
+  archiveMemory(memoryId: string, opts?: { archiveWeight?: number; nowMs?: number }): ArchiveMemoryResult | null {
+    return this.runInTx(() => archiveMemoryEntryInTx(this.db, memoryId, opts?.nowMs ?? this.nowMs(), opts?.archiveWeight));
+  }
+
+  wakeMemory(memoryId: string, opts?: { restoreWeight?: number }): ArchiveMemoryResult | null {
+    return this.runInTx(() => wakeMemoryEntryInTx(this.db, memoryId, opts?.restoreWeight));
+  }
+
+  archiveCompartmentMemories(
+    compartmentId: string,
+    opts?: { archiveWeight?: number; nowMs?: number },
+  ): BulkLifecycleResult {
+    return this.runInTx(() =>
+      archiveCompartmentMemoriesInTx(this.db, compartmentId, opts?.nowMs ?? this.nowMs(), opts?.archiveWeight),
+    );
+  }
+
+  wakeCompartmentMemories(
+    compartmentId: string,
+    opts?: { restoreWeight?: number; nowMs?: number; excludeArchivedBotIds?: readonly string[] },
+  ): BulkLifecycleResult {
+    return this.runInTx(() =>
+      wakeCompartmentMemoriesInTx(this.db, compartmentId, opts?.nowMs ?? this.nowMs(), opts?.restoreWeight, opts?.excludeArchivedBotIds),
+    );
+  }
+
+  listArchivedMemories(opts?: {
+    compartmentId?: string;
+    spaceId?: string;
+    botId?: string;
+    limit?: number;
+  }): ProjectedMemoryEntry[] {
+    return listArchivedMemoryRows(this.db, opts);
   }
 
   purgeCompartmentProjection(

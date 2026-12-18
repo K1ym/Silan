@@ -9,6 +9,7 @@ import {
   WorldScopeSchema,
 } from "./common.ts";
 import { CommitmentPostureSchema } from "./domain.ts";
+import { LifecycleStateSchema } from "./v04-bots.ts";
 
 export const MEMORY_SCOPES = ["global", "space", "conversation", "bot", "botInSpace"] as const;
 export const MemoryScopeSchema = z.enum(MEMORY_SCOPES);
@@ -43,6 +44,8 @@ export const MemoryEntrySchema = z
     confidence: z.number().min(0).max(1),
     pinned: z.boolean().default(false),
     decayScore: z.number().min(0).max(1).default(1),
+    lifecycleState: LifecycleStateSchema.default("active"),
+    archivedAtMs: NonNegativeEpochMsSchema.nullable().default(null),
     tags: z.array(z.string().trim().min(1).max(64)).max(32).default([]),
   })
   .strict()

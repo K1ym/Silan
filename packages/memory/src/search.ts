@@ -31,6 +31,7 @@ export function executeMemorySearch(
     layers: params.layers,
     scopes: params.scopes,
     includeHistory: params.includeHistory,
+    includeArchived: params.includeArchived,
   });
   const compiledSuppressions = loadCompiledSuppressions(db);
   const fetchLimit = Math.min(250, Math.max(limit * 3, 30));

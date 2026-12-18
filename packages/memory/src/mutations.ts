@@ -187,6 +187,9 @@ export function insertMemorySuppression(
 ): MemorySuppression {
   const scope = MemoryScopeSchema.parse(input.scope);
   const compartmentId = IdSchema.parse(input.compartmentId);
+  if (isCompartmentShreddedInDb(db, compartmentId)) {
+    throw new CompartmentShreddedError(compartmentId, "memory_suppression");
+  }
   const topicPattern = input.topicPattern.trim();
   const reason = input.reason.trim();
   const createdBy = input.createdBy.trim();

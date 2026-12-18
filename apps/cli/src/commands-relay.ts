@@ -334,7 +334,12 @@ export async function handleGetCommand(ctx: CommandContext, rest: readonly strin
   }
 
   if (rawKind === "memory" || rawKind === "mem") {
-    const qs = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : "";
+    const qsParams = new URLSearchParams();
+    if (spaceId) qsParams.set("spaceId", spaceId);
+    if (hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived")) {
+      qsParams.set("includeArchived", "true");
+    }
+    const qs = qsParams.size > 0 ? `?${qsParams.toString()}` : "";
     const res = await client.requestJson<{
       entry: { id: string; spaceId: string | null; scope: string; layer: string; revision: number; title: string; content: string; evidenceQuote: string };
     }>("GET", `/api/memory/${encodeURIComponent(id)}${qs}`);
@@ -493,10 +498,9 @@ export async function handleDecideCommand(ctx: CommandContext): Promise<CommandO
 
 export async function handleRememberCommand(ctx: CommandContext): Promise<CommandOutput> {
   const scope = getStringFlag(ctx.parsed, "scope") ?? "space";
-  if (scope === "bot" || scope === "botInSpace") {
-    throw new CliUsageError(
-      `LegacyScopeFrozen: scope '${scope}' is frozen for new writes; use 'space', 'conversation', or 'global'`,
-    );
+  const botId = getStringFlag(ctx.parsed, "bot");
+  if ((scope === "bot" || scope === "botInSpace") && !botId) {
+    throw new CliUsageError(`BotIdRequired: scope '${scope}' requires --bot <botId>`);
   }
   const layer = getStringFlag(ctx.parsed, "layer") ?? "L1";
   if (layer !== "L0" && layer !== "L1" && layer !== "L2") {
@@ -504,7 +508,7 @@ export async function handleRememberCommand(ctx: CommandContext): Promise<Comman
   }
 
   const spaceId =
-    scope === "global" && !getStringFlag(ctx.parsed, "space")
+    (scope === "global" || scope === "bot") && !getStringFlag(ctx.parsed, "space")
       ? null
       : (getStringFlag(ctx.parsed, "space") ?? (await resolveTargetSpace(ctx)).id);
   const title = getStringFlag(ctx.parsed, "title");
@@ -516,7 +520,7 @@ export async function handleRememberCommand(ctx: CommandContext): Promise<Comman
 
   if (!title || !content || !evidenceQuote) {
     throw new CliUsageError(
-      "Usage: silan remember --space <id> --title <t> --content <c> --evidence <quote> [--layer L0|L1|L2] [--scope space|conversation|global] [--pinned] [--json]",
+      "Usage: silan remember [--space <id>] [--bot <id>] --title <t> --content <c> --evidence <quote> [--layer L0|L1|L2] [--scope space|conversation|global|bot|botInSpace] [--pinned] [--json]",
     );
   }
 
@@ -534,6 +538,7 @@ export async function handleRememberCommand(ctx: CommandContext): Promise<Comman
   const conversationId = getStringFlag(ctx.parsed, "conversation");
   const sourceRef = getStringFlag(ctx.parsed, "source");
   if (id) body.id = id;
+  if (botId) body.botId = botId;
   if (conversationId) body.conversationId = conversationId;
   if (sourceRef) body.sourceRef = sourceRef;
 

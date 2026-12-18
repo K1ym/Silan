@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CompartmentIdSchema, IdSchema, NonNegativeEpochMsSchema, SpaceIdSchema } from "./common.ts";
+import { LifecycleStateSchema } from "./v04-bots.ts";
 
 export const SpaceStatusSchema = z.enum(["active", "paused", "completed", "dropped"]);
 export type SpaceStatus = z.infer<typeof SpaceStatusSchema>;
@@ -23,6 +24,8 @@ export const SpaceSchema = z
     mountedFolders: z.array(MountedFolderPathSchema).max(32).default([]),
     isCodeSpace: z.boolean().default(false),
     tags: z.array(z.string().trim().min(1).max(64)).max(32).default([]),
+    lifecycleState: LifecycleStateSchema.default("active"),
+    archivedAtMs: NonNegativeEpochMsSchema.nullable().default(null),
     createdAtMs: NonNegativeEpochMsSchema,
     updatedAtMs: NonNegativeEpochMsSchema,
   })

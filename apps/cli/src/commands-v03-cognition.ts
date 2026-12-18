@@ -263,6 +263,9 @@ export async function handleSearchCommand(ctx: CommandContext, rest: readonly st
   if (limit !== undefined) qs.set("limit", String(limit));
   if (hasBoolFlag(ctx.parsed, "cross-space")) qs.set("allowCrossSpace", "true");
   if (hasBoolFlag(ctx.parsed, "disclose-cross-space")) qs.set("discloseCrossSpace", "true");
+  if (hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived")) {
+    qs.set("includeArchived", "true");
+  }
 
   const res = await ctx.getClient().requestJson<{
     query: string;

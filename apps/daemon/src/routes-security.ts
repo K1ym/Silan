@@ -267,6 +267,16 @@ export function registerSecurityRoutes(
     if (!parsedId.success) return c.json({ error: "InvalidCompartmentId" }, 400);
     const parsed = await parseJsonBody(c.req.raw, RecordAppendInputSchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    if (parsed.data.id && deps.kernel.getHoldShredState(parsed.data.id) === "Shredded") {
+      return c.json({ error: "RecordTombstoned" }, 409);
+    }
+    if (
+      deps.memoryStore.isCompartmentShredded(compartmentId) ||
+      deps.store.isCompartmentShredded(compartmentId) ||
+      deps.store.getPendingShredCompartment(compartmentId) !== null
+    ) {
+      return c.json({ error: "CompartmentShredded" }, 410);
+    }
 
     try {
       const auth = c.get("auth");

@@ -36,6 +36,8 @@ function readSpaceFromLocalStore(dataDir: string, explicitSpaceId?: string): Spa
       mounted_folders_json: string;
       is_code_space: number;
       tags_json: string;
+      lifecycle_state?: Space["lifecycleState"];
+      archived_at_ms?: number | null;
       created_at_ms: number;
       updated_at_ms: number;
     };
@@ -63,6 +65,8 @@ function readSpaceFromLocalStore(dataDir: string, explicitSpaceId?: string): Spa
       mountedFolders: JSON.parse(row.mounted_folders_json) as string[],
       isCodeSpace: row.is_code_space === 1,
       tags: JSON.parse(row.tags_json) as string[],
+      lifecycleState: row.lifecycle_state ?? "active",
+      archivedAtMs: row.archived_at_ms ?? null,
       createdAtMs: row.created_at_ms,
       updatedAtMs: row.updated_at_ms,
     };

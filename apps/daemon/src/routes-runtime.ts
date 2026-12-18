@@ -38,6 +38,13 @@ import {
   SILAN_TURN_TOOLS,
   STATIC_SILAN_SYSTEM_PREFIX,
 } from "./runtime-tools.ts";
+import {
+  collectDisclosedCompartmentIds,
+  createGuardedTurnSseResponse,
+  createLinkedTurnAbort,
+  filterToolsForPreparedSpeaker,
+  prepareSpaceTurnSpeaker,
+} from "./runtime-bot-turn.ts";
 
 export { SILAN_TURN_TOOLS, STATIC_SILAN_SYSTEM_PREFIX };
 
@@ -145,6 +152,9 @@ export function registerRuntimeRoutes(
         410,
       );
     }
+    if (space.lifecycleState === "archived") {
+      return c.json({ error: `SpaceArchived: wake space '${space.id}' before starting new turns` }, 409);
+    }
 
     // 1. Parse optional multimodal attachments (`F-03.01`) & pre-send secret scan (ZERO echo, ZERO persistence)
     let parsedAttachments: Awaited<ReturnType<typeof parseRuntimeAttachments>> | null = null;
@@ -182,7 +192,6 @@ export function registerRuntimeRoutes(
       hasAttachments: effectiveHasAttachments,
       explicitWeight: body.explicitWeight,
     });
-    const toolSelection = selectTurnTools(SILAN_TURN_TOOLS, turnWeight);
 
     // 3. Deterministic 0-LLM Reflection Beat FIRST so post-flip state & RunBasis align with model context!
     const epochBefore = deps.kernel.getAuthorityEpoch();
@@ -208,6 +217,31 @@ export function registerRuntimeRoutes(
       : null;
     const runBasis = captureRunBasis(deps, space);
     const authorityEpoch = runBasis.authorityEpoch;
+    const speakerRes = prepareSpaceTurnSpeaker(deps, {
+      space,
+      prompt: body.prompt,
+      conversationId,
+      actorId,
+      auth,
+      authorityEpoch,
+      targetBotId: body.targetBotId,
+      requestedProvider: body.provider,
+      requestedModelId: body.modelId,
+      allowCrossSpace: body.allowCrossSpace,
+      includeArchived: body.includeArchived,
+      disclosedMemoryIds: body.disclosedMemoryIds,
+      disclosedCompartmentIds: body.disclosedCompartmentIds,
+    });
+    if (!speakerRes.ok) return c.json({ error: speakerRes.error }, speakerRes.status);
+    const prepared = speakerRes.prepared;
+    if (prepared.bot) {
+      runBasis.botId = prepared.bot.id;
+      runBasis.botCompartmentId = prepared.bot.compartmentId;
+    }
+    const effectiveAllTools = filterToolsForPreparedSpeaker(SILAN_TURN_TOOLS, prepared);
+    const toolSelection = selectTurnTools(effectiveAllTools, turnWeight);
+    const allowedToolNames = new Set(toolSelection.tools.map((t) => t.name));
+    const droppedToolNames = SILAN_TURN_TOOLS.filter((t) => !allowedToolNames.has(t.name)).map((t) => t.name);
 
     // 4. Zero-LLM deterministic context assembly AFTER Reflection Beat (dynamic slot ONLY — static prefix untouched!)
     const sitStartMs = performance.now();
@@ -225,18 +259,16 @@ export function registerRuntimeRoutes(
       Number((performance.now() - sitStartMs).toFixed(2)),
     );
 
-    const l0 = deps.memoryStore.assembleL0(body.contextWindowTokens, {
-      actorId,
-      spaceId: space.id,
-      conversationId,
-      allowCrossSpace: false,
-    });
-    const l1 = deps.memoryStore.assembleL1(body.contextWindowTokens, {
-      actorId,
-      spaceId: space.id,
-      conversationId,
-      allowCrossSpace: false,
-    });
+    const l0 = deps.memoryStore.assembleL0(body.contextWindowTokens, prepared.memoryCtx);
+    const l1 = deps.memoryStore.assembleL1(body.contextWindowTokens, prepared.memoryCtx);
+    const disclosedCmps = collectDisclosedCompartmentIds(
+      deps,
+      body.disclosedCompartmentIds,
+      body.disclosedMemoryIds,
+      l0.entries,
+      l1.items,
+    );
+    if (disclosedCmps.length > 0) runBasis.disclosedCompartmentIds = disclosedCmps;
     const synthesis = deps.synthesisStore.getLatest(space.id);
 
     const shouldRetrieveTensions = body.includeTensions ?? turnWeight === "heavyweight";
@@ -258,6 +290,7 @@ export function registerRuntimeRoutes(
       : [];
 
     const dynamicParts: string[] = [situationSlot.dynamicTurnContext];
+    if (prepared.botFraming) dynamicParts.push(prepared.botFraming);
     if (synthesis) {
       dynamicParts.push(buildResumeContext({ synthesis, l0Text: l0.text, l0Entries: l0.entries }).text);
     } else if (l0.text.trim()) {
@@ -277,8 +310,8 @@ export function registerRuntimeRoutes(
     const assemblyLatencyMs = Number((performance.now() - turnStartMs).toFixed(2));
 
     // 5. Resolve model execution (injected faux/live provider or honest local-context-only fallback)
-    const provider = body.provider ?? deps.defaultModel?.provider;
-    const modelId = body.modelId ?? deps.defaultModel?.modelId;
+    const provider = prepared.effectiveProvider;
+    const modelId = prepared.effectiveModelId;
     const apiKey = provider ? await resolveProviderApiKey(deps, provider, space.id, auth) : undefined;
     const canCallModel = Boolean(provider && modelId && (deps.hasInjectedModels || apiKey));
     const turnRedactor = buildTurnRedactor(deps.getRedactorForAuth(auth), apiKey);
@@ -293,7 +326,7 @@ export function registerRuntimeRoutes(
     const buildLocalReply = (): string => {
       const lines = [
         `[Silan Local Context Assembly — no live model API key configured]`,
-        `Space: ${space.name} (${space.id}) | Weight: ${turnWeight} | Mounted tools: ${toolSelection.tools.length} (${toolSelection.estimatedTokens}t)`,
+        `Space: ${space.name} (${space.id}) | Speaker: ${prepared.kind === "bot" ? `@${prepared.bot!.handle} (${prepared.bot!.name})` : "Silan Brain"} | Weight: ${turnWeight} | Mounted tools: ${toolSelection.tools.length} (${toolSelection.estimatedTokens}t)`,
       ];
       if (situationFrame.activeMandateSummary) lines.push(`Active Mandate: ${situationFrame.activeMandateSummary}`);
       if (synthesis) lines.push(`Living Synthesis: rev ${synthesis.revision}`);
@@ -314,9 +347,8 @@ export function registerRuntimeRoutes(
       if (!check.ok) {
         return { ok: false as const, stalePayload: buildStaleRunBasisPayload(runBasis, check) };
       }
-      const redactor = deps.getRedactorForAuth(auth);
-      const safePrompt = redactor.size() > 0 ? redactor.redactText(body.prompt) : body.prompt;
-      const safeReply = redactor.size() > 0 ? redactor.redactText(replyText) : replyText;
+      const safePrompt = turnRedactor.redactText(body.prompt);
+      const safeReply = turnRedactor.redactText(replyText);
       deps.store.recordChatTurn({
         id: turnId,
         spaceId: space.id,
@@ -336,6 +368,8 @@ export function registerRuntimeRoutes(
         payload: {
           turnWeight,
           mode,
+          speaker: prepared.speaker,
+          autoAttachedBot: prepared.autoAttached,
           mountedToolCount: toolSelection.tools.length,
           estimatedToolSchemaTokens: toolSelection.estimatedTokens,
           flipCount: reflection?.triggeredFlips.length ?? 0,
@@ -350,6 +384,9 @@ export function registerRuntimeRoutes(
       spaceId: space.id,
       conversationId,
       turnWeight,
+      speaker: prepared.speaker,
+      autoAttachedBot: prepared.autoAttached,
+      matchedMention: prepared.matchedMention ?? null,
       runBasis: {
         authorityEpoch: runBasis.authorityEpoch,
         compartmentGeneration: runBasis.compartmentGeneration,
@@ -359,7 +396,7 @@ export function registerRuntimeRoutes(
         weight: toolSelection.weight,
         mountedToolNames: toolSelection.tools.map((t) => t.name),
         estimatedTokens: toolSelection.estimatedTokens,
-        droppedToolNames: toolSelection.droppedToolNames,
+        droppedToolNames,
       },
       situationFrame,
       synthesisRevision: synthesis?.revision ?? null,
@@ -415,6 +452,23 @@ export function registerRuntimeRoutes(
       { role: "assistant" as const, content: t.assistantReply, timestampMs: t.createdAtMs },
     ]);
 
+    const turnAbort = createLinkedTurnAbort(c.req.raw.signal);
+    const formatTurnError = (err: unknown, rawMsg: string) => {
+      const errorInfo = turnRedactor.redactUnknown(
+        mapModelErrorToPlainInfo(err, {
+          provider,
+          redactor: deps.getRedactorForAuth(auth),
+          locale: body.locale,
+        }),
+      );
+      return {
+        error: scrubErrorPatterns(turnRedactor.redactText(rawMsg)),
+        degraded: true,
+        errorInfo,
+        availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
+      };
+    };
+
     try {
       const handle = deps.modelPort.streamTurn({
         provider: provider!,
@@ -426,108 +480,54 @@ export function registerRuntimeRoutes(
         userText: body.prompt,
         ...(parsedAttachments && parsedAttachments.images.length > 0 ? { images: parsedAttachments.images } : {}),
         history,
-        tools: SILAN_TURN_TOOLS,
+        tools: effectiveAllTools,
         explicitWeight: turnWeight,
         thinkingEffort: body.thinkingEffort,
         maxTokens: body.maxTokens,
         sessionId: conversationId,
         apiKey,
-        signal: c.req.raw.signal,
+        signal: turnAbort.controller.signal,
       });
 
       if (body.stream) {
-        const enc = new TextEncoder();
         const safeMeta = turnRedactor.redactUnknown(meta);
-        const stream = new ReadableStream<Uint8Array>({
-          async start(controller) {
-            try {
-              controller.enqueue(enc.encode(formatSseFrame("meta", safeMeta)));
-              for await (const ev of handle.events) {
-                if (ev.type === "text_delta") {
-                  const safeDelta = turnRedactor.pushText(ev.delta);
-                  if (safeDelta) controller.enqueue(enc.encode(formatSseFrame("text_delta", { delta: safeDelta })));
-                } else if (ev.type === "thinking_delta") {
-                  const safeThink = turnRedactor.pushThinking(ev.delta);
-                  if (safeThink) controller.enqueue(enc.encode(formatSseFrame("thinking_delta", { delta: safeThink })));
-                } else if (ev.type === "tool_call") {
-                  controller.enqueue(
-                    enc.encode(formatSseFrame("tool_call", { toolCall: turnRedactor.redactUnknown(ev.toolCall) })),
-                  );
-                } else if (ev.type === "done") {
-                  const tailThink = turnRedactor.flushThinking();
-                  if (tailThink) controller.enqueue(enc.encode(formatSseFrame("thinking_delta", { delta: tailThink })));
-                  const tailText = turnRedactor.flushText();
-                  if (tailText) controller.enqueue(enc.encode(formatSseFrame("text_delta", { delta: tailText })));
-                  const safeResult = turnRedactor.redactUnknown(ev.result);
-                  const committed = commitTurnIfBasisValid("model", safeResult.text);
-                  if (!committed.ok) {
-                    controller.enqueue(enc.encode(formatSseFrame("error", { ...committed.stalePayload, status: 409 })));
-                  } else {
-                    controller.enqueue(
-                      enc.encode(
-                        formatSseFrame("done", {
-                          ...safeMeta,
-                          mode: "model",
-                          modelResult: safeResult,
-                          replyText: safeResult.text,
-                        }),
-                      ),
-                    );
-                  }
-                } else if (ev.type === "error") {
-                  const tailText = turnRedactor.flushText();
-                  if (tailText) controller.enqueue(enc.encode(formatSseFrame("text_delta", { delta: tailText })));
-                  const errorInfo = mapModelErrorToPlainInfo(new Error(ev.errorMessage), {
-                    provider,
-                    redactor: deps.getRedactorForAuth(auth),
-                    locale: body.locale,
-                  });
-                  controller.enqueue(
-                    enc.encode(
-                      formatSseFrame("error", {
-                        error: scrubErrorPatterns(turnRedactor.redactText(ev.errorMessage)),
-                        degraded: true,
-                        errorInfo,
-                        availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
-                      }),
-                    ),
-                  );
-                }
-              }
-            } catch (err) {
-              const rawMsg = err instanceof Error ? err.message : "StreamFailed";
-              const errorInfo = mapModelErrorToPlainInfo(err, {
-                provider,
-                redactor: deps.getRedactorForAuth(auth),
-                locale: body.locale,
-              });
-              controller.enqueue(
-                enc.encode(
-                  formatSseFrame("error", {
-                    error: scrubErrorPatterns(turnRedactor.redactText(rawMsg)),
-                    degraded: true,
-                    errorInfo,
-                    availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
-                  }),
-                ),
-              );
-            } finally {
-              turnRedactor.clear();
-              controller.close();
-            }
+        return createGuardedTurnSseResponse({
+          handle,
+          safeMeta,
+          turnRedactor,
+          allowedToolNames,
+          checkBasis: () => {
+            const check = validateRunBasis(deps, runBasis);
+            return check.ok
+              ? { ok: true }
+              : { ok: false, status: 409, payload: buildStaleRunBasisPayload(runBasis, check) };
           },
-        });
-        return new Response(stream, {
-          status: 200,
-          headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" },
+          commit: (replyText) => {
+            const committed = commitTurnIfBasisValid("model", replyText);
+            return committed.ok ? { ok: true } : { ok: false, status: 409, payload: committed.stalePayload };
+          },
+          onInvalidate: () => turnAbort.controller.abort(),
+          onFinally: () => turnAbort.cleanup(),
+          formatError: formatTurnError,
+          buildDonePayload: (safeResult) => ({
+            ...safeMeta,
+            mode: "model",
+            modelResult: safeResult,
+            replyText: safeResult.text,
+          }),
         });
       }
 
       const rawResult = await handle.result();
-      const safeResult = turnRedactor.redactUnknown(rawResult);
+      const rawSafeResult = turnRedactor.redactUnknown(rawResult);
+      const safeResult = {
+        ...rawSafeResult,
+        toolCalls: rawSafeResult.toolCalls.filter((tc) => allowedToolNames.has(tc.name)),
+      };
       const safeMeta = turnRedactor.redactUnknown(meta);
-      turnRedactor.clear();
       const committed = commitTurnIfBasisValid("model", safeResult.text);
+      turnRedactor.clear();
+      turnAbort.cleanup();
       if (!committed.ok) {
         return c.json(committed.stalePayload, 409);
       }
@@ -538,24 +538,14 @@ export function registerRuntimeRoutes(
         replyText: safeResult.text,
       });
     } catch (err) {
-      const msg = scrubErrorPatterns(turnRedactor.redactText(err instanceof Error ? err.message : "ModelTurnFailed"));
-      const errorInfo = mapModelErrorToPlainInfo(err, {
-        provider,
-        redactor: deps.getRedactorForAuth(auth),
-        locale: body.locale,
-      });
+      const payload = formatTurnError(err, err instanceof Error ? err.message : "ModelTurnFailed");
       turnRedactor.clear();
-      const payload = {
-        error: msg,
-        degraded: true,
-        errorInfo,
-        availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
-      };
+      turnAbort.cleanup();
       if (err instanceof BudgetExceededError) return c.json(payload, 402);
-      if (msg.includes("ModelNotFound")) return c.json(payload, 404);
+      if (payload.error.includes("ModelNotFound")) return c.json(payload, 404);
       const status =
-        errorInfo.httpStatus && errorInfo.httpStatus >= 400 && errorInfo.httpStatus < 600
-          ? (errorInfo.httpStatus as 400 | 401 | 402 | 403 | 404 | 429 | 502 | 503)
+        payload.errorInfo.httpStatus && payload.errorInfo.httpStatus >= 400 && payload.errorInfo.httpStatus < 600
+          ? (payload.errorInfo.httpStatus as 400 | 401 | 402 | 403 | 404 | 429 | 502 | 503)
           : 502;
       return c.json(payload, status);
     }

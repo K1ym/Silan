@@ -17,7 +17,7 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
   if (sub === "add" || sub === "write") {
     const scope = getStringFlag(ctx.parsed, "scope") ?? "space";
     const spaceId =
-      scope === "global" && !getStringFlag(ctx.parsed, "space")
+      (scope === "global" || scope === "bot") && !getStringFlag(ctx.parsed, "space")
         ? null
         : (getStringFlag(ctx.parsed, "space") ?? (await resolveTargetSpace(ctx)).id);
     const title = getStringFlag(ctx.parsed, "title") ?? rest[1];
@@ -76,6 +76,8 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
     const conversationId = getStringFlag(ctx.parsed, "conversation");
     const botId = getStringFlag(ctx.parsed, "bot");
     const allowCrossSpace = hasBoolFlag(ctx.parsed, "cross-space");
+    const includeArchived = hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived");
+    const callerMode = getStringFlag(ctx.parsed, "caller-mode");
 
     const res = await client.requestJson<{
       budgets: { contextWindowTokens: number; l0BudgetTokens: number; l1BudgetTokens: number };
@@ -86,7 +88,9 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
       spaceId,
       ...(conversationId ? { conversationId } : {}),
       ...(botId ? { botId } : {}),
+      ...(callerMode ? { callerMode } : {}),
       allowCrossSpace,
+      includeArchived,
     });
 
     const summary = formatKeyValues([
@@ -110,15 +114,21 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
       throw new CliUsageError("Usage: silan memory search <query> [--space <id>] [--limit <n>] [--cross-space]");
     }
     const spaceId = getStringFlag(ctx.parsed, "space");
+    const botId = getStringFlag(ctx.parsed, "bot");
+    const callerMode = getStringFlag(ctx.parsed, "caller-mode");
     const limit = parseIntFlag(ctx.parsed, "limit", 20) ?? 20;
     const allowCrossSpace = hasBoolFlag(ctx.parsed, "cross-space");
+    const includeArchived = hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived");
     const res = await client.requestJson<{
       hits: Array<{ entry: { id: string; scope: string; spaceId: string | null; layer: string; title: string }; score: number; matchKind: string }>;
     }>("POST", "/api/memory/search", {
       query,
       ...(spaceId ? { spaceId } : {}),
+      ...(botId ? { botId } : {}),
+      ...(callerMode ? { callerMode } : {}),
       limit,
       allowCrossSpace,
+      includeArchived,
     });
     return {
       data: res,
@@ -136,6 +146,9 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
     const spaceId = getStringFlag(ctx.parsed, "space");
     if (spaceId) qs.set("spaceId", spaceId);
     if (hasBoolFlag(ctx.parsed, "cross-space")) qs.set("allowCrossSpace", "true");
+    if (hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived")) {
+      qs.set("includeArchived", "true");
+    }
     const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
     const res = await client.requestJson<{
       entry: { id: string; scope: string; layer: string; title: string; content: string; evidenceQuote: string; revision: number };
@@ -160,6 +173,9 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
     const spaceId = getStringFlag(ctx.parsed, "space");
     if (spaceId) qs.set("spaceId", spaceId);
     if (hasBoolFlag(ctx.parsed, "cross-space")) qs.set("allowCrossSpace", "true");
+    if (hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived")) {
+      qs.set("includeArchived", "true");
+    }
     const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
     const res = await client.requestJson<{
       evidence: { memoryId: string; provenance: string; worldScope: string; evidenceQuote: string; sourceRef?: string };
@@ -176,22 +192,46 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
     };
   }
 
+  if (sub === "archive" || sub === "wake") {
+    const memoryId = rest[1];
+    if (!memoryId) throw new CliUsageError(`Usage: silan memory ${sub} <memoryId> [--reason <text>]`);
+    const reason = getStringFlag(ctx.parsed, "reason");
+    const res = await client.requestJson<{ entry: { id: string; lifecycleState: string; decayScore: number } }>(
+      "POST",
+      `/api/memory/${encodeURIComponent(memoryId)}/${sub}`,
+      reason ? { reason } : {},
+    );
+    return {
+      data: res,
+      text: formatKeyValues([
+        ["Memory ID", res.entry.id],
+        ["Lifecycle", res.entry.lifecycleState],
+        ["Decay Weight", res.entry.decayScore],
+      ]),
+    };
+  }
+
   if (sub === "suppress") {
     const topicPattern = getStringFlag(ctx.parsed, "pattern") ?? rest[1];
     const reason = getStringFlag(ctx.parsed, "reason") ?? rest[2];
     if (!topicPattern || !reason) {
-      throw new CliUsageError("Usage: silan memory suppress --space <id> --pattern <topic> --reason <why> [--block-all]");
+      throw new CliUsageError(
+        "Usage: silan memory suppress [--space <id>] [--scope <global|space|conversation|bot|botInSpace>] [--bot <botId>] --pattern <topic> --reason <why> [--block-all]",
+      );
     }
     const scope = getStringFlag(ctx.parsed, "scope") ?? "space";
+    const botId = getStringFlag(ctx.parsed, "bot");
+    const explicitSpace = getStringFlag(ctx.parsed, "space");
     const spaceId =
-      scope === "global" && !getStringFlag(ctx.parsed, "space")
+      (scope === "global" || scope === "bot") && !explicitSpace
         ? null
-        : (getStringFlag(ctx.parsed, "space") ?? (await resolveTargetSpace(ctx)).id);
+        : (explicitSpace ?? (await resolveTargetSpace(ctx)).id);
     const res = await client.requestJson<{
       suppression: { id: string; scope: string; topicPattern: string; blockAllProvenance: boolean };
     }>("POST", "/api/memory/suppress", {
       scope,
       spaceId,
+      ...(botId ? { botId } : {}),
       topicPattern,
       reason,
       blockAllProvenance: hasBoolFlag(ctx.parsed, "block-all"),
@@ -314,6 +354,6 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
   }
 
   throw new CliUsageError(
-    "Usage: silan memory <add|window|search|open|evidence|suppress|log|consolidate|consolidate-undo|conflicts|resolve-conflict> ...",
+    "Usage: silan memory <add|window|search|open|evidence|archive|wake|suppress|log|consolidate|consolidate-undo|conflicts|resolve-conflict> ...",
   );
 }

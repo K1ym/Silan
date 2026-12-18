@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   CompartmentIdSchema,
   IdSchema,
+  MemoryCallerModeSchema,
   MemoryLayerSchema,
   MemoryScopeSchema,
   NonNegativeEpochMsSchema,
@@ -27,6 +28,8 @@ import {
   resolveAuthorizedSpaceId,
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { isBotCompartmentShredded, isSpaceCompartmentShredded } from "./runtime-basis.ts";
+import { resolveMemoryReadAccess } from "./runtime-bot-turn.ts";
 
 const UpsertMemoryBodySchema = z
   .object({
@@ -61,8 +64,12 @@ const AssembleWindowBodySchema = z
     spaceId: SpaceIdSchema.nullable().optional(),
     conversationId: IdSchema.nullable().optional(),
     botId: IdSchema.nullable().optional(),
+    callerMode: MemoryCallerModeSchema.optional(),
     allowCrossSpace: z.boolean().default(false),
+    includeArchived: z.boolean().default(false),
     targetSpaceIds: z.array(SpaceIdSchema).max(32).optional(),
+    disclosedMemoryIds: z.array(IdSchema).max(32).optional(),
+    disclosedCompartmentIds: z.array(CompartmentIdSchema).max(16).optional(),
   })
   .strict();
 
@@ -72,8 +79,12 @@ const SearchMemoryBodySchema = z
     spaceId: SpaceIdSchema.nullable().optional(),
     conversationId: IdSchema.nullable().optional(),
     botId: IdSchema.nullable().optional(),
+    callerMode: MemoryCallerModeSchema.optional(),
     allowCrossSpace: z.boolean().default(false),
+    includeArchived: z.boolean().default(false),
     targetSpaceIds: z.array(SpaceIdSchema).max(32).optional(),
+    disclosedMemoryIds: z.array(IdSchema).max(32).optional(),
+    disclosedCompartmentIds: z.array(CompartmentIdSchema).max(16).optional(),
     limit: z.number().int().min(1).max(100).default(20),
     layers: z.array(MemoryLayerSchema).max(3).optional(),
     scopes: z.array(MemoryScopeSchema).max(5).optional(),
@@ -116,16 +127,6 @@ export function registerMemoryRoutes(
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const body = parsed.data;
 
-    if (body.scope === "bot" || body.scope === "botInSpace") {
-      return c.json(
-        {
-          error:
-            "LegacyScopeFrozen: scopes 'bot' and 'botInSpace' are frozen for new writes; use 'space', 'conversation', or 'global'",
-        },
-        400,
-      );
-    }
-
     // Server-derived provenance enforcement: non-human principals cannot forge human 'stated' or 'verified' provenance.
     if (!auth.isHuman && (body.provenance === "stated" || body.provenance === "verified")) {
       return c.json(
@@ -139,16 +140,62 @@ export function registerMemoryRoutes(
     const scopeCheck = resolveAuthorizedSpaceId(auth, body.spaceId);
     if (!scopeCheck.ok) return c.json({ error: scopeCheck.error }, scopeCheck.status);
     const effectiveSpaceId =
-      body.scope === "global" && body.spaceId === undefined ? null : scopeCheck.spaceId;
+      (body.scope === "global" || body.scope === "bot") && body.spaceId === undefined ? null : scopeCheck.spaceId;
 
-    if (effectiveSpaceId === null && !isUnrestrictedHuman(auth) && body.scope === "global") {
-      return c.json({ error: "SovereignGateDenied: unscoped global memory requires unrestricted human authority" }, 403);
+    if (effectiveSpaceId === null && !isUnrestrictedHuman(auth) && (body.scope === "global" || body.scope === "bot")) {
+      return c.json({ error: `SovereignGateDenied: scope '${body.scope}' requires unrestricted human authority` }, 403);
     }
 
     let compartmentId: string;
-    if (effectiveSpaceId !== null) {
+    if (body.scope === "bot") {
+      if (!body.botId) return c.json({ error: "BotIdRequired: scope 'bot' requires a registered botId" }, 400);
+      if (effectiveSpaceId !== null) {
+        return c.json({ error: "ScopeMismatch: scope 'bot' must not bind spaceId; use 'botInSpace'" }, 400);
+      }
+      const bot = deps.store.bots.getBot(body.botId);
+      if (!bot) return c.json({ error: `BotNotFound: '${body.botId}'` }, 404);
+      if (isBotCompartmentShredded(deps, bot)) {
+        return c.json({ error: `CompartmentShredded: bot '${bot.id}' was crypto-shredded` }, 410);
+      }
+      if (bot.lifecycleState === "archived") return c.json({ error: `BotArchived: wake bot '${bot.id}' first` }, 409);
+      if (body.compartmentId && body.compartmentId !== bot.compartmentId) {
+        return c.json({ error: "CompartmentMismatch: compartmentId does not match bot" }, 403);
+      }
+      compartmentId = bot.compartmentId;
+    } else if (body.scope === "botInSpace") {
+      if (!body.botId) return c.json({ error: "BotIdRequired: scope 'botInSpace' requires a registered botId" }, 400);
+      if (effectiveSpaceId === null) return c.json({ error: "SpaceIdRequired: scope 'botInSpace' requires spaceId" }, 400);
       const space = deps.store.getSpace(effectiveSpaceId);
       if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+      if (isSpaceCompartmentShredded(deps, space)) {
+        return c.json({ error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` }, 410);
+      }
+      if (space.lifecycleState === "archived") return c.json({ error: `SpaceArchived: wake space '${space.id}' first` }, 409);
+      if (!isUnrestrictedHuman(auth)) {
+        const mounted = deps.store.bots
+          .listSpaceBots(effectiveSpaceId)
+          .some((sb) => sb.botId === body.botId && sb.status === "active");
+        if (!mounted) {
+          return c.json({ error: "BotNotMountedInSpace: bot must be actively mounted in this space" }, 403);
+        }
+      }
+      const bot = deps.store.bots.getBot(body.botId);
+      if (!bot) return c.json({ error: `BotNotFound: '${body.botId}'` }, 404);
+      if (isBotCompartmentShredded(deps, bot)) {
+        return c.json({ error: `CompartmentShredded: bot '${bot.id}' was crypto-shredded` }, 410);
+      }
+      if (bot.lifecycleState === "archived") return c.json({ error: `BotArchived: wake bot '${bot.id}' first` }, 409);
+      if (body.compartmentId && body.compartmentId !== space.compartmentId) {
+        return c.json({ error: "CompartmentMismatch: compartmentId does not match space" }, 403);
+      }
+      compartmentId = space.compartmentId;
+    } else if (effectiveSpaceId !== null) {
+      const space = deps.store.getSpace(effectiveSpaceId);
+      if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+      if (isSpaceCompartmentShredded(deps, space)) {
+        return c.json({ error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` }, 410);
+      }
+      if (space.lifecycleState === "archived") return c.json({ error: `SpaceArchived: wake space '${space.id}' first` }, 409);
       if (body.compartmentId && body.compartmentId !== space.compartmentId) {
         return c.json({ error: "CompartmentMismatch: compartmentId does not match space" }, 403);
       }
@@ -158,9 +205,9 @@ export function registerMemoryRoutes(
       if (isReservedCompartmentId(compartmentId)) {
         return c.json({ error: "ReservedCompartmentId" }, 403);
       }
-      if (deps.store.getSpaceByCompartment(compartmentId)) {
+      if (deps.store.getSpaceByCompartment(compartmentId) || deps.store.bots.getBotByCompartment(compartmentId)) {
         return c.json(
-          { error: "CompartmentMismatch: unscoped global memory cannot target a Space-owned compartment" },
+          { error: "CompartmentMismatch: unscoped global memory cannot target a Space- or Bot-owned compartment" },
           403,
         );
       }
@@ -242,24 +289,18 @@ export function registerMemoryRoutes(
     auth: DaemonVariables["auth"],
     params: z.infer<typeof AssembleWindowBodySchema>,
   ) => {
-    if (params.allowCrossSpace && !isUnrestrictedHuman(auth)) {
-      return { ok: false as const, status: 403 as const, error: "CrossSpaceAccessDenied: cross-space memory requires unrestricted human authority" };
+    const resolved = resolveMemoryReadAccess(deps, auth, params);
+    if (!resolved.ok) return resolved;
+    try {
+      const budgets = computeMemoryBudgets(params.contextWindowTokens);
+      const l0 = deps.memoryStore.assembleL0(params.contextWindowTokens, resolved.ctx);
+      const l1 = deps.memoryStore.assembleL1(params.contextWindowTokens, resolved.ctx);
+      return { ok: true as const, data: { budgets, l0, l1 } };
+    } catch (err) {
+      if (err instanceof CrossSpaceMemoryAccessError) return { ok: false as const, status: 403 as const, error: err.message };
+      if (err instanceof MemoryValidationError) return { ok: false as const, status: 400 as const, error: err.message };
+      return { ok: false as const, status: 400 as const, error: err instanceof Error ? err.message : "AssembleWindowFailed" };
     }
-    const scopeCheck = resolveAuthorizedSpaceId(auth, params.spaceId);
-    if (!scopeCheck.ok) return { ok: false as const, status: scopeCheck.status, error: scopeCheck.error };
-
-    const ctx = {
-      actorId: deriveActorId(auth),
-      spaceId: scopeCheck.spaceId,
-      conversationId: params.conversationId ?? null,
-      botId: params.botId ?? null,
-      allowCrossSpace: params.allowCrossSpace,
-      targetSpaceIds: params.targetSpaceIds,
-    };
-    const budgets = computeMemoryBudgets(params.contextWindowTokens);
-    const l0 = deps.memoryStore.assembleL0(params.contextWindowTokens, ctx);
-    const l1 = deps.memoryStore.assembleL1(params.contextWindowTokens, ctx);
-    return { ok: true as const, data: { budgets, l0, l1 } };
   };
 
   app.get("/api/memory/window", (c) => {
@@ -270,7 +311,9 @@ export function registerMemoryRoutes(
       spaceId: c.req.query("spaceId") || undefined,
       conversationId: c.req.query("conversationId") || undefined,
       botId: c.req.query("botId") || undefined,
+      callerMode: c.req.query("callerMode") || undefined,
       allowCrossSpace: c.req.query("allowCrossSpace") === "true",
+      includeArchived: c.req.query("includeArchived") === "true",
     });
     if (!parsed.success) return c.json({ error: "InvalidWindowQuery" }, 400);
     const res = handleAssembleWindow(c.get("auth"), parsed.data);
@@ -291,12 +334,8 @@ export function registerMemoryRoutes(
     const parsed = await parseJsonBody(c.req.raw, SearchMemoryBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const body = parsed.data;
-
-    if (body.allowCrossSpace && !isUnrestrictedHuman(auth)) {
-      return c.json({ error: "CrossSpaceAccessDenied: cross-space search requires unrestricted human authority" }, 403);
-    }
-    const scopeCheck = resolveAuthorizedSpaceId(auth, body.spaceId);
-    if (!scopeCheck.ok) return c.json({ error: scopeCheck.error }, scopeCheck.status);
+    const resolved = resolveMemoryReadAccess(deps, auth, body);
+    if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
 
     try {
       const hits = deps.memoryStore.searchMemory(
@@ -306,15 +345,9 @@ export function registerMemoryRoutes(
           layers: body.layers,
           scopes: body.scopes,
           includeHistory: body.includeHistory,
+          includeArchived: body.includeArchived,
         },
-        {
-          actorId: deriveActorId(auth),
-          spaceId: scopeCheck.spaceId,
-          conversationId: body.conversationId ?? null,
-          botId: body.botId ?? null,
-          allowCrossSpace: body.allowCrossSpace,
-          targetSpaceIds: body.targetSpaceIds,
-        },
+        resolved.ctx,
       );
       return c.json({ hits });
     } catch (err) {
@@ -334,12 +367,47 @@ export function registerMemoryRoutes(
 
     const scopeCheck = resolveAuthorizedSpaceId(auth, body.spaceId);
     if (!scopeCheck.ok) return c.json({ error: scopeCheck.error }, scopeCheck.status);
-    const effectiveSpaceId = body.scope === "global" && body.spaceId === undefined ? null : scopeCheck.spaceId;
+    const effectiveSpaceId =
+      (body.scope === "global" || body.scope === "bot") && body.spaceId === undefined ? null : scopeCheck.spaceId;
 
     let compartmentId: string;
-    if (effectiveSpaceId !== null) {
+    if (body.scope === "bot") {
+      if (!isUnrestrictedHuman(auth)) {
+        return c.json({ error: "SovereignGateDenied: bot suppression requires unrestricted human authority" }, 403);
+      }
+      if (!body.botId) return c.json({ error: "BotIdRequired: scope 'bot' requires a registered botId" }, 400);
+      if (effectiveSpaceId !== null) return c.json({ error: "ScopeMismatch: scope 'bot' must not bind spaceId" }, 400);
+      const bot = deps.store.bots.getBot(body.botId);
+      if (!bot) return c.json({ error: `BotNotFound: '${body.botId}'` }, 404);
+      if (isBotCompartmentShredded(deps, bot)) return c.json({ error: `CompartmentShredded: bot '${bot.id}'` }, 410);
+      if (body.compartmentId && body.compartmentId !== bot.compartmentId) {
+        return c.json({ error: "CompartmentMismatch: compartmentId does not match bot" }, 403);
+      }
+      compartmentId = bot.compartmentId;
+    } else if (body.scope === "botInSpace") {
+      if (!body.botId) return c.json({ error: "BotIdRequired: scope 'botInSpace' requires a registered botId" }, 400);
+      if (effectiveSpaceId === null) return c.json({ error: "SpaceIdRequired: scope 'botInSpace' requires spaceId" }, 400);
       const space = deps.store.getSpace(effectiveSpaceId);
       if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+      if (isSpaceCompartmentShredded(deps, space)) return c.json({ error: "CompartmentShredded" }, 410);
+      if (!isUnrestrictedHuman(auth)) {
+        const mounted = deps.store.bots.listSpaceBots(effectiveSpaceId).some((sb) => sb.botId === body.botId);
+        if (!mounted) return c.json({ error: "BotNotMountedInSpace" }, 403);
+      }
+      const bot = deps.store.bots.getBot(body.botId);
+      if (!bot) return c.json({ error: `BotNotFound: '${body.botId}'` }, 404);
+      if (isBotCompartmentShredded(deps, bot)) return c.json({ error: "CompartmentShredded" }, 410);
+      if (body.compartmentId && body.compartmentId !== space.compartmentId) {
+        return c.json({ error: "CompartmentMismatch: compartmentId does not match space" }, 403);
+      }
+      compartmentId = space.compartmentId;
+    } else if (effectiveSpaceId !== null) {
+      const space = deps.store.getSpace(effectiveSpaceId);
+      if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+      if (isSpaceCompartmentShredded(deps, space)) return c.json({ error: "CompartmentShredded" }, 410);
+      if (body.compartmentId && body.compartmentId !== space.compartmentId) {
+        return c.json({ error: "CompartmentMismatch: compartmentId does not match space" }, 403);
+      }
       compartmentId = space.compartmentId;
     } else {
       if (!isUnrestrictedHuman(auth)) {
@@ -347,12 +415,20 @@ export function registerMemoryRoutes(
       }
       compartmentId = body.compartmentId ?? "cmp_global";
       if (isReservedCompartmentId(compartmentId)) return c.json({ error: "ReservedCompartmentId" }, 403);
-      if (deps.store.getSpaceByCompartment(compartmentId)) {
+      if (deps.store.getSpaceByCompartment(compartmentId) || deps.store.bots.getBotByCompartment(compartmentId)) {
         return c.json(
-          { error: "CompartmentMismatch: global suppression cannot target a Space-owned compartment" },
+          { error: "CompartmentMismatch: global suppression cannot target a Space- or Bot-owned compartment" },
           403,
         );
       }
+    }
+
+    if (
+      deps.memoryStore.isCompartmentShredded(compartmentId) ||
+      deps.store.isCompartmentShredded(compartmentId) ||
+      deps.store.getPendingShredCompartment(compartmentId) !== null
+    ) {
+      return c.json({ error: `CompartmentShredded: compartment '${compartmentId}' was crypto-shredded` }, 410);
     }
 
     try {
@@ -381,6 +457,7 @@ export function registerMemoryRoutes(
       });
       return c.json({ suppression }, 201);
     } catch (err) {
+      if (err instanceof CompartmentShreddedError) return c.json({ error: err.message }, 410);
       return c.json({ error: err instanceof Error ? err.message : "SuppressMemoryFailed" }, 400);
     }
   });
@@ -457,29 +534,26 @@ export function registerMemoryRoutes(
   });
 
   app.get("/api/memory/:id", (c) => {
-    const auth = c.get("auth");
-    const allowCrossSpace = c.req.query("allowCrossSpace") === "true";
-    if (allowCrossSpace && !isUnrestrictedHuman(auth)) {
-      return c.json({ error: "CrossSpaceAccessDenied: cross-space read requires unrestricted human authority" }, 403);
-    }
-    const scopeCheck = resolveAuthorizedSpaceId(auth, c.req.query("spaceId") || undefined);
-    if (!scopeCheck.ok) return c.json({ error: scopeCheck.error }, scopeCheck.status);
+    const callerModeParam = c.req.query("callerMode") || undefined;
+    const callerMode = callerModeParam ? MemoryCallerModeSchema.safeParse(callerModeParam) : null;
+    if (callerMode && !callerMode.success) return c.json({ error: "InvalidCallerMode" }, 400);
+    const includeArchived = c.req.query("includeArchived") === "true";
+    const resolved = resolveMemoryReadAccess(deps, c.get("auth"), {
+      spaceId: c.req.query("spaceId") || undefined,
+      conversationId: c.req.query("conversationId") || null,
+      botId: c.req.query("botId") || null,
+      callerMode: callerMode?.data,
+      allowCrossSpace: c.req.query("allowCrossSpace") === "true",
+      includeArchived,
+    });
+    if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
 
     try {
-      const entry = deps.memoryStore.openMemory(
-        c.req.param("id"),
-        {
-          actorId: deriveActorId(auth),
-          spaceId: scopeCheck.spaceId,
-          conversationId: c.req.query("conversationId") || null,
-          botId: c.req.query("botId") || null,
-          allowCrossSpace,
-        },
-        {
-          includeExpired: c.req.query("includeExpired") === "true",
-          includeHistory: c.req.query("includeHistory") === "true",
-        },
-      );
+      const entry = deps.memoryStore.openMemory(c.req.param("id"), resolved.ctx, {
+        includeExpired: c.req.query("includeExpired") === "true",
+        includeHistory: c.req.query("includeHistory") === "true",
+        includeArchived,
+      });
       if (!entry) return c.json({ error: "MemoryNotFound" }, 404);
       return c.json({ entry });
     } catch (err) {
@@ -489,29 +563,26 @@ export function registerMemoryRoutes(
   });
 
   app.get("/api/memory/:id/evidence", (c) => {
-    const auth = c.get("auth");
-    const allowCrossSpace = c.req.query("allowCrossSpace") === "true";
-    if (allowCrossSpace && !isUnrestrictedHuman(auth)) {
-      return c.json({ error: "CrossSpaceAccessDenied: cross-space evidence read requires unrestricted human authority" }, 403);
-    }
-    const scopeCheck = resolveAuthorizedSpaceId(auth, c.req.query("spaceId") || undefined);
-    if (!scopeCheck.ok) return c.json({ error: scopeCheck.error }, scopeCheck.status);
+    const callerModeParam = c.req.query("callerMode") || undefined;
+    const callerMode = callerModeParam ? MemoryCallerModeSchema.safeParse(callerModeParam) : null;
+    if (callerMode && !callerMode.success) return c.json({ error: "InvalidCallerMode" }, 400);
+    const includeArchived = c.req.query("includeArchived") === "true";
+    const resolved = resolveMemoryReadAccess(deps, c.get("auth"), {
+      spaceId: c.req.query("spaceId") || undefined,
+      conversationId: c.req.query("conversationId") || null,
+      botId: c.req.query("botId") || null,
+      callerMode: callerMode?.data,
+      allowCrossSpace: c.req.query("allowCrossSpace") === "true",
+      includeArchived,
+    });
+    if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
 
     try {
-      const evidence = deps.memoryStore.readMemoryEvidence(
-        c.req.param("id"),
-        {
-          actorId: deriveActorId(auth),
-          spaceId: scopeCheck.spaceId,
-          conversationId: c.req.query("conversationId") || null,
-          botId: c.req.query("botId") || null,
-          allowCrossSpace,
-        },
-        {
-          includeExpired: c.req.query("includeExpired") === "true",
-          includeHistory: c.req.query("includeHistory") === "true",
-        },
-      );
+      const evidence = deps.memoryStore.readMemoryEvidence(c.req.param("id"), resolved.ctx, {
+        includeExpired: c.req.query("includeExpired") === "true",
+        includeHistory: c.req.query("includeHistory") === "true",
+        includeArchived,
+      });
       if (!evidence) return c.json({ error: "MemoryNotFound" }, 404);
       return c.json({ evidence });
     } catch (err) {

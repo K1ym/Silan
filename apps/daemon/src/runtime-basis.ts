@@ -1,9 +1,11 @@
 import { z } from "zod";
 import {
+  CompartmentIdSchema,
   IdSchema,
   SpaceIdSchema,
   ThinkingEffortSchema,
   TurnWeightSchema,
+  type Bot,
   type Space,
 } from "../../../packages/contracts/src/index.ts";
 import type { DaemonRouterDeps } from "./routes.ts";
@@ -57,6 +59,11 @@ export const RuntimeTurnBodySchema = z
     taskId: IdSchema.optional(),
     hasAttachments: z.boolean().default(false),
     attachments: z.array(RuntimeAttachmentInputSchema).max(8).optional(),
+    targetBotId: IdSchema.optional(),
+    allowCrossSpace: z.boolean().default(false),
+    includeArchived: z.boolean().default(false),
+    disclosedMemoryIds: z.array(IdSchema).max(32).optional(),
+    disclosedCompartmentIds: z.array(CompartmentIdSchema).max(16).optional(),
     locale: z.enum(["zh", "en"]).default("zh"),
   })
   .strict();
@@ -68,6 +75,9 @@ export interface RunBasisSnapshot {
   compartmentGeneration: number;
   deliberationVersions: Record<string, string>;
   mandateVersions: Record<string, string>;
+  botId?: string;
+  botCompartmentId?: string;
+  disclosedCompartmentIds?: string[];
 }
 
 export type RunBasisValidationResult =
@@ -76,6 +86,8 @@ export type RunBasisValidationResult =
       ok: false;
       reason:
         | "compartment_shredded"
+        | "space_archived"
+        | "bot_changed"
         | "authority_epoch_advanced"
         | "deliberation_changed"
         | "mandate_changed";
@@ -89,6 +101,23 @@ export function isSpaceCompartmentShredded(deps: DaemonRouterDeps, space: Space)
     deps.memoryStore.isCompartmentShredded(space.compartmentId) ||
     deps.store.isCompartmentShredded(space.compartmentId) ||
     deps.store.getPendingShredCompartment(space.compartmentId) !== null
+  );
+}
+
+export function isBotCompartmentShredded(deps: DaemonRouterDeps, bot: Bot): boolean {
+  return (
+    (bot.name === "[shredded]" && bot.personaPrompt === "[shredded]") ||
+    deps.memoryStore.isCompartmentShredded(bot.compartmentId) ||
+    deps.store.isCompartmentShredded(bot.compartmentId) ||
+    deps.store.getPendingShredCompartment(bot.compartmentId) !== null
+  );
+}
+
+export function isCompartmentShreddedAnywhere(deps: DaemonRouterDeps, compartmentId: string): boolean {
+  return (
+    deps.memoryStore.isCompartmentShredded(compartmentId) ||
+    deps.store.isCompartmentShredded(compartmentId) ||
+    deps.store.getPendingShredCompartment(compartmentId) !== null
   );
 }
 
@@ -138,6 +167,38 @@ export function validateRunBasis(deps: DaemonRouterDeps, basis: RunBasisSnapshot
       compartmentShredded: true,
       currentAuthorityEpoch,
     };
+  }
+
+  if (currentSpace.lifecycleState === "archived") {
+    return {
+      ok: false,
+      reason: "space_archived",
+      compartmentShredded: false,
+      currentAuthorityEpoch,
+    };
+  }
+
+  if (basis.botId) {
+    const currentBot = deps.store.bots.getBot(basis.botId);
+    if (
+      !currentBot ||
+      (basis.botCompartmentId && currentBot.compartmentId !== basis.botCompartmentId) ||
+      isBotCompartmentShredded(deps, currentBot)
+    ) {
+      return { ok: false, reason: "compartment_shredded", compartmentShredded: true, currentAuthorityEpoch };
+    }
+    const mount = deps.store.bots.listSpaceBots(basis.spaceId).find((sb) => sb.botId === basis.botId);
+    if (currentBot.lifecycleState === "archived" || !mount || mount.status === "muted") {
+      return { ok: false, reason: "bot_changed", compartmentShredded: false, currentAuthorityEpoch };
+    }
+  }
+
+  if (basis.disclosedCompartmentIds && basis.disclosedCompartmentIds.length > 0) {
+    for (const cmpId of basis.disclosedCompartmentIds) {
+      if (isCompartmentShreddedAnywhere(deps, cmpId)) {
+        return { ok: false, reason: "compartment_shredded", compartmentShredded: true, currentAuthorityEpoch };
+      }
+    }
   }
 
   if (currentAuthorityEpoch !== basis.authorityEpoch) {

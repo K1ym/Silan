@@ -109,6 +109,7 @@ export function registerDailyRoutes(
     const rawSpaceId = c.req.query("spaceId") || undefined;
     const reqCrossSpace = c.req.query("allowCrossSpace") === "true";
     const reqDisclose = c.req.query("discloseCrossSpace") === "true";
+    const includeArchived = c.req.query("includeArchived") === "true";
     const rawLimit = Number(c.req.query("limit") ?? "20");
     const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 20;
 
@@ -141,15 +142,17 @@ export function registerDailyRoutes(
       if (rawSpaceId && rawSpaceId !== auth.spaceId) {
         return c.json({ error: "CrossSpaceAccessDenied: principal cannot search foreign space" }, 403);
       }
+      const authSpace = deps.store.getSpace(auth.spaceId);
       callerSpaceId = auth.spaceId;
-      allowedSpaceIds = [auth.spaceId];
+      allowedSpaceIds = authSpace && (includeArchived || authSpace.lifecycleState === "active") ? [auth.spaceId] : [];
       allowCrossSpace = false;
       discloseCrossSpace = false;
     } else {
-      const allSpaceIds = deps.store.listSpaces().map((s) => s.id);
+      const allSpaceIds = deps.store.listSpaces({ includeArchived }).map((s) => s.id);
       if (rawSpaceId && !reqCrossSpace) {
+        const targetSpace = deps.store.getSpace(rawSpaceId);
         callerSpaceId = rawSpaceId;
-        allowedSpaceIds = [rawSpaceId];
+        allowedSpaceIds = targetSpace && (includeArchived || targetSpace.lifecycleState === "active") ? [rawSpaceId] : [];
         allowCrossSpace = false;
         discloseCrossSpace = false;
       } else {
@@ -160,6 +163,8 @@ export function registerDailyRoutes(
       }
     }
 
+    const useBrainMode = isUnrestrictedHuman(auth) && (!rawSpaceId || reqCrossSpace);
+    const excludedBotCmps = useBrainMode ? deps.store.bots.getExcludedBotCompartmentIds() : undefined;
     const result = executeGlobalSearch(
       {
         noteStore: deps.noteStore,
@@ -174,6 +179,9 @@ export function registerDailyRoutes(
         allowedSpaceIds,
         allowCrossSpace,
         discloseCrossSpace,
+        includeArchived,
+        callerMode: useBrainMode ? "silan_brain" : undefined,
+        excludedCompartmentIds: excludedBotCmps && excludedBotCmps.length > 0 ? excludedBotCmps : undefined,
       },
     );
     return c.json(result);

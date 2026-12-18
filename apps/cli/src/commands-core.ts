@@ -16,6 +16,8 @@ import {
   parseIntFlag,
 } from "./argv.ts";
 import type { DaemonClient } from "./client.ts";
+import type { Space } from "../../../packages/contracts/src/index.ts";
+import { handleSpaceArchiveWake } from "./commands-bots.ts";
 import { formatJson, formatKeyValues, formatTable, formatUsd } from "./format.ts";
 import type {
   CliDeps,
@@ -157,11 +159,12 @@ export async function handleSpaceCommand(ctx: CommandContext, rest: readonly str
   const client = ctx.getClient();
 
   if (sub === "list" || sub === "ls") {
-    const res = await client.listSpaces();
+    const qs = hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived") ? "?includeArchived=true" : "";
+    const res = await client.requestJson<{ spaces: Space[] }>("GET", `/api/spaces${qs}`);
     const rows = res.spaces.map((s) => [
       s.id,
       s.name,
-      s.status,
+      `${s.status}/${s.lifecycleState}`,
       s.compartmentId,
       s.mountedFolders.length > 0 ? s.mountedFolders.join(", ") : "-",
     ]);
@@ -243,7 +246,11 @@ export async function handleSpaceCommand(ctx: CommandContext, rest: readonly str
     };
   }
 
-  throw new CliUsageError("Usage: silan space <list|create|show|mount> ...");
+  if (sub === "archive" || sub === "wake") {
+    return handleSpaceArchiveWake(ctx, sub, rest[1]);
+  }
+
+  throw new CliUsageError("Usage: silan space <list|create|show|mount|archive|wake> ...");
 }
 
 function readPendingEffectsFromKernelDb(dataDir: string): PendingEffectSummary[] {

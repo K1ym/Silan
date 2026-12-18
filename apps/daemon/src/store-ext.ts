@@ -248,6 +248,8 @@ export function purgeDaemonCompartmentData(
       deletedMandates = Number(db.prepare(`DELETE FROM mandates WHERE space_id = ?`).run(spaceId).changes);
       deletedDeliberations = Number(db.prepare(`DELETE FROM deliberations WHERE space_id = ?`).run(spaceId).changes);
       deletedCommitments = Number(db.prepare(`DELETE FROM commitments WHERE space_id = ?`).run(spaceId).changes);
+      db.prepare(`DELETE FROM workstream_bindings WHERE compartment_id = ? OR space_id = ?`).run(validCompartment, spaceId);
+      db.prepare(`DELETE FROM space_bots WHERE space_id = ?`).run(spaceId);
       deletedChatTurns = Number(
         db
           .prepare(`DELETE FROM chat_turns WHERE compartment_id = ? OR space_id = ?`)
@@ -263,21 +265,67 @@ export function purgeDaemonCompartmentData(
       );
       db.prepare(
         `UPDATE spaces
-         SET name = '[shredded]', description = NULL, status = 'dropped', tags_json = '[]', mounted_folders_json = '[]'
+         SET name = '[shredded]', description = NULL, status = 'dropped', lifecycle_state = 'archived',
+             archived_at_ms = COALESCE(archived_at_ms, ?), tags_json = '[]', mounted_folders_json = '[]'
          WHERE id = ?`,
-      ).run(spaceId);
+      ).run(Date.now(), spaceId);
     } else {
-      deletedChatTurns = Number(
-        db.prepare(`DELETE FROM chat_turns WHERE compartment_id = ?`).run(validCompartment).changes,
-      );
-      deletedEvents = Number(
-        db
-          .prepare(
-            `DELETE FROM daemon_events
-             WHERE entity_id = ? OR json_extract(payload_json, '$.compartmentId') = ?`,
-          )
-          .run(validCompartment, validCompartment).changes,
-      );
+      const botRow = db
+        .prepare(`SELECT id, name, handle FROM bots WHERE compartment_id = ?`)
+        .get(validCompartment) as { id: string; name: string; handle: string } | undefined;
+      if (botRow) {
+        db.prepare(`DELETE FROM space_bots WHERE bot_id = ?`).run(botRow.id);
+        db.prepare(`DELETE FROM workstream_bindings WHERE compartment_id = ? OR bot_id = ?`).run(
+          validCompartment,
+          botRow.id,
+        );
+        db.prepare(`DELETE FROM bot_chat_turns WHERE compartment_id = ? OR bot_id = ?`).run(
+          validCompartment,
+          botRow.id,
+        );
+        deletedChatTurns = Number(
+          db.prepare(`DELETE FROM chat_turns WHERE compartment_id = ?`).run(validCompartment).changes,
+        );
+        deletedEvents = Number(
+          db
+            .prepare(
+              `DELETE FROM daemon_events
+               WHERE entity_id = ? OR entity_id = ?
+                  OR json_extract(payload_json, '$.compartmentId') = ?
+                  OR json_extract(payload_json, '$.botId') = ?
+                  OR json_extract(payload_json, '$.directBotId') = ?
+                  OR json_extract(payload_json, '$.speaker.botId') = ?`,
+            )
+            .run(validCompartment, botRow.id, validCompartment, botRow.id, botRow.id, botRow.id).changes,
+        );
+        const idDigest = crypto.createHash("sha256").update(botRow.id).digest("hex").slice(0, 24);
+        const alreadyTombstoned = botRow.name === "[shredded]" && botRow.handle.startsWith(`shredded-${idDigest}-`);
+        const shredHandle = alreadyTombstoned
+          ? botRow.handle
+          : `shredded-${idDigest}-${crypto.randomBytes(6).toString("hex")}`;
+        db.prepare(
+          `UPDATE bots
+           SET name = '[shredded]', handle = ?, handle_lower = ?, description = NULL, discipline = NULL,
+               persona_prompt = '[shredded]', lifecycle_state = 'archived',
+               archived_at_ms = COALESCE(archived_at_ms, ?), default_provider = NULL, default_model = NULL,
+               tool_whitelist_json = '[]', tags_json = '[]'
+           WHERE id = ?`,
+        ).run(shredHandle, shredHandle.toLowerCase(), Date.now(), botRow.id);
+      } else {
+        db.prepare(`DELETE FROM workstream_bindings WHERE compartment_id = ?`).run(validCompartment);
+        db.prepare(`DELETE FROM bot_chat_turns WHERE compartment_id = ?`).run(validCompartment);
+        deletedChatTurns = Number(
+          db.prepare(`DELETE FROM chat_turns WHERE compartment_id = ?`).run(validCompartment).changes,
+        );
+        deletedEvents = Number(
+          db
+            .prepare(
+              `DELETE FROM daemon_events
+               WHERE entity_id = ? OR json_extract(payload_json, '$.compartmentId') = ?`,
+            )
+            .run(validCompartment, validCompartment).changes,
+        );
+      }
     }
     // Record durable shredded-compartment tombstone (zero new tables) to block post-shred chat_turns writes.
     db.prepare(`INSERT OR REPLACE INTO daemon_meta(key, value) VALUES (?, ?)`).run(

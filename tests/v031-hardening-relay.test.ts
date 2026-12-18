@@ -833,20 +833,29 @@ test("V031-7: Pre-Ring-0 pending_shred intent, late checkpoint resurrection bloc
     await apiJson(daemon.url, tok, "POST", "/api/spaces", { id: "spc_shred_guard", name: "Shred Guard" });
     const cmpId = "cmp_spc_shred_guard";
 
-    // 1. Freeze legacy bot & botInSpace writes at Daemon route (400 LegacyScopeFrozen)
-    for (const legacyScope of ["bot", "botInSpace"] as const) {
-      const res = await apiJson(daemon.url, tok, "POST", "/api/memory", {
-        scope: legacyScope,
-        spaceId: "spc_shred_guard",
-        botId: "bot_legacy_1",
-        layer: "L1",
-        title: "Legacy bot memory",
-        content: "Should be rejected",
-        evidenceQuote: "legacy test",
-      });
-      assert.equal(res.status, 400);
-      assert.match(String(res.json.error), /LegacyScopeFrozen/);
-    }
+    // 1. Unregistered bot/botInSpace writes MUST fail closed (v0.4 Wave A requires registered first-class Bot)
+    const badBotScope = await apiJson(daemon.url, tok, "POST", "/api/memory", {
+      scope: "bot",
+      botId: "bot_unregistered_1",
+      layer: "L1",
+      title: "Unregistered bot memory",
+      content: "Should be rejected",
+      evidenceQuote: "unregistered bot test",
+    });
+    assert.equal(badBotScope.status, 404);
+    assert.match(String(badBotScope.json.error), /BotNotFound/);
+
+    const badBotInSpace = await apiJson(daemon.url, tok, "POST", "/api/memory", {
+      scope: "botInSpace",
+      spaceId: "spc_shred_guard",
+      botId: "bot_unregistered_1",
+      layer: "L1",
+      title: "Unregistered botInSpace memory",
+      content: "Should be rejected",
+      evidenceQuote: "unregistered bot test",
+    });
+    assert.equal(badBotInSpace.status, 404);
+    assert.match(String(badBotInSpace.json.error), /BotNotFound/);
 
     // 2. Seed Ring-0 record + memory + checkpoint + a second conversation that ONLY read the compartment
     await apiJson(daemon.url, tok, "POST", `/api/compartments/${cmpId}/records`, {
@@ -1014,14 +1023,14 @@ test("V031-8: 3-window deterministic relay CLI (decide -> remember -> brief -> g
   const cliDeps = { baseUrl: daemon.url, authToken: tok, dataDir, cwd: workDir };
 
   try {
-    // 0. /health version == "0.3.1-backend"
+    // 0. /health version == "0.4.0-waveA-backend"
     const health = await apiJson(daemon.url, null, "GET", "/health");
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, "0.3.1-backend");
+    assert.equal(health.json.version, "0.4.0-waveA-backend");
 
     await runCli(["space", "create", "Relay Ops", "--id", "spc_relay", "--json"], cliDeps);
 
-    // 1. Hard gates: decide requires >= 1 --flip; remember rejects botInSpace
+    // 1. Hard gates: decide requires >= 1 --flip; remember --scope botInSpace requires --bot <id>
     const badDecide = await runCli(
       ["decide", "--space", "spc_relay", "--question", "Q?", "--chosen", "A", "--rationale", "R", "--json"],
       cliDeps,
@@ -1036,7 +1045,7 @@ test("V031-8: 3-window deterministic relay CLI (decide -> remember -> brief -> g
       cliDeps,
     );
     assert.notEqual(badRemember.exitCode, 0);
-    assert.match(badRemember.stderr, /LegacyScopeFrozen/);
+    assert.match(badRemember.stderr, /BotIdRequired/);
 
     // 2. Window A submits ruling, memory, note with sections, commitment, AND noisy raw chat
     const decideRes = await runCli(

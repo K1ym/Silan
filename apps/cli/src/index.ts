@@ -1,6 +1,7 @@
 import { OutputRedactor } from "../../../packages/secrets/src/index.ts";
 import { CliUsageError, extractGlobalOptions, parseArgv } from "./argv.ts";
 import { DaemonApiError, DaemonClient, resolveAuthToken } from "./client.ts";
+import { handleBotCommand, handleWorkstreamCommand } from "./commands-bots.ts";
 import {
   handleChatCommand,
   handleDeliberationCommand,
@@ -59,15 +60,17 @@ export * from "./format.ts";
 export * from "./types.ts";
 
 const HELP_TEXT = [
-  "Silan Headless CLI (v0.3.1)",
+  "Silan Headless CLI (v0.4.0-waveA)",
   "",
   "Usage: silan <command> [subcommand] [args] [global options]",
   "",
   "Commands:",
+  "  bot list|create|show|archive|wake|attach|detach|members|chat  First-class Bots & 1v1 direct chat",
+  "  workstream list|bind|archive --space <id>    Engine-layer concurrent workstream bindings",
   "  brief <space> [--since <c>] [--cursor-file <p>] [--save-cursor]  Deterministic cross-window brief & delta pointers",
   "  get <deliberation|memory|note|commitment|mandate> <id> [--section <s>]  On-demand pull of exact record",
   "  decide --space <id> --question <q> --chosen <o> --rationale <r> --flip <c>  Submit ruling with flipConditions >= 1",
-  "  remember --space <id> --title <t> --content <c> --evidence <q>  Submit evidence-backed memory (no bot/botInSpace)",
+  "  remember [--space <id>] [--bot <id>] --title <t> --content <c> --evidence <q>  Submit evidence-backed memory (all 5 scopes)",
   "  daemon start --data-dir <dir> [--port <p>]   Start single-authority daemon in foreground",
   "  probe [--space <id>]                         Probe configured providers (0 plaintext keys)",
   "  pair [--ime] [--origin <url>] [--scope <s>]  Issue narrow-scope silan-ime M5 QR pairing URL",
@@ -172,6 +175,12 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
 
     let out: CommandOutput;
     switch (cmd) {
+      case "bot":
+        out = await handleBotCommand(ctx, rest);
+        break;
+      case "workstream":
+        out = await handleWorkstreamCommand(ctx, rest);
+        break;
       case "brief":
         out = await handleBriefCommand(ctx, rest);
         break;

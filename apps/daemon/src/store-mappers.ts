@@ -30,6 +30,8 @@ export interface SpaceRow {
   mounted_folders_json: string;
   is_code_space: number;
   tags_json: string;
+  lifecycle_state?: Space["lifecycleState"];
+  archived_at_ms?: number | null;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -147,6 +149,8 @@ export function mapSpaceRow(r: SpaceRow): Space {
     mountedFolders: JSON.parse(r.mounted_folders_json) as string[],
     isCodeSpace: r.is_code_space === 1,
     tags: JSON.parse(r.tags_json) as string[],
+    lifecycleState: r.lifecycle_state ?? "active",
+    archivedAtMs: r.archived_at_ms ?? null,
     createdAtMs: r.created_at_ms,
     updatedAtMs: r.updated_at_ms,
   });
@@ -276,6 +280,8 @@ export function initDaemonSchema(db: DatabaseSync, initialBudget?: Partial<Spend
       mounted_folders_json TEXT NOT NULL,
       is_code_space INTEGER NOT NULL DEFAULT 0,
       tags_json TEXT NOT NULL,
+      lifecycle_state TEXT NOT NULL DEFAULT 'active',
+      archived_at_ms INTEGER,
       created_at_ms INTEGER NOT NULL,
       updated_at_ms INTEGER NOT NULL
     );
