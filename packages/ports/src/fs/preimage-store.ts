@@ -329,7 +329,7 @@ export function assertPreimageDirIntegrity(dir: string): void {
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const MAX_PREIMAGE_FILE_BYTES = 64 * 1024 * 1024;
 
-function readRegularFileNoFollowForShred(fullPath: string): { raw: Buffer; mode: number } {
+function readRegularFileNoFollowForShred(fullPath: string, hardenMode = true): { raw: Buffer; mode: number } {
   const fd = fs.openSync(fullPath, fs.constants.O_RDONLY | O_NOFOLLOW);
   try {
     const st = fs.fstatSync(fd);
@@ -340,7 +340,7 @@ function readRegularFileNoFollowForShred(fullPath: string): { raw: Buffer; mode:
       throw new Error(`InsecurePreimageFile: '${path.basename(fullPath)}' exceeds max size bound`);
     }
     const mode = st.mode & 0o777;
-    if (process.platform !== "win32" && (st.mode & 0o077) !== 0) {
+    if (hardenMode && process.platform !== "win32" && (st.mode & 0o077) !== 0) {
       fs.fchmodSync(fd, 0o600);
     }
     const buf = Buffer.alloc(st.size);
@@ -405,7 +405,32 @@ export function purgeCompartmentPreimagesChecked(dir: string, compartmentId: str
       continue;
     }
     if (st.nlink > 1) {
-      // Never chmod or zero-fill a hard-linked shared inode (NB-c / NB-R3-5); unlink entry safely and alert.
+      // NB-R4-3 + NB-c: Never chmod or zero-fill a hard-linked shared inode, AND never unlink
+      // a valid hard-linked preimage belonging to a DIFFERENT space/compartment.
+      let belongsToOtherCompartment = false;
+      try {
+        const { raw: hlRaw } = readRegularFileNoFollowForShred(full, false);
+        try {
+          const env = JSON.parse(hlRaw.toString("utf8")) as Partial<EncryptedPreimageEnvelope>;
+          if (typeof env.compartmentId === "string" && env.compartmentId !== compartmentId) {
+            belongsToOtherCompartment = true;
+          }
+        } catch {
+          // Non-JSON / corrupt decoy hardlink in preimages dir -> unlink safely below.
+        } finally {
+          zeroBuffer(hlRaw);
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT") continue;
+        if (code === "ELOOP") {
+          tamperedFiles.push({ fileName: name, observedMode, action: "symlink_blocked" });
+          continue;
+        }
+      }
+      if (belongsToOtherCompartment) {
+        continue;
+      }
       try {
         fs.unlinkSync(full);
       } catch (err) {

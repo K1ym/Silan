@@ -14,6 +14,12 @@ import type { SpendBudgetConfig, SpendRecord, TurnWeight } from "../../../contra
 import type { OutputRedactor } from "../../../secrets/src/index.ts";
 import type { ResolvedContextWindow } from "./context-window.ts";
 import { resolveContextWindow } from "./context-window.ts";
+import {
+  registerOpenAiCompatibleProvider,
+  resolveOpenAiCompatibleEnvConfig,
+  type OpenAiCompatibleConfig,
+  type OpenAiCompatibleProviderHandle,
+} from "./openai-compatible.ts";
 import { estimateConservativeTurnCostUsd, SpendTracker } from "./spend-tracker.ts";
 import {
   buildPiContext,
@@ -54,6 +60,8 @@ export type {
  */
 export class ModelPort {
   private modelsInstance: Models | null;
+  private readonly openAiCompatibleConfig?: OpenAiCompatibleConfig;
+  private openAiCompatibleHandle: OpenAiCompatibleProviderHandle | null = null;
   private readonly contextWindowOverrides?: Readonly<Record<string, number>>;
   private readonly spendTracker: SpendTracker;
   private readonly redactor?: OutputRedactor;
@@ -62,6 +70,7 @@ export class ModelPort {
 
   constructor(opts?: ModelPortOptions) {
     this.modelsInstance = opts?.models ?? null;
+    this.openAiCompatibleConfig = opts?.openAiCompatible;
     this.contextWindowOverrides = opts?.contextWindowOverrides;
     this.redactor = opts?.redactor;
     this.nowMs = opts?.nowMs ?? (() => Date.now());
@@ -84,9 +93,28 @@ export class ModelPort {
 
   private getModels(): Models {
     if (!this.modelsInstance) {
-      this.modelsInstance = builtinModels();
+      const built = builtinModels();
+      const compatCfg = this.openAiCompatibleConfig ?? resolveOpenAiCompatibleEnvConfig();
+      if (compatCfg) {
+        this.openAiCompatibleHandle = registerOpenAiCompatibleProvider(built, compatCfg);
+      }
+      this.modelsInstance = built;
+    } else if (this.openAiCompatibleConfig && !this.openAiCompatibleHandle && "setProvider" in this.modelsInstance) {
+      this.openAiCompatibleHandle = registerOpenAiCompatibleProvider(
+        this.modelsInstance as ReturnType<typeof builtinModels>,
+        this.openAiCompatibleConfig,
+      );
     }
     return this.modelsInstance;
+  }
+
+  private lookupOrSynthesizeModel(models: Models, provider: string, modelId: string): Model<Api> | undefined {
+    const existing = models.getModel(provider, modelId);
+    if (existing) return existing;
+    if (this.openAiCompatibleHandle && this.openAiCompatibleHandle.providerId === provider) {
+      return this.openAiCompatibleHandle.ensureModel(modelId);
+    }
+    return undefined;
   }
 
   resolveContextWindow(provider: string | undefined, modelId: string): ResolvedContextWindow {
@@ -136,7 +164,7 @@ export class ModelPort {
     // 3. Validate & normalize request bounds and resolve model from pi-ai Models collection
     const bounds = validateTurnRequestBounds(req, this.defaultCacheRetention);
     const models = this.getModels();
-    const foundModel = models.getModel(bounds.provider, bounds.modelId);
+    const foundModel = this.lookupOrSynthesizeModel(models, bounds.provider, bounds.modelId);
     if (!foundModel) {
       throw new Error(`ModelNotFound: provider=${bounds.provider} modelId=${bounds.modelId}`);
     }

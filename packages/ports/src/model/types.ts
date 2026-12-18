@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { SpendBudgetConfig, SpendRecord, ThinkingEffort, TurnWeight } from "../../../contracts/src/index.ts";
 import type { OutputRedactor } from "../../../secrets/src/index.ts";
+import type { OpenAiCompatibleConfig } from "./openai-compatible.ts";
 import type { ResolvedContextWindow } from "./context-window.ts";
 import type { SpendPersistenceStore } from "./spend-tracker.ts";
 import type { ToolSelectionResult, TurnToolDefinition } from "./turn-routing.ts";
@@ -98,6 +99,8 @@ export interface ModelProbeResult {
 export interface ModelPortOptions {
   /** Injectable pi-ai Models collection (pass fauxProvider in tests; defaults to builtinModels()). */
   models?: Models;
+  /** Optional custom OpenAI-compatible gateway (e.g. NewAPI / OneAPI / vLLM); also honors SILAN_OPENAI_BASE_URL / OPENAI_BASE_URL. */
+  openAiCompatible?: OpenAiCompatibleConfig;
   contextWindowOverrides?: Readonly<Record<string, number>>;
   budget?: Partial<SpendBudgetConfig>;
   onSpendRecord?: (record: SpendRecord) => void | Promise<void>;

@@ -94,6 +94,8 @@ export interface ImeEventInboxOptions {
   pairingService: ImePairingService;
   scanner?: PreSendSecretScanner;
   nowMs?: () => number;
+  /** Optional durable shred-intent hook invoked BEFORE revoking device credentials (NB-R4-1). */
+  onBeforeRevokeShred?: (compartmentId: string, deviceId: string) => void | Promise<void>;
   /** Optional external compartment shred callback (e.g. Ring-0 + Memory + Notes shred in daemon). */
   onShredCompartment?: (compartmentId: string, deviceId: string) => void | Promise<void>;
   /** When true, `onShredCompartment` owns durable pending-shred tracking & IME purge (R3-B1). */
@@ -114,6 +116,7 @@ export class ImeEventInbox {
   private readonly pairingService: ImePairingService;
   private readonly scanner?: PreSendSecretScanner;
   private readonly nowMs: () => number;
+  private readonly onBeforeRevokeShred?: (compartmentId: string, deviceId: string) => void | Promise<void>;
   private readonly onShredCompartment?: (compartmentId: string, deviceId: string) => void | Promise<void>;
   private readonly onShredCompartmentHandlesImePurge: boolean;
   private closed = false;
@@ -127,6 +130,7 @@ export class ImeEventInbox {
     this.pairingService = opts.pairingService;
     this.scanner = opts.scanner;
     this.nowMs = opts.nowMs ?? (() => Date.now());
+    this.onBeforeRevokeShred = opts.onBeforeRevokeShred;
     this.onShredCompartment = opts.onShredCompartment;
     this.onShredCompartmentHandlesImePurge = opts.onShredCompartmentHandlesImePurge === true;
     this.initSchema();
@@ -344,10 +348,9 @@ export class ImeEventInbox {
       .prepare(`DELETE FROM ime_events WHERE event_id = ? AND device_id = ?`)
       .run(parsed.eventId, auth.deviceId);
     const deleted = Number(res.changes) === 1;
-    if (deleted) {
-      // NB-R3-3: Fail closed on busy WAL readers instead of silently leaving deleted event text in ime.sqlite-wal.
-      runStrictWalTruncateAndVacuum(this.db, `ime:del:${parsed.eventId}`);
-    }
+    // NB-R3-3 + NB-R4-2: Run strict WAL truncate unconditionally so a retry after a busy-reader 503
+    // still flushes deleted event plaintext from ime.sqlite-wal even when changes === 0.
+    runStrictWalTruncateAndVacuum(this.db, `ime:del:${parsed.eventId}`);
 
     return ImeEventDeleteResponseSchema.parse({
       eventId: parsed.eventId,
@@ -356,8 +359,51 @@ export class ImeEventInbox {
   }
 
   /**
-   * Disconnects a device: immediately revokes its DPoP session + advances epoch,
-   * and optionally shreds the device's dedicated compartment data (with WAL truncate + VACUUM).
+   * Device-scoped range delete (`DELETE /api/ime/events?range=24h|all` for silan-ime Android UI):
+   * deletes only events uploaded by `auth.deviceId`, followed by unconditional strict WAL truncate.
+   */
+  deleteDeviceEventsByRange(
+    auth: ImeAuthContext,
+    range: "24h" | "all",
+  ): { range: "24h" | "all"; deletedCount: number } {
+    this.assertOpen();
+    this.assertDeviceScope(auth, "ime:memory:write");
+
+    const cutoffMs = range === "24h" ? this.nowMs() - 86_400_000 : null;
+    this.db.exec("BEGIN IMMEDIATE");
+    let deletedCount = 0;
+    try {
+      if (cutoffMs !== null) {
+        this.db
+          .prepare(
+            `DELETE FROM ime_commitment_candidates
+             WHERE device_id = ? AND event_id IN (
+               SELECT event_id FROM ime_events WHERE device_id = ? AND captured_at_ms >= ?
+             )`,
+          )
+          .run(auth.deviceId, auth.deviceId, cutoffMs);
+        const res = this.db
+          .prepare(`DELETE FROM ime_events WHERE device_id = ? AND captured_at_ms >= ?`)
+          .run(auth.deviceId, cutoffMs);
+        deletedCount = Number(res.changes);
+      } else {
+        this.db.prepare(`DELETE FROM ime_commitment_candidates WHERE device_id = ?`).run(auth.deviceId);
+        const res = this.db.prepare(`DELETE FROM ime_events WHERE device_id = ?`).run(auth.deviceId);
+        deletedCount = Number(res.changes);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+
+    runStrictWalTruncateAndVacuum(this.db, `ime:del-range:${range}:${auth.deviceId}`);
+    return { range, deletedCount };
+  }
+
+  /**
+   * Disconnects a device: records durable shred intent BEFORE revoking credentials (NB-R4-1),
+   * revokes its DPoP session + advances epoch, and optionally shreds the device's compartment data.
    */
   async disconnectDevice(
     auth: ImeAuthContext,
@@ -372,6 +418,13 @@ export class ImeEventInbox {
         "An IME device may only disconnect its own session",
         403,
       );
+    }
+
+    if (parsed.shredCompartment && this.onBeforeRevokeShred) {
+      const targetSession = this.pairingService.getDeviceSession(parsed.deviceId);
+      if (targetSession) {
+        await this.onBeforeRevokeShred(targetSession.compartmentId, parsed.deviceId);
+      }
     }
 
     const revoked = this.pairingService.revokeDeviceSession(parsed.deviceId, {

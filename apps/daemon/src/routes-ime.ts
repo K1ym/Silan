@@ -459,6 +459,17 @@ export function registerImeRoutes(
 
   app.delete("/api/ime/events", async (c) => {
     const imeAuth = c.get("imeAuth")!;
+    const rawRange = c.req.query("range");
+    if (rawRange !== undefined) {
+      if (rawRange !== "24h" && rawRange !== "all") {
+        return c.json({ error: "invalid_request", message: "range must be '24h' or 'all'" }, 400);
+      }
+      try {
+        return c.json(deps.imeInbox.deleteDeviceEventsByRange(imeAuth, rawRange));
+      } catch (err) {
+        return mapImeError(c, err);
+      }
+    }
     const queryEventId = c.req.query("eventId");
     let reqPayload: unknown;
     if (queryEventId) {
@@ -502,6 +513,11 @@ export function registerImeRoutes(
     const parsed = await parseJsonBody(c.req.raw, ImeDisconnectRequestSchema);
     if (!parsed.ok) return c.json({ error: "invalid_request", message: parsed.error }, 400);
     try {
+      // NB-R4-1: Persist durable shred intent BEFORE revoking device session so an external DB lock 503
+      // never loses the shred request when the device can no longer authenticate to retry.
+      if (parsed.data.shredCompartment && parsed.data.deviceId === imeAuth.deviceId) {
+        deps.store.markPendingShredCompartment(imeAuth.compartmentId, null, []);
+      }
       const res = await deps.imeInbox.disconnectDevice(imeAuth, parsed.data);
       deps.store.emitEvent({
         type: "ime.device_revoked",

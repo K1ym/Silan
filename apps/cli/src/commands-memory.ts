@@ -224,5 +224,96 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
     };
   }
 
-  throw new CliUsageError("Usage: silan memory <add|window|search|open|evidence|suppress|log> ...");
+  if (sub === "consolidate") {
+    const spaceId = getStringFlag(ctx.parsed, "space");
+    const maxItemsRaw = getStringFlag(ctx.parsed, "max-items");
+    const maxCostRaw = getStringFlag(ctx.parsed, "max-cost");
+    const budget: Record<string, number> = {};
+    if (maxItemsRaw !== undefined) budget.maxItemsPerRun = Number(maxItemsRaw);
+    if (maxCostRaw !== undefined) budget.maxCostUsd = Number(maxCostRaw);
+    const res = await client.requestJson<{
+      batch: {
+        batchId: string;
+        summarizedCount: number;
+        mergedClusterCount: number;
+        conflictCandidateCount: number;
+        stoppedReason: string;
+      };
+    }>("POST", "/api/memory/consolidate", {
+      ...(spaceId ? { spaceId } : {}),
+      ...(Object.keys(budget).length > 0 ? { budget } : {}),
+    });
+    const b = res.batch;
+    return {
+      data: res,
+      text: formatKeyValues([
+        ["Batch ID", b.batchId],
+        ["Summarized", b.summarizedCount],
+        ["Merged Clusters", b.mergedClusterCount],
+        ["Conflict Candidates", b.conflictCandidateCount],
+        ["Stopped Reason", b.stoppedReason],
+      ]),
+    };
+  }
+
+  if (sub === "consolidate-undo") {
+    const batchId = rest[1] ?? getStringFlag(ctx.parsed, "batch");
+    if (!batchId) throw new CliUsageError("Usage: silan memory consolidate-undo <batchId>");
+    const res = await client.requestJson<{
+      batchId: string;
+      restoredEntryIds: string[];
+      removedEntryIds: string[];
+    }>("POST", `/api/memory/consolidate/${encodeURIComponent(batchId)}/undo`, {});
+    return {
+      data: res,
+      text: formatKeyValues([
+        ["Batch ID", res.batchId],
+        ["Restored Entries", res.restoredEntryIds.length],
+        ["Removed Entries", res.removedEntryIds.length],
+      ]),
+    };
+  }
+
+  if (sub === "conflicts") {
+    const qs = new URLSearchParams();
+    const spaceId = getStringFlag(ctx.parsed, "space");
+    const status = getStringFlag(ctx.parsed, "status");
+    if (spaceId) qs.set("spaceId", spaceId);
+    if (status) qs.set("status", status);
+    const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+    const res = await client.requestJson<{
+      conflicts: Array<{ id: string; spaceId: string | null; status: string; reason: string }>;
+    }>("GET", `/api/memory/conflicts${suffix}`);
+    return {
+      data: res,
+      text: formatTable(
+        ["ID", "SPACE", "STATUS", "REASON"],
+        res.conflicts.map((c) => [c.id, c.spaceId ?? "(global)", c.status, c.reason]),
+      ),
+    };
+  }
+
+  if (sub === "resolve-conflict") {
+    const candidateId = rest[1];
+    const status = getStringFlag(ctx.parsed, "status") ?? "resolved";
+    if (!candidateId || (status !== "resolved" && status !== "dismissed")) {
+      throw new CliUsageError("Usage: silan memory resolve-conflict <candidateId> --status <resolved|dismissed>");
+    }
+    const res = await client.requestJson<{ conflict: { id: string; status: string } }>(
+      "POST",
+      `/api/memory/conflicts/${encodeURIComponent(candidateId)}/resolve`,
+      { status },
+    );
+    return {
+      data: res,
+      text: formatKeyValues([
+        ["Conflict ID", res.conflict.id],
+        ["Status", res.conflict.status],
+      ]),
+    };
+  }
+
+  throw new CliUsageError(
+    "Usage: silan memory <add|window|search|open|evidence|suppress|log|consolidate|consolidate-undo|conflicts|resolve-conflict> ...",
+  );
 }

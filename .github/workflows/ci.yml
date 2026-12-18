@@ -13,7 +13,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci
       - name: Install bubblewrap for real sandbox verification
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
-      - name: Run boundary, fault-injection, physical-edge, property, and SQLite fuzz suites
+      - name: Typecheck workspace
+        run: npx tsc --noEmit
+      - name: Run full boundary, kernel, v0.2, and v0.3 test suites
         run: npm test
+      - name: Run deterministic v0.2 blind eval stop-loss gate
+        run: npm run eval:v02

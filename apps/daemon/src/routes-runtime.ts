@@ -14,7 +14,9 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import {
   BudgetExceededError,
+  classifyOperationAvailability,
   classifyTurnWeight,
+  mapModelErrorToPlainInfo,
   selectTurnTools,
 } from "../../../packages/ports/src/model/index.ts";
 import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
@@ -26,6 +28,7 @@ import {
 } from "./route-helpers.ts";
 import { redactCrossSpaceTensionHits } from "./routes-cognition.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { parseRuntimeAttachments, RuntimeAttachmentInputSchema } from "./runtime-attachments.ts";
 import {
   buildTurnRedactor,
   formatSseFrame,
@@ -83,6 +86,8 @@ const RuntimeTurnBodySchema = z
     stream: z.boolean().default(false),
     taskId: IdSchema.optional(),
     hasAttachments: z.boolean().default(false),
+    attachments: z.array(RuntimeAttachmentInputSchema).max(8).optional(),
+    locale: z.enum(["zh", "en"]).default("zh"),
   })
   .strict();
 
@@ -91,6 +96,15 @@ export function registerRuntimeRoutes(
   deps: DaemonRouterDeps,
 ): void {
   const patternOnlyScanner = new PreSendSecretScanner();
+  const scrubErrorPatterns = (text: string): string => {
+    const scan = patternOnlyScanner.scan(text);
+    if (scan.clean) return text;
+    let out = text;
+    for (const f of [...scan.findings].sort((a, b) => b.start - a.start)) {
+      out = `${out.slice(0, f.start)}[REDACTED:${f.kind}]${out.slice(f.end)}`;
+    }
+    return out;
+  };
 
   // --- Signal Beat ---
   app.post("/api/runtime/signals", async (c) => {
@@ -170,9 +184,18 @@ export function registerRuntimeRoutes(
     const space = deps.store.getSpace(body.spaceId);
     if (!space) return c.json({ error: "SpaceNotFound" }, 404);
 
-    // 1. Pre-send accidental secret paste block (ZERO echo, ZERO SQLite persistence)
+    // 1. Parse optional multimodal attachments (`F-03.01`) & pre-send secret scan (ZERO echo, ZERO persistence)
+    let parsedAttachments: Awaited<ReturnType<typeof parseRuntimeAttachments>> | null = null;
+    if (body.attachments && body.attachments.length > 0) {
+      try {
+        parsedAttachments = await parseRuntimeAttachments(body.attachments);
+      } catch (err) {
+        return c.json({ error: err instanceof Error ? err.message : "AttachmentParseFailed" }, 400);
+      }
+    }
     const scannerToUse = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
-    const scanRes = scannerToUse.scan(body.prompt);
+    const scanSample = [body.prompt, ...(parsedAttachments?.scannableTexts ?? [])].join("\n");
+    const scanRes = scannerToUse.scan(scanSample);
     if (!scanRes.clean) {
       deps.store.emitEvent({
         type: "secret.scan_blocked",
@@ -190,9 +213,10 @@ export function registerRuntimeRoutes(
     const turnId = `turn_${crypto.randomUUID()}`;
 
     // 2. Turn weight classification & 2-tier lazy tool mounting (< 1500t lightweight)
+    const effectiveHasAttachments = body.hasAttachments || (body.attachments?.length ?? 0) > 0;
     const turnWeight = classifyTurnWeight({
       text: body.prompt,
-      hasAttachments: body.hasAttachments,
+      hasAttachments: effectiveHasAttachments,
       explicitWeight: body.explicitWeight,
     });
     const toolSelection = selectTurnTools(SILAN_TURN_TOOLS, turnWeight);
@@ -257,6 +281,9 @@ export function registerRuntimeRoutes(
         "# Cross-Domain Structural Analogies (De-Nouned)\n" +
           tensionHits.map((h) => `- [${h.card.predicate}] ${h.card.deNounedSkeleton} (score=${h.score})`).join("\n"),
       );
+    }
+    if (parsedAttachments?.dynamicContextBlock) {
+      dynamicParts.push(parsedAttachments.dynamicContextBlock);
     }
     const dynamicContext = dynamicParts.join("\n\n");
 
@@ -354,6 +381,7 @@ export function registerRuntimeRoutes(
       memoryCitations,
       l1Count: l1.items.length,
       tensionHits,
+      attachments: parsedAttachments?.attachments ?? [],
       reflection: reflection
         ? {
             llmCalls: reflection.llmCalls,
@@ -405,6 +433,7 @@ export function registerRuntimeRoutes(
         staticSystemPrefix: STATIC_SILAN_SYSTEM_PREFIX,
         dynamicContext,
         userText: body.prompt,
+        ...(parsedAttachments && parsedAttachments.images.length > 0 ? { images: parsedAttachments.images } : {}),
         history,
         tools: SILAN_TURN_TOOLS,
         explicitWeight: turnWeight,
@@ -453,12 +482,40 @@ export function registerRuntimeRoutes(
                 } else if (ev.type === "error") {
                   const tailText = turnRedactor.flushText();
                   if (tailText) controller.enqueue(enc.encode(formatSseFrame("text_delta", { delta: tailText })));
-                  controller.enqueue(enc.encode(formatSseFrame("error", { error: turnRedactor.redactText(ev.errorMessage) })));
+                  const errorInfo = mapModelErrorToPlainInfo(new Error(ev.errorMessage), {
+                    provider,
+                    redactor: deps.getRedactorForAuth(auth),
+                    locale: body.locale,
+                  });
+                  controller.enqueue(
+                    enc.encode(
+                      formatSseFrame("error", {
+                        error: scrubErrorPatterns(turnRedactor.redactText(ev.errorMessage)),
+                        degraded: true,
+                        errorInfo,
+                        availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
+                      }),
+                    ),
+                  );
                 }
               }
             } catch (err) {
               const rawMsg = err instanceof Error ? err.message : "StreamFailed";
-              controller.enqueue(enc.encode(formatSseFrame("error", { error: turnRedactor.redactText(rawMsg) })));
+              const errorInfo = mapModelErrorToPlainInfo(err, {
+                provider,
+                redactor: deps.getRedactorForAuth(auth),
+                locale: body.locale,
+              });
+              controller.enqueue(
+                enc.encode(
+                  formatSseFrame("error", {
+                    error: scrubErrorPatterns(turnRedactor.redactText(rawMsg)),
+                    degraded: true,
+                    errorInfo,
+                    availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
+                  }),
+                ),
+              );
             } finally {
               turnRedactor.clear();
               controller.close();
@@ -483,11 +540,26 @@ export function registerRuntimeRoutes(
         replyText: safeResult.text,
       });
     } catch (err) {
-      const msg = turnRedactor.redactText(err instanceof Error ? err.message : "ModelTurnFailed");
+      const msg = scrubErrorPatterns(turnRedactor.redactText(err instanceof Error ? err.message : "ModelTurnFailed"));
+      const errorInfo = mapModelErrorToPlainInfo(err, {
+        provider,
+        redactor: deps.getRedactorForAuth(auth),
+        locale: body.locale,
+      });
       turnRedactor.clear();
-      if (err instanceof BudgetExceededError) return c.json({ error: msg }, 402);
-      if (msg.includes("ModelNotFound")) return c.json({ error: msg }, 404);
-      return c.json({ error: msg }, 502);
+      const payload = {
+        error: msg,
+        degraded: true,
+        errorInfo,
+        availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
+      };
+      if (err instanceof BudgetExceededError) return c.json(payload, 402);
+      if (msg.includes("ModelNotFound")) return c.json(payload, 404);
+      const status =
+        errorInfo.httpStatus && errorInfo.httpStatus >= 400 && errorInfo.httpStatus < 600
+          ? (errorInfo.httpStatus as 400 | 401 | 402 | 403 | 404 | 429 | 502 | 503)
+          : 502;
+      return c.json(payload, status);
     }
   });
 }

@@ -89,6 +89,7 @@ export const SILAN_TURN_TOOLS: readonly TurnToolDefinition[] = [
 /** Explicit allowlist of supported provider secret names (never derived dynamically from untrusted input). */
 const PROVIDER_SECRET_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
   openai: ["OPENAI_API_KEY"],
+  "openai-compatible": ["SILAN_OPENAI_API_KEY", "OPENAI_API_KEY"],
   anthropic: ["ANTHROPIC_API_KEY"],
   google: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
   openrouter: ["OPENROUTER_API_KEY"],

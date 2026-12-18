@@ -34,6 +34,7 @@ import {
   handleReflectDigestCommand,
   handleSearchCommand,
 } from "./commands-v03-cognition.ts";
+import { handleMarginCommand, handlePrefCommand } from "./commands-v03-extra.ts";
 import {
   handleAuditCommand,
   handleBackupCommand,
@@ -66,8 +67,10 @@ const HELP_TEXT = [
   "  note list|create|get|edit|sections|export-md|import-md  Canonical block-based Living Notes",
   "  search <query> [--space <id>] [--cross-space] Global Cmd+K search across notes/memory/commitments/deliberations",
   "  commit create|list|update|surfacing          Bidirectional Commitment Ledger & surfacing gate",
-  "  chat --space <id> <prompt> [--stream]        Run cognitive turn (light/heavy routing + flip check)",
-  "  memory add|window|search|open|evidence|suppress  Unified 5-scope L0/L1/L2 white-box memory",
+  "  chat --space <id> <prompt> [--stream] [--attach <f>] Run cognitive turn (multimodal + light/heavy routing)",
+  "  memory add|window|search|open|evidence|suppress|consolidate|conflicts  Unified 5-scope memory & consolidation",
+  "  margin list|trigger|accept|dismiss|ignore    Half-step read-only margin notes",
+  "  pref sample|choose --space <id>              D6 single-dimension preference comparison samples",
   "  synthesis show|create|add|revise|resume      6-section Living Synthesis (line-hash guarded)",
   "  tension list|extract|search [--cross-space]  De-nouned cross-domain TensionCard analogies",
   "  situation --space <id>                       Zero-LLM <=1.5KB SituationFrame snapshot",
@@ -206,6 +209,12 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         break;
       case "commit":
         out = await handleCommitCommand(ctx, rest);
+        break;
+      case "margin":
+        out = await handleMarginCommand(ctx, rest);
+        break;
+      case "pref":
+        out = await handlePrefCommand(ctx, rest);
         break;
       case "icebreak":
         out = await handleIcebreakCommand(ctx);

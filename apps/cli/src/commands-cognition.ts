@@ -9,6 +9,7 @@ import {
 import { readLocalRegularFileUtf8, readStdinText } from "./client.ts";
 import type { CommandContext, CommandOutput } from "./commands-core.ts";
 import { resolveTargetSpace } from "./commands-sec-fs.ts";
+import { buildChatAttachmentsFromPaths } from "./commands-v03-extra.ts";
 import { formatJson, formatKeyValues, formatTable } from "./format.ts";
 
 function renderSynthesisHuman(syn: LivingSynthesis): string {
@@ -407,6 +408,10 @@ export async function handleChatCommand(ctx: CommandContext, rest: readonly stri
   if (modelId) body.modelId = modelId;
   if (taskId) body.taskId = taskId;
   if (hasBoolFlag(ctx.parsed, "include-tensions")) body.includeTensions = true;
+  const attachPaths = getMultiFlag(ctx.parsed, "attach");
+  if (attachPaths.length > 0) {
+    body.attachments = buildChatAttachmentsFromPaths(attachPaths);
+  }
 
   const client = ctx.getClient();
 

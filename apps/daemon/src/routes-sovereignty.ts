@@ -22,6 +22,7 @@ import {
 } from "./route-helpers.ts";
 import { deriveNoteAuthor } from "./routes-notes.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { parseRuntimeAttachments, RuntimeAttachmentInputSchema } from "./runtime-attachments.ts";
 import { buildTurnRedactor, resolveProviderApiKey, STATIC_SILAN_SYSTEM_PREFIX } from "./runtime-tools.ts";
 
 const ClipSpaceBodySchema = z
@@ -75,16 +76,49 @@ export function registerSovereigntyRoutes(
     const scope = resolveAuthorizedSpaceId(auth, rawSpaceId);
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
 
+    const checkReachability = c.req.query("checkReachability") === "true" && isUnrestrictedHuman(auth);
+    const probeProvider = c.req.query("provider")?.trim();
+    const probeModelId = c.req.query("modelId")?.trim();
+    const probeModels =
+      checkReachability && probeProvider && probeModelId ? { [probeProvider]: probeModelId } : undefined;
+
     const overview = await probeConfiguredProviders({
       env: isUnrestrictedHuman(auth) ? process.env : {},
       vault: deps.vault,
       spaceId: scope.spaceId,
       includeGlobalVault: isUnrestrictedHuman(auth),
-      checkReachability: false,
+      checkReachability: Boolean(probeModels),
+      modelPort: probeModels ? deps.modelPort : undefined,
+      probeModels,
       redactor: deps.getRedactorForAuth(auth),
       nowMs: deps.nowMs,
     });
     return c.json(overview);
+  });
+
+  // --- Multimodal Attachment Parse Helper (F-03.01) ---
+  app.post("/api/attachments/parse", async (c) => {
+    const auth = c.get("auth");
+    const parsed = await parseJsonBody(
+      c.req.raw,
+      z.object({ attachments: z.array(RuntimeAttachmentInputSchema).min(1).max(8) }).strict(),
+    );
+    if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    try {
+      const bundle = await parseRuntimeAttachments(parsed.data.attachments);
+      const scanner = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
+      const scanRes = scanner.scan(bundle.scannableTexts.join("\n"));
+      if (!scanRes.clean) {
+        return c.json({ error: "SecretPasteBlocked", clean: false, findings: scanRes.findings }, 400);
+      }
+      return c.json({
+        attachments: bundle.attachments,
+        imageCount: bundle.images.length,
+        dynamicContextBlock: bundle.dynamicContextBlock,
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "AttachmentParseFailed" }, 400);
+    }
   });
 
   // --- SSRF-Safe Web / Article Clipper (F-03.05) ---
