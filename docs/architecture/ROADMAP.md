@@ -3,7 +3,7 @@
 > **Status**: Active Authoritative Roadmap (aligned with Lev, 2026-12-17).
 > **Feature Map**: [`FEATURE_MAP.md`](./FEATURE_MAP.md) (63 atomic features `F-01`–`F-09` with versions, priorities, status & cut list).
 > **Product Companion**: [`PRODUCT_CAPABILITIES.md`](./PRODUCT_CAPABILITIES.md) (8 product pillars & daily journeys).
-> **Engineering Companion**: [`TECH_STACK.md`](./TECH_STACK.md) (verified stack, package DAG, Ring-0/1.5 boundary).
+> **Engineering Companion**: [`TECH_STACK.md`](./TECH_STACK.md) (verified stack, package DAG, Ring-0/1.5 boundary) · [`WORKSTREAMS_AND_MEMORY_EVOLUTION.md`](./WORKSTREAMS_AND_MEMORY_EVOLUTION.md) (cross-window relay, role templates, memory evolution & sealed blind review).
 > **Execution Plans**: [`../plans/v0.1.1-plan.md`](../plans/v0.1.1-plan.md) · [`../plans/v0.2-plan.md`](../plans/v0.2-plan.md) · [`../plans/v0.3-backend-plan.md`](../plans/v0.3-backend-plan.md).
 
 ---
@@ -89,12 +89,21 @@ Instead of a single linear queue, Silan evolves across four coordinated tracks:
   - **5-Day Real Human Dogfooding Gate** (with real cloud API keys configured + real `eval:v02 -- --live` blind run).
 - **Explicit Non-Goals Preserved**: No engineering code-review workbench; no multi-machine execution Nodes; no cross-person federation; zero `apps/web/` React code pre-sign-off.
 
-### `v0.4` (Weeks 5–6) — Deep Reasoning, Connectors, Multi-Machine Nodes & On-Demand Engineering Workbench
-- **Core Bet**: Handle heavy multi-step research, real-world connectors, browser/coding delegation, and multi-machine execution without polluting the calm personal workspace.
+### `v0.3.1-backend` (In Progress — Increment 1 Hardening & Cross-Window Relay)
+- **Core Bet**: Fix the 7 live-reproduced `v0.3` memory/concurrency/erasure defects (zero new DB tables, zero Ring-0/1 edits) and immediately cut manual cross-window copy-paste by `>= 50%` across concurrent dev windows.
+- **Scope** (see [`WORKSTREAMS_AND_MEMORY_EVOLUTION.md`](./WORKSTREAMS_AND_MEMORY_EVOLUTION.md) §3 Increment 1):
+  - **Chinese & Mixed CJK/Latin FTS5 Fix** (`trigram` + 2-char CJK fallback, `Recall@10 >= 80%` on 30 frozen Chinese queries), `queryVisibleEntries` batch suppression speedup (`<50ms` median on 10k rows), and `"global"` Space sentinel fix.
+  - **Overturn, Shred & History Hardening**: fix recent-12-turn reverse ordering, per-window `conversationId`, non-truncatable `SituationFrame` flip/revocation slot, pre-context reflection + `RunBasis` epoch/generation commit guard, `matchesFlipCondition` → `needs_review` (block non-human epoch bumps), pre-shred persistent intent + block late checkpoint resurrection & post-shred writes, and freeze `bot`/`botInSpace` on write.
+  - **Deterministic Cross-Window Relay CLI**: `silan brief <space> [--since <cursor>]`, `silan get <kind> <id>`, `silan decide`, `silan remember`.
+- **Gate**: `npx tsc --noEmit` (0 errors) + full `npm test` + 30-query CJK recall benchmark + 10k-row perf check + Independent Black-Box QA (`QA PASS`) + Independent Red-Team (`APPROVE`, 0 blocking).
+
+### `v0.4` (Weeks 5–6) — Workstreams, Role Templates, Sealed Blind Review, Connectors & Multi-Machine Nodes
+- **Core Bet**: Handle heavy multi-step research, multi-window contract alignment, real-world connectors, browser/coding delegation, and multi-machine execution without polluting the calm personal workspace.
 - **Product Capabilities Delivered**:
-  - **Deep Reasoning & Cost Amortization**: `plan_steps` assumption-tree replanning (auto-freeze invalidated downstream steps, keep valid prior work), unanchored heterogeneous blind review, `capability_cells` degradation-aware window rotation, error-terrain **verification budget amortization** (earn cheaper/faster checks via track record), shadow replay eval harness.
+  - **Workstreams, Deterministic Contract Drift & Versioned Provenance (Increment 2)**: `workstream_bindings` (`label`, `watchGlobs`, `contractGlobs`, `ackCursor`), automatic overlapping-path pairing with deterministic `contract.changed` stale banners (zero manual `CoopLink`, zero autonomous LLM chat alignment), `EntityRef` + same-compartment deterministic lineage & true bitemporal queries (ablation-gated `>= +10pp` Recall@10).
+  - **Lightweight Role Templates & Orthogonal Sealed Blind Review (Increment 3)**: file-based Role Templates (`name`, editable checklist, default executor, Ring-0 attenuated `CapToken` preset — visible only at create/attribution/source notice, zero `/bots` console, zero private memory); `SealedReviewInput` orthogonal blind review (`F-05.07`, zero shared FTS/context until sealed).
+  - **Deep Reasoning & Cost Amortization**: `plan_steps` assumption-tree replanning (auto-freeze invalidated downstream steps, keep valid prior work), `capability_cells` degradation-aware window rotation, error-terrain **verification budget amortization**, shadow replay eval harness.
   - **Real-World Connectors**: **Email, Calendar, and 1-click mainstream MCP servers** (GitHub/Linear/Notion/etc.) + **Managed Browser (Playwright)** stopping at final submit/payment.
-  - **Redesigned Multi-Agent Abstraction (Pre-`v0.4` Design Gate)**: Retire legacy persona/bot-scope assumptions and design a clean-room multi-agent delegation & verification abstraction aligned with Silan's personal Agent OS positioning (strict attention isolation and monotonic delegation `depth <= 2`).
   - **On-Demand Code & Remote Compute Support** (visible **ONLY** in code-repository-mounted spaces; never turning Silan into a heavy multi-agent IDE console): isolated worktree execution, syntax-highlighted Diff, live steering & same-branch rework, 2-round sealed blind review, Colab / remote execution gates, outbound leak firewall, first coding SDK + tightened `bwrap` read-whitelist referee.
   - **Multi-Machine Nodes & Standby**: attach 2nd PC/VPS as execution Node; optional lightweight encrypted standby relay when main laptop sleeps; complete **Credential Vault** (RAM-only env injection + full local post-send secret scrub).
 - **Explicit Non-Goals**: Not all 4 coding CLIs yet; no cross-person federation.
