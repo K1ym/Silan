@@ -89,13 +89,18 @@ Instead of a single linear queue, Silan evolves across four coordinated tracks:
   - **5-Day Real Human Dogfooding Gate** (with real cloud API keys configured + real `eval:v02 -- --live` blind run).
 - **Explicit Non-Goals Preserved**: No engineering code-review workbench; no multi-machine execution Nodes; no cross-person federation; zero `apps/web/` React code pre-sign-off.
 
-### `v0.3.1-backend` (In Progress — Increment 1 Hardening & Cross-Window Relay)
+### `v0.3.1-backend` (Completed & Tagged `v0.3.1-backend` — `0bb8b18`) — Increment 1 Hardening & Cross-Window Relay
 - **Core Bet**: Fix the 7 live-reproduced `v0.3` memory/concurrency/erasure defects (zero new DB tables, zero Ring-0/1 edits) and immediately cut manual cross-window copy-paste by `>= 50%` across concurrent dev windows.
-- **Scope** (see [`WORKSTREAMS_AND_MEMORY_EVOLUTION.md`](./WORKSTREAMS_AND_MEMORY_EVOLUTION.md) §3 Increment 1):
-  - **Chinese & Mixed CJK/Latin FTS5 Fix** (`trigram` + 2-char CJK fallback, `Recall@10 >= 80%` on 30 frozen Chinese queries), `queryVisibleEntries` batch suppression speedup (`<50ms` median on 10k rows), and `"global"` Space sentinel fix.
-  - **Overturn, Shred & History Hardening**: fix recent-12-turn reverse ordering, per-window `conversationId`, non-truncatable `SituationFrame` flip/revocation slot, pre-context reflection + `RunBasis` epoch/generation commit guard, `matchesFlipCondition` → `needs_review` (block non-human epoch bumps), pre-shred persistent intent + block late checkpoint resurrection & post-shred writes, and freeze `bot`/`botInSpace` on write.
-  - **Deterministic Cross-Window Relay CLI**: `silan brief <space> [--since <cursor>]`, `silan get <kind> <id>`, `silan decide`, `silan remember`.
-- **Gate**: `npx tsc --noEmit` (0 errors) + full `npm test` + 30-query CJK recall benchmark + 10k-row perf check + Independent Black-Box QA (`QA PASS`) + Independent Red-Team (`APPROVE`, 0 blocking).
+- **Delivered** (`0bb8b18`, see [`WORKSTREAMS_AND_MEMORY_EVOLUTION.md`](./WORKSTREAMS_AND_MEMORY_EVOLUTION.md) §3 Increment 1):
+  - **Chinese & Mixed CJK/Latin FTS5 + Perf + Sentinel Fix (`packages/memory`, `packages/notes`, `packages/cognition`)**: upgraded all 4 FTS5 virtual tables to `trigram` with 2-char CJK fallback and NUL sanitization; replaced `O(N*M)` suppression reload with precompiled bounded progressive scan; fixed `"global"` Space sentinel collision (`cmp_global` exclusive protection + `cmp_space_global` derivation + `409` guard).
+  - **Overturn, Shred, History & Concurrency Hardening (`packages/cognition`, `packages/memory`, `apps/daemon`)**: fixed recent-12-turn reverse ordering + per-window `conversationId`; non-truncatable `SituationFrame` `flipWarning` slot; SQL CAS overturn + pre-commit `409 StaleRunBasis` guard; pre-Ring-0 `pending_shred` intent + 0-byte shred across global titles/FTS + late checkpoint/post-shred write `410` block; human-sovereign `POST /api/deliberations` gate + split human/bot reflection queues + bounded resume budget + `regex-guard.ts` blocking ReDoS & V8 Irregexp compile bombs; froze `bot`/`botInSpace` writes (`400 LegacyScopeFrozen`) while keeping legacy schema read-compatible.
+  - **Deterministic Cross-Window Relay CLI (`apps/cli`)**: `silan brief <space> [--since <c>] [--cursor-file <p>] [--save-cursor]`, `silan get <deliberation|memory|note|commitment|mandate> <id> [--section <s>]`, `silan decide`, `silan remember`, executable `pullHints`, `0600` symlink-safe cursor persistence; daemon `/health` bumped to `"0.3.1-backend"`.
+- **Verified Gate (`v0.3.1-backend`)**:
+  - `npx tsc --noEmit`: **0 errors**; `npm test`: **151/151 PASS** (`BOUNDARY-1..3` green, max single source file `597 <= 600 LOC`, zero new SQLite business tables, frozen Ring-0/Ring-1/`AGENTS.md`/`apps/web` **0 changes**);
+  - **30-query frozen CJK/mixed Recall@10**: **30/30 (100.0%)** (bar `>= 80%`); **10,000-row + 10-suppression `assembleL1` median**: **6.94ms** (bar `< 50ms`);
+  - `npm run eval:v02` (`deterministic_local`): **10/10 PASS** (Live Cloud Blind Judge honestly `SKIPPED_NO_API_KEY`);
+  - **Independent Black-Box QA R14** (`gemini-4-neon` xhigh): **`VERDICT: QA PASS`**; **Independent Red-Team Final Review R14** (`gemini-4-neon` xhigh): **`VERDICT: APPROVE`** (0 blocking).
+- **Remaining Validation**: 5-day real multi-window dogfood (`>= 50%` manual copy-paste reduction) before crossing the `v0.4` Inc-2 schema fork (`workstream_bindings`).
 
 ### `v0.4` (Weeks 5–6) — Workstreams, Role Templates, Sealed Blind Review, Connectors & Multi-Machine Nodes
 - **Core Bet**: Handle heavy multi-step research, multi-window contract alignment, real-world connectors, browser/coding delegation, and multi-machine execution without polluting the calm personal workspace.
