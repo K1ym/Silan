@@ -145,7 +145,8 @@ function buildNextRevisionInput(
     pinned: base.pinned,
     decayScore: base.decayScore,
     tags: base.tags,
-    truthRecordId: base.truthRecordId,
+    truthRecordId: undefined,
+    truthVerified: false,
     ...overrides,
   };
 }
@@ -258,14 +259,14 @@ function restoreEntryRowInTx(db: DatabaseSync, prev: MemoryEntryRow): void {
          id, lineage_id, revision, is_head, compartment_id, scope, space_id, conversation_id, bot_id,
          layer, title, content, valid_from, valid_until, expires_at, recorded_at, superseded_at,
          provenance, world_scope, evidence_quote, source_ref, confidence, pinned, decay_score,
-         lifecycle_state, archived_at_ms, pre_archive_decay_score, tags_json, truth_record_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         lifecycle_state, archived_at_ms, pre_archive_decay_score, tags_json, truth_record_id, truth_verified
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       prev.id, prev.lineage_id, prev.revision, prev.is_head, prev.compartment_id, prev.scope, prev.space_id,
       prev.conversation_id, prev.bot_id, prev.layer, prev.title, prev.content, prev.valid_from, prev.valid_until,
       prev.expires_at, prev.recorded_at, prev.superseded_at, prev.provenance, prev.world_scope, prev.evidence_quote,
       prev.source_ref, prev.confidence, prev.pinned, prev.decay_score, prev.lifecycle_state ?? "active",
-      prev.archived_at_ms ?? null, prev.pre_archive_decay_score ?? null, prev.tags_json, prev.truth_record_id,
+      prev.archived_at_ms ?? null, prev.pre_archive_decay_score ?? null, prev.tags_json, prev.truth_record_id, prev.truth_verified ?? 0,
     );
   }
   db.prepare(`DELETE FROM memory_fts WHERE entry_id = ?`).run(prev.id);

@@ -123,6 +123,7 @@ export class WsHub {
 
   private eventVisibleToClient(client: TrackedClient, ev: DaemonEvent): boolean {
     if (client.scopedSpaceId === undefined) return true;
+    if (!client.auth.isHuman && ev.type.startsWith("isolated_run.")) return false;
     return ev.spaceId === client.scopedSpaceId;
   }
 

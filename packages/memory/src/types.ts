@@ -88,6 +88,18 @@ export class MemorySuppressedError extends Error {
   }
 }
 
+export class MemoryArchivedError extends Error {
+  readonly lineageId: string;
+  readonly memoryId: string;
+
+  constructor(lineageId: string, memoryId: string) {
+    super(`MemoryArchived: wake memory lineage '${lineageId}' (head '${memoryId}') before writing a new revision`);
+    this.name = "MemoryArchivedError";
+    this.lineageId = lineageId;
+    this.memoryId = memoryId;
+  }
+}
+
 export class CompartmentShreddedError extends Error {
   readonly compartmentId: string;
   readonly operation: string;
@@ -135,6 +147,7 @@ export interface ProjectedMemoryEntry extends MemoryEntry {
   isHead: boolean;
   expiresAtMs: number | null;
   truthRecordId?: string;
+  truthVerified: boolean;
 }
 
 export interface UpsertMemoryEntryInput {
@@ -162,6 +175,8 @@ export interface UpsertMemoryEntryInput {
   decayScore?: number;
   tags?: string[];
   truthRecordId?: string;
+  /** Only set true by Daemon after server-minting a Ring-0 record via appendRecord. */
+  truthVerified?: boolean;
 }
 
 export interface MemoryAccessContext {
@@ -179,6 +194,10 @@ export interface MemoryAccessContext {
   targetSpaceIds?: readonly string[];
   /** Optional point-in-time evaluation timestamp (defaults to store clock). */
   asOfMs?: number;
+  /** Bitemporal event-time query timestamp V (defaults to asOfMs). */
+  validAtMs?: number;
+  /** Bitemporal transaction-time query timestamp T (when set, selects historical revisions active at T). */
+  asOfRecordedMs?: number;
   /** Caller governance role: All-Knowing Silan Brain or disclosure-governed Bot. */
   callerMode?: MemoryCallerMode;
   /** Formalized forgetting: archived entries are excluded by default unless explicitly woken/queried. */
@@ -273,6 +292,7 @@ export interface PurgeCompartmentResult {
   deletedEntries: number;
   deletedFtsRows: number;
   deletedSuppressions: number;
+  deletedProvenanceEdges?: number;
   invalidatedConversationIds: string[];
 }
 
@@ -317,12 +337,15 @@ export interface SearchMemoryParams {
   scopes?: readonly MemoryScope[];
   includeHistory?: boolean;
   includeArchived?: boolean;
+  validAtMs?: number;
+  asOfRecordedMs?: number;
+  expandLineage?: boolean;
 }
 
 export interface SearchMemoryHit {
   entry: ProjectedMemoryEntry;
   score: number;
-  matchKind: "fts5" | "substring_fallback";
+  matchKind: "fts5" | "substring_fallback" | "lineage_expansion";
 }
 
 export interface MemoryEvidenceResult {

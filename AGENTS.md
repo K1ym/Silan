@@ -18,6 +18,7 @@
 - **No fake green or silent degradation.** Never mock away the core invariant under test, skip failing tests, weaken verification harnesses, or report unverified/degraded paths as guaranteed. State what cannot be tested plainly.
 - **Scope & kernel stop-loss.** Out-of-scope ideas go to the roadmap parking lot. Post-freeze kernel changes require a concrete failing repro from upper layers.
 - **Clean adoption, never hand-roll commodities.** Ring-0/1 stay zero-dep; outside Ring-0/1, default to mature, permissive-licensed libraries behind thin ports instead of hand-rolling parsers, protocols, crypto, state sync, or UI primitives, and never wholesale-copy legacy code.
+- **Universal human-first primitives, zero developer chauvinism.** Silan is for all personal users (writers, learners, shop owners, marketers, designers, parents, PMs, developers); keep OS primitives, schemas, and default UX domain-neutral and open-ended—profession/tool workflows live in Space recipes, guided templates, and pluggable ports, never hardcoded into core enums or universal UI.
 
 ## Meta-Rule (Preventing Rule Rot)
 - **Mechanize over prose.** If a mistake is repeatable, add a test/lint/type gate instead of appending another line here.

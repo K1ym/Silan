@@ -197,15 +197,14 @@ export function archiveMemoryEntryInTx(
   }
   const clampedWeight = Math.min(0.5, Math.max(0.01, Number.isFinite(archiveWeight) ? archiveWeight : 0.05));
   const previousDecayScore = row.decay_score;
-  const nextDecayScore = Math.min(row.decay_score, clampedWeight);
   db.prepare(
     `UPDATE memory_entries
      SET lifecycle_state = 'archived',
          archived_at_ms = COALESCE(archived_at_ms, ?),
          pre_archive_decay_score = COALESCE(pre_archive_decay_score, decay_score),
-         decay_score = ?
-     WHERE id = ?`,
-  ).run(nowMs, nextDecayScore, memoryId);
+         decay_score = MIN(decay_score, ?)
+     WHERE lineage_id = ?`,
+  ).run(nowMs, clampedWeight, row.lineage_id);
   const updated = db.prepare(`SELECT * FROM memory_entries WHERE id = ?`).get(memoryId) as unknown as MemoryEntryRow;
   return {
     entry: mapMemoryEntryRow(updated),
@@ -226,18 +225,26 @@ export function wakeMemoryEntryInTx(
     throw new CompartmentShreddedError(row.compartment_id, "memory_wake");
   }
   const previousDecayScore = row.decay_score;
-  const targetWeight =
-    restoreWeight !== undefined && Number.isFinite(restoreWeight)
-      ? Math.min(1, Math.max(0.1, restoreWeight))
-      : (row.pre_archive_decay_score ?? 1);
-  db.prepare(
-    `UPDATE memory_entries
-     SET lifecycle_state = 'active',
-         archived_at_ms = NULL,
-         decay_score = ?,
-         pre_archive_decay_score = NULL
-     WHERE id = ?`,
-  ).run(targetWeight, memoryId);
+  if (restoreWeight !== undefined && Number.isFinite(restoreWeight)) {
+    const targetWeight = Math.min(1, Math.max(0.1, restoreWeight));
+    db.prepare(
+      `UPDATE memory_entries
+       SET lifecycle_state = 'active',
+           archived_at_ms = NULL,
+           decay_score = ?,
+           pre_archive_decay_score = NULL
+       WHERE lineage_id = ?`,
+    ).run(targetWeight, row.lineage_id);
+  } else {
+    db.prepare(
+      `UPDATE memory_entries
+       SET lifecycle_state = 'active',
+           archived_at_ms = NULL,
+           decay_score = COALESCE(pre_archive_decay_score, 1),
+           pre_archive_decay_score = NULL
+       WHERE lineage_id = ?`,
+    ).run(row.lineage_id);
+  }
   const updated = db.prepare(`SELECT * FROM memory_entries WHERE id = ?`).get(memoryId) as unknown as MemoryEntryRow;
   return {
     entry: mapMemoryEntryRow(updated),
@@ -257,19 +264,20 @@ export function archiveCompartmentMemoriesInTx(
     throw new CompartmentShreddedError(compartmentId, "compartment_archive");
   }
   const clampedWeight = Math.min(0.5, Math.max(0.01, Number.isFinite(archiveWeight) ? archiveWeight : 0.05));
-  const res = db
-    .prepare(
-      `UPDATE memory_entries
-       SET lifecycle_state = 'archived',
-           archived_at_ms = COALESCE(archived_at_ms, ?),
-           pre_archive_decay_score = COALESCE(pre_archive_decay_score, decay_score),
-           decay_score = MIN(decay_score, ?)
-       WHERE compartment_id = ? AND is_head = 1 AND lifecycle_state = 'active'`,
-    )
-    .run(nowMs, clampedWeight, compartmentId);
+  const headCountRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM memory_entries WHERE compartment_id = ? AND is_head = 1 AND lifecycle_state = 'active'`)
+    .get(compartmentId) as { cnt: number };
+  db.prepare(
+    `UPDATE memory_entries
+     SET lifecycle_state = 'archived',
+         archived_at_ms = COALESCE(archived_at_ms, ?),
+         pre_archive_decay_score = COALESCE(pre_archive_decay_score, decay_score),
+         decay_score = MIN(decay_score, ?)
+     WHERE compartment_id = ? AND lifecycle_state = 'active'`,
+  ).run(nowMs, clampedWeight, compartmentId);
   return {
     compartmentId,
-    affectedCount: Number(res.changes),
+    affectedCount: Number(headCountRow.cnt),
     lifecycleState: "archived",
     updatedAtMs: nowMs,
   };
@@ -290,31 +298,34 @@ export function wakeCompartmentMemoriesInTx(
     excludedBots.length > 0
       ? ` AND NOT (scope = 'botInSpace' AND bot_id IN (${excludedBots.map(() => "?").join(", ")}))`
       : "";
-  const res =
-    restoreWeight !== undefined && Number.isFinite(restoreWeight)
-      ? db
-          .prepare(
-            `UPDATE memory_entries
-             SET lifecycle_state = 'active',
-                 archived_at_ms = NULL,
-                 decay_score = ?,
-                 pre_archive_decay_score = NULL
-             WHERE compartment_id = ? AND is_head = 1 AND lifecycle_state = 'archived'${botFilterSql}`,
-          )
-          .run(Math.min(1, Math.max(0.1, restoreWeight)), compartmentId, ...excludedBots)
-      : db
-          .prepare(
-            `UPDATE memory_entries
-             SET lifecycle_state = 'active',
-                 archived_at_ms = NULL,
-                 decay_score = COALESCE(pre_archive_decay_score, 1),
-                 pre_archive_decay_score = NULL
-             WHERE compartment_id = ? AND is_head = 1 AND lifecycle_state = 'archived'${botFilterSql}`,
-          )
-          .run(compartmentId, ...excludedBots);
+  const headCountRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM memory_entries
+       WHERE compartment_id = ? AND is_head = 1 AND lifecycle_state = 'archived'${botFilterSql}`,
+    )
+    .get(compartmentId, ...excludedBots) as { cnt: number };
+  if (restoreWeight !== undefined && Number.isFinite(restoreWeight)) {
+    db.prepare(
+      `UPDATE memory_entries
+       SET lifecycle_state = 'active',
+           archived_at_ms = NULL,
+           decay_score = ?,
+           pre_archive_decay_score = NULL
+       WHERE compartment_id = ? AND lifecycle_state = 'archived'${botFilterSql}`,
+    ).run(Math.min(1, Math.max(0.1, restoreWeight)), compartmentId, ...excludedBots);
+  } else {
+    db.prepare(
+      `UPDATE memory_entries
+       SET lifecycle_state = 'active',
+           archived_at_ms = NULL,
+           decay_score = COALESCE(pre_archive_decay_score, 1),
+           pre_archive_decay_score = NULL
+       WHERE compartment_id = ? AND lifecycle_state = 'archived'${botFilterSql}`,
+    ).run(compartmentId, ...excludedBots);
+  }
   return {
     compartmentId,
-    affectedCount: Number(res.changes),
+    affectedCount: Number(headCountRow.cnt),
     lifecycleState: "active",
     updatedAtMs: nowMs,
   };
@@ -347,7 +358,7 @@ export function listArchivedMemoryRows(
   return rows.map(mapMemoryEntryRow);
 }
 
-/** Archive all active botInSpace head entries belonging to a Bot across Spaces when the Bot is archived. */
+/** Archive all active botInSpace revisions belonging to a Bot across Spaces when the Bot is archived. */
 export function archiveBotInSpaceMemoriesInDb(
   db: DatabaseSync,
   botId: string,
@@ -355,20 +366,24 @@ export function archiveBotInSpaceMemoriesInDb(
   archiveWeight = 0.05,
 ): number {
   const clamped = Math.min(0.5, Math.max(0.01, Number.isFinite(archiveWeight) ? archiveWeight : 0.05));
-  const res = db
+  const headCountRow = db
     .prepare(
-      `UPDATE memory_entries
-       SET lifecycle_state = 'archived',
-           archived_at_ms = COALESCE(archived_at_ms, ?),
-           pre_archive_decay_score = COALESCE(pre_archive_decay_score, decay_score),
-           decay_score = MIN(decay_score, ?)
+      `SELECT COUNT(*) AS cnt FROM memory_entries
        WHERE scope = 'botInSpace' AND bot_id = ? AND is_head = 1 AND lifecycle_state = 'active'`,
     )
-    .run(nowMs, clamped, botId);
-  return Number(res.changes);
+    .get(botId) as { cnt: number };
+  db.prepare(
+    `UPDATE memory_entries
+     SET lifecycle_state = 'archived',
+         archived_at_ms = COALESCE(archived_at_ms, ?),
+         pre_archive_decay_score = COALESCE(pre_archive_decay_score, decay_score),
+         decay_score = MIN(decay_score, ?)
+     WHERE scope = 'botInSpace' AND bot_id = ? AND lifecycle_state = 'active'`,
+  ).run(nowMs, clamped, botId);
+  return Number(headCountRow.cnt);
 }
 
-/** Wake archived botInSpace head entries for a Bot inside active (non-archived) Spaces. */
+/** Wake archived botInSpace revisions for a Bot inside active (non-archived) Spaces. */
 export function wakeBotInSpaceMemoriesInDb(
   db: DatabaseSync,
   botId: string,
@@ -377,29 +392,32 @@ export function wakeBotInSpaceMemoriesInDb(
 ): number {
   if (activeSpaceIds.length === 0) return 0;
   const ph = activeSpaceIds.map(() => "?").join(", ");
-  const res =
-    restoreWeight !== undefined && Number.isFinite(restoreWeight)
-      ? db
-          .prepare(
-            `UPDATE memory_entries
-             SET lifecycle_state = 'active',
-                 archived_at_ms = NULL,
-                 decay_score = ?,
-                 pre_archive_decay_score = NULL
-             WHERE scope = 'botInSpace' AND bot_id = ? AND space_id IN (${ph}) AND is_head = 1 AND lifecycle_state = 'archived'`,
-          )
-          .run(Math.min(1, Math.max(0.1, restoreWeight)), botId, ...activeSpaceIds)
-      : db
-          .prepare(
-            `UPDATE memory_entries
-             SET lifecycle_state = 'active',
-                 archived_at_ms = NULL,
-                 decay_score = COALESCE(pre_archive_decay_score, 1),
-                 pre_archive_decay_score = NULL
-             WHERE scope = 'botInSpace' AND bot_id = ? AND space_id IN (${ph}) AND is_head = 1 AND lifecycle_state = 'archived'`,
-          )
-          .run(botId, ...activeSpaceIds);
-  return Number(res.changes);
+  const headCountRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM memory_entries
+       WHERE scope = 'botInSpace' AND bot_id = ? AND space_id IN (${ph}) AND is_head = 1 AND lifecycle_state = 'archived'`,
+    )
+    .get(botId, ...activeSpaceIds) as { cnt: number };
+  if (restoreWeight !== undefined && Number.isFinite(restoreWeight)) {
+    db.prepare(
+      `UPDATE memory_entries
+       SET lifecycle_state = 'active',
+           archived_at_ms = NULL,
+           decay_score = ?,
+           pre_archive_decay_score = NULL
+       WHERE scope = 'botInSpace' AND bot_id = ? AND space_id IN (${ph}) AND lifecycle_state = 'archived'`,
+    ).run(Math.min(1, Math.max(0.1, restoreWeight)), botId, ...activeSpaceIds);
+  } else {
+    db.prepare(
+      `UPDATE memory_entries
+       SET lifecycle_state = 'active',
+           archived_at_ms = NULL,
+           decay_score = COALESCE(pre_archive_decay_score, 1),
+           pre_archive_decay_score = NULL
+       WHERE scope = 'botInSpace' AND bot_id = ? AND space_id IN (${ph}) AND lifecycle_state = 'archived'`,
+    ).run(botId, ...activeSpaceIds);
+  }
+  return Number(headCountRow.cnt);
 }
 
 /** Minimal metadata lookup for daemon authorization of memory archive/wake without cross-space throwing. */

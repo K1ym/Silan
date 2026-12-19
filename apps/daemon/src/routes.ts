@@ -36,18 +36,23 @@ import {
   executeCompartmentShred,
   inspectRing0CompartmentRecords,
   isBusyPurgeError,
+  isReservedCompartmentId,
   isUnrestrictedHuman,
   parseJsonBody,
   resolveAuthorizedSpaceId,
   type CognitionPurgeCounters,
 } from "./route-helpers.ts";
+import { hasActiveChildIsolatedHolds } from "./isolated-cascade.ts";
+import { registerIsolatedRunRoutes } from "./routes-isolated.ts";
 import { registerPrivacyAndBackupRoutes } from "./routes-backup.ts";
 import { registerBotRoutes } from "./routes-bots.ts";
+import { registerWorkstreamDriftRoutes } from "./routes-workstreams-drift.ts";
 import { registerCognitionV03Routes } from "./routes-cognition-v03.ts";
 import { registerCognitionRoutes } from "./routes-cognition.ts";
 import { registerDailyRoutes } from "./routes-daily.ts";
 import { registerFileRoutes } from "./routes-files.ts";
 import { isImeApiPath, registerImeOAuthRoutes, registerImeRoutes } from "./routes-ime.ts";
+import { registerLineageRoutes } from "./routes-lineage.ts";
 import { registerMemoryConsolidationRoutes } from "./routes-memory-consolidation.ts";
 import { registerMemoryRoutes } from "./routes-memory.ts";
 import { registerNoteRoutes } from "./routes-notes.ts";
@@ -98,6 +103,7 @@ export interface DaemonRouterDeps {
   hasInjectedModels: boolean;
   defaultModel?: DaemonDefaultModelConfig;
   purgeCountersRef: CognitionPurgeCounters;
+  activeIsolatedRunAborts: Map<string, AbortController>;
   authenticator: DaemonAuthenticator;
   startupReport: DaemonStartupReport;
   syncRedactor: () => void;
@@ -124,7 +130,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     return c.json({
       ok: true,
       status: "ready",
-      version: "0.4.0-waveA-backend",
+      version: "0.4.0-waveB-backend",
       chainValid: deps.startupReport.chainValid,
       startupPhases: deps.startupReport.phases,
       reconciledCount: deps.startupReport.reconciledEffects.length,
@@ -161,7 +167,8 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
 
     // Scope-isolated response redaction: never run another space's or global vault secrets
     // as a redaction oracle against non-human or space-bound callers' echoed inputs.
-    const scopedRedactor = deps.getRedactorForAuth(auth);
+    const isIsoPath = c.req.path === "/api/isolated-runs" || c.req.path.startsWith("/api/isolated-runs/");
+    const scopedRedactor = deps.getRedactorForAuth(isIsoPath && isUnrestrictedHuman(auth) ? { ...auth, spaceId: null } : auth);
     if (scopedRedactor.size() > 0 && c.res && c.res.body) {
       const contentType = c.res.headers.get("content-type") ?? "";
       if (contentType.includes("text/event-stream")) {
@@ -218,7 +225,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     const allowedSpace = auth.spaceId ?? null;
     return c.json({
       ...batch,
-      events: batch.events.filter((e) => e.spaceId === allowedSpace),
+      events: batch.events.filter((e) => e.spaceId === allowedSpace && (auth.isHuman || !e.type.startsWith("isolated_run."))),
     });
   });
 
@@ -236,6 +243,9 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
       parsed.data.compartmentId ??
       (parsed.data.id ? (parsed.data.id === "global" ? "cmp_space_global" : `cmp_${parsed.data.id}`) : null);
     if (targetCompartmentId) {
+      if (isReservedCompartmentId(targetCompartmentId)) {
+        return c.json({ error: `ReservedCompartmentId: '${targetCompartmentId}' is reserved` }, 403);
+      }
       if (
         deps.memoryStore.isCompartmentShredded(targetCompartmentId) ||
         deps.store.isCompartmentShredded(targetCompartmentId) ||
@@ -332,11 +342,10 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     const existing = deps.store.getSpace(targetId);
     if (!existing) return c.json({ error: "SpaceNotFound" }, 404);
     // Fail closed BEFORE any destructive purge when Ring-0 holds exist on this compartment.
-    const heldRecords = inspectRing0CompartmentRecords(deps.kernel.dbPath, existing.compartmentId).filter(
-      (r) => r.activeHolds > 0,
-    );
-    if (heldRecords.length > 0) {
-      return c.json({ error: "SpaceHasActiveLegalHold", heldRecordIds: heldRecords.map((r) => r.id) }, 409);
+    const heldRecords = inspectRing0CompartmentRecords(deps.kernel.dbPath, existing.compartmentId).filter((r) => r.activeHolds > 0);
+    const heldChildren = hasActiveChildIsolatedHolds(deps.kernel.dbPath, deps.store, existing.compartmentId);
+    if (heldRecords.length > 0 || heldChildren.length > 0) {
+      return c.json({ error: "SpaceHasActiveLegalHold", heldRecordIds: heldRecords.map((r) => r.id), heldChildren }, 409);
     }
     let shredOutcome;
     try {
@@ -351,6 +360,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
         clipperPort: deps.clipperPort,
         purgeCountersRef: deps.purgeCountersRef,
         compartmentId: existing.compartmentId,
+        activeIsolatedRunAborts: deps.activeIsolatedRunAborts,
       });
     } catch (err) {
       if (isBusyPurgeError(err)) {
@@ -358,7 +368,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
       }
       return c.json({ error: err instanceof Error ? err.message : "CompartmentShredFailed" }, 500);
     }
-    if (shredOutcome.pendingHoldRecordIds.length > 0) {
+    if (shredOutcome.pendingHoldRecordIds.length > 0 || (shredOutcome.pendingChildren?.length ?? 0) > 0) {
       return c.json({ error: "SpaceHasActiveLegalHold", shred: shredOutcome }, 409);
     }
     const deleted = deps.store.deleteSpace(targetId, deps.kernel.getAuthorityEpoch());
@@ -529,7 +539,7 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     const requested = rawSpaceId === undefined ? undefined : rawSpaceId.length > 0 ? rawSpaceId : null;
     const scope = resolveAuthorizedSpaceId(auth, requested);
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    return c.json(deps.store.getSpendSummary({ spaceId: scope.spaceId, utcDay: utcDay || undefined }));
+    return c.json(deps.store.getSpendSummary({ spaceId: scope.spaceId, utcDay: utcDay || undefined, scopedDaily: true, excludeIsolatedRuns: true }));
   });
 
   app.post("/api/spend", async (c) => {
@@ -565,6 +575,9 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
   // Register static memory consolidation routes BEFORE parameterized `/api/memory/:id`
   registerMemoryConsolidationRoutes(app, deps);
   registerBotRoutes(app, deps);
+  registerWorkstreamDriftRoutes(app, deps);
+  registerLineageRoutes(app, deps);
+  registerIsolatedRunRoutes(app, deps);
   registerMemoryRoutes(app, deps);
   registerNoteRoutes(app, deps);
   registerDailyRoutes(app, deps);

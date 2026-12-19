@@ -48,7 +48,7 @@ export function insertSpendRecord(
   helpers: LedgerHelpers,
   raw: SpendRecord,
   authorityEpoch: number,
-  opts?: { enforceBudget?: boolean },
+  opts?: { enforceBudget?: boolean; suppressEvent?: boolean },
 ): SpendRecord {
   const rec = SpendRecordSchema.parse(raw);
   const utcDay = toUtcDay(rec.recordedAtMs);
@@ -99,6 +99,9 @@ export function insertSpendRecord(
         utcDay,
         rec.recordedAtMs,
       );
+    if (opts?.suppressEvent) {
+      return { result: rec, events: [] };
+    }
     const ev = helpers.insertEventInTx({
       type: "spend.recorded",
       spaceId: rec.spaceId,
@@ -110,10 +113,26 @@ export function insertSpendRecord(
   });
 }
 
-export function queryDailySpendUsd(db: DatabaseSync, utcDay: string): number {
-  const row = db
-    .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records WHERE utc_day = ?`)
-    .get(utcDay) as { s: number };
+export function queryDailySpendUsd(
+  db: DatabaseSync,
+  utcDay: string,
+  opts?: { spaceId?: string | null; excludeIsolatedRuns?: boolean },
+): number {
+  const isoClause = opts?.excludeIsolatedRuns ? ` AND (task_id IS NULL OR task_id NOT LIKE 'isolated_run:%')` : "";
+  let row: { s: number };
+  if (opts?.spaceId === undefined) {
+    row = db
+      .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records WHERE utc_day = ?${isoClause}`)
+      .get(utcDay) as { s: number };
+  } else if (opts.spaceId === null) {
+    row = db
+      .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records WHERE utc_day = ? AND space_id IS NULL${isoClause}`)
+      .get(utcDay) as { s: number };
+  } else {
+    row = db
+      .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records WHERE utc_day = ? AND space_id = ?${isoClause}`)
+      .get(utcDay, opts.spaceId) as { s: number };
+  }
   return row.s;
 }
 
@@ -127,7 +146,7 @@ export function queryTaskSpendUsd(db: DatabaseSync, taskId: string): number {
 export function querySpendSummary(
   db: DatabaseSync,
   nowMs: () => number,
-  opts?: { spaceId?: string | null; utcDay?: string },
+  opts?: { spaceId?: string | null; utcDay?: string; scopedDaily?: boolean; excludeIsolatedRuns?: boolean },
 ): {
   utcDay: string;
   budget: SpendBudgetConfig;
@@ -138,26 +157,31 @@ export function querySpendSummary(
 } {
   const utcDay = opts?.utcDay ?? toUtcDay(nowMs());
   const budget = readSpendBudget(db);
-  const dailySpentUsd = queryDailySpendUsd(db, utcDay);
+  const excludeIsolatedRuns = opts?.excludeIsolatedRuns === true;
+  const isoClause = excludeIsolatedRuns ? ` AND (task_id IS NULL OR task_id NOT LIKE 'isolated_run:%')` : "";
+  const dailySpentUsd = opts?.scopedDaily
+    ? queryDailySpendUsd(db, utcDay, { spaceId: opts.spaceId, excludeIsolatedRuns })
+    : queryDailySpendUsd(db, utcDay, { excludeIsolatedRuns });
 
   let totalRow: { s: number };
   let rows: SpendRow[];
   if (opts?.spaceId === undefined) {
-    totalRow = db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records`).get() as { s: number };
-    rows = db.prepare(`SELECT * FROM spend_records ORDER BY recorded_at_ms ASC`).all() as unknown as SpendRow[];
+    const where = excludeIsolatedRuns ? `WHERE (task_id IS NULL OR task_id NOT LIKE 'isolated_run:%')` : "";
+    totalRow = db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records ${where}`).get() as { s: number };
+    rows = db.prepare(`SELECT * FROM spend_records ${where} ORDER BY recorded_at_ms ASC`).all() as unknown as SpendRow[];
   } else if (opts.spaceId === null) {
     totalRow = db
-      .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records WHERE space_id IS NULL`)
+      .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records WHERE space_id IS NULL${isoClause}`)
       .get() as { s: number };
     rows = db
-      .prepare(`SELECT * FROM spend_records WHERE space_id IS NULL ORDER BY recorded_at_ms ASC`)
+      .prepare(`SELECT * FROM spend_records WHERE space_id IS NULL${isoClause} ORDER BY recorded_at_ms ASC`)
       .all() as unknown as SpendRow[];
   } else {
     totalRow = db
-      .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records WHERE space_id = ?`)
+      .prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM spend_records WHERE space_id = ?${isoClause}`)
       .get(opts.spaceId) as { s: number };
     rows = db
-      .prepare(`SELECT * FROM spend_records WHERE space_id = ? ORDER BY recorded_at_ms ASC`)
+      .prepare(`SELECT * FROM spend_records WHERE space_id = ?${isoClause} ORDER BY recorded_at_ms ASC`)
       .all(opts.spaceId) as unknown as SpendRow[];
   }
 

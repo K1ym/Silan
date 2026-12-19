@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CompartmentIdSchema, IdSchema, NonNegativeEpochMsSchema, SpaceIdSchema } from "./common.ts";
+import { SafeGlobPatternSchema } from "./v04-waveB.ts";
 
 const HANDLE_FORBIDDEN_RX = /[\s@\u0000-\u001f\u007f]/;
 
@@ -18,7 +19,17 @@ export type BotHandle = z.infer<typeof BotHandleSchema>;
 
 export const BotIdSchema = IdSchema;
 
-export const BotHarnessSchema = z.enum(["model", "codex", "claude", "pi", "antigravity", "browser"]);
+const HARNESS_SLUG_RX = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+
+/** Non-closed reference list of well-known harness identifiers (open slug schema accepts future harnesses). */
+export const WELL_KNOWN_BOT_HARNESSES = ["model", "codex", "claude", "pi", "antigravity", "browser"] as const;
+
+export const BotHarnessSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(HARNESS_SLUG_RX, "Harness identifier must match ^[a-z0-9][a-z0-9._:-]{0,63}$");
 export type BotHarness = z.infer<typeof BotHarnessSchema>;
 
 export const BotAllowedRightSchema = z.enum(["ReadPlain", "ReadTelemetry", "Propose", "Commit", "Export"]);
@@ -176,12 +187,7 @@ export const UpdateSpaceBotInputSchema = z
   .strict();
 export type UpdateSpaceBotInput = z.infer<typeof UpdateSpaceBotInputSchema>;
 
-const GlobPatternSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(256)
-  .refine((v) => !v.includes("\u0000"), "Glob must not contain NUL bytes");
+// Glob validation uses SafeGlobPatternSchema from v04-waveB.ts (bounded wildcards, POSIX relative, zero traversal).
 
 export const WorkstreamBindingSchema = z
   .object({
@@ -192,8 +198,8 @@ export const WorkstreamBindingSchema = z
     botId: BotIdSchema.nullable().default(null),
     label: z.string().trim().min(1).max(160),
     executorHint: z.string().trim().min(1).max(120).optional(),
-    watchGlobs: z.array(GlobPatternSchema).max(64).default([]),
-    contractGlobs: z.array(GlobPatternSchema).max(64).default([]),
+    watchGlobs: z.array(SafeGlobPatternSchema).max(64).default([]),
+    contractGlobs: z.array(SafeGlobPatternSchema).max(64).default([]),
     generation: z.number().int().min(1).default(1),
     ackCursor: z.number().int().nonnegative().default(0),
     lifecycleState: LifecycleStateSchema.default("active"),
@@ -211,8 +217,8 @@ export const CreateWorkstreamBindingInputSchema = z
     botId: BotIdSchema.nullable().optional(),
     label: z.string().trim().min(1).max(160),
     executorHint: z.string().trim().min(1).max(120).optional(),
-    watchGlobs: z.array(GlobPatternSchema).max(64).default([]),
-    contractGlobs: z.array(GlobPatternSchema).max(64).default([]),
+    watchGlobs: z.array(SafeGlobPatternSchema).max(64).default([]),
+    contractGlobs: z.array(SafeGlobPatternSchema).max(64).default([]),
   })
   .strict();
 export type CreateWorkstreamBindingInput = z.infer<typeof CreateWorkstreamBindingInputSchema>;

@@ -31,6 +31,9 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import type { SpendPersistenceStore } from "../../../packages/ports/src/model/index.ts";
 import { BotStore } from "./store-bots.ts";
+import { ContractDriftStore } from "./store-contracts.ts";
+import { IsolatedRunStore } from "./store-isolated.ts";
+import { isReservedCompartmentId } from "./types.ts";
 import {
   clearCompartmentRecordsInDb,
   clearPendingShredCompartmentInDb,
@@ -85,6 +88,8 @@ export interface DaemonStoreOptions {
 export class DaemonStore {
   readonly dbPath: string;
   readonly bots: BotStore;
+  readonly contracts: ContractDriftStore;
+  readonly isolated: IsolatedRunStore;
   private readonly db: DatabaseSync;
   private readonly nowMs: () => number;
   private onEventCommitted?: (event: DaemonEvent) => void;
@@ -97,6 +102,8 @@ export class DaemonStore {
     this.onEventCommitted = opts.onEventCommitted;
     initDaemonSchema(this.db, opts.initialBudget);
     this.bots = new BotStore(this.txHelpers());
+    this.contracts = new ContractDriftStore(this.txHelpers());
+    this.isolated = new IsolatedRunStore(this.txHelpers());
   }
 
   setEventListener(listener: (event: DaemonEvent) => void): void {
@@ -188,8 +195,8 @@ export class DaemonStore {
     const now = this.nowMs();
     const id = input.id ?? `spc_${crypto.randomUUID()}`;
     const compartmentId = input.compartmentId ?? (id === "global" ? "cmp_space_global" : `cmp_${id}`);
-    if (compartmentId.startsWith("system:") || compartmentId === "cmp_global") {
-      throw new Error(`ReservedCompartmentId: '${compartmentId}' is reserved for system/global internals`);
+    if (isReservedCompartmentId(compartmentId) || compartmentId === "cmp_global") {
+      throw new Error(`ReservedCompartmentId: '${compartmentId}' is reserved for system/global/isolated internals`);
     }
 
     return this.runInTx(() => {
@@ -549,15 +556,15 @@ export class DaemonStore {
 
   getSpendBudget(): SpendBudgetConfig { return readSpendBudget(this.db); }
   setSpendBudget(raw: SpendBudgetConfig): SpendBudgetConfig { return writeSpendBudget(this.db, raw); }
-  recordSpend(raw: SpendRecord, authorityEpoch: number, opts?: { enforceBudget?: boolean }): SpendRecord { return insertSpendRecord(this.txHelpers(), raw, authorityEpoch, opts); }
-  getSpendSummary(opts?: { spaceId?: string | null; utcDay?: string }) { return querySpendSummary(this.db, this.nowMs, opts); }
+  recordSpend(raw: SpendRecord, authorityEpoch: number, opts?: { enforceBudget?: boolean; suppressEvent?: boolean }): SpendRecord { return insertSpendRecord(this.txHelpers(), raw, authorityEpoch, opts); }
+  getSpendSummary(opts?: { spaceId?: string | null; utcDay?: string; scopedDaily?: boolean; excludeIsolatedRuns?: boolean }) { return querySpendSummary(this.db, this.nowMs, opts); }
   getDailySpendUsd(utcDay: string): number { return queryDailySpendUsd(this.db, utcDay); }
   getTaskSpendUsd(taskId: string): number { return queryTaskSpendUsd(this.db, taskId); }
   createSpendStore(getAuthorityEpoch: () => number): SpendPersistenceStore {
     return {
       getDailySpendUsd: (utcDay: string) => this.getDailySpendUsd(utcDay),
       getTaskSpendUsd: (taskId: string) => this.getTaskSpendUsd(taskId),
-      recordSpend: (record: SpendRecord) => { this.recordSpend(record, getAuthorityEpoch(), { enforceBudget: false }); },
+      recordSpend: (rec: SpendRecord) => { this.recordSpend(rec, getAuthorityEpoch(), { enforceBudget: false, suppressEvent: Boolean(rec.taskId?.startsWith("isolated_run:")) }); },
       getRecords: () => this.getSpendSummary().records,
     };
   }

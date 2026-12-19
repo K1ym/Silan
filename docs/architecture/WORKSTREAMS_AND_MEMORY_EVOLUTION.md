@@ -6,7 +6,7 @@
 > **Core Verifiable Promises**:
 > 1. *"Spaces and Bots are peer first-class citizens under one All-Knowing Silan Brain that governs disclosure, permissions, and context hygiene."*
 > 2. *"Archived context stays out of active prompts cleanly (formalized forgetting), yet remains wakeable on demand; explicit physical shredding is reserved for irreversible secret/sensitive destruction."*
-> 3. *"A valid ruling or contract change in one window propagates deterministically without copy-paste; multi-bot runs advance only on real external evidence under heterogeneous models/harnesses and Ring-0 budget ceilings; blind reviews run in kernel-attenuated sealed compartments with zero side-channel leakage."*
+> 3. *"A valid ruling or contract change in one window propagates deterministically without copy-paste; multi-bot runs advance only on real external evidence under heterogeneous models/harnesses and Ring-0 budget ceilings; clean-room isolated runs execute in kernel-attenuated ephemeral compartments with zero side-channel leakage."*
 
 ---
 
@@ -16,7 +16,7 @@
 2. **No ungrounded AI group-chat theater**: Two models complimenting each other in an empty room is rejected. Multi-bot collaboration is **grounded by a 3-part triad**: (a) **external ground truth** (real local files, browser captures, script/test outputs), (b) **heterogeneous models & harnesses** (different model families / executors), and (c) **engineering stop-gates** (evidence-increment requirement + Ring-0 compute/money/turn ceiling + folded progress bar surfacing only verified diffs, disagreements, and decisions).
 3. **No separate `InfoField` storage rewrite or speculative global knowledge graph**: Keep `L0/L1/L2` over SQLite + CJK trigram FTS5; add deterministic provenance/lineage edges only when ablated recall proves real gain (`>= +10pp` Recall@10).
 4. **No bloated ERP `/bots` marketplace — and no castrated static YAML templates**: Bots are first-class citizens with a calm dedicated **Bot Home** (1v1 direct chat, active Spaces, persona/model/harness/tools/Ring-0 ceiling, white-box memory & disclosure rules, routines), addressable via `@Bot` anywhere.
-5. **No `InputLens`-only fake blind review**: True blind review pairs **Ring-0** (ephemeral `cmp_review_*` compartment + `attenuateCap` read-only `CapToken` + `evaluateTernaryClosure`) with **Ring-1.5** (isolated runner disabling `SituationFrame`, global FTS5, shared history, `WsHub`, and original file paths until findings are sealed).
+5. **No `InputLens`-only fake clean-room isolation**: True **Kernel-Backed Clean-Room Isolated Runs (`sealed_runs` / `cmp_isolated_*`)** pair **Ring-0** (ephemeral `cmp_isolated_*` compartment with `sensitive: true, indexInFts: false` + fresh `attenuateCap` read-only closure + `evaluateTernaryClosure` + recoverable parent-child cascade shred) with **Ring-1.5** (configurable identity/path masking, optional seal-before-reveal with default auto-shred of raw input & mapping upon reveal, non-broadcasting spend accounting, and disabled `SituationFrame`/global FTS5/shared history/`WsHub` — verified by byte-identical non-interference). **Blind review, anonymous resume screening, devil's advocate, and fresh-eyes reading** are user-customizable Space recipes / guided templates built on top of this general primitive, never a hardcoded engineering-only feature.
 6. **No destructive "forget = wipe everything" for daily hygiene**: Everyday forgetting is **formalized forgetting** (`archived` lifecycle + weight decay excluding dormant Spaces/Bots/Memories from active context while remaining searchable and wakeable on demand). Ring-0 cryptographic shredding remains intact strictly as an explicit irreversible physical-destruction valve in the Privacy Console (secrets/NDA cleanup).
 
 ---
@@ -55,12 +55,14 @@
    - `POST /api/runtime/turn` supports `targetBotId` + `@Bot` mention auto-attach into `space_bots` + structured `speaker` attribution (`silan | bot`, `botId`, `model`, `harness`);
    - Full headless CLI commands (`silan bot ...`, `silan space archive|wake`, `silan workstream ...`, `silan memory archive|wake`).
 
-### `v0.4` Wave B — Deterministic Contract Drift, Lineage & Kernel-Backed Blind Review
-1. **Contract Drift & Versioned Provenance**:
-   - Deterministic `contract.changed` daemon events (`sha256` + `diffstat` + suggested verify command) on `workstream_bindings` overlap; automatic banners in `silan brief`.
+### `v0.4` Wave B — Deterministic Contract Drift, Lineage & Kernel-Backed Clean-Room Isolated Run
+1. **Wave B1 · Deterministic Contract Drift**:
+   - Deterministic `contract.changed` daemon events (`sha256` + `diffstat` + domain-agnostic advisory `verifyHint`, never auto-interpolated or shell-executed) on `workstream_bindings` overlap; automatic banners in `silan brief`.
+2. **Wave B2 · Versioned Provenance & Lineage**:
    - Deterministic `EntityRef` lineage (`derived_from`, `supersedes`) + true bitemporal queries + Ring-0 `evaluateTernaryClosure` cross-compartment revocation alignment (graph expansion ablation-gated `>= +10pp` Recall@10).
-2. **Kernel-Backed Sealed Blind Review (`SealedReviewInput`)**:
-   - Ephemeral Ring-0 review compartment (`cmp_review_*`) + `attenuateCap` read-only `CapToken` + Ring-1.5 side-channel-sealed runner disabling `SituationFrame`, global FTS5, `WsHub`, and original paths until findings are sealed; verified by byte-identical non-interference tests.
+3. **Wave B3 · Kernel-Backed Clean-Room Isolated Run (`F-05.07`, `sealed_runs` / `cmp_isolated_*`)**:
+   - Timeless OS primitive: ephemeral Ring-0 compartment (`cmp_isolated_*`, `sensitive: true, indexInFts: false`) + fresh `attenuateCap` read-only closure + configurable identity/path masking + optional seal-before-reveal (default auto-shred of raw input & mapping upon reveal) + non-broadcasting spend accounting + recoverable parent-child cascade shred + Ring-1.5 side-channel seal (disabling `SituationFrame`, global FTS5, shared history, `WsHub`), verified by byte-identical non-interference tests.
+   - **Space Recipes on Top**: Blind review, anonymous resume screening, devil's advocate, and fresh-eyes reader are user-customizable Space recipes / guided templates on top of this general primitive (not a hardcoded engineering-only cage).
 
 ### `v0.4` Wave C — External-Grounded Heterogeneous Multi-Bot Collaboration & Connectors
 1. **Brain-Dispatched Multi-Bot Orchestrator (`collaboration_runs`)**:

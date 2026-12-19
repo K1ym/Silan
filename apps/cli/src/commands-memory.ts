@@ -7,11 +7,15 @@ import {
 } from "./argv.ts";
 import { readStdinText } from "./client.ts";
 import type { CommandContext, CommandOutput } from "./commands-core.ts";
+import { handleMemoryLineageSubcommand, isMemoryLineageSubcommand } from "./commands-lineage.ts";
 import { resolveTargetSpace } from "./commands-sec-fs.ts";
 import { formatKeyValues, formatTable } from "./format.ts";
 
 export async function handleMemoryCommand(ctx: CommandContext, rest: readonly string[]): Promise<CommandOutput> {
   const sub = rest[0];
+  if (isMemoryLineageSubcommand(sub)) {
+    return handleMemoryLineageSubcommand(ctx, sub, rest);
+  }
   const client = ctx.getClient();
 
   if (sub === "add" || sub === "write") {
@@ -54,9 +58,10 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
     if (botId) body.botId = botId;
     if (sourceRef) body.sourceRef = sourceRef;
     if (provenance) body.provenance = provenance;
+    if (hasBoolFlag(ctx.parsed, "bind-truth")) body.bindTruthRecord = true;
 
     const res = await client.requestJson<{
-      entry: { id: string; lineageId: string; revision: number; scope: string; layer: string; title: string };
+      entry: { id: string; lineageId: string; revision: number; scope: string; layer: string; title: string; truthRecordId?: string; truthVerified?: boolean };
     }>("POST", "/api/memory", body);
     const e = res.entry;
     return {
@@ -66,6 +71,7 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
         ["Lineage", `${e.lineageId} (rev ${e.revision})`],
         ["Scope / Layer", `${e.scope} / ${e.layer}`],
         ["Title", e.title],
+        ...(e.truthRecordId ? [["Truth Record", `${e.truthRecordId} (verified=${e.truthVerified ? "yes" : "no"})`] as [string, string]] : []),
       ]),
     };
   }
@@ -117,6 +123,9 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
     const botId = getStringFlag(ctx.parsed, "bot");
     const callerMode = getStringFlag(ctx.parsed, "caller-mode");
     const limit = parseIntFlag(ctx.parsed, "limit", 20) ?? 20;
+    const validAtMs = parseIntFlag(ctx.parsed, "valid-at");
+    const asOfRecordedMs = parseIntFlag(ctx.parsed, "as-of");
+    const expandLineage = hasBoolFlag(ctx.parsed, "expand-lineage");
     const allowCrossSpace = hasBoolFlag(ctx.parsed, "cross-space");
     const includeArchived = hasBoolFlag(ctx.parsed, "archived") || hasBoolFlag(ctx.parsed, "include-archived");
     const res = await client.requestJson<{
@@ -126,6 +135,9 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
       ...(spaceId ? { spaceId } : {}),
       ...(botId ? { botId } : {}),
       ...(callerMode ? { callerMode } : {}),
+      ...(validAtMs !== undefined ? { validAtMs } : {}),
+      ...(asOfRecordedMs !== undefined ? { asOfRecordedMs } : {}),
+      expandLineage,
       limit,
       allowCrossSpace,
       includeArchived,
@@ -133,8 +145,8 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
     return {
       data: res,
       text: formatTable(
-        ["ID", "SPACE", "LAYER", "SCORE", "TITLE"],
-        res.hits.map((h) => [h.entry.id, h.entry.spaceId ?? "(global)", h.entry.layer, h.score.toFixed(2), h.entry.title]),
+        ["ID", "SPACE", "LAYER", "MATCH", "SCORE", "TITLE"],
+        res.hits.map((h) => [h.entry.id, h.entry.spaceId ?? "(global)", h.entry.layer, h.matchKind, h.score.toFixed(2), h.entry.title]),
       ),
     };
   }
@@ -354,6 +366,6 @@ export async function handleMemoryCommand(ctx: CommandContext, rest: readonly st
   }
 
   throw new CliUsageError(
-    "Usage: silan memory <add|window|search|open|evidence|archive|wake|suppress|log|consolidate|consolidate-undo|conflicts|resolve-conflict> ...",
+    "Usage: silan memory <add|window|search|open|evidence|archive|wake|link|lineage|closure|bind-truth|suppress|log|consolidate|consolidate-undo|conflicts|resolve-conflict> ...",
   );
 }

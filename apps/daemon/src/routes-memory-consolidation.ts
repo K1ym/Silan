@@ -10,6 +10,7 @@ import {
 import { ConsolidationBatchError } from "../../../packages/memory/src/index.ts";
 import {
   canAccessCompartment,
+  isReservedCompartmentId,
   isUnrestrictedHuman,
   parseJsonBody,
   resolveAuthorizedSpaceId,
@@ -46,6 +47,9 @@ export function registerMemoryConsolidationRoutes(
     const parsed = await parseJsonBody(c.req.raw, ConsolidateBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const body = parsed.data;
+    if (body.compartmentId && isReservedCompartmentId(body.compartmentId)) {
+      return c.json({ error: "ReservedCompartmentId" }, 403);
+    }
 
     let effectiveSpaceId: string | undefined = body.spaceId;
     let effectiveCompartmentId: string | undefined = body.compartmentId;

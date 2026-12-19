@@ -3,7 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fsyncDir } from "../../../secrets/src/index.ts";
 import type { PathGuard } from "./path-guard.ts";
-import type { ListDirEntry, ListDirResult } from "./types.ts";
+import type {
+  ListDirEntry,
+  ListDirResult,
+  ScanDirBoundedOptions,
+  ScanDirBoundedResult,
+} from "./types.ts";
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const O_DIRECTORY = fs.constants.O_DIRECTORY ?? 0;
@@ -122,6 +127,125 @@ export function listDirChecked(pathGuard: PathGuard, dirPath?: string): ListDirR
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     return { dirPath: resolved.canonicalTarget, entries };
+  } finally {
+    fs.closeSync(dirFd);
+  }
+}
+
+/**
+ * Streaming bounded directory scan using `fs.opendirSync` + `dir.readSync()`.
+ * Never reads an entire unbounded directory into memory before applying `maxEntries`
+ * or `maxDurationMs` caps, while preserving all `PathGuard` anti-symlink, hardlink,
+ * mount-containment, and sensitive-path invariants per yielded entry.
+ */
+export function scanDirBoundedChecked(
+  pathGuard: PathGuard,
+  dirPath: string | undefined,
+  opts: ScanDirBoundedOptions,
+): ScanDirBoundedResult {
+  const mounts = pathGuard.getCanonicalMounts();
+  if (mounts.length === 0) {
+    throw new Error("NoMountedFolders: space has no mounted folders configured");
+  }
+  const input = dirPath ?? (mounts.length === 1 ? mounts[0] : "");
+  if (!input) {
+    throw new Error("AmbiguousRelativePath: specify dirPath when multiple folders are mounted");
+  }
+  const resolved = pathGuard.resolveAndValidate(input, { allowMountRoot: true });
+  const dirFd = fs.openSync(resolved.canonicalTarget, fs.constants.O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  try {
+    const fdStat = fs.fstatSync(dirFd);
+    if (fs.realpathSync(resolved.canonicalTarget) !== resolved.canonicalTarget) {
+      throw new Error("SymlinkEscapeDenied: directory realpath drifted before scanning");
+    }
+    const dir = fs.opendirSync(resolved.canonicalTarget);
+    try {
+      const liveStat = fs.lstatSync(resolved.canonicalTarget);
+      if (liveStat.isSymbolicLink() || liveStat.dev !== fdStat.dev || liveStat.ino !== fdStat.ino) {
+        throw new Error("SymlinkEscapeDenied: directory identity drifted during opendir");
+      }
+
+      const maxEntries = Math.max(0, Math.floor(opts.maxEntries));
+      const maxDurationMs = opts.maxDurationMs;
+      const nowFn = opts.nowMs ?? (() => Date.now());
+      const startMs = opts.startedAtMs ?? nowFn();
+
+      const entries: ListDirEntry[] = [];
+      let visitedCount = 0;
+      let skippedCount = 0;
+      let truncated = false;
+      let truncatedReason: ScanDirBoundedResult["truncatedReason"] = null;
+
+      while (true) {
+        if (maxDurationMs !== undefined && nowFn() - startMs >= maxDurationMs) {
+          truncated = true;
+          truncatedReason = "max_duration_reached";
+          break;
+        }
+        const dirent = dir.readSync();
+        if (dirent === null) break;
+        if (visitedCount >= maxEntries) {
+          truncated = true;
+          truncatedReason = "max_entries_reached";
+          break;
+        }
+        if (maxDurationMs !== undefined && nowFn() - startMs >= maxDurationMs) {
+          truncated = true;
+          truncatedReason = "max_duration_reached";
+          break;
+        }
+        visitedCount += 1;
+
+        if (dirent.isSymbolicLink()) {
+          skippedCount += 1;
+          continue;
+        }
+        const childFull = path.join(resolved.canonicalTarget, dirent.name);
+        let resolvedChild: ReturnType<PathGuard["resolveAndValidate"]>;
+        try {
+          resolvedChild = pathGuard.resolveAndValidate(childFull);
+        } catch {
+          skippedCount += 1;
+          continue;
+        }
+        let st = resolvedChild.existingStat;
+        if (!st) {
+          try {
+            st = fs.lstatSync(childFull);
+          } catch {
+            skippedCount += 1;
+            continue;
+          }
+        }
+        if (st.isSymbolicLink()) {
+          skippedCount += 1;
+          continue;
+        }
+        if (st.isFile()) {
+          if (st.nlink > 1) {
+            skippedCount += 1;
+            continue;
+          }
+          entries.push({ name: dirent.name, path: childFull, kind: "file", sizeBytes: st.size });
+        } else if (st.isDirectory()) {
+          entries.push({ name: dirent.name, path: childFull, kind: "directory", sizeBytes: null });
+        } else {
+          entries.push({ name: dirent.name, path: childFull, kind: "other", sizeBytes: null });
+        }
+      }
+
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      return {
+        dirPath: resolved.canonicalTarget,
+        entries,
+        visitedCount,
+        skippedCount,
+        truncated,
+        truncatedReason,
+      };
+    } finally {
+      dir.closeSync();
+    }
   } finally {
     fs.closeSync(dirFd);
   }

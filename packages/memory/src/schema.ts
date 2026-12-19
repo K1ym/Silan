@@ -7,6 +7,7 @@ import {
 } from "../../contracts/src/v03-cognition.ts";
 import { ensureMemoryLifecycleSchema } from "./disclosure.ts";
 import { ftsTableNeedsTrigramUpgrade, runFtsMigrationInSavepoint } from "./fts.ts";
+import { initProvenanceSchema } from "./provenance.ts";
 import type {
   ConsolidationBatchSummary,
   MemoryAccessLogEntry,
@@ -46,6 +47,7 @@ export interface MemoryEntryRow {
   pre_archive_decay_score?: number | null;
   tags_json: string;
   truth_record_id: string | null;
+  truth_verified?: number;
 }
 
 export interface AccessLogRow {
@@ -166,7 +168,8 @@ export function initMemorySchema(db: DatabaseSync): void {
       archived_at_ms INTEGER,
       pre_archive_decay_score REAL,
       tags_json TEXT NOT NULL DEFAULT '[]',
-      truth_record_id TEXT
+      truth_record_id TEXT,
+      truth_verified INTEGER NOT NULL DEFAULT 0 CHECK(truth_verified IN (0, 1))
     );
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_entries_lineage_head
@@ -322,6 +325,7 @@ export function initMemorySchema(db: DatabaseSync): void {
   `);
 
   ensureMemoryLifecycleSchema(db);
+  initProvenanceSchema(db);
   ensureMemoryFtsTrigram(db);
 }
 
@@ -413,6 +417,7 @@ export function mapMemoryEntryRow(row: MemoryEntryRow): ProjectedMemoryEntry {
     isHead: row.is_head === 1,
     expiresAtMs: row.expires_at,
     truthRecordId: row.truth_record_id ?? undefined,
+    truthVerified: row.truth_verified === 1 && row.truth_record_id !== null,
   };
 }
 

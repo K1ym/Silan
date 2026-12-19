@@ -17,7 +17,7 @@ import {
   type MemoryAccessContext,
 } from "../../../packages/memory/src/index.ts";
 import type { ModelStreamHandle, ModelTurnResult } from "../../../packages/ports/src/model/index.ts";
-import { deriveActorId, isUnrestrictedHuman, resolveAuthorizedSpaceId } from "./route-helpers.ts";
+import { deriveActorId, isReservedCompartmentId, isUnrestrictedHuman, resolveAuthorizedSpaceId } from "./route-helpers.ts";
 import type { DaemonRouterDeps } from "./routes.ts";
 import { isBotCompartmentShredded } from "./runtime-basis.ts";
 import { formatSseFrame, type buildTurnRedactor } from "./runtime-tools.ts";
@@ -55,8 +55,13 @@ export function resolveMemoryReadAccess(
     targetSpaceIds?: readonly string[];
     disclosedMemoryIds?: readonly string[];
     disclosedCompartmentIds?: readonly string[];
+    validAtMs?: number;
+    asOfRecordedMs?: number;
   },
-): { ok: true; ctx: MemoryAccessContext } | { ok: false; status: 400 | 403 | 404 | 410; error: string } {
+): { ok: true; ctx: MemoryAccessContext; effectiveBotDisclosure?: BotDisclosurePolicy | null } | { ok: false; status: 400 | 403 | 404 | 410; error: string } {
+  if (params.disclosedCompartmentIds?.some((cmp) => isReservedCompartmentId(cmp))) {
+    return { ok: false, status: 403, error: "ReservedCompartmentId: isolated/system compartments cannot be disclosed" };
+  }
   const unrestricted = isUnrestrictedHuman(auth);
   const hasPrivilegedFlag = Boolean(
     params.allowCrossSpace ||
@@ -141,8 +146,10 @@ export function resolveMemoryReadAccess(
     excludedCompartmentIds: excluded && excluded.length > 0 ? excluded : undefined,
     grantedMemoryIds: unrestricted ? params.disclosedMemoryIds : undefined,
     grantedCompartmentIds: unrestricted ? params.disclosedCompartmentIds : undefined,
+    validAtMs: params.validAtMs,
+    asOfRecordedMs: params.asOfRecordedMs,
   };
-  return { ok: true, ctx };
+  return { ok: true, ctx, effectiveBotDisclosure };
 }
 
 /**
@@ -168,6 +175,9 @@ export function prepareSpaceTurnSpeaker(
     disclosedCompartmentIds?: readonly string[];
   },
 ): { ok: true; prepared: PreparedSpaceTurnSpeaker } | { ok: false; error: string; status: 403 | 404 | 409 | 410 } {
+  if (params.disclosedCompartmentIds?.some((cmp) => isReservedCompartmentId(cmp))) {
+    return { ok: false, status: 403, error: "ReservedCompartmentId: isolated/system compartments cannot be disclosed" };
+  }
   const unrestricted = isUnrestrictedHuman(params.auth);
   if (
     (params.allowCrossSpace ||

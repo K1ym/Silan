@@ -38,6 +38,7 @@ import {
 } from "./store-bots-schema.ts";
 import { isDaemonCompartmentShreddedInDb, type StoreTxHelpers } from "./store-ext.ts";
 import { mapSpaceRow, type SpaceRow } from "./store-mappers.ts";
+import { isReservedCompartmentId } from "./types.ts";
 
 export type { BotChatTurnRecord };
 
@@ -54,7 +55,7 @@ export class BotStore {
     const id = input.id ?? `bot_${crypto.randomUUID()}`;
     const handle = deriveBotHandle(input.name, input.handle);
     const compartmentId = input.compartmentId ?? `cmp_bot_${id}`;
-    if (compartmentId === "cmp_global" || compartmentId.startsWith("system:") || compartmentId.startsWith("sys:")) {
+    if (compartmentId === "cmp_global" || isReservedCompartmentId(compartmentId)) {
       throw new Error(`ReservedCompartmentId: '${compartmentId}' cannot be assigned to a Bot`);
     }
     const capPreset = BotCapPresetSchema.parse(input.capPreset ?? DEFAULT_BOT_CAP_PRESET);

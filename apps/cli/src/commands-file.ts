@@ -326,6 +326,8 @@ export async function handleFileCommand(ctx: CommandContext, rest: readonly stri
     const requireApproval = hasBoolFlag(ctx.parsed, "require-approval");
     const createParents = !hasBoolFlag(ctx.parsed, "no-create-parents");
     const confirm = hasBoolFlag(ctx.parsed, "confirm");
+    const sourceWorkstreamId = getStringFlag(ctx.parsed, "source-workstream");
+    const verifyHint = getStringFlag(ctx.parsed, "verify-hint");
 
     if (useLiveDaemon) {
       const space = await resolveTargetSpace(ctx);
@@ -339,6 +341,8 @@ export async function handleFileCommand(ctx: CommandContext, rest: readonly stri
           createParents,
           requireApproval,
           confirm,
+          ...(sourceWorkstreamId ? { sourceWorkstreamId } : {}),
+          ...(verifyHint ? { verifyHint } : {}),
         },
       );
       return formatWriteOutput(res);
@@ -376,10 +380,17 @@ export async function handleFileCommand(ctx: CommandContext, rest: readonly stri
 
     if (useLiveDaemon) {
       const space = await resolveTargetSpace(ctx);
+      const sourceWorkstreamId = getStringFlag(ctx.parsed, "source-workstream");
+      const verifyHint = getStringFlag(ctx.parsed, "verify-hint");
       const res = await ctx.getClient().requestJson<WriteFileResult>(
         "POST",
         `/api/spaces/${encodeURIComponent(space.id)}/files/dispatch`,
-        { effectId, content },
+        {
+          effectId,
+          content,
+          ...(sourceWorkstreamId ? { sourceWorkstreamId } : {}),
+          ...(verifyHint ? { verifyHint } : {}),
+        },
       );
       return renderDispatch(res);
     }
@@ -396,10 +407,17 @@ export async function handleFileCommand(ctx: CommandContext, rest: readonly stri
     }
     if (useLiveDaemon) {
       const space = await resolveTargetSpace(ctx);
+      const sourceWorkstreamId = getStringFlag(ctx.parsed, "source-workstream");
+      const verifyHint = getStringFlag(ctx.parsed, "verify-hint");
       const res = await ctx.getClient().requestJson<UndoFileResult>(
         "POST",
         `/api/spaces/${encodeURIComponent(space.id)}/files/undo-dispatch`,
-        { effectId, undoEffectId },
+        {
+          effectId,
+          undoEffectId,
+          ...(sourceWorkstreamId ? { sourceWorkstreamId } : {}),
+          ...(verifyHint ? { verifyHint } : {}),
+        },
       );
       return formatUndoOutput(res);
     }
@@ -417,6 +435,8 @@ export async function handleFileCommand(ctx: CommandContext, rest: readonly stri
   const confirm = hasBoolFlag(ctx.parsed, "confirm");
   if (useLiveDaemon) {
     const space = await resolveTargetSpace(ctx);
+    const sourceWorkstreamId = getStringFlag(ctx.parsed, "source-workstream");
+    const verifyHint = getStringFlag(ctx.parsed, "verify-hint");
     const res = await ctx.getClient().requestJson<UndoFileResult>(
       "POST",
       `/api/spaces/${encodeURIComponent(space.id)}/files/undo`,
@@ -424,6 +444,8 @@ export async function handleFileCommand(ctx: CommandContext, rest: readonly stri
         effectId,
         ...(undoEffectId ? { undoEffectId } : {}),
         confirm,
+        ...(sourceWorkstreamId ? { sourceWorkstreamId } : {}),
+        ...(verifyHint ? { verifyHint } : {}),
       },
     );
     return formatUndoOutput(res);

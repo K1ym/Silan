@@ -8,6 +8,7 @@ import {
   buildDeletedFileConflictNote,
   listDirChecked,
   restoreModeNoFollow,
+  scanDirBoundedChecked,
   writeConflictUndoDraft,
 } from "./fs-helpers.ts";
 import { PathGuard } from "./path-guard.ts";
@@ -18,6 +19,8 @@ import type {
   PreimageMetadata,
   PreimagePlaintextPayload,
   ReadFileResult,
+  ScanDirBoundedOptions,
+  ScanDirBoundedResult,
   UndoFileOptions,
   UndoFileResult,
   WriteFileOptions,
@@ -144,6 +147,10 @@ export class PlainFolderPort {
 
   listDir(dirPath?: string): ListDirResult {
     return listDirChecked(this.pathGuard, dirPath);
+  }
+
+  scanDirBounded(dirPath: string | undefined, opts: ScanDirBoundedOptions): ScanDirBoundedResult {
+    return scanDirBoundedChecked(this.pathGuard, dirPath, opts);
   }
 
   /**

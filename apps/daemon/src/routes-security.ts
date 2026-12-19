@@ -8,6 +8,7 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import { IncompletePurgeError } from "../../../packages/memory/src/index.ts";
 import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
+import { resumeAfterIsolatedHoldRelease } from "./isolated-cascade.ts";
 import {
   canAccessCompartment,
   executeCompartmentShred,
@@ -15,6 +16,7 @@ import {
   inspectRing0Hold,
   inspectRing0RecordCompartment,
   isBusyPurgeError,
+  isIsolatedCompartmentId,
   isReservedCompartmentId,
   isUnrestrictedHuman,
   parseJsonBody,
@@ -306,6 +308,12 @@ export function registerSecurityRoutes(
 
   app.get("/api/compartments/:compartmentId/records/:recordId", (c) => {
     const compartmentId = c.req.param("compartmentId");
+    if (isReservedCompartmentId(compartmentId)) {
+      return c.json(
+        { error: "ReservedCompartmentId: system and isolated compartments cannot be read via generic compartment API" },
+        403,
+      );
+    }
     if (!canAccessCompartment(c.get("auth"), deps.store, compartmentId)) {
       return c.json({ error: "CrossSpaceAccessDenied: principal cannot read this compartment" }, 403);
     }
@@ -358,6 +366,7 @@ export function registerSecurityRoutes(
         clipperPort: deps.clipperPort,
         purgeCountersRef: deps.purgeCountersRef,
         compartmentId,
+        activeIsolatedRunAborts: deps.activeIsolatedRunAborts,
       });
       deps.store.emitEvent({
         type: "compartment.shredded",
@@ -433,43 +442,71 @@ export function registerSecurityRoutes(
 
     try {
       const state = deps.kernel.releaseHold(holdId);
-      const pending = deps.store.getPendingShredCompartment(holdInfo.compartment);
       let autoShredCompleted = false;
-      let shredOutcome = null;
+      let shredOutcome: unknown = null;
+      let parentShredOutcome: unknown = null;
 
-      if (pending) {
-        const surviving = inspectRing0CompartmentRecords(deps.kernel.dbPath, holdInfo.compartment).filter(
-          (r) => r.holdShredState !== "Shredded",
-        );
-        if (surviving.length === 0) {
-          shredOutcome = executeCompartmentShred({
-            kernel: deps.kernel,
-            kekManager: deps.kekManager,
-            vault: deps.vault,
-            store: deps.store,
-            memoryStore: deps.memoryStore,
-            cognitiveRuntime: deps.cognitiveRuntime,
-            imeInbox: deps.imeInbox,
-            clipperPort: deps.clipperPort,
-            purgeCountersRef: deps.purgeCountersRef,
-            compartmentId: holdInfo.compartment,
-          });
-          autoShredCompleted = true;
-        } else {
-          deps.store.markPendingShredCompartment(
-            holdInfo.compartment,
-            pending.spaceId,
-            surviving.map((s) => s.id),
+      const runCompartmentShred = (targetCmpId: string) =>
+        executeCompartmentShred({
+          kernel: deps.kernel,
+          kekManager: deps.kekManager,
+          vault: deps.vault,
+          store: deps.store,
+          memoryStore: deps.memoryStore,
+          cognitiveRuntime: deps.cognitiveRuntime,
+          imeInbox: deps.imeInbox,
+          clipperPort: deps.clipperPort,
+          purgeCountersRef: deps.purgeCountersRef,
+          compartmentId: targetCmpId,
+          activeIsolatedRunAborts: deps.activeIsolatedRunAborts,
+        });
+
+      const isoResume = resumeAfterIsolatedHoldRelease(
+        {
+          kernel: deps.kernel,
+          kekManager: deps.kekManager,
+          store: deps.store,
+          activeIsolatedRunAborts: deps.activeIsolatedRunAborts,
+          nowMs: deps.nowMs,
+        },
+        holdInfo.compartment,
+        runCompartmentShred,
+      );
+      if (isoResume.handled) {
+        autoShredCompleted = isoResume.autoShredCompleted;
+        shredOutcome = isoResume.childOutcome;
+        parentShredOutcome = isoResume.parentOutcome;
+      } else {
+        const pending = deps.store.getPendingShredCompartment(holdInfo.compartment);
+        if (pending) {
+          const surviving = inspectRing0CompartmentRecords(deps.kernel.dbPath, holdInfo.compartment).filter(
+            (r) => r.holdShredState !== "Shredded",
           );
+          const stillHeld = surviving.filter((r) => r.activeHolds > 0);
+          if (stillHeld.length === 0) {
+            shredOutcome = runCompartmentShred(holdInfo.compartment);
+            autoShredCompleted = (shredOutcome as { status?: string })?.status !== "ShredPending";
+          } else {
+            deps.store.markPendingShredCompartment(
+              holdInfo.compartment,
+              pending.spaceId,
+              surviving.map((s) => s.id),
+            );
+          }
         }
       }
 
+      const isolatedJustShredded =
+        isIsolatedCompartmentId(holdInfo.compartment) &&
+        (isoResume.childOutcome?.status === "Shredded" || deps.store.isCompartmentShredded(holdInfo.compartment));
       deps.store.emitEvent({
         type: "hold.released",
-        spaceId: deps.store.getSpaceByCompartment(holdInfo.compartment)?.id ?? null,
+        spaceId: isolatedJustShredded ? null : (deps.store.getSpaceByCompartment(holdInfo.compartment)?.id ?? null),
         entityId: holdId,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { compartmentId: holdInfo.compartment, state, autoShredCompleted },
+        payload: isolatedJustShredded
+          ? { state, autoShredCompleted, shredded: true }
+          : { compartmentId: holdInfo.compartment, state, autoShredCompleted },
       });
       return c.json({
         holdId,
@@ -478,6 +515,7 @@ export function registerSecurityRoutes(
         state,
         autoShredCompleted,
         shredOutcome,
+        ...(parentShredOutcome ? { parentShredOutcome } : {}),
       });
     } catch (err) {
       if (isBusyPurgeError(err)) {

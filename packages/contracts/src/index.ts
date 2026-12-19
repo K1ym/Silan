@@ -6,3 +6,6 @@ export * from "./runtime.ts";
 export * from "./v03-cognition.ts";
 export * from "./v03-sovereignty.ts";
 export * from "./v04-bots.ts";
+export * from "./v04-waveB.ts";
+export * from "./v04-waveB-isolated.ts";
+export * from "./v04-waveB-lineage.ts";

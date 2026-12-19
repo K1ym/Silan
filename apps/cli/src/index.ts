@@ -2,6 +2,7 @@ import { OutputRedactor } from "../../../packages/secrets/src/index.ts";
 import { CliUsageError, extractGlobalOptions, parseArgv } from "./argv.ts";
 import { DaemonApiError, DaemonClient, resolveAuthToken } from "./client.ts";
 import { handleBotCommand, handleWorkstreamCommand } from "./commands-bots.ts";
+import { handleIsolateCommand } from "./commands-isolated.ts";
 import {
   handleChatCommand,
   handleDeliberationCommand,
@@ -60,14 +61,15 @@ export * from "./format.ts";
 export * from "./types.ts";
 
 const HELP_TEXT = [
-  "Silan Headless CLI (v0.4.0-waveA)",
+  "Silan Headless CLI (v0.4.0-waveB)",
   "",
   "Usage: silan <command> [subcommand] [args] [global options]",
   "",
   "Commands:",
   "  bot list|create|show|archive|wake|attach|detach|members|chat  First-class Bots & 1v1 direct chat",
-  "  workstream list|bind|archive --space <id>    Engine-layer concurrent workstream bindings",
-  "  brief <space> [--since <c>] [--cursor-file <p>] [--save-cursor]  Deterministic cross-window brief & delta pointers",
+  "  isolate create|list|show|run|reveal|shred                     Kernel-backed clean-room isolated context runs",
+  "  workstream list|bind|scan|drift|ack|archive --space <id>    Engine-layer workstreams & deterministic contract drift (--verify-hint)",
+  "  brief <space> [--workstream <id>] [--scan] [--verify-hint <text>] [--since <c>] [--cursor-file <p>] [--save-cursor]  Deterministic brief & drift alerts",
   "  get <deliberation|memory|note|commitment|mandate> <id> [--section <s>]  On-demand pull of exact record",
   "  decide --space <id> --question <q> --chosen <o> --rationale <r> --flip <c>  Submit ruling with flipConditions >= 1",
   "  remember [--space <id>] [--bot <id>] --title <t> --content <c> --evidence <q>  Submit evidence-backed memory (all 5 scopes)",
@@ -177,6 +179,9 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     switch (cmd) {
       case "bot":
         out = await handleBotCommand(ctx, rest);
+        break;
+      case "isolate":
+        out = await handleIsolateCommand(ctx, rest);
         break;
       case "workstream":
         out = await handleWorkstreamCommand(ctx, rest);

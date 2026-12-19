@@ -139,6 +139,31 @@ test("V04A-1: First-class Bot CRUD, Ring-0 compartment/KEK persistence across re
     assert.deepStrictEqual(mounted.capCeiling.allowedRights, ["ReadPlain"]);
     assert.equal(mounted.capCeiling.maxSpendUsdPerTurn, 0.5);
 
+    // Open BotHarnessSchema slug validation: accepts custom lowercase slugs (e.g. "local-python", "mcp:github") and rejects invalid values (400)
+    const customHarnessBot = await apiJson(daemon.url, tok, "POST", "/api/bots", {
+      id: "bot_custom_harness",
+      name: "Custom Runner",
+      handle: "custom-runner",
+      personaPrompt: "Runs local scripts.",
+      defaultHarness: "local-python",
+    });
+    assert.equal(customHarnessBot.status, 201);
+    assert.equal((customHarnessBot.json.bot as { defaultHarness: string }).defaultHarness, "local-python");
+    const customAttach = await apiJson(daemon.url, tok, "POST", "/api/spaces/spc_main/bots", {
+      botId: "bot_custom_harness",
+      harnessOverride: "mcp:github",
+    });
+    assert.equal(customAttach.status, 201);
+    assert.equal((customAttach.json.spaceBot as { harnessOverride: string }).harnessOverride, "mcp:github");
+    for (const badHarness of ["Local-Python", "bad harness", "bad\u0000harness", "bad\nharness", "-bad", ""]) {
+      const badBotRes = await apiJson(daemon.url, tok, "POST", "/api/bots", {
+        name: "BadHarnessBot",
+        personaPrompt: "bad",
+        defaultHarness: badHarness,
+      });
+      assert.equal(badBotRes.status, 400, `Expected 400 for invalid harness ${JSON.stringify(badHarness)}`);
+    }
+
     // Restart daemon and verify Bot entity + Ring-0 KEK survive cleanly
     await daemon.close();
     daemon = await createDaemon({ dataDir, port: 0 });
@@ -146,6 +171,9 @@ test("V04A-1: First-class Bot CRUD, Ring-0 compartment/KEK persistence across re
     assert.equal(afterRestart.status, 200);
     assert.equal((afterRestart.json.bot as { handle: string }).handle, "红队");
     assert.equal(daemon.kernel.readPlaintext("rec_bot_truth_1", "cmp_bot_bot_redteam"), "BOT_RING0_TRUTH_SEALED_1001");
+    const customAfterRestart = await apiJson(daemon.url, daemon.authToken!, "GET", "/api/bots/bot_custom_harness");
+    assert.equal(customAfterRestart.status, 200);
+    assert.equal((customAfterRestart.json.bot as { defaultHarness: string }).defaultHarness, "local-python");
   } finally {
     await daemon.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

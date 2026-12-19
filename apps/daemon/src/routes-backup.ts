@@ -221,6 +221,7 @@ export function registerPrivacyAndBackupRoutes(
           clipperPort: deps.clipperPort,
           purgeCountersRef: deps.purgeCountersRef,
           compartmentId: revoked.compartmentId,
+          activeIsolatedRunAborts: deps.activeIsolatedRunAborts,
         });
       }
       deps.store.emitEvent({

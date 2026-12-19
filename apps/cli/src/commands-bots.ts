@@ -2,6 +2,7 @@ import type { Bot, Space, SpaceBot, WorkstreamBinding } from "../../../packages/
 import { CliUsageError, getMultiFlag, getStringFlag, hasBoolFlag } from "./argv.ts";
 import type { CommandContext, CommandOutput } from "./commands-core.ts";
 import { resolveTargetSpace } from "./commands-sec-fs.ts";
+import { handleWorkstreamDriftSubcommand } from "./commands-workstream-drift.ts";
 import { formatKeyValues, formatTable } from "./format.ts";
 
 export async function handleBotCommand(ctx: CommandContext, rest: readonly string[]): Promise<CommandOutput> {
@@ -287,6 +288,10 @@ export async function handleWorkstreamCommand(ctx: CommandContext, rest: readonl
     };
   }
 
+  if (sub === "scan" || sub === "drift" || sub === "ack") {
+    return handleWorkstreamDriftSubcommand(ctx, spaceId, sub, rest);
+  }
+
   if (sub === "archive") {
     const bindingId = rest[1];
     if (!bindingId) throw new CliUsageError("Usage: silan workstream archive <bindingId> --space <id>");
@@ -297,5 +302,5 @@ export async function handleWorkstreamCommand(ctx: CommandContext, rest: readonl
     return { data: res, text: `Archived workstream ${res.workstream.id}\n` };
   }
 
-  throw new CliUsageError("Usage: silan workstream <list|bind|archive> --space <id> ...");
+  throw new CliUsageError("Usage: silan workstream <list|bind|scan|drift|ack|archive> --space <id> ...");
 }

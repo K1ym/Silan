@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { IdSchema } from "../../contracts/src/index.ts";
+import { purgeCompartmentProvenanceInTx } from "./provenance.ts";
 import type { CheckpointRow } from "./schema.ts";
 import { CompartmentShreddedError, CrossSpaceCheckpointError, IncompletePurgeError } from "./types.ts";
 import type {
@@ -296,6 +297,8 @@ export function purgeCompartmentInTx(
   const ftsDel = db.prepare(`DELETE FROM memory_fts WHERE compartment_id = ?`).run(validCompartment);
   const entryDel = db.prepare(`DELETE FROM memory_entries WHERE compartment_id = ?`).run(validCompartment);
   const supDel = db.prepare(`DELETE FROM memory_suppressions WHERE compartment_id = ?`).run(validCompartment);
+  const provDelCount = purgeCompartmentProvenanceInTx(db, validCompartment);
+  db.prepare(`UPDATE memory_access_log SET target_memory_id = NULL WHERE target_compartment_id = ?`).run(validCompartment);
 
   const invalidatedConversationIds: string[] = [];
   for (const convId of [...affectedConvIds].sort()) {
@@ -330,6 +333,7 @@ export function purgeCompartmentInTx(
     deletedEntries: Number(entryDel.changes),
     deletedFtsRows: Number(ftsDel.changes),
     deletedSuppressions: Number(supDel.changes),
+    deletedProvenanceEdges: provDelCount,
     invalidatedConversationIds,
   };
 }

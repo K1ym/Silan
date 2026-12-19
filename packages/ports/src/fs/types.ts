@@ -47,6 +47,30 @@ export interface ListDirResult {
   entries: ListDirEntry[];
 }
 
+export interface ScanDirBoundedOptions {
+  /** Maximum raw directory entries to inspect in this directory. */
+  maxEntries: number;
+  /** Optional wall-clock duration budget (ms) measured from `startedAtMs` (or call start). */
+  maxDurationMs?: number;
+  /** Optional shared start timestamp (ms) for multi-directory scans sharing one deadline. */
+  startedAtMs?: number;
+  /** Clock provider (defaults to Date.now). */
+  nowMs?: () => number;
+}
+
+export interface ScanDirBoundedResult {
+  dirPath: string;
+  entries: ListDirEntry[];
+  /** Number of raw directory entries visited (including skipped entries, capped at maxEntries). */
+  visitedCount: number;
+  /** Number of entries skipped by security invariants (symlinks, hardlinks, sensitive/escaped paths). */
+  skippedCount: number;
+  /** True when scanning stopped early due to maxEntries or maxDurationMs before directory EOF. */
+  truncated: boolean;
+  /** Truncation reason when `truncated` is true. */
+  truncatedReason: "max_entries_reached" | "max_duration_reached" | null;
+}
+
 export interface WriteFileOptions {
   /** Optional deterministic effect ID; auto-generated if omitted. */
   effectId?: string;

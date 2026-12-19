@@ -148,8 +148,15 @@ export const DAEMON_EVENT_TYPES = [
   "space_bot.detached",
   "workstream.bound",
   "workstream.archived",
+  "workstream.acked",
+  "contract.changed",
   "memory.archived",
   "memory.woken",
+  "provenance.linked",
+  "isolated_run.created",
+  "isolated_run.executed",
+  "isolated_run.revealed",
+  "isolated_run.shredded",
 ] as const;
 
 export const DaemonEventTypeSchema = z.enum(DAEMON_EVENT_TYPES);

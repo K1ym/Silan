@@ -1023,10 +1023,10 @@ test("V031-8: 3-window deterministic relay CLI (decide -> remember -> brief -> g
   const cliDeps = { baseUrl: daemon.url, authToken: tok, dataDir, cwd: workDir };
 
   try {
-    // 0. /health version == "0.4.0-waveA-backend"
+    // 0. /health version == "0.4.0-waveB-backend"
     const health = await apiJson(daemon.url, null, "GET", "/health");
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, "0.4.0-waveA-backend");
+    assert.equal(health.json.version, "0.4.0-waveB-backend");
 
     await runCli(["space", "create", "Relay Ops", "--id", "spc_relay", "--json"], cliDeps);
 

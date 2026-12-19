@@ -8,8 +8,16 @@ import type { WebClipperPort } from "../../../packages/ports/src/clipper/index.t
 import { assertPreimageDirIntegrity, purgeCompartmentPreimagesChecked } from "../../../packages/ports/src/fs/index.ts";
 import type { ImeEventInbox } from "../../../packages/ports/src/ime/index.ts";
 import type { CredentialVault, KekManager } from "../../../packages/secrets/src/index.ts";
+import { buildPendingChildrenShredOutcome, cascadeShredChildIsolatedRuns } from "./isolated-cascade.ts";
 import type { DaemonStore } from "./store.ts";
-import type { DaemonAuthContext, UnifiedCompartmentShredOutcome } from "./types.ts";
+import {
+  isIsolatedCompartmentId,
+  isReservedCompartmentId,
+  type DaemonAuthContext,
+  type UnifiedCompartmentShredOutcome,
+} from "./types.ts";
+
+export { isIsolatedCompartmentId, isReservedCompartmentId };
 
 export interface CognitionPurgeCounters {
   synthesisRows: number;
@@ -66,10 +74,6 @@ export function deriveActorId(auth: DaemonAuthContext): string {
   const role = auth.isHuman ? "human" : "agent";
   const principal = (auth.principal ?? "unknown").trim() || "unknown";
   return `${role}:${principal}`;
-}
-
-export function isReservedCompartmentId(compartmentId: string): boolean {
-  return compartmentId.startsWith("system:");
 }
 
 const FORBIDDEN_AUTH_BODY_FIELDS = new Set(["humanStated", "userStated", "explicitHumanOverride"]);
@@ -300,6 +304,7 @@ export function executeCompartmentShred(params: {
   clipperPort?: WebClipperPort;
   purgeCountersRef: CognitionPurgeCounters;
   compartmentId: string;
+  activeIsolatedRunAborts?: Map<string, AbortController>;
 }): UnifiedCompartmentShredOutcome {
   const {
     kernel,
@@ -312,6 +317,7 @@ export function executeCompartmentShred(params: {
     clipperPort,
     purgeCountersRef,
     compartmentId,
+    activeIsolatedRunAborts,
   } = params;
   const owningSpace = store.getSpaceByCompartment(compartmentId);
   const deliberationIds = owningSpace ? store.listDeliberations(owningSpace.id).map((d) => d.id) : [];
@@ -320,6 +326,17 @@ export function executeCompartmentShred(params: {
   // Pre-flight integrity checks BEFORE modifying Ring-0 records or destroying compartment KEK (B-1).
   assertPreimageDirIntegrity(preimageDir);
   vault.assertPurgeReady();
+
+  // P0-3: Cascade shred all child clean-room runs (`cmp_isolated_*`) FIRST; if ANY child is Hold-gated,
+  // keep BOTH parent and child pending without breaking parent-child linkage or purging parent state!
+  const childCascade = cascadeShredChildIsolatedRuns(
+    { kernel, kekManager, store, activeIsolatedRunAborts },
+    compartmentId,
+    owningSpace?.id ?? null,
+  );
+  if (childCascade.pendingChildren.length > 0) {
+    return buildPendingChildrenShredOutcome(childCascade);
+  }
 
   const ring0Records = inspectRing0CompartmentRecords(kernel.dbPath, compartmentId);
   const holdCountById = new Map<string, number>();
@@ -524,6 +541,8 @@ export function executeCompartmentShred(params: {
   }
 
   return {
+    status: surviving.length > 0 ? "ShredPending" : "Shredded",
+    ...(childCascade.shreddedChildRunIds.length > 0 ? { shreddedChildRunIds: childCascade.shreddedChildRunIds } : {}),
     shreddedRecordIds,
     pendingHoldRecordIds,
     pendingShredRecorded,

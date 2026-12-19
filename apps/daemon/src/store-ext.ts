@@ -248,6 +248,14 @@ export function purgeDaemonCompartmentData(
       deletedMandates = Number(db.prepare(`DELETE FROM mandates WHERE space_id = ?`).run(spaceId).changes);
       deletedDeliberations = Number(db.prepare(`DELETE FROM deliberations WHERE space_id = ?`).run(spaceId).changes);
       deletedCommitments = Number(db.prepare(`DELETE FROM commitments WHERE space_id = ?`).run(spaceId).changes);
+      db.prepare(`DELETE FROM workstream_drift_alerts WHERE compartment_id = ? OR space_id = ?`).run(
+        validCompartment,
+        spaceId,
+      );
+      db.prepare(`DELETE FROM workstream_contract_digests WHERE compartment_id = ? OR space_id = ?`).run(
+        validCompartment,
+        spaceId,
+      );
       db.prepare(`DELETE FROM workstream_bindings WHERE compartment_id = ? OR space_id = ?`).run(validCompartment, spaceId);
       db.prepare(`DELETE FROM space_bots WHERE space_id = ?`).run(spaceId);
       deletedChatTurns = Number(
@@ -264,6 +272,9 @@ export function purgeDaemonCompartmentData(
           .run(spaceId, validCompartment, validCompartment).changes,
       );
       db.prepare(
+        `UPDATE sealed_runs SET space_id = NULL, source_compartment_id = NULL WHERE space_id = ? OR source_compartment_id = ?`,
+      ).run(spaceId, validCompartment);
+      db.prepare(
         `UPDATE spaces
          SET name = '[shredded]', description = NULL, status = 'dropped', lifecycle_state = 'archived',
              archived_at_ms = COALESCE(archived_at_ms, ?), tags_json = '[]', mounted_folders_json = '[]'
@@ -275,6 +286,12 @@ export function purgeDaemonCompartmentData(
         .get(validCompartment) as { id: string; name: string; handle: string } | undefined;
       if (botRow) {
         db.prepare(`DELETE FROM space_bots WHERE bot_id = ?`).run(botRow.id);
+        db.prepare(
+          `DELETE FROM workstream_drift_alerts
+           WHERE compartment_id = ?
+              OR workstream_id IN (SELECT id FROM workstream_bindings WHERE compartment_id = ? OR bot_id = ?)`,
+        ).run(validCompartment, validCompartment, botRow.id);
+        db.prepare(`DELETE FROM workstream_contract_digests WHERE compartment_id = ?`).run(validCompartment);
         db.prepare(`DELETE FROM workstream_bindings WHERE compartment_id = ? OR bot_id = ?`).run(
           validCompartment,
           botRow.id,
@@ -312,6 +329,11 @@ export function purgeDaemonCompartmentData(
            WHERE id = ?`,
         ).run(shredHandle, shredHandle.toLowerCase(), Date.now(), botRow.id);
       } else {
+        db.prepare(
+          `UPDATE sealed_runs SET space_id = NULL, source_compartment_id = NULL WHERE source_compartment_id = ?`,
+        ).run(validCompartment);
+        db.prepare(`DELETE FROM workstream_drift_alerts WHERE compartment_id = ?`).run(validCompartment);
+        db.prepare(`DELETE FROM workstream_contract_digests WHERE compartment_id = ?`).run(validCompartment);
         db.prepare(`DELETE FROM workstream_bindings WHERE compartment_id = ?`).run(validCompartment);
         db.prepare(`DELETE FROM bot_chat_turns WHERE compartment_id = ?`).run(validCompartment);
         deletedChatTurns = Number(

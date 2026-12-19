@@ -1,9 +1,10 @@
 import type { Hono } from "hono";
 import { z } from "zod";
-import { IdSchema } from "../../../packages/contracts/src/index.ts";
+import { IdSchema, VerifyHintSchema } from "../../../packages/contracts/src/index.ts";
 import { PlainFolderPort } from "../../../packages/ports/src/fs/index.ts";
 import { parseJsonBody, resolveAuthorizedSpaceId } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { capturePreChangeFile, recordFileMutationContractDrift } from "./workstream-contracts.ts";
 
 const WriteFileBodySchema = z
   .object({
@@ -14,6 +15,8 @@ const WriteFileBodySchema = z
     requireApproval: z.boolean().default(false),
     declaredClass: z.enum(["reversible", "irreversible"]).optional(),
     confirm: z.boolean().default(false),
+    sourceWorkstreamId: IdSchema.optional(),
+    verifyHint: VerifyHintSchema.nullable().optional(),
   })
   .strict();
 
@@ -21,6 +24,8 @@ const DispatchFileBodySchema = z
   .object({
     effectId: IdSchema,
     content: z.string().max(16 * 1024 * 1024),
+    sourceWorkstreamId: IdSchema.optional(),
+    verifyHint: VerifyHintSchema.nullable().optional(),
   })
   .strict();
 
@@ -29,6 +34,8 @@ const UndoFileBodySchema = z
     effectId: IdSchema,
     undoEffectId: IdSchema.optional(),
     confirm: z.boolean().default(false),
+    sourceWorkstreamId: IdSchema.optional(),
+    verifyHint: VerifyHintSchema.nullable().optional(),
   })
   .strict();
 
@@ -36,6 +43,8 @@ const UndoDispatchBodySchema = z
   .object({
     effectId: IdSchema,
     undoEffectId: IdSchema,
+    sourceWorkstreamId: IdSchema.optional(),
+    verifyHint: VerifyHintSchema.nullable().optional(),
   })
   .strict();
 
@@ -81,6 +90,17 @@ function mapFsErrorToStatus(message: string): { status: 400 | 403 | 404 | 409 | 
     return { status: 409, error: message };
   }
   return { status: 400, error: message };
+}
+
+function validateSourceWorkstream(
+  deps: DaemonRouterDeps,
+  spaceId: string,
+  sourceWorkstreamId?: string,
+): boolean {
+  if (!sourceWorkstreamId) return true;
+  return deps.store.bots
+    .listWorkstreamBindings(spaceId, { includeArchived: true })
+    .some((b) => b.id === sourceWorkstreamId);
 }
 
 function createPortForSpace(
@@ -171,9 +191,13 @@ export function registerFileRoutes(
     if (parsed.data.confirm && !auth.isHuman) {
       return c.json({ error: "SovereignGateDenied: human confirmation requires human authority" }, 403);
     }
+    if (!validateSourceWorkstream(deps, space.id, parsed.data.sourceWorkstreamId)) {
+      return c.json({ error: `WorkstreamNotFound: '${parsed.data.sourceWorkstreamId}'` }, 404);
+    }
 
     try {
       const port = createPortForSpace(deps, space, { requireActiveKek: true });
+      const preSnapshot = capturePreChangeFile(port, parsed.data.path);
       const declaredClass = parsed.data.requireApproval
         ? "irreversible"
         : (parsed.data.declaredClass ?? "reversible");
@@ -184,11 +208,12 @@ export function registerFileRoutes(
         declaredClass,
         authorizedByHuman,
       });
+      const epoch = deps.kernel.getAuthorityEpoch();
       deps.store.emitEvent({
         type: res.state === "Prepared" ? "effect.prepared" : "effect.dispatched",
         spaceId: space.id,
         entityId: res.effectId,
-        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        authorityEpoch: epoch,
         payload: {
           state: res.state,
           effectiveClass: res.effectiveClass,
@@ -196,6 +221,24 @@ export function registerFileRoutes(
           outcomeDetail: res.outcomeDetail ?? null,
         },
       });
+      if (res.state === "Confirmed") {
+        recordFileMutationContractDrift({
+          contractsStore: deps.store.contracts,
+          spaceId: space.id,
+          authorityEpoch: epoch,
+          port,
+          targetPath: res.targetPath,
+          preSnapshot,
+          writtenContent: {
+            text: parsed.data.content,
+            sha256: res.postHash,
+            sizeBytes: Buffer.byteLength(parsed.data.content, "utf8"),
+          },
+          originalExisted: res.originalExisted,
+          sourceWorkstreamId: parsed.data.sourceWorkstreamId ?? null,
+          verifyHint: parsed.data.verifyHint ?? null,
+        });
+      }
       return c.json(res);
     } catch (err) {
       const mapped = mapFsErrorToStatus(err instanceof Error ? err.message : "WriteFileFailed");
@@ -212,17 +255,45 @@ export function registerFileRoutes(
 
     const parsed = await parseJsonBody(c.req.raw, DispatchFileBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    if (!validateSourceWorkstream(deps, space.id, parsed.data.sourceWorkstreamId)) {
+      return c.json({ error: `WorkstreamNotFound: '${parsed.data.sourceWorkstreamId}'` }, 404);
+    }
 
     try {
       const port = createPortForSpace(deps, space, { requireActiveKek: true });
+      const preparedEffect = deps.kernel.getEffect(parsed.data.effectId);
+      const preTarget =
+        preparedEffect && preparedEffect.sink_id === "local_fs" && typeof preparedEffect.target_path === "string"
+          ? preparedEffect.target_path
+          : null;
+      const preSnapshot = capturePreChangeFile(port, preTarget);
       const res = port.dispatchPreparedWrite(parsed.data.effectId, parsed.data.content);
+      const epoch = deps.kernel.getAuthorityEpoch();
       deps.store.emitEvent({
         type: "effect.dispatched",
         spaceId: space.id,
         entityId: res.effectId,
-        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        authorityEpoch: epoch,
         payload: { state: res.state, outcomeDetail: res.outcomeDetail ?? null },
       });
+      if (res.state === "Confirmed") {
+        recordFileMutationContractDrift({
+          contractsStore: deps.store.contracts,
+          spaceId: space.id,
+          authorityEpoch: epoch,
+          port,
+          targetPath: res.targetPath,
+          preSnapshot,
+          writtenContent: {
+            text: parsed.data.content,
+            sha256: res.postHash,
+            sizeBytes: Buffer.byteLength(parsed.data.content, "utf8"),
+          },
+          originalExisted: res.originalExisted,
+          sourceWorkstreamId: parsed.data.sourceWorkstreamId ?? null,
+          verifyHint: parsed.data.verifyHint ?? null,
+        });
+      }
       return c.json(res);
     } catch (err) {
       const mapped = mapFsErrorToStatus(err instanceof Error ? err.message : "DispatchWriteFailed");
@@ -243,20 +314,30 @@ export function registerFileRoutes(
     if (parsed.data.confirm && !auth.isHuman) {
       return c.json({ error: "SovereignGateDenied: human confirmation requires human authority" }, 403);
     }
+    if (!validateSourceWorkstream(deps, space.id, parsed.data.sourceWorkstreamId)) {
+      return c.json({ error: `WorkstreamNotFound: '${parsed.data.sourceWorkstreamId}'` }, 404);
+    }
 
     try {
       const port = createPortForSpace(deps, space, { requireActiveKek: true });
+      const origEffect = deps.kernel.getEffect(parsed.data.effectId);
+      const preTarget =
+        origEffect && origEffect.sink_id === "local_fs" && typeof origEffect.target_path === "string"
+          ? origEffect.target_path
+          : null;
+      const preSnapshot = capturePreChangeFile(port, preTarget);
       const authorizedByHuman = auth.isHuman === true && parsed.data.confirm === true;
       const res = port.undoFileEffect(parsed.data.effectId, {
         undoEffectId: parsed.data.undoEffectId,
         authorizedByHuman,
       });
+      const epoch = deps.kernel.getAuthorityEpoch();
       if (res.status === "PendingApproval") {
         deps.store.emitEvent({
           type: "effect.prepared",
           spaceId: space.id,
           entityId: res.undoEffectId,
-          authorityEpoch: deps.kernel.getAuthorityEpoch(),
+          authorityEpoch: epoch,
           payload: { state: res.state, effectiveClass: res.effectiveClass, originalEffectId: res.effectId },
         });
       } else if (res.status === "Undone") {
@@ -264,8 +345,19 @@ export function registerFileRoutes(
           type: "effect.dispatched",
           spaceId: space.id,
           entityId: res.undoEffectId,
-          authorityEpoch: deps.kernel.getAuthorityEpoch(),
+          authorityEpoch: epoch,
           payload: { status: res.status, restoredAction: res.restoredAction, originalEffectId: res.effectId },
+        });
+        recordFileMutationContractDrift({
+          contractsStore: deps.store.contracts,
+          spaceId: space.id,
+          authorityEpoch: epoch,
+          port,
+          targetPath: res.targetPath,
+          preSnapshot,
+          wasDeleted: res.restoredAction === "deleted_created_file",
+          sourceWorkstreamId: parsed.data.sourceWorkstreamId ?? null,
+          verifyHint: parsed.data.verifyHint ?? null,
         });
       }
       return c.json(res);
@@ -284,17 +376,40 @@ export function registerFileRoutes(
 
     const parsed = await parseJsonBody(c.req.raw, UndoDispatchBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    if (!validateSourceWorkstream(deps, space.id, parsed.data.sourceWorkstreamId)) {
+      return c.json({ error: `WorkstreamNotFound: '${parsed.data.sourceWorkstreamId}'` }, 404);
+    }
 
     try {
       const port = createPortForSpace(deps, space, { requireActiveKek: true });
+      const origEffect = deps.kernel.getEffect(parsed.data.effectId);
+      const preTarget =
+        origEffect && origEffect.sink_id === "local_fs" && typeof origEffect.target_path === "string"
+          ? origEffect.target_path
+          : null;
+      const preSnapshot = capturePreChangeFile(port, preTarget);
       const res = port.dispatchPreparedUndo(parsed.data.effectId, parsed.data.undoEffectId);
+      const epoch = deps.kernel.getAuthorityEpoch();
       deps.store.emitEvent({
         type: "effect.dispatched",
         spaceId: space.id,
         entityId: parsed.data.undoEffectId,
-        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        authorityEpoch: epoch,
         payload: { status: res.status, originalEffectId: parsed.data.effectId },
       });
+      if (res.status === "Undone") {
+        recordFileMutationContractDrift({
+          contractsStore: deps.store.contracts,
+          spaceId: space.id,
+          authorityEpoch: epoch,
+          port,
+          targetPath: res.targetPath,
+          preSnapshot,
+          wasDeleted: res.restoredAction === "deleted_created_file",
+          sourceWorkstreamId: parsed.data.sourceWorkstreamId ?? null,
+          verifyHint: parsed.data.verifyHint ?? null,
+        });
+      }
       return c.json(res);
     } catch (err) {
       const mapped = mapFsErrorToStatus(err instanceof Error ? err.message : "DispatchUndoFailed");

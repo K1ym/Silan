@@ -99,7 +99,7 @@ test("V03-W3-1: Living Notes HTTP & CLI — server-derived authorship, anti-forg
   try {
     const health = await apiJson(daemon.url, null, "GET", "/health");
     assert.equal(health.status, 200);
-    assert.equal(health.json.version, "0.4.0-waveA-backend");
+    assert.equal(health.json.version, "0.4.0-waveB-backend");
 
     const spRes = await apiJson(daemon.url, ADMIN_TOK, "POST", "/api/spaces", {
       id: "spc_notes",

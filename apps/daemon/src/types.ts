@@ -105,7 +105,16 @@ export interface PendingShredCompartment {
   updatedAtMs: number;
 }
 
+export interface PendingChildIsolatedShred {
+  runId: string;
+  isolatedCompartmentId: string;
+  pendingHoldRecordIds: string[];
+}
+
 export interface UnifiedCompartmentShredOutcome {
+  status?: "Shredded" | "ShredPending";
+  shreddedChildRunIds?: string[];
+  pendingChildren?: PendingChildIsolatedShred[];
   shreddedRecordIds: string[];
   pendingHoldRecordIds: string[];
   pendingShredRecorded: boolean;
@@ -173,3 +182,13 @@ export interface DaemonHandle {
 export const SYSTEM_AUDIT_COMPARTMENT = "system:audit";
 export const HUMAN_PORT_ID = "human-port";
 export const DAEMON_PORT_ID = "daemon-port";
+
+export function isIsolatedCompartmentId(compartmentId: string): boolean {
+  const lower = compartmentId.toLowerCase();
+  return lower.startsWith("cmp_isolated_") || lower.startsWith("cmp_review_");
+}
+
+export function isReservedCompartmentId(compartmentId: string): boolean {
+  const lower = compartmentId.toLowerCase();
+  return lower.startsWith("system:") || lower.startsWith("sys:") || isIsolatedCompartmentId(compartmentId);
+}

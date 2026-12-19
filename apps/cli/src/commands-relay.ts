@@ -19,6 +19,11 @@ import {
 import { DaemonApiError, readStdinText } from "./client.ts";
 import type { CommandContext, CommandOutput } from "./commands-core.ts";
 import { resolveTargetSpace } from "./commands-sec-fs.ts";
+import {
+  collectBriefContractDrift,
+  runBriefContractScan,
+  summarizeContractChangedEvent,
+} from "./commands-workstream-drift.ts";
 import { readCursorFile, validateCursorFilePath, writeCursorFileAtomic } from "./cursor-store.ts";
 import { formatKeyValues, formatTable } from "./format.ts";
 
@@ -34,7 +39,7 @@ function truncateBriefText(value: string, maxLen = 160): string {
 export interface BriefChangePointer {
   cursor: number;
   type: DaemonEvent["type"];
-  kind: "deliberation" | "mandate" | "note" | "synthesis" | "commitment" | "memory";
+  kind: "deliberation" | "mandate" | "note" | "synthesis" | "commitment" | "memory" | "contract";
   id: string;
   summary: string;
   authorityEpoch: number;
@@ -100,6 +105,8 @@ function summarizeHighSignalEvent(ev: DaemonEvent): BriefChangePointer | null {
       const status = str("status");
       return { cursor: ev.cursor, type: ev.type, kind: "commitment", id, summary: status ? `${title} [${status}]` : title, authorityEpoch: ev.authorityEpoch, pullHint: `silan get commitment ${id}` };
     }
+    case "contract.changed":
+      return summarizeContractChangedEvent(ev);
     default:
       return null;
   }
@@ -123,6 +130,11 @@ export async function handleBriefCommand(ctx: CommandContext, rest: readonly str
   const sinceCursor = sinceFlag !== undefined ? sinceFlag : prior.spaceCursor;
 
   const client = ctx.getClient();
+  const workstreamId = getStringFlag(ctx.parsed, "workstream");
+  const scanResult = hasBoolFlag(ctx.parsed, "scan")
+    ? await runBriefContractScan(client, space.id, getStringFlag(ctx.parsed, "verify-hint"))
+    : undefined;
+
   let situationFrame: SituationFrame | null = null;
   let synthesisRevision: number | null = null;
   let l0Count = 0;
@@ -164,8 +176,16 @@ export async function handleBriefCommand(ctx: CommandContext, rest: readonly str
     }
   }
 
-  // 1. Non-truncatable overturn & revocation alerts
+  const contractDrift = await collectBriefContractDrift({
+    client,
+    spaceId: space.id,
+    workstreamId,
+    allSpaceEvents,
+  });
+
+  // 1. Non-truncatable overturn, revocation & unacked contract-drift alerts
   const alertSet = new Set<string>();
+  for (const a of contractDrift.alertLines) alertSet.add(a);
   for (const a of situationFrame.flipAlerts ?? []) alertSet.add(truncateBriefText(a, 180));
   if (situationFrame.latestDeliberation?.flipWarning?.startsWith("FLIPPED:")) {
     alertSet.add(
@@ -211,9 +231,15 @@ export async function handleBriefCommand(ctx: CommandContext, rest: readonly str
     }
   }
 
-  const changes: BriefChangePointer[] = [];
+  const changes: BriefChangePointer[] = [...contractDrift.changePointers];
   const emittedMemoryIds = new Set<string>();
   for (const ev of allSpaceEvents) {
+    if (ev.type === "contract.changed") {
+      if (workstreamId || contractDrift.seenDriftCursors.has(ev.cursor)) continue;
+      const ptr = summarizeHighSignalEvent(ev);
+      if (ptr) changes.push(ptr);
+      continue;
+    }
     if (ev.type === "memory.upserted") {
       const memId = ev.entityId ?? "";
       const latestEv = latestMemoryEventById.get(memId);
@@ -238,6 +264,7 @@ export async function handleBriefCommand(ctx: CommandContext, rest: readonly str
 
   // 3. Deterministic pull hints
   const hintSet = new Set<string>();
+  for (const h of contractDrift.ackPullHints) hintSet.add(h);
   for (const ch of changes) hintSet.add(ch.pullHint);
   if (situationFrame.latestDeliberation) {
     hintSet.add(`silan get deliberation ${situationFrame.latestDeliberation.id}`);
@@ -255,6 +282,8 @@ export async function handleBriefCommand(ctx: CommandContext, rest: readonly str
     spaceId: space.id,
     spaceName: space.name,
     alerts,
+    driftAlerts: contractDrift.alerts,
+    ...(scanResult ? { scanResult } : {}),
     situationFrame,
     synthesisRevision,
     l0Count,

@@ -60,6 +60,14 @@ const BOOLEAN_FLAGS = new Set([
   "archived",
   "include-archived",
   "private-from-brain",
+  "scan",
+  "seed-baseline",
+  "expand-lineage",
+  "bind-truth",
+  "retain-input",
+  "no-mask-paths",
+  "no-mask-identity",
+  "no-seal-before-reveal",
 ]);
 
 export class CliUsageError extends Error {

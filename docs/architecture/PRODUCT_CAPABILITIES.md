@@ -7,8 +7,8 @@
 
 ## 1. Product Identity
 
-Silan is a **local-first personal Agent OS** that governs your **context** and **execution**:
-- Calm, focused workspace for everyday thinking, writing, and local folder work;
+Silan is a **local-first personal Agent OS for everyone**—built for writers, learners, shop owners, marketers, designers, illustrators, parents, product managers, and developers alike—that governs your **context** and **execution**:
+- Calm, domain-neutral workspace for everyday thinking, writing, planning, and local folder work (specialized domain tools appear strictly on demand, never forced onto universal views);
 - Compounding personal brain that remembers *why* you decided something, not merely what you said;
 - Multi-AI neutral orchestrator that coordinates multiple models, devices, and specialized agents on real files;
 - Sovereign personal representative that collaborates with teammates and other people's Silan instances without leaking private context.
@@ -42,15 +42,15 @@ Silan is a **local-first personal Agent OS** that governs your **context** and *
 - **Periodic reflection review**: Weekly/project digest of key judgments, assumptions validated or overturned, and open commitments—turning daily work into human cognitive growth.
 - **Transparent routing & spend guardrails**: Automatic light/heavy model routing, clear token/cost ledger per space/task, daily spend caps, and graceful offline/rate-limit degradation.
 
-### Pillar 5 — Neutral Multi-AI Relay, First-Class Bots & Kernel-Backed Blind Review
-- **Zero vendor lock-in**: Mix API keys and existing coding-agent harnesses (`Codex`, `Claude Code`, `Pi`, `Antigravity`); switch providers mid-task without losing memory, judgment history, or file progress.
+### Pillar 5 — Neutral Multi-AI Relay, First-Class Bots & Kernel-Backed Clean-Room Isolation
+- **Zero vendor lock-in**: Mix API keys and pluggable agent harnesses (e.g., `Codex`, `Claude Code`, `Pi`, `Antigravity`, or custom harness slugs); switch providers mid-task without losing memory, judgment history, or file progress.
 - **First-Class Bots under one All-Knowing Silan Brain**: Bots stand alongside Spaces as first-class citizens with dedicated Ring-0 compartments, distinct personas, preferred models/harnesses, private long-term memory, and a calm **Bot Home** (neither a bloated ERP console nor a cramped config sheet). Start every Space zero-friction with Silan Brain alone, summon any Bot via `@Bot` on demand, and let the All-Knowing Brain govern cross-boundary disclosure and attenuated permissions downward.
-- **External-grounded heterogeneous multi-bot collaboration & blind review**: Multi-bot tasks stay grounded via real external evidence (files, browser captures, script/test runs), heterogeneous models/harnesses, and Ring-0 turn/budget ceilings—never empty AI group-chat theater. High-stakes reviews run inside kernel-attenuated sealed compartments (`SealedReviewInput`) with trust amortization over time.
+- **External-grounded heterogeneous multi-bot collaboration & Kernel-Backed Clean-Room Isolated Runs**: Multi-bot tasks stay grounded via real external evidence (files, browser captures, script/test runs, plus domain-agnostic advisory `verifyHint` drift alerts), heterogeneous models/harnesses, and Ring-0 turn/budget ceilings—never empty AI group-chat theater. The timeless OS primitive **Kernel-Backed Clean-Room Isolated Run (`sealed_runs` / `cmp_isolated_*`)** provides ephemeral Ring-0 compartments (`sensitive: true, indexInFts: false`), fresh `attenuateCap` read-only closures, configurable identity/path masking, optional seal-before-reveal (default auto-shred of raw input & mapping upon reveal), non-broadcasting spend accounting, recoverable parent-child cascade shred, and byte-identical non-interference. **Blind review, anonymous resume screening, devil's advocate, and fresh-eyes reader** sit cleanly as user-customizable Space recipes / guided templates on top of this general primitive—never a hardcoded engineering-only feature—with trust amortization over time.
 
 ### Pillar 6 — Real-World Execution, On-Demand Code Support & Team Repeatable Playbooks
 - **Self-hosted 80% daily loop (`S2`)**: Deep reading, script recalculation, and multi-document updates work cleanly even with zero external CLIs installed.
 - **Real-world connectors & browser delegation**: Email, Calendar, mainstream MCP tools, and managed Playwright browser (stopping before final submission/payment).
-- **On-demand Code & Remote Compute Support**: Appears **only** inside code-repository-mounted spaces (syntax-highlighted Diff, sealed 2-model code review, Colab / remote compute gates, leak-checked fast-forward merge)—subservient to personal Agent OS calm, never turning Silan into a heavy multi-agent IDE console.
+- **On-demand Code & Pluggable Remote Compute Support**: Appears **only** inside spaces with code/compute capabilities enabled (`isCodeSpace` preserved as a backward-compatible field while moving toward composable Space capabilities): syntax-highlighted Diff, Space-configurable verification & clean-room review recipes, pluggable remote compute gates, and leak-checked fast-forward merge—subservient to personal Agent OS calm, never turning Silan into a heavy multi-agent IDE console.
 - **Multi-machine Nodes**: Route heavy runs from phone/laptop to desktop/VPS execution nodes.
 - **High-difficulty repeatable Playbooks & Small-Team Shared Spaces**: Turn recurring complex workflows into adaptive reusable Playbooks; 3–5 person teams share a Space, Playbooks, and acceptance standards while every member's private memory stays strictly personal.
 

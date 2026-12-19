@@ -185,3 +185,36 @@ test("BOUNDARY-3: Strict one-way DAG (kernel -> vm -> contracts -> secrets -> me
 
   assert.deepStrictEqual(violations, [], `Architecture boundary violations detected:\n${violations.join("\n")}`);
 });
+
+test("BOUNDARY-4: Core contracts (packages/contracts/src) stay domain-neutral (no hardcoded build-tool shell commands)", () => {
+  const contractFiles = walkTsFiles(path.join(ROOT, "packages", "contracts", "src"));
+  assert.ok(contractFiles.length > 0);
+  const hardcodedBuildCmds = [
+    /["'`]\s*npx\s+tsc\b/i,
+    /["'`]\s*npm\s+(?:test|run\s)/i,
+    /["'`]\s*cargo\s+test\b/i,
+    /["'`]\s*pytest\b/i,
+    /["'`]\s*go\s+test\b/i,
+    /["'`]\s*(?:mvn|gradle)\s+test\b/i,
+  ];
+  const hits: string[] = [];
+  for (const f of contractFiles) {
+    const stripped = fs
+      .readFileSync(f, "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+      .replace(/\/\/[^\n]*/g, "");
+    const lines = stripped.split("\n");
+    lines.forEach((line, idx) => {
+      for (const rx of hardcodedBuildCmds) {
+        if (rx.test(line)) {
+          hits.push(`${path.relative(ROOT, f)}:${idx + 1} matched ${rx}`);
+        }
+      }
+    });
+  }
+  assert.deepStrictEqual(
+    hits,
+    [],
+    `Core contracts must stay domain-neutral (no hardcoded build-tool commands):\n${hits.join("\n")}`,
+  );
+});

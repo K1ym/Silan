@@ -5,7 +5,12 @@ import { isCompartmentShreddedInDb, linkExistingCheckpointCompartment } from "./
 import { findMatchingSuppression, normalizeForMatch } from "./query.ts";
 import { mapMemoryEntryRow, mapSuppressionRow } from "./schema.ts";
 import type { MemoryEntryRow, SuppressionRow } from "./schema.ts";
-import { CompartmentShreddedError, MemorySuppressedError, MemoryValidationError } from "./types.ts";
+import {
+  CompartmentShreddedError,
+  MemoryArchivedError,
+  MemorySuppressedError,
+  MemoryValidationError,
+} from "./types.ts";
 import type {
   MemorySuppression,
   MemorySuppressionInput,
@@ -79,7 +84,7 @@ export function upsertMemoryEntryInTx(
 
   const prevHead = db
     .prepare(
-      `SELECT id, revision, compartment_id, scope, space_id, conversation_id, bot_id
+      `SELECT id, revision, compartment_id, scope, space_id, conversation_id, bot_id, lifecycle_state
        FROM memory_entries WHERE lineage_id = ? AND is_head = 1`,
     )
     .get(lineageId) as
@@ -91,6 +96,7 @@ export function upsertMemoryEntryInTx(
         space_id: string | null;
         conversation_id: string | null;
         bot_id: string | null;
+        lifecycle_state: string;
       }
     | undefined;
 
@@ -107,6 +113,9 @@ export function upsertMemoryEntryInTx(
         `LineageBoundaryViolation: lineage '${lineageId}' cannot change compartment or scope identity`,
       );
     }
+    if (prevHead.lifecycle_state === "archived") {
+      throw new MemoryArchivedError(lineageId, prevHead.id);
+    }
     nextRevision = prevHead.revision + 1;
     db.prepare(`UPDATE memory_entries SET is_head = 0, superseded_at = COALESCE(superseded_at, ?) WHERE id = ?`).run(
       recordedAtMs,
@@ -116,12 +125,13 @@ export function upsertMemoryEntryInTx(
   }
 
   const isHead = canonical.supersededAtMs === null ? 1 : 0;
+  const truthVerified = input.truthVerified === true && Boolean(input.truthRecordId) ? 1 : 0;
   db.prepare(
     `INSERT INTO memory_entries(
        id, lineage_id, revision, is_head, compartment_id, scope, space_id, conversation_id, bot_id,
        layer, title, content, valid_from, valid_until, expires_at, recorded_at, superseded_at,
-       provenance, world_scope, evidence_quote, source_ref, confidence, pinned, decay_score, tags_json, truth_record_id
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       provenance, world_scope, evidence_quote, source_ref, confidence, pinned, decay_score, tags_json, truth_record_id, truth_verified
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     canonical.id,
     lineageId,
@@ -149,6 +159,7 @@ export function upsertMemoryEntryInTx(
     canonical.decayScore,
     JSON.stringify(canonical.tags),
     input.truthRecordId ?? null,
+    truthVerified,
   );
 
   if (isHead === 1) {

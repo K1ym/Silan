@@ -5,6 +5,7 @@ import {
   IdSchema,
   MemoryCallerModeSchema,
   MemoryLayerSchema,
+  MemoryProvenanceLinkInputSchema,
   MemoryScopeSchema,
   NonNegativeEpochMsSchema,
   ProvenanceTierSchema,
@@ -16,6 +17,7 @@ import {
   computeMemoryBudgets,
   CrossSpaceCheckpointError,
   CrossSpaceMemoryAccessError,
+  MemoryArchivedError,
   MemorySuppressedError,
   MemoryValidationError,
 } from "../../../packages/memory/src/index.ts";
@@ -30,6 +32,7 @@ import {
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
 import { isBotCompartmentShredded, isSpaceCompartmentShredded } from "./runtime-basis.ts";
 import { resolveMemoryReadAccess } from "./runtime-bot-turn.ts";
+import { searchMemoryWithLineageExpansion, upsertMemoryWithProvenance } from "./routes-lineage.ts";
 
 const UpsertMemoryBodySchema = z
   .object({
@@ -55,6 +58,8 @@ const UpsertMemoryBodySchema = z
     decayScore: z.number().min(0).max(1).default(1),
     tags: z.array(z.string().trim().min(1).max(64)).max(32).default([]),
     truthRecordId: IdSchema.optional(),
+    bindTruthRecord: z.boolean().optional(),
+    links: z.array(MemoryProvenanceLinkInputSchema).max(16).optional(),
   })
   .strict();
 
@@ -70,6 +75,8 @@ const AssembleWindowBodySchema = z
     targetSpaceIds: z.array(SpaceIdSchema).max(32).optional(),
     disclosedMemoryIds: z.array(IdSchema).max(32).optional(),
     disclosedCompartmentIds: z.array(CompartmentIdSchema).max(16).optional(),
+    validAtMs: NonNegativeEpochMsSchema.optional(),
+    asOfRecordedMs: NonNegativeEpochMsSchema.optional(),
   })
   .strict();
 
@@ -89,6 +96,9 @@ const SearchMemoryBodySchema = z
     layers: z.array(MemoryLayerSchema).max(3).optional(),
     scopes: z.array(MemoryScopeSchema).max(5).optional(),
     includeHistory: z.boolean().default(false),
+    validAtMs: NonNegativeEpochMsSchema.optional(),
+    asOfRecordedMs: NonNegativeEpochMsSchema.optional(),
+    expandLineage: z.boolean().default(false),
   })
   .strict();
 
@@ -126,6 +136,9 @@ export function registerMemoryRoutes(
     const parsed = await parseJsonBody(c.req.raw, UpsertMemoryBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const body = parsed.data;
+    if (body.compartmentId && isReservedCompartmentId(body.compartmentId)) {
+      return c.json({ error: "ReservedCompartmentId" }, 403);
+    }
 
     // Server-derived provenance enforcement: non-human principals cannot forge human 'stated' or 'verified' provenance.
     if (!auth.isHuman && (body.provenance === "stated" || body.provenance === "verified")) {
@@ -233,54 +246,31 @@ export function registerMemoryRoutes(
       return c.json({ error: "SecretPasteBlocked", clean: false, findings: scanRes.findings }, 400);
     }
 
+    if (body.bindTruthRecord || (body.links && body.links.length > 0)) {
+      const bound = upsertMemoryWithProvenance(deps, auth, body, { compartmentId, effectiveSpaceId, provenance, confidence });
+      if (!bound.ok) return c.json({ error: bound.error }, bound.status);
+      return c.json({ entry: bound.entry, ...(bound.edges.length > 0 ? { edges: bound.edges } : {}) }, 201);
+    }
     try {
       const entry = deps.memoryStore.upsertEntry({
-        id: body.id,
-        lineageId: body.lineageId,
-        compartmentId,
-        scope: body.scope,
-        spaceId: effectiveSpaceId,
-        conversationId: body.conversationId ?? null,
-        botId: body.botId ?? null,
-        layer: body.layer,
-        title: body.title,
-        content: body.content,
-        validFromMs: body.validFromMs,
-        validToMs: body.validToMs,
-        expiresAtMs: body.expiresAtMs,
-        provenance,
-        worldScope: body.worldScope,
-        evidenceQuote: body.evidenceQuote,
-        sourceRef: body.sourceRef,
-        confidence,
-        pinned: body.pinned,
-        decayScore: body.decayScore,
-        tags: body.tags,
-        truthRecordId: body.truthRecordId,
+        id: body.id, lineageId: body.lineageId, compartmentId, scope: body.scope, spaceId: effectiveSpaceId,
+        conversationId: body.conversationId ?? null, botId: body.botId ?? null, layer: body.layer,
+        title: body.title, content: body.content, validFromMs: body.validFromMs, validToMs: body.validToMs,
+        expiresAtMs: body.expiresAtMs, provenance, worldScope: body.worldScope, evidenceQuote: body.evidenceQuote,
+        sourceRef: body.sourceRef, confidence, pinned: body.pinned, decayScore: body.decayScore,
+        tags: body.tags, truthRecordId: body.truthRecordId, truthVerified: false,
       });
       deps.store.emitEvent({
-        type: "memory.upserted",
-        spaceId: entry.spaceId ?? null,
-        entityId: entry.id,
+        type: "memory.upserted", spaceId: entry.spaceId ?? null, entityId: entry.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: {
-          compartmentId: entry.compartmentId,
-          scope: entry.scope,
-          layer: entry.layer,
-          revision: entry.revision,
-        },
+        payload: { compartmentId: entry.compartmentId, scope: entry.scope, layer: entry.layer, revision: entry.revision },
       });
       return c.json({ entry }, 201);
     } catch (err) {
-      if (err instanceof CompartmentShreddedError) {
-        return c.json({ error: err.message }, 410);
-      }
-      if (err instanceof MemorySuppressedError) {
-        return c.json({ error: "MemorySuppressed" }, 409);
-      }
-      if (err instanceof MemoryValidationError) {
-        return c.json({ error: err.message }, 400);
-      }
+      if (err instanceof CompartmentShreddedError) return c.json({ error: err.message }, 410);
+      if (err instanceof MemoryArchivedError) return c.json({ error: err.message }, 409);
+      if (err instanceof MemorySuppressedError) return c.json({ error: "MemorySuppressed" }, 409);
+      if (err instanceof MemoryValidationError) return c.json({ error: err.message }, 400);
       return c.json({ error: err instanceof Error ? err.message : "MemoryUpsertFailed" }, 400);
     }
   });
@@ -306,6 +296,8 @@ export function registerMemoryRoutes(
   app.get("/api/memory/window", (c) => {
     const rawW = c.req.query("contextWindowTokens");
     const parsedW = rawW ? Number(rawW) : 128_000;
+    const rawValidAt = c.req.query("validAtMs");
+    const rawAsOf = c.req.query("asOfRecordedMs");
     const parsed = AssembleWindowBodySchema.safeParse({
       contextWindowTokens: Number.isFinite(parsedW) ? Math.floor(parsedW) : 128_000,
       spaceId: c.req.query("spaceId") || undefined,
@@ -314,6 +306,8 @@ export function registerMemoryRoutes(
       callerMode: c.req.query("callerMode") || undefined,
       allowCrossSpace: c.req.query("allowCrossSpace") === "true",
       includeArchived: c.req.query("includeArchived") === "true",
+      ...(rawValidAt ? { validAtMs: Number(rawValidAt) } : {}),
+      ...(rawAsOf ? { asOfRecordedMs: Number(rawAsOf) } : {}),
     });
     if (!parsed.success) return c.json({ error: "InvalidWindowQuery" }, 400);
     const res = handleAssembleWindow(c.get("auth"), parsed.data);
@@ -338,14 +332,16 @@ export function registerMemoryRoutes(
     if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
 
     try {
+      if (body.expandLineage) {
+        const exp = searchMemoryWithLineageExpansion(deps, resolved, body);
+        if (!exp.ok) return c.json({ error: exp.error }, exp.status);
+        return c.json({ hits: exp.hits });
+      }
       const hits = deps.memoryStore.searchMemory(
         {
-          query: body.query,
-          limit: body.limit,
-          layers: body.layers,
-          scopes: body.scopes,
-          includeHistory: body.includeHistory,
-          includeArchived: body.includeArchived,
+          query: body.query, limit: body.limit, layers: body.layers, scopes: body.scopes,
+          includeHistory: body.includeHistory, includeArchived: body.includeArchived,
+          validAtMs: body.validAtMs, asOfRecordedMs: body.asOfRecordedMs,
         },
         resolved.ctx,
       );
@@ -364,6 +360,9 @@ export function registerMemoryRoutes(
     const parsed = await parseJsonBody(c.req.raw, SuppressMemoryBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const body = parsed.data;
+    if (body.compartmentId && isReservedCompartmentId(body.compartmentId)) {
+      return c.json({ error: "ReservedCompartmentId" }, 403);
+    }
 
     const scopeCheck = resolveAuthorizedSpaceId(auth, body.spaceId);
     if (!scopeCheck.ok) return c.json({ error: scopeCheck.error }, scopeCheck.status);

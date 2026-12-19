@@ -29,10 +29,10 @@ import { createReadOnlyFolderSnapshotProvider } from "./folder-snapshot.ts";
 import { createNodeHonoHandler } from "./http-bridge.ts";
 import type { DaemonLockHandle } from "./lock.ts";
 import { acquireDaemonLock } from "./lock.ts";
+import { recoverPendingShredsOnStartup } from "./isolated-cascade.ts";
 import {
   deriveActorId,
   executeCompartmentShred,
-  inspectRing0CompartmentRecords,
   type CognitionPurgeCounters,
 } from "./route-helpers.ts";
 import {
@@ -126,17 +126,21 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
   let wsHub: WsHub | null = null;
   let server: http.Server | null = null;
   const redactor = new OutputRedactor();
+  const globalRedactor = new OutputRedactor();
   const emptyRedactor = new OutputRedactor();
   const spaceRedactors = new Map<string, OutputRedactor>();
+  const activeIsolatedRunAborts = new Map<string, AbortController>();
   const scanner = new PreSendSecretScanner();
 
   const clearAllRedactors = () => {
-    redactor.clear();
+    redactor.clear(); globalRedactor.clear();
     for (const r of spaceRedactors.values()) r.clear();
     spaceRedactors.clear();
   };
 
   const cleanupOnAbort = async () => {
+    for (const ctrl of activeIsolatedRunAborts.values()) ctrl.abort(new Error("DaemonShuttingDown"));
+    activeIsolatedRunAborts.clear();
     if (wsHub) await wsHub.closeAll().catch(() => {});
     if (server && server.listening) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -290,6 +294,7 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       if (!vault) return;
       const entries = vault.exportActiveRedactionEntries();
       redactor.replaceAll(entries);
+      globalRedactor.replaceAll(vault.exportActiveRedactionEntries({ spaceId: null }));
       scanner.setKnownSecrets(entries);
       for (const r of spaceRedactors.values()) r.clear();
       spaceRedactors.clear();
@@ -297,6 +302,7 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
 
     const getRedactorForAuth = (auth: DaemonAuthContext): OutputRedactor => {
       if (auth.isHuman && auth.spaceId === undefined) return redactor;
+      if (auth.isHuman && auth.spaceId === null) return globalRedactor;
       if (auth.isHuman && typeof auth.spaceId === "string") {
         let scoped = spaceRedactors.get(auth.spaceId);
         if (!scoped && vault) {
@@ -306,7 +312,6 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
         }
         return scoped ?? emptyRedactor;
       }
-      // Non-human / space-null principals receive zero vault-secret redaction oracle on HTTP/WS echo routes.
       return emptyRedactor;
     };
 
@@ -317,12 +322,22 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     });
     syncRedactor();
 
+    const baseSpendStore = store.createSpendStore(() => activeKernelRef.getAuthorityEpoch());
+    const spendPersistence = {
+      ...baseSpendStore,
+      recordSpend: (record: Parameters<NonNullable<typeof baseSpendStore.recordSpend>>[0]) => {
+        activeStoreRef.recordSpend(record, activeKernelRef.getAuthorityEpoch(), {
+          enforceBudget: false,
+          suppressEvent: Boolean(record.taskId?.startsWith("isolated_run:")),
+        });
+      },
+    };
     const modelPort: ModelPort =
       config.modelPort ??
       createModelPort({
         models: config.models,
         budget: store.getSpendBudget(),
-        spendStore: store.createSpendStore(() => activeKernelRef.getAuthorityEpoch()),
+        spendStore: spendPersistence,
         nowMs,
       });
 
@@ -372,56 +387,31 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     const activeVaultRef = vault;
     const activeMemRef = memoryStore;
     const activeClipperRef = clipperPort;
+    const runShredForCompartment = (cmpId: string) =>
+      executeCompartmentShred({
+        kernel: activeKernelRef,
+        kekManager: activeKekRef,
+        vault: activeVaultRef,
+        store: activeStoreRef,
+        memoryStore: activeMemRef,
+        cognitiveRuntime,
+        imeInbox: imeInbox ?? undefined,
+        clipperPort: activeClipperRef,
+        purgeCountersRef,
+        compartmentId: cmpId,
+        activeIsolatedRunAborts,
+      });
     imeInbox = new ImeEventInbox({
       db: imePairing.getDatabase(),
       pairingService: imePairing,
       scanner,
       nowMs,
       onShredCompartmentHandlesImePurge: true,
-      onShredCompartment: (cmpId) => {
-        executeCompartmentShred({
-          kernel: activeKernelRef,
-          kekManager: activeKekRef,
-          vault: activeVaultRef,
-          store: activeStoreRef,
-          memoryStore: activeMemRef,
-          cognitiveRuntime,
-          imeInbox: imeInbox ?? undefined,
-          clipperPort: activeClipperRef,
-          purgeCountersRef,
-          compartmentId: cmpId,
-        });
-      },
+      onShredCompartment: (cmpId) => { runShredForCompartment(cmpId); },
     });
 
-    // R3-NB-3 + NB-1 startup recovery: complete deferred pending_shred_compartments with fault isolation so boot never bricks.
-    const deferredPendingShreds: Array<{ compartmentId: string; error: string }> = [];
-    for (const pending of store.listPendingShredCompartments()) {
-      try {
-        const heldSurviving = inspectRing0CompartmentRecords(kernel.dbPath, pending.compartmentId).filter(
-          (r) => r.holdShredState !== "Shredded" && r.activeHolds > 0,
-        );
-        if (heldSurviving.length === 0) {
-          executeCompartmentShred({
-            kernel,
-            kekManager,
-            vault,
-            store,
-            memoryStore,
-            cognitiveRuntime,
-            imeInbox,
-            clipperPort,
-            purgeCountersRef,
-            compartmentId: pending.compartmentId,
-          });
-        }
-      } catch (err) {
-        deferredPendingShreds.push({
-          compartmentId: pending.compartmentId,
-          error: err instanceof Error ? err.message : "PendingShredRecoveryFailed",
-        });
-      }
-    }
+    // R3-NB-3 + Wave B3 startup recovery: complete pending child `cmp_isolated_*` shreds FIRST, then parents.
+    const deferredPendingShreds = recoverPendingShredsOnStartup({ kernel, kekManager, store, activeIsolatedRunAborts, nowMs }, runShredForCompartment);
 
     const startupReport: DaemonStartupReport = {
       phases,
@@ -482,6 +472,7 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       hasInjectedModels: Boolean(config.models || config.modelPort),
       defaultModel: config.defaultModel,
       purgeCountersRef,
+      activeIsolatedRunAborts,
       authenticator,
       startupReport,
       syncRedactor,
@@ -567,6 +558,8 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       async close(): Promise<void> {
         if (closed) return;
         closed = true;
+        for (const ctrl of activeIsolatedRunAborts.values()) ctrl.abort(new Error("DaemonShuttingDown"));
+        activeIsolatedRunAborts.clear();
         await activeWs.closeAll();
         await new Promise<void>((resolve) => {
           activeServer.closeAllConnections?.();

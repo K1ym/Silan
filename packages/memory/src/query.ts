@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { buildBitemporalWhereClauses } from "./bitemporal.ts";
 import { formatL0EntryBlock, formatL1SingleLine } from "./budget.ts";
 import { buildDisclosureSqlClauses, normalizeDisclosureAccess } from "./disclosure.ts";
 import type { NormalizedDisclosureAccess } from "./disclosure.ts";
@@ -24,6 +25,8 @@ export interface NormalizedAccessContext {
   botId: string | null;
   allowCrossSpace: boolean;
   targetSpaceIds: string[] | null;
+  validAtMs: number | null;
+  asOfRecordedMs: number | null;
   disclosure: NormalizedDisclosureAccess;
 }
 
@@ -76,7 +79,9 @@ export function assertValidContext(ctx: MemoryAccessContext): NormalizedAccessCo
       ? [...new Set(ctx.targetSpaceIds.map((s) => s.trim()).filter(Boolean))]
       : null;
   const disclosure = normalizeDisclosureAccess(ctx);
-  return { actorId, spaceId, conversationId, botId, allowCrossSpace, targetSpaceIds, disclosure };
+  const validAtMs = ctx.validAtMs ?? null;
+  const asOfRecordedMs = ctx.asOfRecordedMs ?? null;
+  return { actorId, spaceId, conversationId, botId, allowCrossSpace, targetSpaceIds, validAtMs, asOfRecordedMs, disclosure };
 }
 
 export function isForeignSpaceEntry(entry: ProjectedMemoryEntry, callerSpaceId: string | null): boolean {
@@ -281,7 +286,10 @@ export function buildVisibilityWhere(
     layers?: readonly MemoryLayer[];
     scopes?: readonly ProjectedMemoryEntry["scope"][];
     includeHistory?: boolean;
+    includeExpired?: boolean;
     includeArchived?: boolean;
+    validAtMs?: number;
+    asOfRecordedMs?: number;
   },
 ): { whereSql: string; params: Array<string | number> } {
   const effectiveCtx =
@@ -293,16 +301,16 @@ export function buildVisibilityWhere(
   const where: string[] = [scopeSql.clause, ...disclosureSql.extraAndClauses];
   const params: Array<string | number> = [...scopeSql.params, ...disclosureSql.extraAndParams];
 
-  if (!opts?.includeHistory) {
-    where.push(
-      `e.is_head = 1`,
-      `e.superseded_at IS NULL`,
-      `e.valid_from <= ?`,
-      `(e.valid_until IS NULL OR e.valid_until > ?)`,
-      `(e.expires_at IS NULL OR e.expires_at > ?)`,
-    );
-    params.push(asOfMs, asOfMs, asOfMs);
-  }
+  const temporal = buildBitemporalWhereClauses({
+    alias: "e",
+    asOfMs,
+    validAtMs: opts?.validAtMs ?? ctx.validAtMs,
+    asOfRecordedMs: opts?.asOfRecordedMs ?? ctx.asOfRecordedMs,
+    includeHistory: opts?.includeHistory,
+    includeExpired: opts?.includeExpired,
+  });
+  where.push(...temporal.clauses);
+  params.push(...temporal.values);
   if (opts?.layers && opts.layers.length > 0) {
     where.push(`e.layer IN (${opts.layers.map(() => "?").join(", ")})`);
     params.push(...opts.layers);

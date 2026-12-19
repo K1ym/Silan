@@ -51,13 +51,44 @@ export function isSecretRelativePath(relPosix: string): boolean {
   return false;
 }
 
+function isEphemeralCleanRoomKekId(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.startsWith("cmp_isolated_") || lower.startsWith("cmp_review_");
+}
+
 function isEphemeralOrSkippedFile(relPosix: string): boolean {
-  const base = path.posix.basename(relPosix).toLowerCase();
+  const lower = relPosix.toLowerCase();
+  const base = path.posix.basename(lower);
   if (base === "ballast.bin") return true;
   if (base.startsWith(".tmp-")) return true;
   if (base.includes(".lock")) return true;
   if (base.endsWith("-wal") || base.endsWith("-shm") || base.endsWith("-journal")) return true;
+  if (isEphemeralCleanRoomKekId(base) && (base.endsWith(".kek") || lower.startsWith("secrets/"))) return true;
   return false;
+}
+
+function stripEphemeralKeksFromEnvelopeJson(raw: Buffer): Buffer {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString("utf8"));
+  } catch {
+    return raw;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
+  const obj = parsed as Record<string, unknown>;
+  if (!obj.envelopes || typeof obj.envelopes !== "object" || Array.isArray(obj.envelopes)) return raw;
+  const srcEnvelopes = obj.envelopes as Record<string, unknown>;
+  const filtered = Object.create(null) as Record<string, unknown>;
+  let removed = false;
+  for (const key of Object.keys(srcEnvelopes)) {
+    if (isEphemeralCleanRoomKekId(key)) {
+      removed = true;
+      continue;
+    }
+    filtered[key] = srcEnvelopes[key];
+  }
+  if (!removed) return raw;
+  return Buffer.from(JSON.stringify({ ...obj, envelopes: { ...filtered } }, null, 2), "utf8");
 }
 
 function walkRegularFilesSorted(rootDir: string, relPrefix = "", out: string[] = []): string[] {
@@ -188,9 +219,12 @@ export function createEncryptedBackup(opts: CreateEncryptedBackupOptions): Backu
 
       const absPath = path.join(dataDir, ...relPosix.split("/"));
       const isSqlite = relPosix.toLowerCase().endsWith(".sqlite");
-      const bytes = isSqlite
+      const rawBytes = isSqlite
         ? snapshotSqliteViaVacuumInto(absPath, stagingDir, snapIdx++)
         : readRegularFileNoFollow(absPath);
+      const isKekEnvelopeFile = path.posix.basename(relPosix).toLowerCase() === "kek-envelopes.json";
+      const bytes = isKekEnvelopeFile ? stripEphemeralKeksFromEnvelopeJson(rawBytes) : rawBytes;
+      if (bytes !== rawBytes) zeroBuffer(rawBytes);
 
       const kind: BackupEntryKind = isSecret ? "secret" : isSqlite ? "sqlite" : "file";
       if (kind === "sqlite") sqliteCount += 1;

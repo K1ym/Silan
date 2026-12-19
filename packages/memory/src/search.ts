@@ -1,15 +1,21 @@
 import type { DatabaseSync } from "node:sqlite";
+import { executeHistoricalMemorySearch } from "./bitemporal.ts";
+import { linkExistingCheckpointCompartment } from "./checkpoints.ts";
+import { isEntryExplicitlyGranted, isForeignBotEntry } from "./disclosure.ts";
 import { buildTokenLikeFilter, parseSearchQuery, quoteFtsTerm, scoreTextMatch } from "./fts.ts";
 import {
   buildVisibilityWhere,
+  isForeignSpaceEntry,
   loadCompiledSuppressions,
   matchesCompiledSuppression,
   RANK_ORDER_SQL,
+  recordAccessLogEntry,
 } from "./query.ts";
 import type { NormalizedAccessContext } from "./query.ts";
 import { mapMemoryEntryRow } from "./schema.ts";
 import type { MemoryEntryRow } from "./schema.ts";
-import type { SearchMemoryHit, SearchMemoryParams } from "./types.ts";
+import { CrossSpaceMemoryAccessError } from "./types.ts";
+import type { ProjectedMemoryEntry, SearchMemoryHit, SearchMemoryParams } from "./types.ts";
 
 const MEMORY_LIKE_COLS = ["e.title", "e.content", "e.tags_json", "e.evidence_quote"] as const;
 
@@ -27,11 +33,16 @@ export function executeMemorySearch(
   const parsed = parseSearchQuery(params.query);
   if (!parsed.raw) return [];
 
+  if (params.asOfRecordedMs !== undefined || ctx.asOfRecordedMs !== null) {
+    return executeHistoricalMemorySearch(db, params, ctx, asOfMs);
+  }
+
   const { whereSql, params: baseParams } = buildVisibilityWhere(ctx, asOfMs, {
     layers: params.layers,
     scopes: params.scopes,
     includeHistory: params.includeHistory,
     includeArchived: params.includeArchived,
+    validAtMs: params.validAtMs ?? ctx.validAtMs ?? undefined,
   });
   const compiledSuppressions = loadCompiledSuppressions(db);
   const fetchLimit = Math.min(250, Math.max(limit * 3, 30));
@@ -128,4 +139,135 @@ export function executeMemorySearch(
         a.entry.id.localeCompare(b.entry.id),
     )
     .slice(0, limit);
+}
+
+/**
+ * Records real-name `memory_access_log` & checkpoint compartment links for direct search hits
+ * after all pre-flight checks (e.g. Ring-0 Bot disclosure budgets on lineage expansion) succeed.
+ */
+export function auditSearchMemoryBatch(
+  db: DatabaseSync,
+  ctx: NormalizedAccessContext,
+  entries: readonly ProjectedMemoryEntry[],
+  nowMs: number,
+): void {
+  const linkCp = (convId: string, cmpId: string, ts: number) => {
+    linkExistingCheckpointCompartment(db, convId, cmpId, "read", ts, ctx.spaceId);
+  };
+  const foreignEntries = entries.filter((e) => isForeignSpaceEntry(e, ctx.spaceId) || isForeignBotEntry(e, ctx));
+  const localEntries = entries.filter((e) => !isForeignSpaceEntry(e, ctx.spaceId) && !isForeignBotEntry(e, ctx));
+  const unauthorizedForeign = foreignEntries.filter((e) => {
+    if (isEntryExplicitlyGranted(e, ctx.disclosure)) return false;
+    if (isForeignBotEntry(e, ctx)) return true;
+    return !ctx.allowCrossSpace;
+  });
+
+  if (unauthorizedForeign.length > 0) {
+    const offender = unauthorizedForeign[0]!;
+    recordAccessLogEntry(
+      db,
+      nowMs,
+      {
+        actorId: ctx.actorId,
+        operation: "search_memory",
+        layer: "L2",
+        callerSpaceId: ctx.spaceId,
+        callerConversationId: ctx.conversationId,
+        targetMemoryId: offender.id,
+        targetSpaceId: offender.spaceId ?? null,
+        targetCompartmentId: offender.compartmentId,
+        crossSpace: true,
+        allowed: false,
+        resultCount: 0,
+      },
+      linkCp,
+    );
+    throw new CrossSpaceMemoryAccessError({
+      memoryId: offender.id,
+      callerSpaceId: ctx.spaceId,
+      targetSpaceId: offender.spaceId ?? null,
+    });
+  }
+
+  if (ctx.allowCrossSpace || foreignEntries.length > 0) {
+    if (foreignEntries.length > 0) {
+      for (const foreign of foreignEntries) {
+        recordAccessLogEntry(
+          db,
+          nowMs,
+          {
+            actorId: ctx.actorId,
+            operation: "search_memory",
+            layer: "L2",
+            callerSpaceId: ctx.spaceId,
+            callerConversationId: ctx.conversationId,
+            targetMemoryId: foreign.id,
+            targetSpaceId: foreign.spaceId ?? null,
+            targetCompartmentId: foreign.compartmentId,
+            crossSpace: true,
+            allowed: true,
+            resultCount: 1,
+          },
+          linkCp,
+        );
+      }
+    } else {
+      recordAccessLogEntry(
+        db,
+        nowMs,
+        {
+          actorId: ctx.actorId,
+          operation: "search_memory",
+          layer: "L2",
+          callerSpaceId: ctx.spaceId,
+          callerConversationId: ctx.conversationId,
+          crossSpace: true,
+          allowed: true,
+          resultCount: 0,
+        },
+        linkCp,
+      );
+    }
+  }
+
+  const localCmps = [...new Set(localEntries.map((e) => e.compartmentId))];
+  if (localCmps.length === 0 && !ctx.allowCrossSpace) {
+    recordAccessLogEntry(
+      db,
+      nowMs,
+      {
+        actorId: ctx.actorId,
+        operation: "search_memory",
+        layer: "L2",
+        callerSpaceId: ctx.spaceId,
+        callerConversationId: ctx.conversationId,
+        crossSpace: false,
+        allowed: true,
+        resultCount: 0,
+      },
+      linkCp,
+    );
+    return;
+  }
+
+  for (const cmp of localCmps) {
+    const group = localEntries.filter((e) => e.compartmentId === cmp);
+    recordAccessLogEntry(
+      db,
+      nowMs,
+      {
+        actorId: ctx.actorId,
+        operation: "search_memory",
+        layer: "L2",
+        callerSpaceId: ctx.spaceId,
+        callerConversationId: ctx.conversationId,
+        targetSpaceId: group[0]?.spaceId ?? null,
+        targetCompartmentId: cmp,
+        crossSpace: false,
+        allowed: true,
+        resultCount: group.length,
+      },
+      linkCp,
+    );
+  }
 }
