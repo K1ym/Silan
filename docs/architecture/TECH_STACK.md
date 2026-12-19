@@ -56,8 +56,24 @@ To prevent Ring-0 cryptographic erasure from conflicting with fast Ring-1.5 rela
 | Multi-Provider LLM (`S1/S2`) | `@earendil-works/pi-ai` (MIT) | Unified streaming, thinking effort, prompt-cache accounting, cost telemetry across providers | Wrapped in `ModelPort`; official `openai` / `@anthropic-ai/sdk` / `@google/genai` (Apache-2.0) kept as direct fallback |
 | Local Storage & Search | Node.js built-in `node:sqlite` + FTS5 (`sqlite-vec` MIT/Apache optional later) | Zero native C++ build fragility; clean WAL/VACUUM/secure_delete control | Phase 1 uses FTS5 + decay + structural predicates; reserve `memory_embeddings` table without bundling ONNX |
 | Heavy Executors (`v0.4–v0.5`) | `@openai/codex-sdk` (Apache-2.0), `@earendil-works/pi-coding-agent` (MIT), `@agentclientprotocol/sdk` (Apache-2.0), `@playwright/mcp` (Apache-2.0), `@modelcontextprotocol/sdk` (MIT) | Official/clean SDKs behind `ExecutorPort`; **note**: `@anthropic-ai/claude-agent-sdk` uses commercial terms—bridge via optional CLI subprocess, never hard-coupled core dep | External CLIs become optional heavy tools once `S2` ships in `v0.5` |
-| Frontend (`apps/web`, post-prototype approval) | `react` 19 + `vite` 8 + `tailwindcss` 4 + `@tiptap/core` (MIT) + `@codemirror/state` (MIT) | MIT-clean, lightweight, full visual craft control | Canonical note data stays in `packages/notes`; editor is a swappable view |
+| Frontend (`apps/web`, post-prototype approval) | `react` 19 + `vite` 8 + `tailwindcss` 4 + `@tiptap/core` (MIT) + `@codemirror/state` (MIT) | MIT-clean, lightweight, full visual craft control | Canonical note data stays in `packages/notes`; editor is a swappable view; create `apps/web/AGENTS.md` once prototypes are approved |
+| Frontend State & Server Cache (`apps/web`) | `@tanstack/react-query` (MIT) + `zustand` (MIT) | Eliminates hand-rolled `useEffect` fetch caches, ad-hoc pub/sub stores, and unnecessary heavy stream frameworks (e.g., RxJS) | All daemon calls still go through typed `packages/contracts`; no direct SQLite/executor access |
+| Frontend UI Primitives & Lists (`apps/web`) | `@base-ui/react` or `radix-ui` (MIT) + `@tanstack/react-virtual` (MIT) | Battle-tested accessible dialogs/popovers/menus/focus traps and high-density virtualized timelines | Headless primitives styled purely via Tailwind 4 tokens |
+| Frontend Realtime & SSE (`apps/web`) | `partysocket` (MIT) + `eventsource-parser` (MIT) | Reliable WS reconnection/backoff and spec-compliant SSE framing | Paired with Silan's monotonic cursor catch-up protocol (`WsHub`) |
 | Desktop Thin Shell (`v1.0`) | Default **Electron** (MIT), decoupled over HTTP/WS | Daemon is Node.js; Electron avoids cross-OS WebView/IME bugs (Tauri 2) and dual sidecar signing | Shell `<= 300` LOC; replaceable without touching daemon or web |
+
+### 3.1 Commodity Adoption Defaults (Outside Ring-0/1)
+
+> **Policy (Approved by Lev, 2026-12-19)**: Ring-0 (`packages/kernel`) and Ring-1 (`packages/vm`) remain strictly zero-dependency. New code in Ring-1.5 / Ring-2 / CLI MUST adopt these defaults (or an equivalent permissive-licensed library approved in the Plan's **Build vs. Adopt** table). Existing pre-policy modules (`clipper/html-extract.ts`, `clipper/ssrf-guard.ts`, `ime/dpop.ts`, `notes/markdown.ts`, `cognition/regex-guard.ts`, `cli/argv.ts`) are migrated only in dedicated tasks—never via drive-by rewrites.
+
+| Commodity Concern | Default Package & License | Notes |
+| :--- | :--- | :--- |
+| JWT / JWS / DPoP (`RFC 7515/9449`) | `jose` (MIT, zero-dep) | Avoid hand-rolled base64url/JWS parsers and signature plumbing |
+| HTML Extraction & HTML→Markdown | `@mozilla/readability` (Apache-2.0) + `linkedom` (ISC) + `turndown` (MIT) | Avoid hand-rolled entity decoders and tag scanners |
+| Markdown Parsing / AST | `marked` or `remark-parse` (MIT) | Prefer real AST/lexer over line-by-line regex parsers |
+| IP / CIDR Classification & Safe HTTP | `ipaddr.js` (MIT) + `undici` custom `Dispatcher` (MIT) | Avoid custom IPv4/IPv6 bitmask tables and redirect loops |
+| CLI Argument Parsing | Node.js built-in `node:util` `parseArgs` (or `citty` / `commander`, MIT) | Avoid manually maintained flag sets |
+| Safe User Pattern Matching | Exact/prefix/FTS5 predicates first; `redos-detector` (MIT) or `re2` (BSD) if user regex is required | Avoid hand-rolled static ReDoS analyzers |
 
 ---
 

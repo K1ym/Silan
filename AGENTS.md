@@ -17,7 +17,7 @@
 - **Reversible vs. irreversible decisions.** Decide reversible local details autonomously; stop and confirm before irreversible contract, schema, data, or architecture forks.
 - **No fake green or silent degradation.** Never mock away the core invariant under test, skip failing tests, weaken verification harnesses, or report unverified/degraded paths as guaranteed. State what cannot be tested plainly.
 - **Scope & kernel stop-loss.** Out-of-scope ideas go to the roadmap parking lot. Post-freeze kernel changes require a concrete failing repro from upper layers.
-- **Clean adoption.** Prefer thin wrappers over official/clean SDKs; never wholesale-copy legacy code.
+- **Clean adoption, never hand-roll commodities.** Ring-0/1 stay zero-dep; outside Ring-0/1, default to mature, permissive-licensed libraries behind thin ports instead of hand-rolling parsers, protocols, crypto, state sync, or UI primitives, and never wholesale-copy legacy code.
 
 ## Meta-Rule (Preventing Rule Rot)
 - **Mechanize over prose.** If a mistake is repeatable, add a test/lint/type gate instead of appending another line here.

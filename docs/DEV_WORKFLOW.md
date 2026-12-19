@@ -13,12 +13,14 @@
    - Single concrete goal
    - Explicit Non-Goals (>= 2)
    - Exact green command + real end-to-end verification path
-2. **Contract & Prototype First**:
+2. **Contract, Plan & Prototype First**:
    - Backend/cross-layer work updates TypeScript schemas (`packages/contracts`) or SQLite migrations before implementation.
+   - **Plan-Stage Anti-Hand-Rolling Gate (Approved by Lev, 2026-12-19)**: Every milestone, new subsystem, or `apps/web` plan MUST include a **Build vs. Adopt** table mapping each non-trivial technical concern (parsing, protocols/auth, network guards, client state/cache, event streams, UI primitives) to either a verified permissive-licensed library in `docs/architecture/TECH_STACK.md` or an explicit exemption (Ring-0/1 zero-dep invariant, or Silan-specific glue `<= 100 LOC`). Before implementation begins, run a **fresh-context independent Plan Review** (`delegate_task`, bounded to 1–2 passes) specifically checking whether the plan's spec, constraints, or acceptance cases nudge execution agents into hand-rolling commodities.
    - **Frontend Prototype-First Rule (Approved by Lev, 2026-12-17)**: Do NOT write React UI code in `apps/web/` until high-fidelity interactive HTML prototypes (desktop `1280px` + mobile `390px`, light & dark, realistic high-density content) are reviewed and explicitly approved by Lev.
 3. **Isolated Execution**: Run in an isolated branch/worktree; record newly discovered ideas in `docs/architecture/ROADMAP.md` Parking Lot.
 4. **Tiered Verification Gates (Mandatory Red-Team Acceptance Rule — Approved by Lev, 2026-12-17)**:
    - **Universal Version Acceptance Gate**: **Every version/milestone's feature delivery MUST pass an independent cross-model Red-Team subagent (`delegate_task`) review (`APPROVE`, 0 blocking) before acceptance, merge to `main`, or tagging.** No self-certification.
+   - **Code-Stage Anti-Hand-Rolling Audit (Approved by Lev, 2026-12-19)**: Every Red-Team review MUST flag any newly introduced `> 100 LOC` hand-rolled commodity infrastructure outside Ring-0/1 (parsers, crypto/JWT, CIDR/SSRF, CLI arg parsing, UI primitives, fetch/cache/reconnect loops) lacking an approved Plan exemption as a **blocking** finding.
    - **L1 (Ring-1.5 Cognition / Ring-2 Ports / UI changes)**: Layer unit tests + `npm run test:boundary` + real end-to-end verification pass + **independent cross-model Red-Team subagent `APPROVE`** before version acceptance.
    - **L2 (Ring-0 Kernel / Ring-1 VM / security, erasure, 2PC invariants)**: Full `npm test` (boundary + fault injection + physical edges + 100k properties + SQLite fuzzing) + **independent cross-model Red-Team subagent `APPROVE`**.
    - **L3 (Milestone Freeze / Tag)**: Full `npm test` + 3-layer end-to-end verification + **independent Red-Team subagent `APPROVE`** + real dogfooding pass + `KERNEL_LIMITS.md` honesty audit.
