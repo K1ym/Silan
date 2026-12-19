@@ -43,7 +43,7 @@ import {
   isCompartmentShreddedAnywhere,
   isSpaceCompartmentShredded,
 } from "./runtime-basis.ts";
-import { resolveMemoryReadAccess } from "./runtime-bot-turn.ts";
+import { collectLiveMemoryExclusions, resolveMemoryReadAccess } from "./runtime-bot-turn.ts";
 import type { DaemonAuthContext } from "./types.ts";
 
 export { evaluateMemoryClosureForEntry, searchMemoryWithLineageExpansion };
@@ -311,7 +311,7 @@ export function upsertMemoryWithProvenance(
       spaceId: entry.spaceId ?? null,
       entityId: entry.id,
       authorityEpoch: deps.kernel.getAuthorityEpoch(),
-      payload: { compartmentId: entry.compartmentId, scope: entry.scope, layer: entry.layer, revision: entry.revision, truthRecordId, truthVerified: true },
+      payload: { compartmentId: entry.compartmentId, scope: entry.scope, layer: entry.layer, revision: entry.revision, truthRecordId, truthVerified: true, ...(entry.botId ? { botId: entry.botId } : {}) },
     });
     if (edges.length > 0) {
       deps.store.emitEvent({
@@ -319,7 +319,7 @@ export function upsertMemoryWithProvenance(
         spaceId: entry.spaceId ?? null,
         entityId: entry.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { newMemoryId: entry.id, lineageId: entry.lineageId, revision: entry.revision, truthRecordId, edgeCount: edges.length },
+        payload: { newMemoryId: entry.id, lineageId: entry.lineageId, revision: entry.revision, truthRecordId, edgeCount: edges.length, ...(entry.botId ? { botId: entry.botId } : {}) },
       });
     }
     return { ok: true, entry, edges };
@@ -443,7 +443,7 @@ export function registerLineageRoutes(
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
         payload: {
           sourceMemoryId: source.id, newMemoryId: entry.id, lineageId: entry.lineageId,
-          revision: entry.revision, truthRecordId, edgeCount: edges.length, ...(body.note ? { note: body.note } : {}),
+          revision: entry.revision, truthRecordId, edgeCount: edges.length, ...(entry.botId ? { botId: entry.botId } : {}), ...(body.note ? { note: body.note } : {}),
         },
       });
       return c.json({ entry, previousMemoryId: source.id, truthRecordId, edges }, 201);
@@ -492,7 +492,7 @@ export function registerLineageRoutes(
       spaceId: entry.spaceId ?? null,
       entityId: entry.id,
       authorityEpoch: deps.kernel.getAuthorityEpoch(),
-      payload: { compartmentId: entry.compartmentId, revision: entry.revision, truthRecordId, truthVerified: true },
+      payload: { compartmentId: entry.compartmentId, revision: entry.revision, truthRecordId, truthVerified: true, ...(entry.botId ? { botId: entry.botId } : {}) },
     });
     return c.json({ entry, previousMemoryId: source.id, truthRecordId, alreadyVerified: false }, 201);
   });
@@ -536,18 +536,22 @@ export function registerLineageRoutes(
     if (!entry) return c.json({ error: "MemoryNotFound" }, 404);
 
     const rawAllowCross = c.req.query("allowCrossSpace");
-    const closureCtx: MemoryAccessContext =
+    const brainExcl =
       isUnrestrictedHuman(auth) && rq.ctx.callerMode !== "bot" && !rq.ctx.botId && rawAllowCross !== "false"
-        ? {
-            ...rq.ctx,
-            callerMode: rq.ctx.callerMode ?? "silan_brain",
-            allowCrossSpace: true,
-            includeAllBots: true,
-            excludedCompartmentIds: [
-              ...new Set([...(rq.ctx.excludedCompartmentIds ?? []), ...deps.store.bots.getExcludedBotCompartmentIds()]),
-            ],
-          }
-        : rq.ctx;
+        ? collectLiveMemoryExclusions(deps, { callerMode: "silan_brain" })
+        : null;
+    const closureCtx: MemoryAccessContext = brainExcl
+      ? {
+          ...rq.ctx,
+          callerMode: rq.ctx.callerMode ?? "silan_brain",
+          allowCrossSpace: true,
+          includeAllBots: true,
+          excludedCompartmentIds: [
+            ...new Set([...(rq.ctx.excludedCompartmentIds ?? []), ...(brainExcl.excludedCompartmentIds ?? [])]),
+          ],
+          excludedBotIds: [...new Set([...(rq.ctx.excludedBotIds ?? []), ...(brainExcl.excludedBotIds ?? [])])],
+        }
+      : rq.ctx;
     return c.json({ closure: evaluateMemoryClosureForEntry(deps, entry, closureCtx) });
   });
 }

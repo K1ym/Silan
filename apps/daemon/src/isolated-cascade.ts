@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { IsolatedRunMeta } from "../../../packages/contracts/src/index.ts";
 import type { HoldShredState, Microkernel } from "../../../packages/kernel/src/index.ts";
 import type { KekManager } from "../../../packages/secrets/src/index.ts";
+import { inspectRing0RecordsByIds } from "./shred-bot-records.ts";
 import type { DaemonStore } from "./store.ts";
 import {
   isIsolatedCompartmentId,
@@ -531,9 +532,10 @@ export function recoverPendingShredsOnStartup(
   for (const pending of deps.store.listPendingShredCompartments()) {
     if (isIsolatedCompartmentId(pending.compartmentId)) continue;
     try {
-      const heldSurviving = inspectRing0RecordsDirect(deps.kernel.dbPath, pending.compartmentId).filter(
-        (r) => r.holdShredState !== "Shredded" && r.activeHolds > 0,
-      );
+      const heldSurviving = [
+        ...inspectRing0RecordsDirect(deps.kernel.dbPath, pending.compartmentId),
+        ...inspectRing0RecordsByIds(deps.kernel.dbPath, pending.pendingRecordIds),
+      ].filter((r) => r.holdShredState !== "Shredded" && r.activeHolds > 0);
       const heldChildren = hasActiveChildIsolatedHolds(deps.kernel.dbPath, deps.store, pending.compartmentId);
       if (heldSurviving.length === 0 && heldChildren.length === 0) {
         runParentShred(pending.compartmentId);

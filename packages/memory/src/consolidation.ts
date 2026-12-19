@@ -2,6 +2,14 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { CompartmentIdSchema, IdSchema } from "../../contracts/src/common.ts";
 import { ConsolidationBudgetSchema } from "../../contracts/src/v03-cognition.ts";
+import {
+  assertConflictUndoNotExcluded,
+  assertUndoRowsNotExcluded,
+  buildConsolidationExclusionSql,
+  purgeCompartmentConsolidationInTx,
+  restoreEntryRowInTx,
+  type ConsolidationExclusionOpts,
+} from "./consolidation-guards.ts";
 import { upsertMemoryEntryInTx } from "./mutations.ts";
 import { findMatchingSuppression, normalizeForMatch } from "./query.ts";
 import { mapConflictCandidateRow, mapConsolidationBatchRow, mapMemoryEntryRow } from "./schema.ts";
@@ -212,22 +220,18 @@ export function listConsolidationBatches(
   return rows.map(mapConsolidationBatchRow);
 }
 
-/**
- * Same-transaction purge hook invoked during compartment crypto-shred.
- * Wipes all conflict candidates and batch undo snapshots and records a non-resurrection tombstone.
- */
-export function purgeCompartmentConsolidationInTx(db: DatabaseSync, compartmentId: string, now: number): void {
-  const valid = CompartmentIdSchema.parse(compartmentId);
-  db.prepare(`DELETE FROM memory_conflict_candidates WHERE compartment_id = ?`).run(valid);
-  db.prepare(`DELETE FROM memory_consolidation_batch_items WHERE compartment_id = ?`).run(valid);
-  db.prepare(`DELETE FROM memory_consolidation_batches WHERE compartment_id = ?`).run(valid);
-  db.prepare(`INSERT OR REPLACE INTO memory_shredded_compartments(compartment_id, shredded_at_ms) VALUES (?, ?)`).run(valid, now);
-}
+export { purgeCompartmentConsolidationInTx };
 
 function queryActiveConsolidationRows(
   db: DatabaseSync,
   now: number,
-  opts: { compartmentId?: string; spaceId?: string; layer?: "L2" },
+  opts: {
+    compartmentId?: string;
+    spaceId?: string;
+    layer?: "L2";
+    excludedCompartmentIds?: readonly string[];
+    excludedBotIds?: readonly string[];
+  },
 ): MemoryEntryRow[] {
   const where: string[] = [
     `is_head = 1`,
@@ -242,40 +246,12 @@ function queryActiveConsolidationRows(
   if (opts.compartmentId) { where.push(`compartment_id = ?`); params.push(opts.compartmentId); }
   if (opts.spaceId) { where.push(`space_id = ?`); params.push(opts.spaceId); }
   if (opts.layer) { where.push(`layer = ?`); params.push(opts.layer); }
+  const exclSql = buildConsolidationExclusionSql(opts);
+  where.push(...exclSql.clauses);
+  params.push(...exclSql.params);
   return db
     .prepare(`SELECT * FROM memory_entries WHERE ${where.join(" AND ")} ORDER BY recorded_at ASC, id ASC`)
     .all(...params) as unknown as MemoryEntryRow[];
-}
-
-function restoreEntryRowInTx(db: DatabaseSync, prev: MemoryEntryRow): void {
-  const exists = db.prepare(`SELECT id FROM memory_entries WHERE id = ?`).get(prev.id) as { id: string } | undefined;
-  if (exists) {
-    db.prepare(`UPDATE memory_entries SET is_head = ?, superseded_at = ?, decay_score = ?, lifecycle_state = ?, archived_at_ms = ?, pre_archive_decay_score = ? WHERE id = ?`).run(
-      prev.is_head, prev.superseded_at, prev.decay_score, prev.lifecycle_state ?? "active", prev.archived_at_ms ?? null, prev.pre_archive_decay_score ?? null, prev.id,
-    );
-  } else {
-    db.prepare(
-      `INSERT INTO memory_entries(
-         id, lineage_id, revision, is_head, compartment_id, scope, space_id, conversation_id, bot_id,
-         layer, title, content, valid_from, valid_until, expires_at, recorded_at, superseded_at,
-         provenance, world_scope, evidence_quote, source_ref, confidence, pinned, decay_score,
-         lifecycle_state, archived_at_ms, pre_archive_decay_score, tags_json, truth_record_id, truth_verified
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      prev.id, prev.lineage_id, prev.revision, prev.is_head, prev.compartment_id, prev.scope, prev.space_id,
-      prev.conversation_id, prev.bot_id, prev.layer, prev.title, prev.content, prev.valid_from, prev.valid_until,
-      prev.expires_at, prev.recorded_at, prev.superseded_at, prev.provenance, prev.world_scope, prev.evidence_quote,
-      prev.source_ref, prev.confidence, prev.pinned, prev.decay_score, prev.lifecycle_state ?? "active",
-      prev.archived_at_ms ?? null, prev.pre_archive_decay_score ?? null, prev.tags_json, prev.truth_record_id, prev.truth_verified ?? 0,
-    );
-  }
-  db.prepare(`DELETE FROM memory_fts WHERE entry_id = ?`).run(prev.id);
-  if (prev.is_head === 1) {
-    const tags = JSON.parse(prev.tags_json) as string[];
-    db.prepare(
-      `INSERT INTO memory_fts(entry_id, compartment_id, title, content, tags, evidence_quote) VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(prev.id, prev.compartment_id, prev.title, prev.content, tags.join(" "), prev.evidence_quote);
-  }
 }
 
 /**
@@ -322,7 +298,13 @@ export function runIdleConsolidationInTx(
   };
 
   // Pass 1: Long L2 summary backfill
-  const longL2Rows = queryActiveConsolidationRows(db, now, { compartmentId: compartmentFilter, spaceId: spaceFilter, layer: "L2" });
+  const longL2Rows = queryActiveConsolidationRows(db, now, {
+    compartmentId: compartmentFilter,
+    spaceId: spaceFilter,
+    layer: "L2",
+    excludedCompartmentIds: input.excludedCompartmentIds,
+    excludedBotIds: input.excludedBotIds,
+  });
   for (const row of longL2Rows) {
     const entry = mapMemoryEntryRow(row);
     if (findMatchingSuppression(db, entry) !== null) { skippedSuppressedCount += 1; continue; }
@@ -368,7 +350,12 @@ export function runIdleConsolidationInTx(
 
   // Pass 2: Boundary-scoped conflict detection & low-risk near-duplicate clustering
   if (stoppedReason === "completed") {
-    const activeRows = queryActiveConsolidationRows(db, now, { compartmentId: compartmentFilter, spaceId: spaceFilter });
+    const activeRows = queryActiveConsolidationRows(db, now, {
+      compartmentId: compartmentFilter,
+      spaceId: spaceFilter,
+      excludedCompartmentIds: input.excludedCompartmentIds,
+      excludedBotIds: input.excludedBotIds,
+    });
     const byGroup = new Map<string, Array<{ row: MemoryEntryRow; entry: ProjectedMemoryEntry }>>();
     for (const row of activeRows) {
       const entry = mapMemoryEntryRow(row);
@@ -499,7 +486,12 @@ export function runIdleConsolidationInTx(
  * Atomically restores exact prior memory entries and FTS5 index from a consolidation batch,
  * refusing to resurrect shredded compartments or entries matched by active suppressions.
  */
-export function undoConsolidationBatchInTx(db: DatabaseSync, batchId: string, now: number): UndoConsolidationResult {
+export function undoConsolidationBatchInTx(
+  db: DatabaseSync,
+  batchId: string,
+  now: number,
+  opts?: ConsolidationExclusionOpts,
+): UndoConsolidationResult {
   const validBatchId = IdSchema.parse(batchId);
   const batchRow = db.prepare(`SELECT * FROM memory_consolidation_batches WHERE batch_id = ?`).get(validBatchId) as
     | ConsolidationBatchRow
@@ -513,13 +505,16 @@ export function undoConsolidationBatchInTx(db: DatabaseSync, batchId: string, no
   if (batchRow.compartment_id && isCompartmentShredded(db, batchRow.compartment_id)) {
     throw new ConsolidationBatchError(validBatchId, `Compartment '${batchRow.compartment_id}' was shredded`);
   }
+  if (batchRow.compartment_id) {
+    assertUndoRowsNotExcluded(validBatchId, batchRow.compartment_id, [], opts);
+  }
 
   const items = db
     .prepare(`SELECT * FROM memory_consolidation_batch_items WHERE batch_id = ? ORDER BY id DESC`)
     .all(validBatchId) as unknown as ConsolidationBatchItemRow[];
   const expectedActions = batchRow.summarized_count + batchRow.merged_cluster_count + batchRow.conflict_candidate_count;
-  if (expectedActions > 0 && items.length === 0) {
-    throw new ConsolidationBatchError(validBatchId, "Batch undo snapshots were purged by compartment shred; cannot resurrect erased entries");
+  if (expectedActions > 0 && items.length < expectedActions) {
+    throw new ConsolidationBatchError(validBatchId, "Batch undo snapshots were purged by compartment shred or deletion; cannot resurrect erased entries");
   }
 
   const restoredEntryIds: string[] = [];
@@ -533,8 +528,10 @@ export function undoConsolidationBatchInTx(db: DatabaseSync, batchId: string, no
     }
     const createdIds = JSON.parse(item.created_ids_json) as string[];
     const beforeRows = JSON.parse(item.before_rows_json) as MemoryEntryRow[];
+    assertUndoRowsNotExcluded(validBatchId, item.compartment_id, beforeRows, opts);
 
     if (item.action_kind === "conflict") {
+      assertConflictUndoNotExcluded(db, validBatchId, createdIds, opts);
       for (const cid of createdIds) {
         const del = db.prepare(`DELETE FROM memory_conflict_candidates WHERE id = ?`).run(cid);
         if (Number(del.changes) > 0) removedConflictIds.push(cid);
@@ -560,7 +557,10 @@ export function undoConsolidationBatchInTx(db: DatabaseSync, batchId: string, no
 
     for (const prev of beforeRows) {
       const curPrev = db.prepare(`SELECT lifecycle_state FROM memory_entries WHERE id = ?`).get(prev.id) as { lifecycle_state?: string } | undefined;
-      if (curPrev?.lifecycle_state === "archived") {
+      if (!curPrev) {
+        throw new ConsolidationBatchError(validBatchId, `Source entry '${prev.id}' was deleted; undo aborted to prevent resurrection`);
+      }
+      if (curPrev.lifecycle_state === "archived") {
         throw new ConsolidationBatchError(validBatchId, `Source entry '${prev.id}' was archived; undo aborted to prevent resurrection`);
       }
       const maxOther = (

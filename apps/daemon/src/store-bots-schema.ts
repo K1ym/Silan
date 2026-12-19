@@ -12,10 +12,17 @@ import {
   type Bot,
   type CreateWorkstreamBindingInput,
   type SpaceBot,
+  type SpeakerAttribution,
   type WorkstreamBinding,
 } from "../../../packages/contracts/src/index.ts";
 import { CompartmentShreddedError } from "../../../packages/memory/src/index.ts";
-import { isDaemonCompartmentShreddedInDb, type StoreTxHelpers } from "./store-ext.ts";
+import {
+  collectDaemonExcludedState,
+  filterExcludedCitations,
+  isDaemonCompartmentShreddedInDb,
+  type StoreTxHelpers,
+} from "./store-ext.ts";
+import { safeParseJson, type ChatTurnCitation } from "./store-mappers.ts";
 
 export interface BotRow {
   id: string;
@@ -82,6 +89,9 @@ export interface BotChatTurnRecord {
   provider: string | null;
   modelId: string | null;
   harness: Bot["defaultHarness"];
+  speaker?: SpeakerAttribution | null;
+  mode?: "model" | "local_context_only" | null;
+  citations?: ChatTurnCitation[];
   createdAtMs: number;
 }
 
@@ -241,6 +251,9 @@ export function initBotStoreSchema(db: DatabaseSync): void {
       provider TEXT,
       model_id TEXT,
       harness TEXT NOT NULL DEFAULT 'model',
+      speaker_json TEXT,
+      mode TEXT,
+      citations_json TEXT,
       created_at_ms INTEGER NOT NULL
     );
 
@@ -352,8 +365,8 @@ export function recordBotChatTurnInDb(
   db.prepare(
     `INSERT INTO bot_chat_turns(
        id, bot_id, compartment_id, conversation_id, turn_weight,
-       user_prompt, assistant_reply, provider, model_id, harness, created_at_ms
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       user_prompt, assistant_reply, provider, model_id, harness, speaker_json, mode, citations_json, created_at_ms
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.id,
     input.botId,
@@ -365,6 +378,9 @@ export function recordBotChatTurnInDb(
     input.provider,
     input.modelId,
     input.harness,
+    input.speaker !== undefined && input.speaker !== null ? JSON.stringify(input.speaker) : null,
+    input.mode ?? null,
+    input.citations !== undefined ? JSON.stringify(input.citations) : null,
     input.createdAtMs,
   );
   return input;
@@ -377,6 +393,7 @@ export function listBotChatTurnsInDb(
   limit = 12,
 ): BotChatTurnRecord[] {
   const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+  const excluded = collectDaemonExcludedState(db);
   const rows = db
     .prepare(
       `SELECT * FROM bot_chat_turns
@@ -395,6 +412,9 @@ export function listBotChatTurnsInDb(
     provider: string | null;
     model_id: string | null;
     harness: Bot["defaultHarness"];
+    speaker_json?: string | null;
+    mode?: string | null;
+    citations_json?: string | null;
     created_at_ms: number;
   }>;
   return rows.reverse().map((r) => ({
@@ -408,6 +428,9 @@ export function listBotChatTurnsInDb(
     provider: r.provider,
     modelId: r.model_id,
     harness: r.harness,
+    speaker: safeParseJson<SpeakerAttribution | null>(r.speaker_json, null),
+    mode: r.mode === "model" || r.mode === "local_context_only" ? r.mode : null,
+    citations: filterExcludedCitations(safeParseJson<ChatTurnCitation[]>(r.citations_json, []), excluded),
     createdAtMs: r.created_at_ms,
   }));
 }

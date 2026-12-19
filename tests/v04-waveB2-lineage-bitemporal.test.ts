@@ -785,9 +785,24 @@ test("V04B2-3: True bitemporal queries (validAtMs + asOfRecordedMs half-open bou
     assert.equal(brainHistRes.status, 200);
     assert.equal((brainHistRes.json.hits as unknown[]).length, 0, "shareWithBrain=false MUST dominate historical queries");
 
-    // 4) Physical shred dominates historical bitemporal queries!
+    // 4) Physical shred dominates historical bitemporal queries (410 for explicit shredded spaceId, 0 hits cross-space)!
     assert.equal((await apiJson(daemon.url, tok, "POST", "/api/compartments/cmp_spc_bitemp/shred")).status, 200);
-    assert.equal((await searchBt({ query: "BetaModernRuntime", validAtMs: 1_002_500, asOfRecordedMs: 1_002_500 })).length, 0);
+    const postShredDirect = await apiJson(daemon.url, tok, "POST", "/api/memory/search", {
+      spaceId: "spc_bitemp",
+      query: "BetaModernRuntime",
+      validAtMs: 1_002_500,
+      asOfRecordedMs: 1_002_500,
+    });
+    assert.equal(postShredDirect.status, 410, "Direct memory search on shredded spaceId must fail closed with 410");
+    const postShredCross = await apiJson(daemon.url, tok, "POST", "/api/memory/search", {
+      callerMode: "silan_brain",
+      allowCrossSpace: true,
+      query: "BetaModernRuntime",
+      validAtMs: 1_002_500,
+      asOfRecordedMs: 1_002_500,
+    });
+    assert.equal(postShredCross.status, 200);
+    assert.equal((postShredCross.json.hits as unknown[]).length, 0);
   } finally {
     await daemon.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

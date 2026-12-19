@@ -13,7 +13,6 @@ import {
   RevisionConflictError,
   type NoteEditOp,
 } from "../../../packages/notes/src/index.ts";
-import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
 import {
   deriveActorId,
   isUnrestrictedHuman,
@@ -22,6 +21,7 @@ import {
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
 import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
+import { getScannerForAuth } from "./runtime-tools.ts";
 import type { DaemonAuthContext } from "./types.ts";
 
 const NoteBlockKindSchema = z.enum(NOTE_BLOCK_KINDS);
@@ -189,10 +189,8 @@ export function registerNoteRoutes(
   app: Hono<{ Variables: DaemonVariables }>,
   deps: DaemonRouterDeps,
 ): void {
-  const patternOnlyScanner = new PreSendSecretScanner();
-
   const scanText = (auth: DaemonAuthContext, spaceId: string, source: string, text: string) => {
-    const scanner = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
+    const scanner = getScannerForAuth(deps, auth);
     const scanRes = scanner.scan(text);
     if (!scanRes.clean) {
       deps.store.emitEvent({
@@ -210,13 +208,21 @@ export function registerNoteRoutes(
     if (routeSpaceId) {
       const scope = resolveAuthorizedSpaceId(auth, routeSpaceId);
       if (!scope.ok) return { ok: false as const, res: c.json({ error: scope.error }, scope.status) };
-      if (!deps.store.getSpace(routeSpaceId)) return { ok: false as const, res: c.json({ error: "SpaceNotFound" }, 404) };
+      const space = deps.store.getSpace(routeSpaceId);
+      if (!space) return { ok: false as const, res: c.json({ error: "SpaceNotFound" }, 404) };
+      if (isSpaceCompartmentShredded(deps, space)) {
+        return { ok: false as const, res: c.json({ error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` }, 410) };
+      }
       return { ok: true as const, spaceId: routeSpaceId };
     }
     const existing = deps.noteStore.getNote(noteId);
     if (!existing) return { ok: false as const, res: c.json({ error: "NoteNotFound" }, 404) };
     const scope = resolveAuthorizedSpaceId(auth, existing.spaceId);
     if (!scope.ok) return { ok: false as const, res: c.json({ error: scope.error }, scope.status) };
+    const space = deps.store.getSpace(existing.spaceId);
+    if (space && isSpaceCompartmentShredded(deps, space)) {
+      return { ok: false as const, res: c.json({ error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` }, 410) };
+    }
     return { ok: true as const, spaceId: existing.spaceId };
   };
 
@@ -298,7 +304,11 @@ export function registerNoteRoutes(
     const spaceId = c.req.param("spaceId");
     const scope = resolveAuthorizedSpaceId(c.get("auth"), spaceId);
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    if (!deps.store.getSpace(spaceId)) return c.json({ error: "SpaceNotFound" }, 404);
+    const space = deps.store.getSpace(spaceId);
+    if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    if (isSpaceCompartmentShredded(deps, space)) {
+      return c.json({ error: `CompartmentShredded: compartment '${space.compartmentId}' was crypto-shredded` }, 410);
+    }
     const notes = deps.noteStore.listNotes({ spaceId });
     return c.json({ notes });
   });
@@ -326,10 +336,6 @@ export function registerNoteRoutes(
     if (!noteId) return c.json({ error: "NoteNotFound" }, 404);
     const resolved = resolveNoteAndSpace(c, noteId, routeSpaceId);
     if (!resolved.ok) return resolved.res;
-    const targetSpace = deps.store.getSpace(resolved.spaceId);
-    if (targetSpace && isSpaceCompartmentShredded(deps, targetSpace)) {
-      return c.json({ error: `CompartmentShredded: compartment '${targetSpace.compartmentId}' was crypto-shredded` }, 410);
-    }
 
     const rawRead = await readRawJsonBody(c.req.raw);
     if (!rawRead.ok) return c.json({ error: rawRead.error }, 400);
@@ -411,10 +417,6 @@ export function registerNoteRoutes(
     if (!noteId) return c.json({ error: "NoteNotFound" }, 404);
     const resolved = resolveNoteAndSpace(c, noteId, routeSpaceId);
     if (!resolved.ok) return resolved.res;
-    const targetSpace = deps.store.getSpace(resolved.spaceId);
-    if (targetSpace && isSpaceCompartmentShredded(deps, targetSpace)) {
-      return c.json({ error: `CompartmentShredded: compartment '${targetSpace.compartmentId}' was crypto-shredded` }, 410);
-    }
 
     const rawRead = await readRawJsonBody(c.req.raw);
     if (!rawRead.ok) return c.json({ error: rawRead.error }, 400);
@@ -499,4 +501,40 @@ export function registerNoteRoutes(
   app.get("/api/spaces/:spaceId/notes/:noteId/sections/:sectionId", (c) => handleReadSection(c, c.req.param("spaceId")));
   app.get("/api/notes/:noteId/sections", (c) => handleListSections(c));
   app.get("/api/notes/:noteId/sections/:sectionId", (c) => handleReadSection(c));
+
+  const handleDeleteNote = (c: Context<{ Variables: DaemonVariables }>, routeSpaceId?: string) => {
+    const auth = c.get("auth");
+    if (!auth.isHuman) {
+      return c.json({ error: "SovereignGateDenied: deleting notes requires human authority" }, 403);
+    }
+    const noteId = c.req.param("noteId");
+    if (!noteId) return c.json({ error: "NoteNotFound" }, 404);
+    const resolved = resolveNoteAndSpace(c, noteId, routeSpaceId);
+    if (!resolved.ok) return resolved.res;
+    try {
+      const deletedNote = deps.noteStore.deleteNote(noteId, resolved.spaceId);
+      const { deletedMarginNotes } = deps.marginNoteStore.deleteMarginNotesForNote(noteId, {
+        spaceId: resolved.spaceId,
+      });
+      deps.store.emitEvent({
+        type: "note.deleted",
+        spaceId: resolved.spaceId,
+        entityId: noteId,
+        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        payload: { deletedBlocks: deletedNote.deletedBlocks, deletedMarginNotes },
+      });
+      return c.json({
+        deleted: true,
+        noteId,
+        spaceId: resolved.spaceId,
+        deletedBlocks: deletedNote.deletedBlocks,
+        deletedMarginNotes,
+      });
+    } catch (err) {
+      return mapNoteError(c, err);
+    }
+  };
+
+  app.delete("/api/spaces/:spaceId/notes/:noteId", (c) => handleDeleteNote(c, c.req.param("spaceId")));
+  app.delete("/api/notes/:noteId", (c) => handleDeleteNote(c));
 }

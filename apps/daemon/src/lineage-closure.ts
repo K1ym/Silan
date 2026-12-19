@@ -22,8 +22,8 @@ import {
 } from "../../../packages/memory/src/index.ts";
 import { deriveActorId, isUnrestrictedHuman } from "./route-helpers.ts";
 import type { DaemonRouterDeps } from "./routes.ts";
-import { isCompartmentShreddedAnywhere } from "./runtime-basis.ts";
-import { resolveMemoryReadAccess } from "./runtime-bot-turn.ts";
+import { isBotCompartmentShredded, isCompartmentShreddedAnywhere } from "./runtime-basis.ts";
+import { collectLiveMemoryExclusions, resolveMemoryReadAccess } from "./runtime-bot-turn.ts";
 import { DAEMON_PORT_ID, HUMAN_PORT_ID, type DaemonAuthContext } from "./types.ts";
 
 export interface Ring0ClosureSnapshot {
@@ -94,6 +94,7 @@ export function buildClosureState(deps: DaemonRouterDeps, ctx: MemoryAccessConte
   const includeArchived = normCtx.disclosure.includeArchived;
   const effectiveNowMs = normCtx.validAtMs ?? ctx.asOfMs ?? deps.nowMs();
 
+  const seenVerifiedTruthIds = new Set<string>();
   const memRows = cogDb
     .prepare(`SELECT * FROM memory_entries WHERE truth_record_id IS NOT NULL AND truth_verified = 1`)
     .all() as unknown as MemoryEntryRow[];
@@ -102,6 +103,7 @@ export function buildClosureState(deps: DaemonRouterDeps, ctx: MemoryAccessConte
     if (!trId) continue;
     const rec = snapshot.records.get(trId);
     if (!rec || rec.compartment !== row.compartment_id) continue;
+    seenVerifiedTruthIds.add(trId);
 
     if (excludedBotCmps.has(row.compartment_id)) {
       const isOwningBot =
@@ -126,6 +128,14 @@ export function buildClosureState(deps: DaemonRouterDeps, ctx: MemoryAccessConte
     }
     if (matchesCompiledSuppression(compiledSuppressions, entry) !== null) {
       forbiddenIds.add(trId);
+    }
+  }
+
+  // Fail closed on orphaned server-minted `rec_mem_*` Ring-0 records whose cognition projection row
+  // was erased (e.g. post-Bot-shred or post-DELETE /api/memory/:id) BEFORE causal taint propagation.
+  for (const recId of snapshot.records.keys()) {
+    if (recId.startsWith("rec_mem_") && !seenVerifiedTruthIds.has(recId)) {
+      forbiddenIds.add(recId);
     }
   }
 
@@ -251,9 +261,9 @@ function buildTargetReadContext(
 ): { ok: true; ctx: MemoryAccessContext } | { ok: false; status: 400 | 403 | 404 | 410; error: string } {
   if (isUnrestrictedHuman(auth)) {
     const sourceBot = source.botId ? deps.store.bots.getBot(source.botId) : undefined;
-    const excluded = deps.store.bots
-      .getExcludedBotCompartmentIds()
-      .filter((cmp) => cmp !== sourceBot?.compartmentId);
+    const excl = collectLiveMemoryExclusions(deps, { callerMode: "silan_brain" });
+    const allowSelfCmp = sourceBot && !isBotCompartmentShredded(deps, sourceBot) ? sourceBot.compartmentId : null;
+    const excludedCmps = (excl.excludedCompartmentIds ?? []).filter((cmp) => cmp !== allowSelfCmp);
     return {
       ok: true,
       ctx: {
@@ -266,7 +276,8 @@ function buildTargetReadContext(
         includeAllBots: true,
         includeArchived: false,
         shareOwnPrivateInSpaces: true,
-        excludedCompartmentIds: excluded.length > 0 ? excluded : undefined,
+        excludedCompartmentIds: excludedCmps.length > 0 ? excludedCmps : undefined,
+        excludedBotIds: excl.excludedBotIds,
       },
     };
   }

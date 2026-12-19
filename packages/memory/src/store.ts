@@ -25,6 +25,7 @@ import {
 import {
   archiveCompartmentMemoriesInTx,
   archiveMemoryEntryInTx,
+  isEntryExcludedByDisclosure,
   isEntryExplicitlyGranted,
   isForeignBotEntry,
   listArchivedMemoryRows,
@@ -69,6 +70,7 @@ import type {
   SaveCheckpointInput,
   SearchMemoryHit,
   SearchMemoryParams,
+  UndoConsolidationOptions,
   UndoConsolidationResult,
   UpsertMemoryEntryInput,
 } from "./types.ts";
@@ -326,7 +328,7 @@ export class MemoryProjectionStore {
     const foreignBot = isForeignBotEntry(entry, ctx);
     const explicitGrant = isEntryExplicitlyGranted(entry, ctx.disclosure);
 
-    if (ctx.disclosure.excludedCompartmentIds?.includes(entry.compartmentId)) {
+    if (isEntryExcludedByDisclosure(entry, ctx.disclosure)) {
       this.logAccess({
         actorId: ctx.actorId,
         operation,
@@ -503,9 +505,9 @@ export class MemoryProjectionStore {
     return this.runInTx(() => runIdleConsolidationInTx(this.db, input, now));
   }
 
-  undoConsolidationBatch(batchId: string, nowMs?: number): UndoConsolidationResult {
-    const now = nowMs ?? this.nowMs();
-    return this.runInTx(() => undoConsolidationBatchInTx(this.db, batchId, now));
+  undoConsolidationBatch(batchId: string, nowMsOrOpts?: number | UndoConsolidationOptions): UndoConsolidationResult {
+    const opts = typeof nowMsOrOpts === "number" ? { nowMs: nowMsOrOpts } : nowMsOrOpts;
+    return this.runInTx(() => undoConsolidationBatchInTx(this.db, batchId, opts?.nowMs ?? this.nowMs(), opts));
   }
 
   listConflictCandidates(opts?: {
@@ -569,18 +571,16 @@ export class MemoryProjectionStore {
 
   purgeCompartmentProjection(
     compartmentId: string,
-    opts?: { skipVacuum?: boolean },
+    opts?: { skipVacuum?: boolean; botId?: string },
   ): PurgeCompartmentResult {
     const now = this.nowMs();
     const txResult = this.runInTx(() =>
       purgeCompartmentInTx(this.db, compartmentId, now, (cmpId, db) => {
         purgeCompartmentConsolidationInTx(db, cmpId, now);
         this.onPurgeCompartmentInTx?.(cmpId, db);
-      }),
+      }, { botId: opts?.botId }),
     );
-    runStrictWalTruncateAndVacuum(this.db, `memory:${txResult.compartmentId}`, {
-      skipVacuum: opts?.skipVacuum,
-    });
+    runStrictWalTruncateAndVacuum(this.db, `memory:${txResult.compartmentId}`, { skipVacuum: opts?.skipVacuum });
     return txResult;
   }
 

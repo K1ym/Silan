@@ -3,18 +3,19 @@ import type {
   CognitiveRuntime,
   CommitmentStore,
   DeliberationSearchStore,
+  FolderSnapshotProvider,
   LivingSynthesisStore,
   MarginNoteStore,
   PreferenceRecorder,
   TensionCardStore,
 } from "../../../packages/cognition/src/index.ts";
-import type { SpendBudgetConfig } from "../../../packages/contracts/src/index.ts";
+import type { RuntimeModelSettings, SpendBudgetConfig } from "../../../packages/contracts/src/index.ts";
 import type { ClockSource, EffectState, KernelConfig, Microkernel } from "../../../packages/kernel/src/index.ts";
 import type { MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
 import type { NoteStore } from "../../../packages/notes/src/index.ts";
 import type { AsrProvider, AudioMemoPort } from "../../../packages/ports/src/audio/index.ts";
 import type { ClipperHttpTransport, DnsLookupFn, WebClipperPort } from "../../../packages/ports/src/clipper/index.ts";
-import type { ImeEventInbox, ImePairingService } from "../../../packages/ports/src/ime/index.ts";
+import type { ImeAuthContext, ImeEventInbox, ImePairingService } from "../../../packages/ports/src/ime/index.ts";
 import type { ModelPort, SpendPersistenceStore } from "../../../packages/ports/src/model/index.ts";
 import type {
   CredentialVault,
@@ -22,6 +23,8 @@ import type {
   OutputRedactor,
   PreSendSecretScanner,
 } from "../../../packages/secrets/src/index.ts";
+import type { CognitionPurgeCounters } from "./route-helpers.ts";
+import type { BrowserSessionManager } from "./session-auth.ts";
 import type { DaemonStore } from "./store.ts";
 
 export type StartupPhase =
@@ -31,17 +34,24 @@ export type StartupPhase =
   | "reconcile_file_effects"
   | "bind_transport";
 
+export type DaemonAuthMethod = "header" | "cookie" | "ws_ticket";
+
 export interface DaemonAuthContext {
   ok: boolean;
   principal?: string;
   isHuman?: boolean;
   /** Optional server-bound space scope restricting non-human or scoped principals to one space. */
   spaceId?: string | null;
+  /** How the request was authenticated (used for Cookie CSRF enforcement). */
+  authMethod?: DaemonAuthMethod;
 }
 
 export interface DaemonAuthRequest {
   authorization?: string;
   tokenHeader?: string;
+  cookieHeader?: string;
+  remoteAddress?: string;
+  origin?: string;
   url: URL;
   method?: string;
 }
@@ -85,8 +95,18 @@ export interface DaemonConfig {
   imeAccessTokenTtlMs?: number;
   imeRollingRenewalTtlMs?: number;
   maxBodyBytes?: number;
+  /** Reverse-proxy trust policy (`true` = loopback proxies, or explicit proxy IP list). Default: false. */
+  trustedProxies?: boolean | readonly string[];
+  /** Canonical public origin (e.g. `https://silan.example.com`) for reverse-proxied deployments. */
+  publicOrigin?: string;
+  /** Additional allowed browser origins (exact scheme+host+port) for HTTP/WS origin checks. */
+  allowedOrigins?: readonly string[];
+  /** Optional built SPA static directory served on single origin after `/health`, `/oauth/*`, and `/api/*`. */
+  webDistDir?: string;
   onStartupPhase?: (phase: StartupPhase) => void;
 }
+
+export type DaemonOptions = DaemonConfig;
 
 export interface DaemonStartupReport {
   phases: StartupPhase[];
@@ -95,6 +115,7 @@ export interface DaemonStartupReport {
   unlockedKekIds: string[];
   reconciledEffects: Array<{ effectId: string; state: EffectState; outcomeDetail: string }>;
   deferredPendingShreds?: Array<{ compartmentId: string; error: string }>;
+  skippedGateways?: Array<{ id: string; providerId: string; code: string; reason: string }>;
 }
 
 export interface PendingShredCompartment {
@@ -177,6 +198,53 @@ export interface DaemonHandle {
   /** Returns a SpendPersistenceStore adapter wiring ModelPort directly to daemon.sqlite across restarts. */
   createModelSpendStore(): SpendPersistenceStore;
   close(): Promise<void>;
+}
+
+export interface DaemonVariables {
+  auth: DaemonAuthContext;
+  imeAuth?: ImeAuthContext;
+}
+
+export interface DaemonRouterDeps {
+  dataDir: string;
+  daemonHost: string;
+  getDaemonPort: () => number;
+  kernel: Microkernel;
+  kekManager: KekManager;
+  vault: CredentialVault;
+  getRedactorForAuth: (auth: DaemonAuthContext) => OutputRedactor;
+  redactor: OutputRedactor;
+  scanner: PreSendSecretScanner;
+  store: DaemonStore;
+  memoryStore: MemoryProjectionStore;
+  noteStore: NoteStore;
+  commitmentStore: CommitmentStore;
+  marginNoteStore: MarginNoteStore;
+  deliberationSearchStore: DeliberationSearchStore;
+  preferenceRecorder: PreferenceRecorder<DaemonAuthRequest>;
+  synthesisStore: LivingSynthesisStore;
+  tensionStore: TensionCardStore;
+  cognitiveRuntime: CognitiveRuntime;
+  imePairing: ImePairingService;
+  imeInbox: ImeEventInbox;
+  clipperPort: WebClipperPort;
+  audioPort: AudioMemoPort;
+  folderSnapshotProvider: FolderSnapshotProvider;
+  modelPort: ModelPort;
+  hasInjectedModels: boolean;
+  initialDefaultModel?: DaemonDefaultModelConfig;
+  defaultModel?: DaemonDefaultModelConfig;
+  getRuntimeModelSettings: () => RuntimeModelSettings;
+  purgeCountersRef: CognitionPurgeCounters;
+  activeIsolatedRunAborts: Map<string, AbortController>;
+  authenticator: DaemonAuthenticator;
+  baseAuthenticator: DaemonAuthenticator;
+  sessionManager: BrowserSessionManager;
+  allowedOrigins?: readonly string[];
+  webDistDir?: string;
+  startupReport: DaemonStartupReport;
+  syncRedactor: () => void;
+  nowMs: () => number;
 }
 
 export const SYSTEM_AUDIT_COMPARTMENT = "system:audit";

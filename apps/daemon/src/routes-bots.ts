@@ -23,7 +23,11 @@ import {
 } from "./route-helpers.ts";
 import { registerBotDirectTurnRoutes } from "./routes-bot-turn.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
-import { isBotCompartmentShredded, isSpaceCompartmentShredded } from "./runtime-basis.ts";
+import {
+  isBotCompartmentShredded,
+  isCompartmentShreddedAnywhere,
+  isSpaceCompartmentShredded,
+} from "./runtime-basis.ts";
 
 function parseOptionalJson<T extends z.ZodType>(
   req: Request,
@@ -273,8 +277,21 @@ export function registerBotRoutes(app: Hono<{ Variables: DaemonVariables }>, dep
     if (meta.spaceId) {
       const check = resolveAuthorizedSpaceId(auth, meta.spaceId);
       if (!check.ok) return { ok: false as const, status: 404 as const, error: "MemoryNotFound" };
+      const space = deps.store.getSpace(meta.spaceId);
+      if (space && isSpaceCompartmentShredded(deps, space)) {
+        return { ok: false as const, status: 410 as const, error: `CompartmentShredded: space '${space.id}'` };
+      }
     } else if (!isUnrestrictedHuman(auth)) {
       return { ok: false as const, status: 404 as const, error: "MemoryNotFound" };
+    }
+    if (meta.botId) {
+      const bot = deps.store.bots.getBot(meta.botId);
+      if (bot && isBotCompartmentShredded(deps, bot)) {
+        return { ok: false as const, status: 410 as const, error: `CompartmentShredded: bot '${bot.id}'` };
+      }
+    }
+    if (isCompartmentShreddedAnywhere(deps, meta.compartmentId)) {
+      return { ok: false as const, status: 410 as const, error: `CompartmentShredded: compartment '${meta.compartmentId}'` };
     }
     return { ok: true as const, meta };
   };
@@ -294,7 +311,7 @@ export function registerBotRoutes(app: Hono<{ Variables: DaemonVariables }>, dep
         spaceId: result.entry.spaceId ?? null,
         entityId: result.entry.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { compartmentId: result.entry.compartmentId, decayScore: result.entry.decayScore, ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) },
+        payload: { compartmentId: result.entry.compartmentId, decayScore: result.entry.decayScore, ...(result.entry.botId ? { botId: result.entry.botId } : {}), ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) },
       });
       return c.json(result);
     } catch (err) {
@@ -318,7 +335,7 @@ export function registerBotRoutes(app: Hono<{ Variables: DaemonVariables }>, dep
         spaceId: result.entry.spaceId ?? null,
         entityId: result.entry.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { compartmentId: result.entry.compartmentId, decayScore: result.entry.decayScore, ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) },
+        payload: { compartmentId: result.entry.compartmentId, decayScore: result.entry.decayScore, ...(result.entry.botId ? { botId: result.entry.botId } : {}), ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) },
       });
       return c.json(result);
     } catch (err) {

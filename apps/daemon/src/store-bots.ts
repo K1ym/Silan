@@ -136,6 +136,10 @@ export class BotStore {
       .all() as unknown as Array<{ compartment_id: string; disclosure_policy_json: string }>;
     const excluded: string[] = [];
     for (const r of rows) {
+      if (isDaemonCompartmentShreddedInDb(this.h.db, r.compartment_id)) {
+        excluded.push(r.compartment_id);
+        continue;
+      }
       try {
         const policy = BotDisclosurePolicySchema.parse(JSON.parse(r.disclosure_policy_json));
         if (!policy.shareWithBrain) excluded.push(r.compartment_id);

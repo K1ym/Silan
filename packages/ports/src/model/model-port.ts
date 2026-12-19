@@ -10,16 +10,11 @@ import type {
 } from "@earendil-works/pi-ai";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-import type { SpendBudgetConfig, SpendRecord, TurnWeight } from "../../../contracts/src/index.ts";
+import type { ModelGatewayConfig, SpendBudgetConfig, SpendRecord, TurnWeight } from "../../../contracts/src/index.ts";
 import type { OutputRedactor } from "../../../secrets/src/index.ts";
 import type { ResolvedContextWindow } from "./context-window.ts";
 import { resolveContextWindow } from "./context-window.ts";
-import {
-  registerOpenAiCompatibleProvider,
-  resolveOpenAiCompatibleEnvConfig,
-  type OpenAiCompatibleConfig,
-  type OpenAiCompatibleProviderHandle,
-} from "./openai-compatible.ts";
+import { OpenAiCompatibleGatewayRegistry } from "./model-gateways.ts";
 import { estimateConservativeTurnCostUsd, SpendTracker } from "./spend-tracker.ts";
 import {
   buildPiContext,
@@ -60,8 +55,7 @@ export type {
  */
 export class ModelPort {
   private modelsInstance: Models | null;
-  private readonly openAiCompatibleConfig?: OpenAiCompatibleConfig;
-  private openAiCompatibleHandle: OpenAiCompatibleProviderHandle | null = null;
+  private readonly gatewayRegistry: OpenAiCompatibleGatewayRegistry;
   private readonly contextWindowOverrides?: Readonly<Record<string, number>>;
   private readonly spendTracker: SpendTracker;
   private readonly redactor?: OutputRedactor;
@@ -70,7 +64,7 @@ export class ModelPort {
 
   constructor(opts?: ModelPortOptions) {
     this.modelsInstance = opts?.models ?? null;
-    this.openAiCompatibleConfig = opts?.openAiCompatible;
+    this.gatewayRegistry = new OpenAiCompatibleGatewayRegistry(opts?.openAiCompatible);
     this.contextWindowOverrides = opts?.contextWindowOverrides;
     this.redactor = opts?.redactor;
     this.nowMs = opts?.nowMs ?? (() => Date.now());
@@ -94,27 +88,35 @@ export class ModelPort {
   private getModels(): Models {
     if (!this.modelsInstance) {
       const built = builtinModels();
-      const compatCfg = this.openAiCompatibleConfig ?? resolveOpenAiCompatibleEnvConfig();
-      if (compatCfg) {
-        this.openAiCompatibleHandle = registerOpenAiCompatibleProvider(built, compatCfg);
-      }
+      this.gatewayRegistry.attachToModels(built, true);
       this.modelsInstance = built;
-    } else if (this.openAiCompatibleConfig && !this.openAiCompatibleHandle && "setProvider" in this.modelsInstance) {
-      this.openAiCompatibleHandle = registerOpenAiCompatibleProvider(
-        this.modelsInstance as ReturnType<typeof builtinModels>,
-        this.openAiCompatibleConfig,
-      );
+    } else {
+      this.gatewayRegistry.attachToModels(this.modelsInstance, false);
     }
     return this.modelsInstance;
+  }
+
+  syncOpenAiCompatibleGateways(configs: readonly ModelGatewayConfig[]): void {
+    this.gatewayRegistry.syncCustomGateways(this.getModels(), configs);
+  }
+
+  hasRegisteredProvider(providerId: string): boolean {
+    const clean = providerId.trim();
+    if (!clean) return false;
+    const models = this.getModels();
+    if (models.getProvider(clean)) return true;
+    const lower = clean.toLowerCase();
+    return models.getProviders().some((p) => p.id.toLowerCase() === lower);
+  }
+
+  listBuiltinProviders(): string[] {
+    return this.gatewayRegistry.listBuiltinProviders(this.getModels());
   }
 
   private lookupOrSynthesizeModel(models: Models, provider: string, modelId: string): Model<Api> | undefined {
     const existing = models.getModel(provider, modelId);
     if (existing) return existing;
-    if (this.openAiCompatibleHandle && this.openAiCompatibleHandle.providerId === provider) {
-      return this.openAiCompatibleHandle.ensureModel(modelId);
-    }
-    return undefined;
+    return this.gatewayRegistry.ensureModel(provider, modelId);
   }
 
   resolveContextWindow(provider: string | undefined, modelId: string): ResolvedContextWindow {

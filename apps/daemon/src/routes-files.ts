@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { IdSchema, VerifyHintSchema } from "../../../packages/contracts/src/index.ts";
@@ -144,6 +145,26 @@ export function registerFileRoutes(
     try {
       const port = createPortForSpace(deps, space);
       const dirArg = c.req.query("path") || undefined;
+      if (!dirArg && space.mountedFolders.length >= 2) {
+        const canonicalMounts = port.getMountedFolders();
+        const mounts = canonicalMounts.map((mountPath, idx) => {
+          const scanned = port.scanDirBounded(mountPath, { maxEntries: 100 });
+          return {
+            mountId: `mnt_${idx}`,
+            name: path.basename(mountPath) || mountPath,
+            path: mountPath,
+            entries: scanned.entries,
+            truncated: scanned.truncated,
+          };
+        });
+        return c.json({
+          spaceId: space.id,
+          dirPath: null,
+          entries: [],
+          multiMount: true,
+          mounts,
+        });
+      }
       const listed = port.listDir(dirArg);
       return c.json({ spaceId: space.id, ...listed });
     } catch (err) {

@@ -16,6 +16,7 @@ import {
   IME_SCOPES,
   type ImeScope,
 } from "./ime.ts";
+import { CustomGatewayProbeSummarySchema } from "./v04-web-live.ts";
 
 export { IME_SCOPES, ImeScopeSchema };
 export type { ImeScope, CommitmentDirection };
@@ -250,6 +251,14 @@ export const OpenExportSummarySchema = z
         deliberations: z.number().int().nonnegative(),
         commitments: z.number().int().nonnegative(),
         tensions: z.number().int().nonnegative(),
+        bots: z.number().int().nonnegative().optional(),
+        spaceBots: z.number().int().nonnegative().optional(),
+        mandates: z.number().int().nonnegative().optional(),
+        chatTurns: z.number().int().nonnegative().optional(),
+        botChatTurns: z.number().int().nonnegative().optional(),
+        marginNotes: z.number().int().nonnegative().optional(),
+        clippedSources: z.number().int().nonnegative().optional(),
+        workstreams: z.number().int().nonnegative().optional(),
       })
       .strict(),
     files: z.array(z.string().min(1)),
@@ -351,7 +360,7 @@ export type AudioMemoResult = z.infer<typeof AudioMemoResultSchema>;
 // 5. Onboarding Model Probe & Graceful Degradation Contracts (F-01.01, F-08.06)
 // ============================================================================
 
-export const ProviderCredentialSourceSchema = z.enum(["env", "vault", "env_and_vault", "none"]);
+export const ProviderCredentialSourceSchema = z.enum(["env", "vault", "env_and_vault", "keyless", "none"]);
 export type ProviderCredentialSource = z.infer<typeof ProviderCredentialSourceSchema>;
 
 export const ModelErrorCategorySchema = z.enum([
@@ -407,6 +416,15 @@ export const ModelProbeOverviewSchema = z
     anyConfigured: z.boolean(),
     configuredProviders: z.array(z.string().trim().min(1).max(64)),
     providers: z.array(ProviderProbeStatusSchema),
+    activeDefaultModel: z
+      .object({
+        provider: z.string().trim().min(1).max(64),
+        modelId: z.string().trim().min(1).max(128),
+      })
+      .strict()
+      .nullable()
+      .optional(),
+    customGateways: z.array(CustomGatewayProbeSummarySchema).max(16).optional(),
   })
   .strict();
 export type ModelProbeOverview = z.infer<typeof ModelProbeOverviewSchema>;

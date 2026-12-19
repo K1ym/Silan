@@ -73,7 +73,7 @@ const HELP_TEXT = [
   "  get <deliberation|memory|note|commitment|mandate> <id> [--section <s>]  On-demand pull of exact record",
   "  decide --space <id> --question <q> --chosen <o> --rationale <r> --flip <c>  Submit ruling with flipConditions >= 1",
   "  remember [--space <id>] [--bot <id>] --title <t> --content <c> --evidence <q>  Submit evidence-backed memory (all 5 scopes)",
-  "  daemon start --data-dir <dir> [--port <p>]   Start single-authority daemon in foreground",
+  "  daemon start --data-dir <dir> [--port <p>] [--web-dist <dir>] [--public-origin <url>] [--trusted-proxy <ip>]  Start single-authority daemon",
   "  probe [--space <id>]                         Probe configured providers (0 plaintext keys)",
   "  pair [--ime] [--origin <url>] [--scope <s>]  Issue narrow-scope silan-ime M5 QR pairing URL",
   "  space list | create <name> [--mount <dir>]   Manage Spaces and mounted folders",

@@ -24,6 +24,7 @@ import {
   type PreferenceSampleSet,
 } from "../../../packages/contracts/src/index.ts";
 import { PlainFolderPort } from "../../../packages/ports/src/fs/index.ts";
+import { getRequestRemoteAddress } from "./http-bridge.ts";
 import {
   containsForbiddenClientAuthField,
   isUnrestrictedHuman,
@@ -32,6 +33,7 @@ import {
   resolveAuthorizedSpaceId,
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
 
 const MAX_ICEBREAK_DEPTH = 4;
 const MAX_ICEBREAK_FILES = 256;
@@ -45,6 +47,7 @@ const CreatePreferenceSamplesBodySchema = z
     topic: z.string().trim().min(1).max(160).optional(),
     corePoint: z.string().trim().min(1).max(400).optional(),
     sampleCount: z.union([z.literal(2), z.literal(3)]).optional(),
+    locale: z.enum(["zh", "en"]).optional(),
   })
   .strict();
 
@@ -62,6 +65,7 @@ const IcebreakBodySchema = z
     tokenBudget: z.number().int().min(300).max(16_000).optional(),
     maxExcerptFiles: z.number().int().min(1).max(12).optional(),
     saveSynthesis: z.boolean().default(false),
+    locale: z.enum(["zh", "en"]).optional(),
   })
   .strict();
 
@@ -200,6 +204,9 @@ export function registerCognitionV03Routes(
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     const space = deps.store.getSpace(spaceId);
     if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    if (isSpaceCompartmentShredded(deps, space)) {
+      return c.json({ error: `CompartmentShredded: space '${space.id}' was crypto-shredded` }, 410);
+    }
 
     const parsed = await parseJsonBody(c.req.raw, CreatePreferenceSamplesBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
@@ -216,6 +223,9 @@ export function registerCognitionV03Routes(
         promptContext: body.promptContext,
         topic: body.topic,
         corePoint: body.corePoint,
+        feedbackText: body.feedbackText,
+        spaceName: space.name,
+        locale: body.locale,
         sampleCount: body.sampleCount,
         nowMs: deps.nowMs(),
       });
@@ -239,6 +249,9 @@ export function registerCognitionV03Routes(
     if (!scope.ok) return c.json({ error: scope.error }, scope.status);
     const space = deps.store.getSpace(spaceId);
     if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    if (isSpaceCompartmentShredded(deps, space)) {
+      return c.json({ error: `CompartmentShredded: space '${space.id}' was crypto-shredded` }, 410);
+    }
 
     const rawRead = await readRawJsonBody(c.req.raw);
     if (!rawRead.ok) return c.json({ error: rawRead.error }, 400);
@@ -268,6 +281,9 @@ export function registerCognitionV03Routes(
       const verifiedCaller = await deps.preferenceRecorder.authorizeCaller({
         authorization: c.req.header("authorization"),
         tokenHeader: c.req.header("x-silan-token"),
+        cookieHeader: c.req.header("cookie"),
+        origin: c.req.header("origin"),
+        remoteAddress: getRequestRemoteAddress(c.req.raw),
         url: new URL(c.req.url),
         method: c.req.method,
       });
@@ -388,6 +404,8 @@ export function registerCognitionV03Routes(
       const proposal = await buildFolderIcebreakerProposal({
         spaceId: space.id,
         compartmentId: space.compartmentId,
+        spaceName: space.name,
+        locale: body.locale,
         files,
         readExcerpt: (rel, maxChars) => {
           const abs = relToAbs.get(rel);

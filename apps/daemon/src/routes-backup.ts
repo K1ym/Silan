@@ -1,4 +1,6 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { Hono } from "hono";
 import { z } from "zod";
@@ -13,7 +15,7 @@ import {
   RestoreTargetNotEmptyError,
 } from "../../../packages/ports/src/backup/index.ts";
 import { ImePairingError } from "../../../packages/ports/src/ime/index.ts";
-import { OutputRedactor } from "../../../packages/secrets/src/index.ts";
+import { OutputRedactor, secureDeleteFile } from "../../../packages/secrets/src/index.ts";
 import {
   executeCompartmentShred,
   inspectRing0AuditSummary,
@@ -33,6 +35,15 @@ const RevokeDeviceBodySchema = z
 const BackupExportBodySchema = z
   .object({
     outputPath: z.string().trim().min(1).max(4096),
+    passphrase: z.string().min(8).max(512),
+    includeSecrets: z.boolean().default(false),
+    confirmIncludeSecrets: z.boolean().default(false),
+    scryptN: z.number().int().min(16_384).max(1_048_576).optional(),
+  })
+  .strict();
+
+const BackupDownloadBodySchema = z
+  .object({
     passphrase: z.string().min(8).max(512),
     includeSecrets: z.boolean().default(false),
     confirmIncludeSecrets: z.boolean().default(false),
@@ -288,6 +299,68 @@ export function registerPrivacyAndBackupRoutes(
     }
   });
 
+  app.post("/api/backup/download", async (c) => {
+    if (!isUnrestrictedHuman(c.get("auth"))) {
+      return c.json({ error: "SovereignGateDenied: encrypted backup download requires unrestricted human authority" }, 403);
+    }
+    const parsed = await parseJsonBody(c.req.raw, BackupDownloadBodySchema);
+    if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    const body = parsed.data;
+
+    if (body.includeSecrets && !body.confirmIncludeSecrets) {
+      return c.json(
+        { error: "SecretBackupConfirmationRequired: pass confirmIncludeSecrets: true to include local secret material" },
+        400,
+      );
+    }
+
+    const tmpArchivePath = path.join(os.tmpdir(), `silan-backup-${crypto.randomUUID()}.slnbk`);
+    try {
+      const safeTmpPath = assertSafeExternalBackupPath(tmpArchivePath, deps.dataDir, "downloadTempPath");
+      const result = createEncryptedBackup({
+        dataDir: deps.dataDir,
+        outputPath: safeTmpPath,
+        passphrase: body.passphrase,
+        includeSecrets: body.includeSecrets,
+        scryptN: body.scryptN,
+        nowMs: deps.nowMs,
+      });
+      const bytes = fs.readFileSync(safeTmpPath);
+      deps.store.emitEvent({
+        type: "backup.exported",
+        spaceId: null,
+        authorityEpoch: deps.kernel.getAuthorityEpoch(),
+        payload: {
+          entriesCount: result.entriesCount,
+          archiveBytes: result.archiveBytes,
+          archiveSha256: result.archiveSha256,
+          includesSecrets: result.includesSecrets,
+          download: true,
+        },
+      });
+      return new Response(new Uint8Array(bytes), {
+        status: 200,
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-disposition": 'attachment; filename="silan-backup.slnbk"',
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "x-silan-backup-sha256": result.archiveSha256,
+        },
+      });
+    } catch (err) {
+      const safeMsg = scrubPassphrase(err instanceof Error ? err.message : "BackupDownloadFailed", body.passphrase);
+      if (err instanceof BackupValidationError) return c.json({ error: safeMsg, code: err.code }, 400);
+      return c.json({ error: safeMsg }, 500);
+    } finally {
+      try {
+        secureDeleteFile(tmpArchivePath);
+      } catch {
+        // Best-effort cleanup of temp backup archive
+      }
+    }
+  });
+
   app.post("/api/backup/restore", async (c) => {
     if (!isUnrestrictedHuman(c.get("auth"))) {
       return c.json({ error: "SovereignGateDenied: backup restore requires unrestricted human authority" }, 403);
@@ -338,6 +411,7 @@ export function registerPrivacyAndBackupRoutes(
       const exportNotes = deps.noteStore.listNotes().map((n) => ({
         id: n.id,
         spaceId: n.spaceId,
+        compartmentId: n.compartmentId,
         title: n.title,
         markdown: deps.noteStore.exportMarkdown(n.id, { includeAnchors: true }),
         blocks: n.blocks.map((b) => ({ id: b.id, kind: b.kind, author: b.author, text: b.content })),

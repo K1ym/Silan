@@ -33,7 +33,9 @@ import {
   readRawJsonBody,
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
-import { resolveProviderApiKey } from "./runtime-tools.ts";
+import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
+import { collectLiveMemoryExclusions } from "./runtime-bot-turn.ts";
+import { canCallProviderModel, resolveProviderApiKey } from "./runtime-tools.ts";
 
 const PairingTokenRequestBodySchema = z
   .object({
@@ -323,6 +325,15 @@ export function registerImeRoutes(
         403,
       );
     }
+    if (parsed.data.spaceId) {
+      const targetSpace = deps.store.getSpace(parsed.data.spaceId);
+      if (targetSpace && isSpaceCompartmentShredded(deps, targetSpace)) {
+        return c.json(
+          { error: "CompartmentShredded", message: `Compartment '${targetSpace.compartmentId}' was crypto-shredded` },
+          410,
+        );
+      }
+    }
 
     let modelRoute: ImeModelRouteConfig | null = null;
     if (deps.defaultModel?.provider && deps.defaultModel?.modelId) {
@@ -333,7 +344,7 @@ export function registerImeRoutes(
         null,
         { ok: true, isHuman: true, principal: `ime:${imeAuth.deviceId}` },
       );
-      if (deps.hasInjectedModels || apiKey) {
+      if (canCallProviderModel(deps, deps.defaultModel.provider, deps.defaultModel.modelId, apiKey)) {
         modelRoute = {
           provider: deps.defaultModel.provider,
           modelId: deps.defaultModel.modelId,
@@ -353,6 +364,7 @@ export function registerImeRoutes(
     const memoryLookup = createMemoryStoreImeLookup(deps.memoryStore, {
       scanner: deps.scanner,
       allowedSpaceIds: imeAuth.allowedSpaceIds,
+      getExclusions: () => collectLiveMemoryExclusions(deps),
     });
     const enc = new TextEncoder();
 
@@ -422,8 +434,15 @@ export function registerImeRoutes(
           403,
         );
       }
-      if (!deps.store.getSpace(parsed.data.spaceId)) {
+      const targetSpace = deps.store.getSpace(parsed.data.spaceId);
+      if (!targetSpace) {
         return c.json({ error: "space_not_found", message: "Target space does not exist" }, 404);
+      }
+      if (isSpaceCompartmentShredded(deps, targetSpace)) {
+        return c.json(
+          { error: "CompartmentShredded", message: `Compartment '${targetSpace.compartmentId}' was crypto-shredded` },
+          410,
+        );
       }
     }
 

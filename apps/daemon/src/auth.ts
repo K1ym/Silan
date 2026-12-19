@@ -6,7 +6,8 @@ import {
   readSecretFileChecked,
   zeroBuffer,
 } from "../../../packages/secrets/src/index.ts";
-import type { DaemonAuthContext, DaemonAuthenticator } from "./types.ts";
+import type { DaemonAuthContext, DaemonAuthenticator, DaemonAuthRequest } from "./types.ts";
+import { extractSessionCookie, type BrowserSessionManager } from "./session-auth.ts";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 const MIN_TOKEN_LENGTH = 16;
@@ -82,6 +83,36 @@ export function createAuthVerifier(params: {
     const provided = extractBearerToken(req.authorization, req.tokenHeader);
     if (!provided) return { ok: false };
     if (!timingSafeTokenEquals(provided, expected)) return { ok: false };
-    return { ok: true, principal: "local-session", isHuman: true };
+    return { ok: true, principal: "local-session", isHuman: true, authMethod: "header" };
+  };
+}
+
+export function hasExplicitAuthHeader(req: Pick<DaemonAuthRequest, "authorization" | "tokenHeader">): boolean {
+  return Boolean(
+    (req.authorization && req.authorization.trim().length > 0) ||
+      (req.tokenHeader && req.tokenHeader.trim().length > 0),
+  );
+}
+
+/**
+ * Wraps the daemon's base authenticator (expectedToken or customAuthenticator) with RAM-only browser session cookies.
+ * Explicit `Authorization` / `X-Silan-Token` headers ALWAYS take strict precedence over `silan_session` cookies.
+ */
+export function createSessionAwareAuthenticator(
+  baseAuthenticator: DaemonAuthenticator,
+  sessionManager: BrowserSessionManager,
+): DaemonAuthenticator {
+  return async (req: DaemonAuthRequest): Promise<DaemonAuthContext> => {
+    if (hasExplicitAuthHeader(req)) {
+      const res = await baseAuthenticator(req);
+      return res.ok ? { ...res, authMethod: res.authMethod ?? "header" } : { ok: false };
+    }
+    const sid = extractSessionCookie(req.cookieHeader);
+    if (sid) {
+      const sessionAuth = sessionManager.verifySession(sid);
+      if (sessionAuth) return sessionAuth;
+    }
+    const fallback = await baseAuthenticator(req);
+    return fallback.ok ? { ...fallback, authMethod: fallback.authMethod ?? "header" } : { ok: false };
   };
 }

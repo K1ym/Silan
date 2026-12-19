@@ -11,8 +11,12 @@ import {
   ImeHealthResponseSchema,
 } from "../../../contracts/src/index.ts";
 import type { MemoryProjectionStore } from "../../../memory/src/index.ts";
-import type { OutputRedactor } from "../../../secrets/src/index.ts";
-import { PreSendSecretScanner } from "../../../secrets/src/index.ts";
+import {
+  getPatternOnlySecretScanner,
+  scrubSecretPatterns,
+  type OutputRedactor,
+  type PreSendSecretScanner,
+} from "../../../secrets/src/index.ts";
 import { mapModelErrorToPlainInfo } from "../model/error-mapping.ts";
 import type { ModelPort } from "../model/model-port.ts";
 import type { ImeAuthContext, ImeMemoryLookup, ImeMemoryLookupHit } from "./types.ts";
@@ -45,7 +49,7 @@ const STREAM_SECRET_TRIGGER_RX =
 const TOKEN_TERMINATOR_RX = /[\s"'`<>()[\]{},;]/;
 const MAX_TRIGGER_HOLD_BYTES = 16_384;
 
-const DEFAULT_SCANNER = new PreSendSecretScanner();
+const DEFAULT_SCANNER = getPatternOnlySecretScanner();
 
 const TASK_SYSTEM_PREFIXES: Readonly<Record<ImeAssistTask, string>> = {
   rewrite:
@@ -120,15 +124,7 @@ export function sanitizeImeOutputText(
   if (!text) return text;
   let out = text.replace(PEM_PRIVATE_KEY_BLOCK_RX, "[REDACTED:pem_private_key]");
   if (redactor) out = redactor.redactText(out);
-  const scan = scanner.scan(out);
-  if (!scan.clean) {
-    const sorted = [...scan.findings].sort((a, b) => b.start - a.start);
-    for (const f of sorted) {
-      const label = f.secretName ?? f.kind;
-      out = `${out.slice(0, f.start)}[REDACTED:${label}]${out.slice(f.end)}`;
-    }
-  }
-  return out;
+  return scrubSecretPatterns(out, scanner, { preferSecretName: true });
 }
 
 function adjustCutOutOfRedactionMarker(text: string, cut: number): number {
@@ -253,7 +249,11 @@ export function createImeStreamingSanitizer(
  */
 export function createMemoryStoreImeLookup(
   memoryStore: MemoryProjectionStore,
-  opts?: { scanner?: PreSendSecretScanner; allowedSpaceIds?: readonly string[] },
+  opts?: {
+    scanner?: PreSendSecretScanner;
+    allowedSpaceIds?: readonly string[];
+    getExclusions?: () => { excludedCompartmentIds?: readonly string[]; excludedBotIds?: readonly string[] };
+  },
 ): ImeMemoryLookup {
   const scanner = opts?.scanner ?? DEFAULT_SCANNER;
   const allowedSet = opts?.allowedSpaceIds ? new Set(opts.allowedSpaceIds) : null;
@@ -263,6 +263,11 @@ export function createMemoryStoreImeLookup(
       if (requestedSpace !== null && allowedSet && !allowedSet.has(requestedSpace)) {
         return [];
       }
+      const exclusions = opts?.getExclusions?.();
+      const exclFields = {
+        ...(exclusions?.excludedCompartmentIds ? { excludedCompartmentIds: exclusions.excludedCompartmentIds } : {}),
+        ...(exclusions?.excludedBotIds ? { excludedBotIds: exclusions.excludedBotIds } : {}),
+      };
       // Always log IME queries with caller spaceId=null so space-scoped reads are audited as crossSpace=true.
       const hits = memoryStore.searchMemory(
         { query, limit: Math.min(8, Math.max(1, limit)) },
@@ -272,11 +277,13 @@ export function createMemoryStoreImeLookup(
               spaceId: null,
               allowCrossSpace: true,
               targetSpaceIds: [requestedSpace],
+              ...exclFields,
             }
           : {
               actorId,
               spaceId: null,
               allowCrossSpace: false,
+              ...exclFields,
             },
       );
       const safeHits: ImeMemoryLookupHit[] = [];

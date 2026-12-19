@@ -14,6 +14,7 @@ import {
   getStringFlag,
   hasBoolFlag,
   parseIntFlag,
+  validateHttpUrl,
 } from "./argv.ts";
 import type { DaemonClient } from "./client.ts";
 import type { Space } from "../../../packages/contracts/src/index.ts";
@@ -64,7 +65,9 @@ function waitForProcessSignals(signal?: AbortSignal): Promise<void> {
 export async function handleDaemonCommand(ctx: CommandContext, rest: readonly string[]): Promise<CommandOutput> {
   const sub = rest[0];
   if (sub !== "start") {
-    throw new CliUsageError("Usage: silan daemon start --data-dir <dir> [--port <p>] [--host <h>] [--json]");
+    throw new CliUsageError(
+      "Usage: silan daemon start --data-dir <dir> [--port <p>] [--host <h>] [--web-dist <dir>] [--public-origin <url>] [--allowed-origin <url>...] [--trusted-proxy <ip>...] [--json]",
+    );
   }
   const dataDir = ctx.globalOpts.dataDir;
   if (!dataDir) {
@@ -84,6 +87,25 @@ export async function handleDaemonCommand(ctx: CommandContext, rest: readonly st
       "IncompleteDefaultModel: provide both --default-provider (SILAN_DEFAULT_PROVIDER) and --default-model (SILAN_DEFAULT_MODEL)",
     );
   }
+  const rawWebDist = (getStringFlag(ctx.parsed, "web-dist") ?? env.SILAN_WEB_DIST)?.trim() || undefined;
+  const webDistDir = rawWebDist ? path.resolve(rawWebDist) : undefined;
+  const rawPublicOrigin = (getStringFlag(ctx.parsed, "public-origin") ?? env.SILAN_PUBLIC_ORIGIN)?.trim() || undefined;
+  const publicOrigin = rawPublicOrigin ? new URL(validateHttpUrl(rawPublicOrigin)).origin : undefined;
+  const allowedOrigins = getMultiFlag(ctx.parsed, "allowed-origin")
+    .map((u) => u.trim())
+    .filter((u) => u.length > 0)
+    .map((u) => new URL(validateHttpUrl(u)).origin);
+  const rawTrustedProxies = getMultiFlag(ctx.parsed, "trusted-proxy")
+    .flatMap((v) => v.split(","))
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0);
+  const trustedProxies: boolean | string[] | undefined =
+    rawTrustedProxies.length === 0
+      ? undefined
+      : rawTrustedProxies.length === 1 && (rawTrustedProxies[0] === "true" || rawTrustedProxies[0] === "loopback")
+        ? true
+        : rawTrustedProxies;
+
   const resolvedDataDir = path.resolve(dataDir);
   let explicitNonLoopbackToken: string | undefined;
   if (!isLoopbackHost(host) && allowNonLoopback) {
@@ -103,6 +125,10 @@ export async function handleDaemonCommand(ctx: CommandContext, rest: readonly st
     ...(defaultProvider && defaultModelId
       ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
       : {}),
+    ...(webDistDir ? { webDistDir } : {}),
+    ...(publicOrigin ? { publicOrigin } : {}),
+    ...(allowedOrigins.length > 0 ? { allowedOrigins } : {}),
+    ...(trustedProxies !== undefined ? { trustedProxies } : {}),
   });
 
   // Security invariant: NEVER print plaintext handle.authToken to stdout/stderr/logs!
@@ -119,6 +145,8 @@ export async function handleDaemonCommand(ctx: CommandContext, rest: readonly st
     dataDir: resolvedDataDir,
     tokenFile,
     defaultModel: defaultProvider && defaultModelId ? `${defaultProvider}/${defaultModelId}` : null,
+    ...(webDistDir ? { webDistDir } : {}),
+    ...(publicOrigin ? { publicOrigin } : {}),
     chainValid: handle.startupReport.chainValid,
     chainCount: handle.startupReport.chainCount,
     unlockedKekCount: handle.startupReport.unlockedKekIds.length,

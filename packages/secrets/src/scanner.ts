@@ -162,3 +162,43 @@ export class PreSendSecretScanner {
     return { clean: findings.length === 0, findings };
   }
 }
+
+const SHARED_PATTERN_ONLY_SCANNER = new PreSendSecretScanner();
+
+/** Returns a shared pattern-only scanner (zero vault secret values) for non-unrestricted callers and error scrubbing. */
+export function getPatternOnlySecretScanner(): PreSendSecretScanner {
+  return SHARED_PATTERN_ONLY_SCANNER;
+}
+
+/**
+ * Replaces every detected secret span in `text` with `[REDACTED:<kind>]` (or `[REDACTED:<secretName>]`
+ * when `preferSecretName` is true), merging overlapping spans before right-to-left substitution.
+ */
+export function scrubSecretPatterns(
+  text: string,
+  scanner: PreSendSecretScanner = SHARED_PATTERN_ONLY_SCANNER,
+  opts?: { preferSecretName?: boolean },
+): string {
+  if (!text) return text;
+  const scan = scanner.scan(text);
+  if (scan.clean) return text;
+  const sortedAsc = [...scan.findings].sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: SecretScanFinding[] = [];
+  for (const f of sortedAsc) {
+    const prev = merged[merged.length - 1];
+    if (prev && f.start < prev.end) {
+      if (f.end > prev.end) {
+        merged[merged.length - 1] = { ...prev, end: f.end };
+      }
+      continue;
+    }
+    merged.push(f);
+  }
+  let out = text;
+  for (let i = merged.length - 1; i >= 0; i--) {
+    const f = merged[i];
+    const label = opts?.preferSecretName && f.secretName ? f.secretName : f.kind;
+    out = `${out.slice(0, f.start)}[REDACTED:${label}]${out.slice(f.end)}`;
+  }
+  return out;
+}

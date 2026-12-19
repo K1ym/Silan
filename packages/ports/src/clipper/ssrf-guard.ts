@@ -57,7 +57,7 @@ function classifyIpv4Octets(a: number, b: number, c: number, d: number): { block
   return { blocked: false };
 }
 
-function parseIpv6Groups(raw: string): number[] | null {
+export function parseIpv6Groups(raw: string): number[] | null {
   let addr = raw.trim().toLowerCase();
   if (addr.startsWith("[") && addr.endsWith("]")) {
     addr = addr.slice(1, -1);

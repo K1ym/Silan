@@ -1,6 +1,7 @@
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { createProvider, type MutableModels } from "@earendil-works/pi-ai/models";
+import type { GatewayModelCost, GatewayModelEntry } from "../../../contracts/src/index.ts";
 
 export const DEFAULT_OPENAI_COMPATIBLE_PROVIDER = "openai-compatible";
 
@@ -15,12 +16,18 @@ export interface OpenAiCompatibleConfig {
   apiKey?: string;
   /** Optional static model ids to pre-register; unknown ids can also be resolved dynamically. */
   modelIds?: readonly string[];
+  /** Optional rich model definitions (contextWindow, maxTokens, reasoning, cost) to pre-register. */
+  models?: readonly GatewayModelEntry[];
   /** Optional default context window (tokens) for dynamically synthesized models. */
   defaultContextWindow?: number;
   /** Optional default max output tokens for dynamically synthesized models. */
   defaultMaxTokens?: number;
   /** Optional extra HTTP headers forwarded to the gateway. */
   headers?: Record<string, string>;
+  /** When true, NEVER fall back to ambient process.env OPENAI_API_KEY / SILAN_OPENAI_API_KEY. */
+  isolateAuth?: boolean;
+  /** When true alongside isolateAuth, permits keyless local servers (e.g. local Ollama with secretName: null). */
+  allowKeyless?: boolean;
 }
 
 /**
@@ -59,32 +66,41 @@ export function normalizeOpenAiCompatibleBaseUrl(rawUrl: string): string {
 export function buildOpenAiCompatibleModel(params: {
   providerId: string;
   modelId: string;
+  name?: string;
   baseUrl: string;
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
+  cost?: Partial<GatewayModelCost>;
   headers?: Record<string, string>;
 }): Model<"openai-completions"> {
   const modelId = params.modelId.trim();
   if (!modelId) {
     throw new Error("InvalidModelId: modelId must be non-empty");
   }
+  const supportsReasoning = params.reasoning === true;
+  const cost = {
+    input: params.cost?.input ?? 0,
+    output: params.cost?.output ?? 0,
+    cacheRead: params.cost?.cacheRead ?? 0,
+    cacheWrite: params.cost?.cacheWrite ?? 0,
+  };
   return {
     id: modelId,
-    name: modelId,
+    name: params.name?.trim() || modelId,
     api: "openai-completions",
     provider: params.providerId,
     baseUrl: normalizeOpenAiCompatibleBaseUrl(params.baseUrl),
-    reasoning: params.reasoning === true,
+    reasoning: supportsReasoning,
     input: ["text", "image"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: Math.max(4_096, Math.floor(params.contextWindow ?? 128_000)),
-    maxTokens: Math.max(256, Math.floor(params.maxTokens ?? 16_384)),
+    cost,
+    contextWindow: Math.max(1_000, Math.floor(params.contextWindow ?? 128_000)),
+    maxTokens: Math.max(16, Math.floor(params.maxTokens ?? 16_384)),
     ...(params.headers ? { headers: { ...params.headers } } : {}),
     compat: {
       supportsStore: false,
       supportsDeveloperRole: false,
-      supportsReasoningEffort: false,
+      supportsReasoningEffort: supportsReasoning,
       maxTokensField: "max_tokens",
     },
   };
@@ -125,6 +141,24 @@ export function createOpenAiCompatibleProvider(cfg: OpenAiCompatibleConfig): Ope
     return created;
   };
 
+  for (const m of cfg.models ?? []) {
+    const cleanId = m.id.trim();
+    if (!cleanId) continue;
+    catalog.set(
+      cleanId,
+      buildOpenAiCompatibleModel({
+        providerId,
+        modelId: cleanId,
+        name: m.name,
+        baseUrl,
+        contextWindow: m.contextWindow ?? cfg.defaultContextWindow,
+        maxTokens: m.maxTokens ?? cfg.defaultMaxTokens,
+        reasoning: m.reasoning,
+        cost: m.cost,
+        headers: cfg.headers,
+      }),
+    );
+  }
   for (const id of cfg.modelIds ?? []) {
     if (id.trim()) ensureModel(id);
   }
@@ -140,11 +174,12 @@ export function createOpenAiCompatibleProvider(cfg: OpenAiCompatibleConfig): Ope
         resolve: async ({ credential }) => {
           const overrideKey =
             credential?.type === "api_key" && typeof credential.key === "string" ? credential.key.trim() : "";
-          const key =
-            overrideKey ||
-            cfg.apiKey?.trim() ||
-            process.env.SILAN_OPENAI_API_KEY?.trim() ||
-            process.env.OPENAI_API_KEY?.trim();
+          const key = cfg.isolateAuth
+            ? (overrideKey || cfg.apiKey?.trim() || (cfg.allowKeyless ? "silan-local-keyless" : ""))
+            : (overrideKey ||
+                cfg.apiKey?.trim() ||
+                process.env.SILAN_OPENAI_API_KEY?.trim() ||
+                process.env.OPENAI_API_KEY?.trim());
           return key ? { auth: { apiKey: key, baseUrl }, source: overrideKey ? "override" : "env" } : undefined;
         },
       },

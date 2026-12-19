@@ -24,35 +24,28 @@ import {
   OutputRedactor,
   PreSendSecretScanner,
 } from "../../../packages/secrets/src/index.ts";
-import { createAuthVerifier, isLoopbackHost, loadOrCreateLocalToken } from "./auth.ts";
+import { createAuthVerifier, createSessionAwareAuthenticator, isLoopbackHost, loadOrCreateLocalToken } from "./auth.ts";
 import { createReadOnlyFolderSnapshotProvider } from "./folder-snapshot.ts";
-import { createNodeHonoHandler } from "./http-bridge.ts";
+import { createNodeHonoHandler, normalizeOriginConfig } from "./http-bridge.ts";
 import type { DaemonLockHandle } from "./lock.ts";
 import { acquireDaemonLock } from "./lock.ts";
 import { recoverPendingShredsOnStartup } from "./isolated-cascade.ts";
-import {
-  deriveActorId,
-  executeCompartmentShred,
-  type CognitionPurgeCounters,
-} from "./route-helpers.ts";
-import {
-  initPreferenceSampleSetsSchema,
-  purgeCompartmentPreferenceSampleSetsInTx,
-} from "./routes-cognition-v03.ts";
+import { deriveActorId, executeCompartmentShred, type CognitionPurgeCounters } from "./route-helpers.ts";
+import { initPreferenceSampleSetsSchema, purgeCompartmentPreferenceSampleSetsInTx } from "./routes-cognition-v03.ts";
 import { createDaemonRouter } from "./routes.ts";
+import { BrowserSessionManager } from "./session-auth.ts";
+import {
+  hydrateRuntimeModelSettings,
+  readEffectiveRuntimeModelSettings,
+} from "./store-settings.ts";
 import { DaemonStore } from "./store.ts";
-import type {
-  DaemonAuthContext,
-  DaemonAuthRequest,
-  DaemonConfig,
-  DaemonHandle,
-  DaemonStartupReport,
-  StartupPhase,
-} from "./types.ts";
+import type { DaemonAuthContext, DaemonAuthRequest, DaemonConfig, DaemonHandle, DaemonRouterDeps, DaemonStartupReport, StartupPhase } from "./types.ts";
 import { DAEMON_PORT_ID, HUMAN_PORT_ID, SYSTEM_AUDIT_COMPARTMENT } from "./types.ts";
 import { WsHub } from "./ws-hub.ts";
 
 export * from "./auth.ts";
+export * from "./http-bridge.ts";
+export * from "./session-auth.ts";
 export * from "./store.ts";
 export * from "./types.ts";
 
@@ -98,10 +91,17 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     );
   }
 
+  const originConfig = normalizeOriginConfig({
+    trustedProxies: config.trustedProxies,
+    publicOrigin: config.publicOrigin,
+    allowedOrigins: config.allowedOrigins,
+  });
+
   const dataDir = path.resolve(config.dataDir);
   fs.mkdirSync(dataDir, { recursive: true });
   const daemonLock: DaemonLockHandle = acquireDaemonLock(dataDir);
   const nowMs = () => config.clock?.wallNowMs() ?? Date.now();
+  const sessionManager = new BrowserSessionManager({ nowMs });
 
   const phases: StartupPhase[] = [];
   const recordPhase = (phase: StartupPhase) => {
@@ -138,14 +138,9 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     spaceRedactors.clear();
   };
 
-  const cleanupOnAbort = async () => {
-    for (const ctrl of activeIsolatedRunAborts.values()) ctrl.abort(new Error("DaemonShuttingDown"));
-    activeIsolatedRunAborts.clear();
-    if (wsHub) await wsHub.closeAll().catch(() => {});
-    if (server && server.listening) {
-      await new Promise<void>((resolve) => server!.close(() => resolve()));
-    }
+  const closeAllStores = () => {
     clearAllRedactors();
+    sessionManager.clear();
     clipperPort?.close();
     imeInbox?.close();
     imePairing?.close();
@@ -161,6 +156,16 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     store?.close();
     kernel?.close();
     daemonLock.release();
+  };
+
+  const cleanupOnAbort = async () => {
+    for (const ctrl of activeIsolatedRunAborts.values()) ctrl.abort(new Error("DaemonShuttingDown"));
+    activeIsolatedRunAborts.clear();
+    if (wsHub) await wsHub.closeAll().catch(() => {});
+    if (server && server.listening) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    closeAllStores();
   };
 
   try {
@@ -241,10 +246,12 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     tensionStore = new TensionCardStore({ db: cognitionDb });
     noteStore = new NoteStore({ db: cognitionDb, nowMs });
     commitmentStore = new CommitmentStore({ db: cognitionDb, nowMs });
+    const activeStoreRef = store;
     marginNoteStore = new MarginNoteStore({
       db: cognitionDb,
       nowMs,
       dailyBudgetUsd: store.getSpendBudget().dailyLimitUsd,
+      getDailyBudgetUsd: () => activeStoreRef.getSpendBudget().dailyLimitUsd,
     });
     deliberationSearchStore = new DeliberationSearchStore({ db: cognitionDb });
 
@@ -259,7 +266,6 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     }
 
     const activeKernelRef = kernel;
-    const activeStoreRef = store;
     const activeDelibSearchRef = deliberationSearchStore;
     const cognitiveRuntime = new CognitiveRuntime({
       nowMs,
@@ -344,10 +350,11 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
     const localToken = config.authenticator
       ? null
       : loadOrCreateLocalToken(kekManager.secretsDir, config.authToken);
-    const authenticator = createAuthVerifier({
+    const baseAuthenticator = createAuthVerifier({
       expectedToken: localToken,
       customAuthenticator: config.authenticator,
     });
+    const authenticator = createSessionAwareAuthenticator(baseAuthenticator, sessionManager);
 
     // Startup-bound preference sample recorder (F-01.09): derives verified human caller strictly from bound authenticator.
     const preferenceRecorder = createPreferenceRecorder<DaemonAuthRequest>({
@@ -442,11 +449,14 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       },
     });
 
-    wsHub = new WsHub({ store, authenticator, getRedactorForAuth });
+    wsHub = new WsHub({ store, authenticator, getRedactorForAuth, sessionManager, bindHost: host, ...originConfig });
     store.setEventListener((ev) => wsHub?.broadcast(ev));
 
-    const app = createDaemonRouter({
+    let boundPort = requestedPort;
+    const routerDeps: DaemonRouterDeps = {
       dataDir,
+      daemonHost: host,
+      getDaemonPort: () => boundPort,
       kernel,
       kekManager,
       vault,
@@ -470,14 +480,25 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       folderSnapshotProvider,
       modelPort,
       hasInjectedModels: Boolean(config.models || config.modelPort),
+      initialDefaultModel: config.defaultModel,
       defaultModel: config.defaultModel,
+      getRuntimeModelSettings: () =>
+        readEffectiveRuntimeModelSettings(activeStoreRef.getDatabase(), modelPort, {
+          daemonHost: host,
+          daemonPort: boundPort,
+        }),
       purgeCountersRef,
       activeIsolatedRunAborts,
       authenticator,
+      baseAuthenticator,
+      sessionManager,
+      allowedOrigins: originConfig.allowedOrigins,
+      webDistDir: config.webDistDir,
       startupReport,
       syncRedactor,
       nowMs,
-    });
+    };
+    const app = createDaemonRouter(routerDeps);
 
     // Phase 5: Bind HTTP + WS transport ONLY after all Ring-0 & KEK checks succeed
     recordPhase("bind_transport");
@@ -486,6 +507,7 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
         app,
         bindHost: host,
         maxBodyBytes: config.maxBodyBytes,
+        ...originConfig,
       }),
     );
     server.on("upgrade", (req, socket, head) => {
@@ -497,31 +519,28 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       server!.once("error", onError);
       server!.listen(requestedPort, host, () => {
         server!.off("error", onError);
-        resolve();
+        try {
+          boundPort = (server!.address() as AddressInfo).port;
+          const hydratedModel = hydrateRuntimeModelSettings(activeStoreRef.getDatabase(), modelPort, config.defaultModel, {
+            daemonHost: host,
+            daemonPort: boundPort,
+          });
+          routerDeps.defaultModel = hydratedModel.activeDefaultModel;
+          if (hydratedModel.skippedGateways.length > 0) {
+            startupReport.skippedGateways = hydratedModel.skippedGateways;
+          }
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
       });
     });
 
-    const addr = server.address() as AddressInfo;
-    const boundPort = addr.port;
     const urlHost = host.includes(":") ? `[${host}]` : host;
     const url = `http://${urlHost}:${boundPort}`;
     const wsUrl = `ws://${urlHost}:${boundPort}/ws`;
 
     let closed = false;
-    const activeKernel = kernel;
-    const activeKek = kekManager;
-    const activeVault = vault;
-    const activeStore = store;
-    const activeMemory = memoryStore;
-    const activeNote = noteStore;
-    const activeCommitment = commitmentStore;
-    const activeMargin = marginNoteStore;
-    const activeDelibSearch = deliberationSearchStore;
-    const activeSynthesis = synthesisStore;
-    const activeTension = tensionStore;
-    const activeImePairing = imePairing;
-    const activeImeInbox = imeInbox;
-    const activeClipper = clipperPort;
     const activeWs = wsHub;
     const activeServer = server;
 
@@ -532,28 +551,28 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
       wsUrl,
       authToken: localToken,
       startupReport,
-      kernel: activeKernel,
-      kekManager: activeKek,
-      vault: activeVault,
+      kernel,
+      kekManager,
+      vault,
       redactor,
       scanner,
-      store: activeStore,
-      memoryStore: activeMemory,
-      noteStore: activeNote,
-      commitmentStore: activeCommitment,
-      marginNoteStore: activeMargin,
-      deliberationSearchStore: activeDelibSearch,
+      store,
+      memoryStore,
+      noteStore,
+      commitmentStore,
+      marginNoteStore,
+      deliberationSearchStore,
       preferenceRecorder,
-      synthesisStore: activeSynthesis,
-      tensionStore: activeTension,
+      synthesisStore,
+      tensionStore,
       cognitiveRuntime,
-      imePairing: activeImePairing,
-      imeInbox: activeImeInbox,
-      clipperPort: activeClipper,
+      imePairing,
+      imeInbox,
+      clipperPort,
       audioPort,
       modelPort,
       createModelSpendStore() {
-        return activeStore.createSpendStore(() => activeKernel.getAuthorityEpoch());
+        return activeStoreRef.createSpendStore(() => activeKernelRef.getAuthorityEpoch());
       },
       async close(): Promise<void> {
         if (closed) return;
@@ -565,22 +584,7 @@ export async function createDaemon(config: DaemonConfig): Promise<DaemonHandle> 
           activeServer.closeAllConnections?.();
           activeServer.close(() => resolve());
         });
-        clearAllRedactors();
-        activeClipper.close();
-        activeImeInbox.close();
-        activeImePairing.close();
-        activeDelibSearch.close();
-        activeMargin.close();
-        activeCommitment.close();
-        activeNote.close();
-        activeTension.close();
-        activeSynthesis.close();
-        activeMemory.close();
-        activeKek.close();
-        activeVault.close();
-        activeStore.close();
-        activeKernel.close();
-        daemonLock.release();
+        closeAllStores();
       },
     };
   } catch (err) {

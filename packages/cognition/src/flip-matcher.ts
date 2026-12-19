@@ -1,4 +1,5 @@
 import type { FlipCondition } from "../../contracts/src/index.ts";
+import { tokenizeBilingualWords } from "./bilingual-tokens.ts";
 import {
   DEFAULT_BEAT_REGEX_BUDGET_MS,
   getCompiledRegexSpec,
@@ -42,7 +43,7 @@ const CONDITION_STOPWORDS = new Set([
 ]);
 
 const HIGH_DIRECTION_RX =
-  /(?:\b(?:exceeds|exceed|exceeded|exceeding|above|over|greater|more|higher|surpass|surpasses|surpassed|spiked|spikes|spike|jumped|jumps|breached|breaches|reached|reaches|hit|hits)\b|>=|>(?!=)|超过|高于|大于|突破|飙升|飙到|超出|达到|到过|跌破)/i;
+  /(?:\b(?:exceeds|exceed|exceeded|exceeding|above|over|greater|more|higher|surpass|surpasses|surpassed|spiked|spikes|spike|jumped|jumps|breached|breaches|reached|reaches|hit|hits)\b|>=|>(?!=)|超过|高于|大于|突破|飙升|飙到|超出|达到|到过|跌破|涨超|涨至|涨到|超支)/i;
 const LOW_DIRECTION_RX =
   /(?:\b(?:below|under|less|fewer|lower|within|beneath|underneath|at\s+most|up\s+to|fell\s+to|dropped\s+to|down\s+to|nowhere\s+near|far\s+from|well\s+below|resolved|cleared|mitigated|stabilized|back\s+to\s+normal|normalized|stays?\s+(?:below|under|within))\b|<=|<(?!=)|低于|小于|少于|不足|不到|还不到|未到|未达|以下|最多|至多|顶多|不超过|不高于|不大于|以内|降至|低于等于|已恢复|恢复正常|恢复了|回落|解除|消警|远低于|离[^离\s]{0,10}还远)/i;
 const NEGATION_RX =
@@ -54,8 +55,13 @@ const RETRACTION_RX =
 const HYPOTHETICAL_OR_QUESTION_RX =
   /(?:[?？]|(?:如果|假如|假设|假定|要是|万一|倘若|如若|若是|若|假使|设想|一旦|比如|比方|举例|例如|等到|的话|只要|除非|可能|也许|或许|大概|估计|预计|预期|预测|猜测|担心|恐怕|以防|防止|避免|预防|将来|明天|下周|以后|未来|先观察|看情况|阈值|配置|设置|设为|策略|是否|是不是|会不会|能不能|可不可以|难道|怎么办|如何处理|怎样应对|只是假设|假设一下)|(?:^|[，,：:\s])如(?=\p{Script=Han})|(?:记住|注意|切记|提醒|规则|约定|前提|条件)[：:，,\s]|(?:就|则|便)(?=回滚|切换|换|停|停止|暂停|触发|翻案|告警|报警|处理|升级|降级|考虑|采取|执行|启动|重做|重评估|撤销|放弃|改用|走)|(?:时|的时候)(?=[，,\s]|就|则|再|要|请|需要|必须|应该)|(?:吗|呢)(?=[，。！!？?\s]|$)|^\s*(?:should|were|had)\s+|\b(?:what\s+if|if\s+|when\s+|once\s+|unless\s+|until\s+|whenever\s+|before\s+|suppose|supposing|assuming|assume\s+that|hypothetically|in\s+case|in\s+the\s+event|in\s+theory|theoretically|let['’]?s\s+say|say\s+that|for\s+example|for\s+instance|whether|imagine\s+(?:if|that)?|might|may\s+(?:hit|reach|exceed|spike|jump|breach|surpass|rise|go|be)|probably|possibly|potentially|likely|unlikely|expected\s+to|forecast(?:ed)?\s+to|projected\s+to|predicted\s+to|worried\s+(?:about|that)|fear(?:ing)?\s+that|prevent(?:ing)?|avoid(?:ing)?|tomorrow|next\s+(?:week|month|quarter|year)|in\s+the\s+future|keep\s+watching|threshold|policy|config(?:ure|uration)?|set\s+up|add\s+a\s+monitor|remember\s*:|rule\s*:|how\s+(?:would|should|could)|what\s+(?:would|should|could|happens\s+if)|(?:would|could|should)\s+(?:we|you|it|this|that|they))\b|\b(?:e\.g\.|i\.e\.)(?!\w))/iu;
 
+// Leading structured compound business/domain prefixes (e.g., `库存提醒：`, `预算预警：`) are
+// the ONLY prefixes exempted from `HYPOTHETICAL_OR_QUESTION_RX` (standalone `提醒：` stays guarded).
+const LEADING_COMPOUND_ALERT_PREFIX_RX =
+  /^(?:库存|价格|预算|进度|门店|日程|成本|指标|销售|费用|客户)(?:提醒|预警|通知|变更|数据|告警|报警)\s*[:：]\s*/iu;
+
 const STRUCTURED_ALERT_ENVELOPE_PREFIX_RX =
-  /^(?:(?:urgent|fresh|live|prod(?:uction)?)\s+)?(?:alert|telemetry(?:\s+(?:alert|update))?|probe\s+failed|incident\s+alert|monitor(?:ing)?\s+alert|最新监控|监控告警|实时告警|探针告警|遥测告警|告警|报警)\s*[:：]\s*/iu;
+  /^(?:(?:库存|价格|预算|进度|门店|日程|成本|指标|销售|费用|客户)(?:提醒|预警|通知|变更|数据|告警|报警)|(?:(?:urgent|fresh|live|prod(?:uction)?)\s+)?(?:alert|telemetry(?:\s+(?:alert|update))?|notice|update|metric|probe\s+failed|incident\s+alert|monitor(?:ing)?\s+alert|最新监控|监控告警|实时告警|探针告警|遥测告警|提醒|预警|通知|变更|数据|告警|报警))\s*[:：]\s*/iu;
 const ENVELOPE_QUALIFIER_PUNCT_RX = /[,，、—–…]|\.\.+/;
 
 // Strictly CLOSED finite grammar enumerations (ZERO open wildcards) for `/api/runtime/turn`
@@ -69,7 +75,10 @@ const STRICT_ENVELOPE_TAIL_WHITELIST_RX =
   /^(?:(?:(?:after|during)\s+(?:rollout|deploy(?:ment)?|release|migration)|(?:on|in)\s+(?:canary|prod|production|eu|us-east|us-west|ap-south|ap-east|primary|replica|cluster)|across\s+(?:two|three|four|five|all|[1-9]\d?)\s+regions?)\s*)?[!.。！]?$|^(?:了)?[!.。！]?$/iu;
 
 export function isHypotheticalOrInterrogative(text: string): boolean {
-  return HYPOTHETICAL_OR_QUESTION_RX.test(text);
+  const candidate = LEADING_COMPOUND_ALERT_PREFIX_RX.test(text)
+    ? text.replace(LEADING_COMPOUND_ALERT_PREFIX_RX, "")
+    : text;
+  return HYPOTHETICAL_OR_QUESTION_RX.test(candidate);
 }
 
 /**
@@ -204,8 +213,10 @@ export function prepareEvidenceForMatching(evidenceText: string): PreparedEviden
 }
 
 function extractSignificantTokens(text: string): string[] {
-  const raw = text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
-  return [...new Set(raw.filter((t) => t.length >= 2 && !CONDITION_STOPWORDS.has(t)))];
+  return tokenizeBilingualWords(text, {
+    extraStopwords: CONDITION_STOPWORDS,
+    unique: true,
+  });
 }
 
 function hasPreparedContradiction(
@@ -326,8 +337,19 @@ export function evaluateFlipConditionMatch(
     const clause = prepared.clauses[i];
     if (clause.isHyp) continue;
     if (hasPreparedContradiction(condFlags, clause)) continue;
-    if (findUnnegatedSubstringSpan(clause.norm, normalizedCond) !== null) {
+    const span = findUnnegatedSubstringSpan(clause.norm, normalizedCond);
+    if (span !== null) {
       if (otherClauseHasHypothetical(i)) {
+        hasAmbiguousExactHit = true;
+        continue;
+      }
+      if (
+        prepared.hasEnvelopeHeader &&
+        isStrictEnvelopeMatchBounds(clause.norm, prepared.envelopeBodyOffsetNorm, span[0], span[1])
+      ) {
+        return "strict_pattern";
+      }
+      if (options.strictEnvelope) {
         hasAmbiguousExactHit = true;
         continue;
       }

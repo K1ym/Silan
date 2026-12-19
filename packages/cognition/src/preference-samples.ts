@@ -11,6 +11,8 @@ import type {
   PreferenceSampleSet,
 } from "../../contracts/src/v03-cognition.ts";
 import type { MemoryProjectionStore, ProjectedMemoryEntry } from "../../memory/src/index.ts";
+import { detectPreferredLocale } from "./bilingual-tokens.ts";
+import { DEFAULT_CORE_POINT, DIMENSION_SPECS_BY_LOCALE } from "./preference-sample-specs.ts";
 
 export type { ComparisonSample, PreferenceDimension, PreferenceSampleSet };
 
@@ -96,117 +98,6 @@ export function shouldOfferComparisonSamples(feedbackText: string): {
   return { shouldOffer: matchedCues.length > 0, suggestedDimension, matchedCues };
 }
 
-interface DimensionSpec {
-  defaultFixedValue: string;
-  variants: ReadonlyArray<{
-    level: string;
-    label: string;
-    summary: string;
-    render: (topic: string, corePoint: string) => string;
-  }>;
-}
-
-const DIMENSION_SPECS: Readonly<Record<PreferenceDimension, DimensionSpec>> = {
-  density: {
-    defaultFixedValue: "balanced",
-    variants: [
-      {
-        level: "concise",
-        label: "A · Concise (High Signal)",
-        summary: "Compact 1-2 line verdict with zero filler.",
-        render: (topic, core) => `${topic}: ${core} Next step: validate the key number before shipping.`,
-      },
-      {
-        level: "balanced",
-        label: "B · Balanced (Core + Context)",
-        summary: "Clear verdict plus brief rationale and immediate next action.",
-        render: (topic, core) =>
-          `${topic} — ${core} Because the constraint is tight, verify the primary assumption first, then proceed with the lowest-risk change.`,
-      },
-      {
-        level: "detailed",
-        label: "C · Detailed (Full Reasoning)",
-        summary: "Explicit framing, assumptions, trade-offs, and concrete verification steps.",
-        render: (topic, core) =>
-          `${topic}\nCurrent assessment: ${core}\nWhy it matters: skipping verification increases rework risk while keeping scope bounded protects schedule.\nVerification plan: confirm baseline figures, isolate one variable, and record the outcome.`,
-      },
-    ],
-  },
-  directness: {
-    defaultFixedValue: "clear",
-    variants: [
-      {
-        level: "blunt",
-        label: "A · Blunt (Conclusion First)",
-        summary: "States conclusions and risks plainly without hedging.",
-        render: (topic, core) => `Bottom line on ${topic}: ${core} Cut the weak branch now and focus strictly on the proven path.`,
-      },
-      {
-        level: "diplomatic",
-        label: "B · Diplomatic (Measured)",
-        summary: "Frames trade-offs constructively while keeping the recommendation clear.",
-        render: (topic, core) =>
-          `Regarding ${topic}, ${core} It may be worth prioritizing the stronger path first while keeping the fallback option documented.`,
-      },
-      {
-        level: "exploratory",
-        label: "C · Exploratory (Hypothesis-Led)",
-        summary: "Surfaces open hypotheses and invites joint falsification.",
-        render: (topic, core) =>
-          `For ${topic}, our working hypothesis is: ${core} What evidence would change our mind before committing?`,
-      },
-    ],
-  },
-  tone: {
-    defaultFixedValue: "neutral_pragmatic",
-    variants: [
-      {
-        level: "analytical",
-        label: "A · Analytical (Crisp & Objective)",
-        summary: "Clinical, evidence-anchored engineering register.",
-        render: (topic, core) => `Analysis [${topic}]: ${core} Observed constraints indicate verifying primary data before execution.`,
-      },
-      {
-        level: "warm",
-        label: "B · Warm (Collaborative Partner)",
-        summary: "Supportive, calm peer register without fluff.",
-        render: (topic, core) => `Here is where we stand on ${topic}: ${core} Let's check the core figure together and take the cleanest next step.`,
-      },
-      {
-        level: "formal",
-        label: "C · Formal (Executive Brief)",
-        summary: "Polished, board-ready phrasing suitable for external circulation.",
-        render: (topic, core) => `Executive Note — ${topic}: ${core} Recommended action is to confirm baseline parameters prior to authorization.`,
-      },
-    ],
-  },
-  structure: {
-    defaultFixedValue: "short_paragraph",
-    variants: [
-      {
-        level: "bullets",
-        label: "A · Bulleted Checklist",
-        summary: "Scannable bullet points separating verdict, constraint, and action.",
-        render: (topic, core) => `- Topic: ${topic}\n- Verdict: ${core}\n- Next action: Verify baseline data before committing.`,
-      },
-      {
-        level: "narrative",
-        label: "B · Connected Prose",
-        summary: "Smooth single-paragraph flow with no list formatting.",
-        render: (topic, core) =>
-          `On ${topic}, ${core} To avoid unnecessary churn, the cleanest move is to verify the baseline data before committing to the next milestone.`,
-      },
-      {
-        level: "decision_matrix",
-        label: "C · Compact Table",
-        summary: "Structured Markdown table comparing claim, risk, and next step.",
-        render: (topic, core) =>
-          `| Aspect | Current View |\n| --- | --- |\n| Topic | ${topic} |\n| Verdict | ${core} |\n| Action | Verify baseline before commit |`,
-      },
-    ],
-  },
-};
-
 export interface BuildComparisonSamplesInput {
   id?: string;
   spaceId: string;
@@ -215,6 +106,9 @@ export interface BuildComparisonSamplesInput {
   promptContext: string;
   topic?: string;
   corePoint?: string;
+  feedbackText?: string;
+  spaceName?: string;
+  locale?: "zh" | "en";
   sampleCount?: 2 | 3;
   nowMs?: number;
 }
@@ -234,18 +128,20 @@ export function buildComparisonSamples(input: BuildComparisonSamplesInput): Pref
 
   const promptContext = input.promptContext.trim();
   if (!promptContext) throw new PreferenceValidationError("promptContext must be non-empty");
+  const locale = detectPreferredLocale(
+    [input.spaceName ?? "", input.feedbackText ?? "", input.topic ?? "", input.corePoint ?? "", promptContext].join("\n"),
+    input.locale,
+  );
+  const specs = DIMENSION_SPECS_BY_LOCALE[locale];
   const topic = (input.topic?.trim() || promptContext).slice(0, 120);
-  const corePoint = (
-    input.corePoint?.trim() ||
-    "The core constraint holds, and the highest-leverage move is to verify the critical assumption first."
-  ).slice(0, 280);
+  const corePoint = (input.corePoint?.trim() || DEFAULT_CORE_POINT[locale]).slice(0, 280);
 
   const fixedAxes: Record<string, string> = {};
   for (const dim of PREFERENCE_DIMENSIONS) {
-    if (dim !== dimension) fixedAxes[dim] = DIMENSION_SPECS[dim].defaultFixedValue;
+    if (dim !== dimension) fixedAxes[dim] = specs[dim].defaultFixedValue;
   }
 
-  const spec = DIMENSION_SPECS[dimension];
+  const spec = specs[dimension];
   const selectedVariants = count === 2 ? [spec.variants[0], spec.variants[2]] : spec.variants;
   const setId = input.id ? IdSchema.parse(input.id) : `pset_${crypto.randomUUID().slice(0, 12)}`;
   const samples: ComparisonSample[] = selectedVariants.map((v, idx) => ({

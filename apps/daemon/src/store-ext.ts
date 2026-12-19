@@ -177,8 +177,8 @@ export function recordChatTurnInDb(
   const id = input.id ?? `turn_${crypto.randomUUID()}`;
   db.prepare(
     `INSERT INTO chat_turns(
-       id, space_id, compartment_id, conversation_id, turn_weight, user_prompt, assistant_reply, provider, model_id, created_at_ms
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       id, space_id, compartment_id, conversation_id, turn_weight, user_prompt, assistant_reply, provider, model_id, speaker_json, mode, citations_json, created_at_ms
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.spaceId,
@@ -189,10 +189,105 @@ export function recordChatTurnInDb(
     input.assistantReply,
     input.provider,
     input.modelId,
+    input.speaker !== undefined && input.speaker !== null ? JSON.stringify(input.speaker) : null,
+    input.mode ?? null,
+    input.citations !== undefined ? JSON.stringify(input.citations) : null,
     input.createdAtMs,
   );
   const row = db.prepare(`SELECT * FROM chat_turns WHERE id = ?`).get(id) as unknown as ChatTurnRow;
   return mapChatTurnRow(row);
+}
+
+export interface ExcludedShredState {
+  botIds: Set<string>;
+  compartmentIds: Set<string>;
+}
+
+function hasSqliteTable(db: DatabaseSync, tableName: string): boolean {
+  const row = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(tableName) as { name: string } | undefined;
+  return Boolean(row);
+}
+
+/** Collects shredded & Hold-gated pending-shred compartments and Bot IDs from daemon.sqlite (+ optional extra sets). */
+export function collectDaemonExcludedState(
+  db: DatabaseSync,
+  extra?: { excludedBotIds?: Iterable<string>; excludedCompartmentIds?: Iterable<string> },
+): ExcludedShredState {
+  const botIds = new Set<string>(extra?.excludedBotIds ?? []);
+  const compartmentIds = new Set<string>(extra?.excludedCompartmentIds ?? []);
+  if (hasSqliteTable(db, "daemon_meta")) {
+    const metaRows = db
+      .prepare(`SELECT key FROM daemon_meta WHERE key LIKE 'shredded_compartment:%'`)
+      .all() as Array<{ key: string }>;
+    for (const r of metaRows) compartmentIds.add(r.key.slice("shredded_compartment:".length));
+  }
+  if (hasSqliteTable(db, "pending_shred_compartments")) {
+    const pendingRows = db
+      .prepare(`SELECT compartment_id FROM pending_shred_compartments`)
+      .all() as Array<{ compartment_id: string }>;
+    for (const r of pendingRows) compartmentIds.add(r.compartment_id);
+  }
+  if (hasSqliteTable(db, "bots")) {
+    const botRows = db
+      .prepare(`SELECT id, compartment_id, name, persona_prompt FROM bots`)
+      .all() as Array<{ id: string; compartment_id: string; name: string; persona_prompt: string }>;
+    for (const b of botRows) {
+      if ((b.name === "[shredded]" && b.persona_prompt === "[shredded]") || compartmentIds.has(b.compartment_id)) {
+        botIds.add(b.id);
+        compartmentIds.add(b.compartment_id);
+      }
+    }
+  }
+  return { botIds, compartmentIds };
+}
+
+export function filterExcludedCitations<T extends { compartmentId?: string; botId?: string | null }>(
+  citations: readonly T[],
+  excluded: ExcludedShredState,
+): T[] {
+  if (citations.length === 0 || (excluded.botIds.size === 0 && excluded.compartmentIds.size === 0)) {
+    return [...citations];
+  }
+  return citations.filter((c) => {
+    if (c.compartmentId && excluded.compartmentIds.has(c.compartmentId)) return false;
+    if (c.botId && excluded.botIds.has(c.botId)) return false;
+    return true;
+  });
+}
+
+function scrubTableCitationsInDb(
+  db: DatabaseSync,
+  tableName: "chat_turns" | "bot_chat_turns",
+  compartmentId: string,
+  botId?: string,
+): void {
+  if (!hasSqliteTable(db, tableName)) return;
+  const rows = db
+    .prepare(`SELECT id, citations_json FROM ${tableName} WHERE citations_json IS NOT NULL AND citations_json != '[]'`)
+    .all() as Array<{ id: string; citations_json: string }>;
+  if (rows.length === 0) return;
+  const updateStmt = db.prepare(`UPDATE ${tableName} SET citations_json = ? WHERE id = ?`);
+  for (const row of rows) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.citations_json);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed)) continue;
+    const filtered = parsed.filter((item) => {
+      if (!item || typeof item !== "object") return true;
+      const rec = item as { compartmentId?: unknown; botId?: unknown };
+      if (typeof rec.compartmentId === "string" && rec.compartmentId === compartmentId) return false;
+      if (botId && typeof rec.botId === "string" && rec.botId === botId) return false;
+      return true;
+    });
+    if (filtered.length !== parsed.length) {
+      updateStmt.run(JSON.stringify(filtered), row.id);
+    }
+  }
 }
 
 export function listChatTurnsInDb(
@@ -202,19 +297,32 @@ export function listChatTurnsInDb(
   limit = 50,
 ): ChatTurnRecord[] {
   const safeLimit = Math.min(200, Math.max(1, Math.floor(limit)));
-  const rows = (
-    conversationId
-      ? db
-          .prepare(
-            `SELECT * FROM chat_turns WHERE space_id = ? AND conversation_id = ? ORDER BY created_at_ms DESC, rowid DESC LIMIT ?`,
-          )
-          .all(spaceId, conversationId, safeLimit)
-      : db
-          .prepare(`SELECT * FROM chat_turns WHERE space_id = ? ORDER BY created_at_ms DESC, rowid DESC LIMIT ?`)
-          .all(spaceId, safeLimit)
-  ) as unknown as ChatTurnRow[];
+  const excluded = collectDaemonExcludedState(db);
+  const where: string[] = [`space_id = ?`];
+  const params: Array<string | number> = [spaceId];
+  if (conversationId) {
+    where.push(`conversation_id = ?`);
+    params.push(conversationId);
+  }
+  if (excluded.botIds.size > 0) {
+    const excludedBotArr = [...excluded.botIds];
+    const placeholders = excludedBotArr.map(() => "?").join(", ");
+    where.push(`(speaker_json IS NULL OR COALESCE(json_extract(speaker_json, '$.botId'), '') NOT IN (${placeholders}))`);
+    params.push(...excludedBotArr);
+  }
+  const rows = db
+    .prepare(
+      `SELECT * FROM chat_turns WHERE ${where.join(" AND ")} ORDER BY created_at_ms DESC, rowid DESC LIMIT ?`,
+    )
+    .all(...params, safeLimit) as unknown as ChatTurnRow[];
   rows.reverse();
-  return rows.map(mapChatTurnRow);
+  return rows.map((r) => {
+    const mapped = mapChatTurnRow(r);
+    return {
+      ...mapped,
+      citations: filterExcludedCitations(mapped.citations ?? [], excluded),
+    };
+  });
 }
 
 export interface PurgeDaemonCompartmentResult {
@@ -234,6 +342,7 @@ export function purgeDaemonCompartmentData(
   db: DatabaseSync,
   compartmentId: string,
   spaceId: string | null,
+  opts?: { extraEntityIds?: readonly string[] },
 ): PurgeDaemonCompartmentResult {
   const validCompartment = IdSchema.parse(compartmentId);
   let deletedMandates = 0;
@@ -263,6 +372,8 @@ export function purgeDaemonCompartmentData(
           .prepare(`DELETE FROM chat_turns WHERE compartment_id = ? OR space_id = ?`)
           .run(validCompartment, spaceId).changes,
       );
+      scrubTableCitationsInDb(db, "chat_turns", validCompartment);
+      scrubTableCitationsInDb(db, "bot_chat_turns", validCompartment);
       deletedEvents = Number(
         db
           .prepare(
@@ -301,8 +412,12 @@ export function purgeDaemonCompartmentData(
           botRow.id,
         );
         deletedChatTurns = Number(
-          db.prepare(`DELETE FROM chat_turns WHERE compartment_id = ?`).run(validCompartment).changes,
+          db
+            .prepare(`DELETE FROM chat_turns WHERE compartment_id = ? OR json_extract(speaker_json, '$.botId') = ?`)
+            .run(validCompartment, botRow.id).changes,
         );
+        scrubTableCitationsInDb(db, "chat_turns", validCompartment, botRow.id);
+        scrubTableCitationsInDb(db, "bot_chat_turns", validCompartment, botRow.id);
         deletedEvents = Number(
           db
             .prepare(
@@ -339,6 +454,8 @@ export function purgeDaemonCompartmentData(
         deletedChatTurns = Number(
           db.prepare(`DELETE FROM chat_turns WHERE compartment_id = ?`).run(validCompartment).changes,
         );
+        scrubTableCitationsInDb(db, "chat_turns", validCompartment);
+        scrubTableCitationsInDb(db, "bot_chat_turns", validCompartment);
         deletedEvents = Number(
           db
             .prepare(
@@ -348,6 +465,12 @@ export function purgeDaemonCompartmentData(
             .run(validCompartment, validCompartment).changes,
         );
       }
+    }
+    const extraIds = [...new Set((opts?.extraEntityIds ?? []).filter(Boolean))];
+    for (let i = 0; i < extraIds.length; i += 400) {
+      const chunk = extraIds.slice(i, i + 400);
+      const ph = chunk.map(() => "?").join(", ");
+      deletedEvents += Number(db.prepare(`DELETE FROM daemon_events WHERE entity_id IN (${ph})`).run(...chunk).changes);
     }
     // Record durable shredded-compartment tombstone (zero new tables) to block post-shred chat_turns writes.
     db.prepare(`INSERT OR REPLACE INTO daemon_meta(key, value) VALUES (?, ?)`).run(
@@ -432,6 +555,10 @@ export function listPendingShredCompartmentsInDb(db: DatabaseSync): PendingShred
     .prepare(`SELECT * FROM pending_shred_compartments ORDER BY requested_at_ms ASC`)
     .all() as unknown as PendingShredRow[];
   return rows.map(mapPendingShredRow);
+}
+
+export function listPendingShredCompartmentsForRecordInDb(db: DatabaseSync, recordId: string): PendingShredCompartment[] {
+  return listPendingShredCompartmentsInDb(db).filter((p) => p.pendingRecordIds.includes(recordId));
 }
 
 export function truncateEventText(value: string, maxLen = 200): string {

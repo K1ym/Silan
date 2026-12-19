@@ -4,6 +4,14 @@ import type { WebSocket } from "ws";
 import { WebSocketServer } from "ws";
 import type { DaemonEvent } from "../../../packages/contracts/src/index.ts";
 import type { OutputRedactor } from "../../../packages/secrets/src/index.ts";
+import { hasExplicitAuthHeader } from "./auth.ts";
+import {
+  isOriginAllowed,
+  parseStrictOrigin,
+  resolveCanonicalOrigin,
+  stripIpv6MappedPrefix,
+} from "./http-bridge.ts";
+import type { BrowserSessionManager } from "./session-auth.ts";
 import type { DaemonStore } from "./store.ts";
 import type { DaemonAuthContext, DaemonAuthenticator } from "./types.ts";
 
@@ -37,6 +45,11 @@ export class WsHub {
   private readonly store: DaemonStore;
   private readonly authenticator: DaemonAuthenticator;
   private readonly getRedactorForAuth: (auth: DaemonAuthContext) => OutputRedactor;
+  private readonly sessionManager?: BrowserSessionManager;
+  private readonly bindHost: string;
+  private readonly trustedProxies?: boolean | readonly string[];
+  private readonly publicOrigin?: string;
+  private readonly allowedOrigins?: readonly string[];
   private readonly clients = new Set<TrackedClient>();
   private closed = false;
 
@@ -44,53 +57,156 @@ export class WsHub {
     store: DaemonStore;
     authenticator: DaemonAuthenticator;
     getRedactorForAuth: (auth: DaemonAuthContext) => OutputRedactor;
+    sessionManager?: BrowserSessionManager;
+    bindHost?: string;
+    trustedProxies?: boolean | readonly string[];
+    publicOrigin?: string;
+    allowedOrigins?: readonly string[];
   }) {
     this.store = params.store;
     this.authenticator = params.authenticator;
     this.getRedactorForAuth = params.getRedactorForAuth;
+    this.sessionManager = params.sessionManager;
+    this.bindHost = params.bindHost ?? "127.0.0.1";
+    this.trustedProxies = params.trustedProxies;
+    this.publicOrigin = params.publicOrigin;
+    this.allowedOrigins = params.allowedOrigins;
     this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES });
   }
 
-  handleUpgrade(req: http.IncomingMessage, socket: stream.Duplex, head: Buffer): void {
-    void (async () => {
-      if (this.closed) {
-        rejectUpgrade(socket, "503 Service Unavailable");
-        return;
-      }
-      if (this.clients.size >= MAX_WS_CLIENTS) {
-        rejectUpgrade(socket, "503 Service Unavailable");
-        return;
-      }
+  private finishUpgrade(
+    req: http.IncomingMessage,
+    socket: stream.Duplex,
+    head: Buffer,
+    afterCursor: number,
+    auth: DaemonAuthContext,
+  ): void {
+    if (!auth.isHuman && auth.spaceId === undefined) {
+      rejectUpgrade(socket, "403 Forbidden");
+      return;
+    }
+    if (this.closed || socket.destroyed || this.clients.size >= MAX_WS_CLIENTS) {
+      rejectUpgrade(socket, "503 Service Unavailable");
+      return;
+    }
+    const scopedSpaceId = auth.isHuman ? auth.spaceId : (auth.spaceId ?? null);
+    this.wss.handleUpgrade(req, socket, head, (ws) => {
+      this.registerClient(ws, afterCursor, auth, scopedSpaceId);
+    });
+  }
 
-      const rawUrl = req.url ?? "/";
-      if (!rawUrl.startsWith("/")) {
+  handleUpgrade(req: http.IncomingMessage, socket: stream.Duplex, head: Buffer): void {
+    if (this.closed || this.clients.size >= MAX_WS_CLIENTS) {
+      rejectUpgrade(socket, "503 Service Unavailable");
+      return;
+    }
+
+    const rawUrl = req.url ?? "/";
+    if (!rawUrl.startsWith("/")) {
+      rejectUpgrade(socket, "400 Bad Request");
+      return;
+    }
+
+    const canonicalOrigin = resolveCanonicalOrigin(req, {
+      bindHost: this.bindHost,
+      localPort: req.socket?.localPort,
+      trustedProxies: this.trustedProxies,
+      publicOrigin: this.publicOrigin,
+      allowedOrigins: this.allowedOrigins,
+    });
+
+    let url: URL;
+    try {
+      url = new URL(rawUrl, canonicalOrigin);
+    } catch {
+      rejectUpgrade(socket, "400 Bad Request");
+      return;
+    }
+    if (url.pathname !== "/ws") {
+      rejectUpgrade(socket, "404 Not Found");
+      return;
+    }
+
+    let afterCursor = this.store.getLatestCursor();
+    const rawAfter = url.searchParams.get("afterCursor");
+    if (rawAfter !== null) {
+      if (!/^\d+$/.test(rawAfter)) {
         rejectUpgrade(socket, "400 Bad Request");
         return;
       }
-      const url = new URL(rawUrl, "http://127.0.0.1");
-      if (url.pathname !== "/ws") {
-        rejectUpgrade(socket, "404 Not Found");
+      const parsedAfter = Number(rawAfter);
+      if (!Number.isSafeInteger(parsedAfter)) {
+        rejectUpgrade(socket, "400 Bad Request");
         return;
       }
+      afterCursor = parsedAfter;
+    }
 
-      let afterCursor = this.store.getLatestCursor();
-      const rawAfter = url.searchParams.get("afterCursor");
-      if (rawAfter !== null) {
-        if (!/^\d+$/.test(rawAfter)) {
-          rejectUpgrade(socket, "400 Bad Request");
-          return;
-        }
-        const parsedAfter = Number(rawAfter);
-        if (!Number.isSafeInteger(parsedAfter)) {
-          rejectUpgrade(socket, "400 Bad Request");
-          return;
-        }
-        afterCursor = parsedAfter;
+    const rawOrigin = Array.isArray(req.headers.origin)
+      ? ""
+      : typeof req.headers.origin === "string"
+        ? req.headers.origin
+        : undefined;
+
+    // 1. Single-use WS ticket path: MUST consume synchronously BEFORE any await.
+    const ticket = url.searchParams.get("ticket");
+    if (ticket !== null) {
+      if (!isOriginAllowed(rawOrigin, canonicalOrigin, this.allowedOrigins)) {
+        rejectUpgrade(socket, "403 Forbidden");
+        return;
       }
+      if (!this.sessionManager) {
+        rejectUpgrade(socket, "401 Unauthorized");
+        return;
+      }
+      const consumed = this.sessionManager.consumeWsTicket(ticket, parseStrictOrigin(rawOrigin) ?? undefined);
+      if (!consumed.ok) {
+        rejectUpgrade(socket, consumed.reason === "origin_mismatch" ? "403 Forbidden" : "401 Unauthorized");
+        return;
+      }
+      this.finishUpgrade(req, socket, head, afterCursor, consumed.auth);
+      return;
+    }
 
+    const authorization = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+    const tokenHeader = typeof req.headers["x-silan-token"] === "string" ? req.headers["x-silan-token"] : undefined;
+    const cookieHeader = Array.isArray(req.headers.cookie)
+      ? req.headers.cookie.join("; ")
+      : typeof req.headers.cookie === "string"
+        ? req.headers.cookie
+        : undefined;
+    const remoteAddress = stripIpv6MappedPrefix(req.socket?.remoteAddress) || undefined;
+
+    if (authorization && /^dpop\s+/i.test(authorization.trim())) {
+      rejectUpgrade(socket, "401 Unauthorized");
+      return;
+    }
+
+    const hasHeaderAuth = hasExplicitAuthHeader({ authorization, tokenHeader });
+    if (hasHeaderAuth) {
+      // Explicit header auth: allow absent Origin (CLI/Node), enforce Origin if present (browser).
+      if (rawOrigin !== undefined && !isOriginAllowed(rawOrigin, canonicalOrigin, this.allowedOrigins)) {
+        rejectUpgrade(socket, "403 Forbidden");
+        return;
+      }
+    } else if (cookieHeader && cookieHeader.trim().length > 0) {
+      // Cookie-authenticated WS MUST present a non-"null" valid same-origin/allowed Origin (CSWSH defense).
+      if (!isOriginAllowed(rawOrigin, canonicalOrigin, this.allowedOrigins)) {
+        rejectUpgrade(socket, "403 Forbidden");
+        return;
+      }
+    } else if (rawOrigin !== undefined && !isOriginAllowed(rawOrigin, canonicalOrigin, this.allowedOrigins)) {
+      rejectUpgrade(socket, "403 Forbidden");
+      return;
+    }
+
+    void (async () => {
       const auth = await this.authenticator({
-        authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
-        tokenHeader: typeof req.headers["x-silan-token"] === "string" ? req.headers["x-silan-token"] : undefined,
+        authorization,
+        tokenHeader,
+        cookieHeader,
+        origin: rawOrigin,
+        remoteAddress,
         url,
         method: "GET",
       });
@@ -98,19 +214,11 @@ export class WsHub {
         rejectUpgrade(socket, "401 Unauthorized");
         return;
       }
-      if (!auth.isHuman && auth.spaceId === undefined) {
+      if (auth.authMethod === "cookie" && !isOriginAllowed(rawOrigin, canonicalOrigin, this.allowedOrigins)) {
         rejectUpgrade(socket, "403 Forbidden");
         return;
       }
-      if (this.closed || socket.destroyed || this.clients.size >= MAX_WS_CLIENTS) {
-        rejectUpgrade(socket, "503 Service Unavailable");
-        return;
-      }
-
-      const scopedSpaceId = auth.isHuman ? auth.spaceId : (auth.spaceId ?? null);
-      this.wss.handleUpgrade(req, socket, head, (ws) => {
-        this.registerClient(ws, afterCursor, auth, scopedSpaceId);
-      });
+      this.finishUpgrade(req, socket, head, afterCursor, auth);
     })();
   }
 

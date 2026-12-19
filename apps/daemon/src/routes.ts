@@ -1,14 +1,4 @@
 import { Hono } from "hono";
-import type {
-  CognitiveRuntime,
-  CommitmentStore,
-  DeliberationSearchStore,
-  FolderSnapshotProvider,
-  LivingSynthesisStore,
-  MarginNoteStore,
-  PreferenceRecorder,
-  TensionCardStore,
-} from "../../../packages/cognition/src/index.ts";
 import {
   CreateDeliberationInputSchema,
   CreateMandateInputSchema,
@@ -19,19 +9,6 @@ import {
   SpendRecordSchema,
   UpdateSpaceInputSchema,
 } from "../../../packages/contracts/src/index.ts";
-import type { Microkernel } from "../../../packages/kernel/src/index.ts";
-import { IncompletePurgeError, type MemoryProjectionStore } from "../../../packages/memory/src/index.ts";
-import type { NoteStore } from "../../../packages/notes/src/index.ts";
-import type { AudioMemoPort } from "../../../packages/ports/src/audio/index.ts";
-import type { WebClipperPort } from "../../../packages/ports/src/clipper/index.ts";
-import type { ImeAuthContext, ImeEventInbox, ImePairingService } from "../../../packages/ports/src/ime/index.ts";
-import type { ModelPort } from "../../../packages/ports/src/model/index.ts";
-import type {
-  CredentialVault,
-  KekManager,
-  OutputRedactor,
-  PreSendSecretScanner,
-} from "../../../packages/secrets/src/index.ts";
 import {
   executeCompartmentShred,
   inspectRing0CompartmentRecords,
@@ -40,7 +17,6 @@ import {
   isUnrestrictedHuman,
   parseJsonBody,
   resolveAuthorizedSpaceId,
-  type CognitionPurgeCounters,
 } from "./route-helpers.ts";
 import { hasActiveChildIsolatedHolds } from "./isolated-cascade.ts";
 import { registerIsolatedRunRoutes } from "./routes-isolated.ts";
@@ -49,73 +25,39 @@ import { registerBotRoutes } from "./routes-bots.ts";
 import { registerWorkstreamDriftRoutes } from "./routes-workstreams-drift.ts";
 import { registerCognitionV03Routes } from "./routes-cognition-v03.ts";
 import { registerCognitionRoutes } from "./routes-cognition.ts";
+import { registerConversationRoutes } from "./routes-conversations.ts";
 import { registerDailyRoutes } from "./routes-daily.ts";
+import { registerEffectsRoutes } from "./routes-effects.ts";
 import { registerFileRoutes } from "./routes-files.ts";
 import { isImeApiPath, registerImeOAuthRoutes, registerImeRoutes } from "./routes-ime.ts";
 import { registerLineageRoutes } from "./routes-lineage.ts";
 import { registerMemoryConsolidationRoutes } from "./routes-memory-consolidation.ts";
+import { registerMemoryCrudRoutes } from "./routes-memory-crud.ts";
 import { registerMemoryRoutes } from "./routes-memory.ts";
 import { registerNoteRoutes } from "./routes-notes.ts";
 import { registerRuntimeRoutes } from "./routes-runtime.ts";
 import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
 import { registerSecurityRoutes } from "./routes-security.ts";
+import { registerSettingsRoutes } from "./routes-settings.ts";
 import { registerSovereigntyRoutes } from "./routes-sovereignty.ts";
-import type { DaemonStore } from "./store.ts";
-import type {
-  DaemonAuthContext,
-  DaemonAuthenticator,
-  DaemonAuthRequest,
-  DaemonDefaultModelConfig,
-  DaemonStartupReport,
-} from "./types.ts";
+import {
+  authenticateAdminApiRequest,
+  isPublicSessionAuthPath,
+  registerPublicAuthRoutes,
+  registerWsTicketRoute,
+} from "./routes-auth.ts";
+import { registerStaticWebRoutes } from "./static-web.ts";
+import type { DaemonRouterDeps, DaemonVariables } from "./types.ts";
+
+export type { DaemonRouterDeps, DaemonVariables };
 
 const NON_CANONICAL_PATH_RX = /(?:\/\/|\\|%2e|%2f|%5c|%00|\/\.\.?(?:\/|$))/i;
-
-export interface DaemonVariables {
-  auth: DaemonAuthContext;
-  imeAuth?: ImeAuthContext;
-}
-
-export interface DaemonRouterDeps {
-  dataDir: string;
-  kernel: Microkernel;
-  kekManager: KekManager;
-  vault: CredentialVault;
-  getRedactorForAuth: (auth: DaemonAuthContext) => OutputRedactor;
-  redactor: OutputRedactor;
-  scanner: PreSendSecretScanner;
-  store: DaemonStore;
-  memoryStore: MemoryProjectionStore;
-  noteStore: NoteStore;
-  commitmentStore: CommitmentStore;
-  marginNoteStore: MarginNoteStore;
-  deliberationSearchStore: DeliberationSearchStore;
-  preferenceRecorder: PreferenceRecorder<DaemonAuthRequest>;
-  synthesisStore: LivingSynthesisStore;
-  tensionStore: TensionCardStore;
-  cognitiveRuntime: CognitiveRuntime;
-  imePairing: ImePairingService;
-  imeInbox: ImeEventInbox;
-  clipperPort: WebClipperPort;
-  audioPort: AudioMemoPort;
-  folderSnapshotProvider: FolderSnapshotProvider;
-  modelPort: ModelPort;
-  hasInjectedModels: boolean;
-  defaultModel?: DaemonDefaultModelConfig;
-  purgeCountersRef: CognitionPurgeCounters;
-  activeIsolatedRunAborts: Map<string, AbortController>;
-  authenticator: DaemonAuthenticator;
-  startupReport: DaemonStartupReport;
-  syncRedactor: () => void;
-  nowMs: () => number;
-}
 
 export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: DaemonVariables }> {
   const app = new Hono<{ Variables: DaemonVariables }>();
 
-  app.onError((_err, c) => {
-    return c.json({ error: "InternalServerError" }, 500);
-  });
+  app.onError((_err, c) => c.json({ error: "InternalServerError" }, 500));
+  app.notFound((c) => c.json({ error: "NotFound" }, 404));
 
   // Fail closed on any non-canonical / traversal pathname before routing or auth dispatch.
   app.use("*", async (c, next) => {
@@ -137,31 +79,20 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     });
   });
 
-  // Public RFC 9449 DPoP OAuth token exchange & rolling renewal (mounted OUTSIDE admin `/api/*`).
+  // Public RFC 9449 DPoP OAuth & browser session endpoints (mounted OUTSIDE admin `/api/*`).
   registerImeOAuthRoutes(app, deps);
+  registerPublicAuthRoutes(app, deps);
 
   app.use("/api/*", async (c, next) => {
-    // Strictly isolate `/api/ime/*` onto its dedicated ES256 DPoP middleware (never sets admin `auth`).
-    if (isImeApiPath(c.req.path)) {
+    // Strictly isolate `/api/ime/*` (ES256 DPoP) and `/api/auth/session` (public browser login/probe/logout).
+    if (isImeApiPath(c.req.path) || isPublicSessionAuthPath(c.req.path)) {
       await next();
       return;
     }
 
-    // Defense-in-depth: an IME DPoP Authorization header can NEVER access any non-IME `/api/*` endpoint.
-    const rawAuthHeader = (c.req.header("authorization") ?? "").trim();
-    if (/^dpop\s+/i.test(rawAuthHeader)) {
-      return c.json({ error: "ImeTokenNotPermittedOnAdminApi" }, 401);
-    }
-
-    const auth = await deps.authenticator({
-      authorization: c.req.header("authorization"),
-      tokenHeader: c.req.header("x-silan-token"),
-      url: new URL(c.req.url),
-      method: c.req.method,
-    });
-    if (!auth.ok) {
-      return c.json({ error: "Unauthorized" }, 401);
-    }
+    const authRes = await authenticateAdminApiRequest(c, deps);
+    if (!authRes.ok) return c.json({ error: authRes.error }, authRes.status);
+    const auth = authRes.auth;
     c.set("auth", auth);
     await next();
 
@@ -571,9 +502,13 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
     return c.json({ budget });
   });
 
+  registerWsTicketRoute(app, deps);
+  registerSettingsRoutes(app, deps);
+  registerConversationRoutes(app, deps);
   registerFileRoutes(app, deps);
-  // Register static memory consolidation routes BEFORE parameterized `/api/memory/:id`
+  // Register static memory consolidation & CRUD routes BEFORE parameterized `/api/memory/:id`
   registerMemoryConsolidationRoutes(app, deps);
+  registerMemoryCrudRoutes(app, deps);
   registerBotRoutes(app, deps);
   registerWorkstreamDriftRoutes(app, deps);
   registerLineageRoutes(app, deps);
@@ -584,9 +519,11 @@ export function createDaemonRouter(deps: DaemonRouterDeps): Hono<{ Variables: Da
   registerCognitionRoutes(app, deps);
   registerCognitionV03Routes(app, deps);
   registerRuntimeRoutes(app, deps);
+  registerEffectsRoutes(app, deps);
   registerSecurityRoutes(app, deps);
   registerImeRoutes(app, deps);
   registerSovereigntyRoutes(app, deps);
   registerPrivacyAndBackupRoutes(app, deps);
+  if (deps.webDistDir) registerStaticWebRoutes(app, { webDistDir: deps.webDistDir });
   return app;
 }

@@ -7,8 +7,8 @@ import {
   StoreSecretInputSchema,
 } from "../../../packages/contracts/src/index.ts";
 import { IncompletePurgeError } from "../../../packages/memory/src/index.ts";
-import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
 import { resumeAfterIsolatedHoldRelease } from "./isolated-cascade.ts";
+import { resumePendingShredsAfterHoldRelease } from "./shred-bot-records.ts";
 import {
   canAccessCompartment,
   executeCompartmentShred,
@@ -24,6 +24,7 @@ import {
   resolveAuthorizedSpaceId,
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { getScannerForAuth } from "./runtime-tools.ts";
 import { DAEMON_PORT_ID, HUMAN_PORT_ID } from "./types.ts";
 
 const ScanInputSchema = z
@@ -61,7 +62,6 @@ export function registerSecurityRoutes(
   deps: DaemonRouterDeps,
 ): void {
   const scanLimiter = new PrincipalRateLimiter({ maxPerWindow: 30, windowMs: 60_000, nowMs: deps.nowMs });
-  const patternOnlyScanner = new PreSendSecretScanner();
   // --- Secrets (strictly zero-plaintext API + server-enforced sovereign/space isolation) ---
   app.get("/api/secrets", (c) => {
     const auth = c.get("auth");
@@ -190,7 +190,7 @@ export function registerSecurityRoutes(
 
     // Non-human / space-scoped callers ONLY run deterministic prefix/PEM/URL patterns
     // (never matching vault secret values, eliminating low-entropy guessing oracles).
-    const scannerToUse = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
+    const scannerToUse = getScannerForAuth(deps, auth);
     const result = scannerToUse.scan(parsed.data.text);
     if (!result.clean) {
       deps.store.emitEvent({
@@ -477,23 +477,16 @@ export function registerSecurityRoutes(
         shredOutcome = isoResume.childOutcome;
         parentShredOutcome = isoResume.parentOutcome;
       } else {
-        const pending = deps.store.getPendingShredCompartment(holdInfo.compartment);
-        if (pending) {
-          const surviving = inspectRing0CompartmentRecords(deps.kernel.dbPath, holdInfo.compartment).filter(
-            (r) => r.holdShredState !== "Shredded",
-          );
-          const stillHeld = surviving.filter((r) => r.activeHolds > 0);
-          if (stillHeld.length === 0) {
-            shredOutcome = runCompartmentShred(holdInfo.compartment);
-            autoShredCompleted = (shredOutcome as { status?: string })?.status !== "ShredPending";
-          } else {
-            deps.store.markPendingShredCompartment(
-              holdInfo.compartment,
-              pending.spaceId,
-              surviving.map((s) => s.id),
-            );
-          }
-        }
+        const resumed = resumePendingShredsAfterHoldRelease({
+          kernelDbPath: deps.kernel.dbPath,
+          store: deps.store,
+          holdCompartmentId: holdInfo.compartment,
+          holdRecordId: holdInfo.recordId,
+          inspectCompartmentRecords: inspectRing0CompartmentRecords,
+          runCompartmentShred,
+        });
+        autoShredCompleted = resumed.autoShredCompleted;
+        shredOutcome = resumed.shredOutcome;
       }
 
       const isolatedJustShredded =

@@ -19,8 +19,9 @@ import {
 import type { ModelStreamHandle, ModelTurnResult } from "../../../packages/ports/src/model/index.ts";
 import { deriveActorId, isReservedCompartmentId, isUnrestrictedHuman, resolveAuthorizedSpaceId } from "./route-helpers.ts";
 import type { DaemonRouterDeps } from "./routes.ts";
-import { isBotCompartmentShredded } from "./runtime-basis.ts";
+import { isBotCompartmentShredded, isSpaceCompartmentShredded } from "./runtime-basis.ts";
 import { formatSseFrame, type buildTurnRedactor } from "./runtime-tools.ts";
+import { collectDaemonExcludedState } from "./store-ext.ts";
 import type { DaemonAuthContext } from "./types.ts";
 
 export interface PreparedSpaceTurnSpeaker {
@@ -36,6 +37,45 @@ export interface PreparedSpaceTurnSpeaker {
   effectiveProvider?: string;
   effectiveModelId?: string;
   effectiveDisclosure: BotDisclosurePolicy | null;
+}
+
+/**
+ * Collects live memory exclusions across ALL callers:
+ * - Always excludes every shredded & Hold-gated `ShredPending` compartment (Spaces, Bots, global)
+ *   AND every shredded / `ShredPending` Bot ID (blocking `scope: "botInSpace"` rows inside Space compartments).
+ * - When `callerMode === "silan_brain"`, also excludes `!shareWithBrain` Bot compartments.
+ */
+export function collectLiveMemoryExclusions(
+  deps: DaemonRouterDeps,
+  opts?: { callerMode?: MemoryCallerMode },
+): { excludedCompartmentIds?: string[]; excludedBotIds?: string[] } {
+  const excludedState = collectDaemonExcludedState(deps.store.getDatabase());
+  const cmpSet = new Set<string>(excludedState.compartmentIds);
+  const botSet = new Set<string>(excludedState.botIds);
+
+  for (const p of deps.store.listPendingShredCompartments()) {
+    cmpSet.add(p.compartmentId);
+  }
+  for (const sp of deps.store.listSpaces({ includeArchived: true })) {
+    if (isSpaceCompartmentShredded(deps, sp)) {
+      cmpSet.add(sp.compartmentId);
+    }
+  }
+  for (const bot of deps.store.bots.listBots({ includeArchived: true })) {
+    if (isBotCompartmentShredded(deps, bot)) {
+      cmpSet.add(bot.compartmentId);
+      botSet.add(bot.id);
+    }
+  }
+  if (opts?.callerMode === "silan_brain") {
+    for (const cmpId of deps.store.bots.getExcludedBotCompartmentIds()) {
+      cmpSet.add(cmpId);
+    }
+  }
+  return {
+    excludedCompartmentIds: cmpSet.size > 0 ? [...cmpSet] : undefined,
+    excludedBotIds: botSet.size > 0 ? [...botSet] : undefined,
+  };
 }
 
 /**
@@ -83,6 +123,17 @@ export function resolveMemoryReadAccess(
   const scopeCheck = resolveAuthorizedSpaceId(auth, params.spaceId);
   if (!scopeCheck.ok) return scopeCheck;
 
+  if (scopeCheck.spaceId) {
+    const space = deps.store.getSpace(scopeCheck.spaceId);
+    if (space && isSpaceCompartmentShredded(deps, space)) {
+      return {
+        ok: false,
+        status: 410,
+        error: `CompartmentShredded: space '${space.id}' was crypto-shredded`,
+      };
+    }
+  }
+
   let shareOwnPrivateInSpaces = true;
   let effectiveBotDisclosure: BotDisclosurePolicy | null = null;
   if (params.botId) {
@@ -128,7 +179,7 @@ export function resolveMemoryReadAccess(
     }
   }
 
-  const excluded = params.callerMode === "silan_brain" ? deps.store.bots.getExcludedBotCompartmentIds() : undefined;
+  const exclusions = collectLiveMemoryExclusions(deps, { callerMode: params.callerMode });
   const ctx: MemoryAccessContext = {
     actorId: deriveActorId(auth),
     spaceId: scopeCheck.spaceId,
@@ -143,7 +194,8 @@ export function resolveMemoryReadAccess(
     includeArchived: Boolean(params.includeArchived),
     targetSpaceIds: params.targetSpaceIds,
     shareOwnPrivateInSpaces,
-    excludedCompartmentIds: excluded && excluded.length > 0 ? excluded : undefined,
+    excludedCompartmentIds: exclusions.excludedCompartmentIds,
+    excludedBotIds: exclusions.excludedBotIds,
     grantedMemoryIds: unrestricted ? params.disclosedMemoryIds : undefined,
     grantedCompartmentIds: unrestricted ? params.disclosedCompartmentIds : undefined,
     validAtMs: params.validAtMs,
@@ -224,7 +276,9 @@ export function prepareSpaceTurnSpeaker(
   if (resolved.kind === "silan") {
     const provider = params.requestedProvider ?? deps.defaultModel?.provider;
     const modelId = params.requestedModelId ?? deps.defaultModel?.modelId;
-    const excludedCompartmentIds = unrestricted ? deps.store.bots.getExcludedBotCompartmentIds() : undefined;
+    const exclusions = collectLiveMemoryExclusions(deps, {
+      callerMode: unrestricted ? "silan_brain" : undefined,
+    });
     const memoryCtx: MemoryAccessContext = {
       actorId: params.actorId,
       spaceId: params.space.id,
@@ -235,7 +289,8 @@ export function prepareSpaceTurnSpeaker(
       includeAllBots: unrestricted,
       allowCrossSpace: Boolean(params.allowCrossSpace && unrestricted),
       includeArchived: Boolean(params.includeArchived),
-      excludedCompartmentIds: excludedCompartmentIds && excludedCompartmentIds.length > 0 ? excludedCompartmentIds : undefined,
+      excludedCompartmentIds: exclusions.excludedCompartmentIds,
+      excludedBotIds: exclusions.excludedBotIds,
       grantedMemoryIds: unrestricted ? params.disclosedMemoryIds : undefined,
       grantedCompartmentIds: unrestricted ? params.disclosedCompartmentIds : undefined,
     };
@@ -309,6 +364,7 @@ export function prepareSpaceTurnSpeaker(
     effectiveDisclosure.allowCrossSpaceRecall && params.allowCrossSpace && unrestricted,
   );
 
+  const botExclusions = collectLiveMemoryExclusions(deps, { callerMode: "bot" });
   const memoryCtx: MemoryAccessContext = {
     actorId: params.actorId,
     spaceId: params.space.id,
@@ -319,6 +375,8 @@ export function prepareSpaceTurnSpeaker(
     shareOwnPrivateInSpaces: effectiveDisclosure.shareOwnPrivateInSpaces,
     allowCrossSpace: allowBotCrossSpace,
     includeArchived: Boolean(params.includeArchived),
+    excludedCompartmentIds: botExclusions.excludedCompartmentIds,
+    excludedBotIds: botExclusions.excludedBotIds,
     grantedMemoryIds,
     grantedCompartmentIds,
   };
@@ -342,16 +400,14 @@ export function prepareSpaceTurnSpeaker(
   };
 }
 
-const FILE_WRITE_TOOLS = new Set(["write_mounted_file", "undo_file_effect"]);
-
 /** Filters turn tools against Bot toolWhitelist and attenuated capCeiling/capPreset allowFileWrite. */
-export function filterToolsForBot<T extends { name: string }>(
+export function filterToolsForBot<T extends { name: string; requiresFileWrite?: boolean }>(
   baseTools: readonly T[],
   bot: Bot,
   spaceBot?: SpaceBot | null,
 ): T[] {
   const allowWrite = spaceBot ? spaceBot.capCeiling.allowFileWrite : bot.capPreset.allowFileWrite;
-  let out = allowWrite ? [...baseTools] : baseTools.filter((t) => !FILE_WRITE_TOOLS.has(t.name));
+  let out = allowWrite ? [...baseTools] : baseTools.filter((t) => !t.requiresFileWrite);
   if (bot.toolWhitelist.length > 0) {
     const wl = new Set(bot.toolWhitelist);
     out = out.filter((t) => wl.has(t.name));
@@ -360,7 +416,7 @@ export function filterToolsForBot<T extends { name: string }>(
 }
 
 /** Filters Space turn tools against Bot toolWhitelist and attenuated capCeiling.allowFileWrite. */
-export function filterToolsForPreparedSpeaker<T extends { name: string }>(
+export function filterToolsForPreparedSpeaker<T extends { name: string; requiresFileWrite?: boolean }>(
   baseTools: readonly T[],
   prepared: PreparedSpaceTurnSpeaker,
 ): T[] {

@@ -1,268 +1,37 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import type {
-  Commitment,
-  Deliberation,
-  LivingSynthesis,
-  MemoryEntry,
-  Space,
-  TensionCard,
-} from "../../../contracts/src/index.ts";
-import { LIVING_SYNTHESIS_SECTIONS } from "../../../contracts/src/index.ts";
 import type { OpenExportSummary } from "../../../contracts/src/v03-sovereignty.ts";
 import { OpenExportSummarySchema } from "../../../contracts/src/v03-sovereignty.ts";
 import type { OutputRedactor } from "../../../secrets/src/index.ts";
-import type { ExportableNote, ExportOpenArchiveOptions } from "./types.ts";
-
-const SECTION_HEADINGS: Readonly<Record<(typeof LIVING_SYNTHESIS_SECTIONS)[number], string>> = {
-  goalAndJudgment: "1. Goal & Current Judgment",
-  verifiedFacts: "2. Verified Facts",
-  openTensions: "3. Open Tensions",
-  rejectedOptions: "4. Rejected Options & Rationale",
-  blockersAndNextStep: "5. Blockers & Next Step",
-  knownGaps: "6. Known Gaps",
-};
-
-function sanitizeSlug(raw: string): string {
-  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+|[._]+$/g, "");
-  return (cleaned || "item").slice(0, 80);
-}
-
-function yamlScalar(value: string | number | boolean | null | undefined): string {
-  if (value === null || value === undefined) return "null";
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  // Always JSON-quote strings for 100% safe YAML 1.2 compatibility (prevents frontmatter `---` injection)
-  return JSON.stringify(value);
-}
-
-function renderFrontmatter(fields: Readonly<Record<string, unknown>>): string {
-  const lines = ["---"];
-  for (const [k, v] of Object.entries(fields)) {
-    if (v === undefined) continue;
-    if (Array.isArray(v)) {
-      if (v.length === 0) {
-        lines.push(`${k}: []`);
-      } else {
-        lines.push(`${k}:`);
-        for (const item of v) {
-          lines.push(`  - ${yamlScalar(item as string | number | boolean | null)}`);
-        }
-      }
-    } else {
-      lines.push(`${k}: ${yamlScalar(v as string | number | boolean | null)}`);
-    }
-  }
-  lines.push("---", "");
-  return lines.join("\n");
-}
-
-function hasTable(db: DatabaseSync, tableName: string): boolean {
-  const row = db
-    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
-    .get(tableName) as { name: string } | undefined;
-  return Boolean(row);
-}
-
-function readDaemonTables(dataDir: string): {
-  spaces: Space[];
-  deliberations: Deliberation[];
-  commitments: Commitment[];
-} {
-  const dbPath = path.join(dataDir, "daemon.sqlite");
-  if (!fs.existsSync(dbPath)) {
-    return { spaces: [], deliberations: [], commitments: [] };
-  }
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    const spaces: Space[] = hasTable(db, "spaces")
-      ? (db.prepare(`SELECT * FROM spaces ORDER BY created_at_ms ASC`).all() as Array<Record<string, unknown>>).map((r) => ({
-          id: String(r.id),
-          name: String(r.name),
-          description: r.description != null ? String(r.description) : undefined,
-          status: String(r.status) as Space["status"],
-          compartmentId: String(r.compartment_id),
-          mountedFolders: JSON.parse(String(r.mounted_folders_json ?? "[]")) as string[],
-          isCodeSpace: Number(r.is_code_space) === 1,
-          tags: JSON.parse(String(r.tags_json ?? "[]")) as string[],
-          lifecycleState: (r.lifecycle_state === "archived" ? "archived" : "active") as Space["lifecycleState"],
-          archivedAtMs: r.archived_at_ms != null ? Number(r.archived_at_ms) : null,
-          createdAtMs: Number(r.created_at_ms),
-          updatedAtMs: Number(r.updated_at_ms),
-        }))
-      : [];
-
-    const deliberations: Deliberation[] = hasTable(db, "deliberations")
-      ? (db.prepare(`SELECT * FROM deliberations ORDER BY created_at_ms ASC`).all() as Array<Record<string, unknown>>).map(
-          (r) => ({
-            id: String(r.id),
-            spaceId: String(r.space_id),
-            mandateId: r.mandate_id != null ? String(r.mandate_id) : undefined,
-            question: String(r.question),
-            chosenOption: String(r.chosen_option),
-            rationale: String(r.rationale),
-            rejectedOptions: JSON.parse(String(r.rejected_options_json ?? "[]")),
-            assumptions: JSON.parse(String(r.assumptions_json ?? "[]")),
-            flipConditions: JSON.parse(String(r.flip_conditions_json ?? "[]")),
-            evidenceQuotes: JSON.parse(String(r.evidence_quotes_json ?? "[]")),
-            status: String(r.status) as Deliberation["status"],
-            authorityEpoch: Number(r.authority_epoch),
-            createdAtMs: Number(r.created_at_ms),
-            updatedAtMs: Number(r.updated_at_ms),
-          }),
-        )
-      : [];
-
-    const commitments: Commitment[] = hasTable(db, "commitments")
-      ? (db.prepare(`SELECT * FROM commitments ORDER BY created_at_ms ASC`).all() as Array<Record<string, unknown>>).map(
-          (r) => ({
-            id: String(r.id),
-            spaceId: String(r.space_id),
-            direction: String(r.direction) as Commitment["direction"],
-            posture: String(r.posture) as Commitment["posture"],
-            status: String(r.status) as Commitment["status"],
-            title: String(r.title),
-            counterparty: r.counterparty != null ? String(r.counterparty) : undefined,
-            description: r.description != null ? String(r.description) : undefined,
-            dueAtMs: r.due_at_ms != null ? Number(r.due_at_ms) : undefined,
-            sourceRef: r.source_ref != null ? String(r.source_ref) : undefined,
-            createdAtMs: Number(r.created_at_ms),
-            updatedAtMs: Number(r.updated_at_ms),
-          }),
-        )
-      : [];
-
-    return { spaces, deliberations, commitments };
-  } finally {
-    db.close();
-  }
-}
-
-function readCognitionTables(dataDir: string): {
-  memories: MemoryEntry[];
-  syntheses: LivingSynthesis[];
-  tensions: TensionCard[];
-} {
-  const dbPath = path.join(dataDir, "cognition.sqlite");
-  if (!fs.existsSync(dbPath)) {
-    return { memories: [], syntheses: [], tensions: [] };
-  }
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    const memories: MemoryEntry[] = hasTable(db, "memory_entries")
-      ? (
-          db
-            .prepare(`SELECT * FROM memory_entries WHERE is_head = 1 ORDER BY recorded_at ASC`)
-            .all() as Array<Record<string, unknown>>
-        ).map((r) => ({
-          id: String(r.id),
-          compartmentId: String(r.compartment_id),
-          scope: String(r.scope) as MemoryEntry["scope"],
-          spaceId: r.space_id != null ? String(r.space_id) : null,
-          conversationId: r.conversation_id != null ? String(r.conversation_id) : null,
-          botId: r.bot_id != null ? String(r.bot_id) : null,
-          layer: String(r.layer) as MemoryEntry["layer"],
-          title: String(r.title),
-          content: String(r.content),
-          validFromMs: Number(r.valid_from),
-          validToMs: r.valid_until != null ? Number(r.valid_until) : null,
-          recordedAtMs: Number(r.recorded_at),
-          supersededAtMs: r.superseded_at != null ? Number(r.superseded_at) : null,
-          provenance: String(r.provenance) as MemoryEntry["provenance"],
-          worldScope: String(r.world_scope) as MemoryEntry["worldScope"],
-          evidenceQuote: String(r.evidence_quote),
-          sourceRef: r.source_ref != null ? String(r.source_ref) : undefined,
-          confidence: Number(r.confidence),
-          pinned: Number(r.pinned) === 1,
-          decayScore: Number(r.decay_score),
-          lifecycleState: (r.lifecycle_state === "archived" ? "archived" : "active") as MemoryEntry["lifecycleState"],
-          archivedAtMs: r.archived_at_ms != null ? Number(r.archived_at_ms) : null,
-          tags: JSON.parse(String(r.tags_json ?? "[]")) as string[],
-        }))
-      : [];
-
-    const syntheses: LivingSynthesis[] = hasTable(db, "living_synthesis")
-      ? (
-          db
-            .prepare(
-              `SELECT ls.payload_json FROM living_synthesis ls
-               INNER JOIN (
-                 SELECT space_id, MAX(revision) AS max_rev FROM living_synthesis GROUP BY space_id
-               ) latest ON ls.space_id = latest.space_id AND ls.revision = latest.max_rev
-               ORDER BY ls.space_id ASC`,
-            )
-            .all() as Array<{ payload_json: string }>
-        ).map((r) => JSON.parse(r.payload_json) as LivingSynthesis)
-      : [];
-
-    const tensions: TensionCard[] = hasTable(db, "tension_cards")
-      ? (db.prepare(`SELECT * FROM tension_cards ORDER BY created_at_ms ASC`).all() as Array<Record<string, unknown>>).map(
-          (r) => ({
-            id: String(r.id),
-            spaceId: String(r.space_id),
-            compartmentId: String(r.compartment_id),
-            predicate: String(r.predicate) as TensionCard["predicate"],
-            deNounedSkeleton: String(r.de_nouned_skeleton),
-            anchor: String(r.anchor),
-            evidenceQuote: String(r.evidence_quote),
-            confidence: Number(r.confidence),
-            silenceThreshold: Number(r.silence_threshold),
-            createdAtMs: Number(r.created_at_ms),
-          }),
-        )
-      : [];
-
-    return { memories, syntheses, tensions };
-  } finally {
-    db.close();
-  }
-}
-
-function readNotesIfPresent(dataDir: string): ExportableNote[] {
-  const candidates = [path.join(dataDir, "notes.sqlite"), path.join(dataDir, "cognition.sqlite")];
-  const notes: ExportableNote[] = [];
-  const seen = new Set<string>();
-
-  for (const dbPath of candidates) {
-    if (!fs.existsSync(dbPath)) continue;
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      if (!hasTable(db, "notes")) continue;
-      const rows = db.prepare(`SELECT * FROM notes`).all() as Array<Record<string, unknown>>;
-      const hasBlocks = hasTable(db, "note_blocks");
-      for (const r of rows) {
-        const id = String(r.id);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        let blocks: ExportableNote["blocks"];
-        if (hasBlocks) {
-          const bRows = db
-            .prepare(`SELECT * FROM note_blocks WHERE note_id = ?`)
-            .all(id) as Array<Record<string, unknown>>;
-          blocks = bRows.map((b) => ({
-            id: String(b.id),
-            kind: b.kind != null ? String(b.kind) : undefined,
-            author: b.author != null ? String(b.author) : undefined,
-            text: String(b.content ?? b.text ?? ""),
-          }));
-        }
-        notes.push({
-          id,
-          spaceId: String(r.space_id),
-          title: String(r.title ?? id),
-          markdown: r.markdown != null ? String(r.markdown) : undefined,
-          blocks,
-          revision: r.revision != null ? Number(r.revision) : undefined,
-          createdAtMs: r.created_at_ms != null ? Number(r.created_at_ms) : undefined,
-          updatedAtMs: r.updated_at_ms != null ? Number(r.updated_at_ms) : undefined,
-        });
-      }
-    } finally {
-      db.close();
-    }
-  }
-  return notes;
-}
+import {
+  collectShreddedState,
+  isBotTombstone,
+  isExcludedCompartment,
+  isSpaceTombstone,
+  mergeCommitments,
+  readClipperExportEntities,
+  readCognitionExportEntities,
+  readDaemonExportEntities,
+  readNotesIfPresent,
+  sanitizeExportSlug,
+} from "./open-export-entities.ts";
+import {
+  renderBotMarkdown,
+  renderChatTurnsMarkdown,
+  renderClippedSourcesMarkdown,
+  renderCommitmentsMarkdown,
+  renderDeliberationsMarkdown,
+  renderFrontmatter,
+  renderMandatesMarkdown,
+  renderMarginNotesMarkdown,
+  renderMemoriesMarkdown,
+  renderNoteMarkdown,
+  renderSpaceBotsMarkdown,
+  renderSynthesisMarkdown,
+  renderTensionsMarkdown,
+  renderWorkstreamsMarkdown,
+} from "./open-export-render.ts";
+import type { ExportOpenArchiveOptions } from "./types.ts";
 
 function ensureSafeSubdirs(rootDir: string, relDirSegments: readonly string[]): void {
   let cur = rootDir;
@@ -305,139 +74,10 @@ function writeExportFile(outputDir: string, relPosix: string, content: string, f
   files.push(relPosix);
 }
 
-function renderSynthesisMarkdown(syn: LivingSynthesis): string {
-  const lines = [
-    renderFrontmatter({
-      kind: "living_synthesis",
-      id: syn.id,
-      spaceId: syn.spaceId,
-      revision: syn.revision,
-      updatedAtMs: syn.updatedAtMs,
-    }),
-    `# Living Synthesis (rev ${syn.revision})`,
-    "",
-  ];
-  for (const key of LIVING_SYNTHESIS_SECTIONS) {
-    lines.push(`## ${SECTION_HEADINGS[key]}`, "");
-    const secLines = syn[key];
-    if (secLines.length === 0) {
-      lines.push("- _(none)_", "");
-      continue;
-    }
-    for (const l of secLines) {
-      const badge = l.humanStated ? " `[humanStated]`" : "";
-      lines.push(`- **${l.id}** (r${l.revision})${badge}: ${l.text}`);
-      lines.push(`  - _Evidence_: "${l.evidenceQuote}"`);
-    }
-    lines.push("");
-  }
-  return lines.join("\n");
-}
-
-function renderMemoriesMarkdown(title: string, spaceId: string | null, items: readonly MemoryEntry[]): string {
-  const lines = [
-    renderFrontmatter({
-      kind: "memories",
-      spaceId,
-      count: items.length,
-    }),
-    `# ${title}`,
-    "",
-  ];
-  for (const m of items) {
-    lines.push(`## ${m.title} (\`${m.id}\`)`);
-    lines.push(`- Scope: \`${m.scope}\` | Layer: \`${m.layer}\` | Provenance: \`${m.provenance}\` | Confidence: ${m.confidence}`);
-    if (m.tags.length > 0) lines.push(`- Tags: ${m.tags.map((t) => `\`${t}\``).join(", ")}`);
-    lines.push("", m.content, "");
-    lines.push(`> Evidence: "${m.evidenceQuote}"`, "");
-  }
-  return lines.join("\n");
-}
-
-function renderDeliberationsMarkdown(spaceId: string, items: readonly Deliberation[]): string {
-  const lines = [
-    renderFrontmatter({ kind: "deliberations", spaceId, count: items.length }),
-    `# Deliberations`,
-    "",
-  ];
-  for (const d of items) {
-    lines.push(`## ${d.question} (\`${d.id}\`)`);
-    lines.push(`- Status: \`${d.status}\` | Authority Epoch: ${d.authorityEpoch}`);
-    lines.push(`- **Chosen Option**: ${d.chosenOption}`);
-    lines.push(`- **Rationale**: ${d.rationale}`);
-    if (d.rejectedOptions.length > 0) {
-      lines.push("- **Rejected Options**:");
-      for (const r of d.rejectedOptions) lines.push(`  - ${r.option}: ${r.reason}`);
-    }
-    if (d.flipConditions.length > 0) {
-      lines.push("- **Flip Conditions**:");
-      for (const fc of d.flipConditions) {
-        lines.push(`  - [${fc.triggered ? "TRIGGERED" : "watching"}] ${fc.condition}`);
-      }
-    }
-    lines.push("");
-  }
-  return lines.join("\n");
-}
-
-function renderCommitmentsMarkdown(spaceId: string, items: readonly Commitment[]): string {
-  const lines = [
-    renderFrontmatter({ kind: "commitments", spaceId, count: items.length }),
-    `# Commitments`,
-    "",
-  ];
-  for (const c of items) {
-    lines.push(`- **[${c.status}]** (${c.direction} / ${c.posture}) ${c.title} (\`${c.id}\`)`);
-    if (c.counterparty) lines.push(`  - Counterparty: ${c.counterparty}`);
-    if (c.dueAtMs) lines.push(`  - Due: ${new Date(c.dueAtMs).toISOString()}`);
-    if (c.description) lines.push(`  - Details: ${c.description}`);
-  }
-  lines.push("");
-  return lines.join("\n");
-}
-
-function renderTensionsMarkdown(spaceId: string, items: readonly TensionCard[]): string {
-  const lines = [
-    renderFrontmatter({ kind: "tensions", spaceId, count: items.length }),
-    `# Structural Tension Cards`,
-    "",
-  ];
-  for (const t of items) {
-    lines.push(`## ${t.predicate} (\`${t.id}\`)`);
-    lines.push(`- Anchor: ${t.anchor} | Confidence: ${t.confidence}`);
-    lines.push(`- Skeleton: ${t.deNounedSkeleton}`);
-    lines.push(`> Evidence: "${t.evidenceQuote}"`, "");
-  }
-  return lines.join("\n");
-}
-
-function renderNoteMarkdown(note: ExportableNote): string {
-  const body =
-    note.markdown ??
-    (note.blocks ?? [])
-      .map((b) => (b.author ? `<!-- block:${b.id} author:${b.author} -->\n${b.text}` : b.text))
-      .join("\n\n");
-  return [
-    renderFrontmatter({
-      kind: "note",
-      id: note.id,
-      spaceId: note.spaceId,
-      title: note.title,
-      revision: note.revision,
-      tags: note.tags ?? [],
-      createdAtMs: note.createdAtMs,
-      updatedAtMs: note.updatedAtMs,
-    }),
-    `# ${note.title}`,
-    "",
-    body,
-    "",
-  ].join("\n");
-}
-
 /**
  * Lossless open-format Markdown (YAML frontmatter) + JSON exporter (F-08.07).
- * Strictly excludes all local secrets/credentials (`excludedSecrets: true`) with zero vendor lock-in.
+ * Preserves Unicode/CJK slugs, strictly excludes secrets & shredded/pending-shred compartments,
+ * and exports all user-owned entities with zero vendor lock-in.
  */
 export function exportOpenArchive(opts: ExportOpenArchiveOptions): OpenExportSummary {
   const outputDir = path.resolve(opts.outputDir);
@@ -458,18 +98,108 @@ export function exportOpenArchive(opts: ExportOpenArchiveOptions): OpenExportSum
     fs.mkdirSync(outputDir, { recursive: true, mode: 0o700 });
   }
   const now = (opts.nowMs ?? (() => Date.now()))();
+  const resolvedDataDir = opts.dataDir ? path.resolve(opts.dataDir) : undefined;
+  const shredded = collectShreddedState(resolvedDataDir);
 
-  const fromDaemon = opts.dataDir ? readDaemonTables(path.resolve(opts.dataDir)) : { spaces: [], deliberations: [], commitments: [] };
-  const fromCognition = opts.dataDir ? readCognitionTables(path.resolve(opts.dataDir)) : { memories: [], syntheses: [], tensions: [] };
-  const fromNotes = opts.dataDir ? readNotesIfPresent(path.resolve(opts.dataDir)) : [];
+  const fromDaemon = resolvedDataDir
+    ? readDaemonExportEntities(resolvedDataDir)
+    : {
+        spaces: [], bots: [], spaceBots: [], mandates: [], deliberations: [],
+        legacyCommitments: [], chatTurns: [], botChatTurns: [], workstreams: [],
+      };
+  const fromCognition = resolvedDataDir
+    ? readCognitionExportEntities(resolvedDataDir)
+    : {
+        memories: [], syntheses: [], tensions: [], ledgerCommitments: [], marginNotes: [],
+        marginNoteCompartmentLinks: new Map<string, string[]>(),
+      };
+  const fromNotes = resolvedDataDir ? readNotesIfPresent(resolvedDataDir) : [];
+  const fromClipper = resolvedDataDir ? readClipperExportEntities(resolvedDataDir) : [];
 
-  const spaces = [...(opts.sources?.spaces ?? fromDaemon.spaces)];
-  const notes = [...(opts.sources?.notes ?? fromNotes)];
-  const memories = [...(opts.sources?.memories ?? fromCognition.memories)];
-  const syntheses = [...(opts.sources?.syntheses ?? fromCognition.syntheses)];
-  const deliberations = [...(opts.sources?.deliberations ?? fromDaemon.deliberations)];
-  const commitments = [...(opts.sources?.commitments ?? fromDaemon.commitments)];
-  const tensions = [...(opts.sources?.tensions ?? fromCognition.tensions)];
+  const rawSpaces = [...(opts.sources?.spaces ?? fromDaemon.spaces)];
+  for (const sp of rawSpaces) {
+    if (isSpaceTombstone(sp) || isExcludedCompartment(sp.compartmentId, shredded)) {
+      shredded.spaceIds.add(sp.id);
+      shredded.compartments.add(sp.compartmentId);
+    }
+  }
+  const rawBots = [...(opts.sources?.bots ?? fromDaemon.bots)];
+  for (const bot of rawBots) {
+    if (isBotTombstone(bot) || isExcludedCompartment(bot.compartmentId, shredded)) {
+      shredded.botIds.add(bot.id);
+      shredded.compartments.add(bot.compartmentId);
+    }
+  }
+
+  const spaces = rawSpaces.filter((s) => !isSpaceTombstone(s) && !shredded.spaceIds.has(s.id) && !isExcludedCompartment(s.compartmentId, shredded));
+  const bots = rawBots.filter((b) => !isBotTombstone(b) && !shredded.botIds.has(b.id) && !isExcludedCompartment(b.compartmentId, shredded));
+  const botsById = new Map(bots.map((b) => [b.id, b]));
+
+  const spaceBots = [...(opts.sources?.spaceBots ?? fromDaemon.spaceBots)].filter(
+    (sb) => !shredded.spaceIds.has(sb.spaceId) && !shredded.botIds.has(sb.botId),
+  );
+  const mandates = [...(opts.sources?.mandates ?? fromDaemon.mandates)].filter(
+    (m) => !shredded.spaceIds.has(m.spaceId),
+  );
+  const deliberations = [...(opts.sources?.deliberations ?? fromDaemon.deliberations)].filter(
+    (d) => !shredded.spaceIds.has(d.spaceId),
+  );
+  const mergedCommitments = opts.sources?.commitments
+    ? mergeCommitments(opts.sources.commitments, fromDaemon.legacyCommitments)
+    : mergeCommitments(fromCognition.ledgerCommitments, fromDaemon.legacyCommitments);
+  const commitments = mergedCommitments.filter(
+    (c) => !shredded.spaceIds.has(c.spaceId) && !isExcludedCompartment(c.compartmentId, shredded),
+  );
+  const memories = [...(opts.sources?.memories ?? fromCognition.memories)].filter(
+    (m) =>
+      !isExcludedCompartment(m.compartmentId, shredded) &&
+      (!m.spaceId || !shredded.spaceIds.has(m.spaceId)) &&
+      (!m.botId || !shredded.botIds.has(m.botId)),
+  );
+  const syntheses = [...(opts.sources?.syntheses ?? fromCognition.syntheses)].filter(
+    (s) => !shredded.spaceIds.has(s.spaceId) && !isExcludedCompartment(s.compartmentId, shredded),
+  );
+  const tensions = [...(opts.sources?.tensions ?? fromCognition.tensions)].filter(
+    (t) => !shredded.spaceIds.has(t.spaceId) && !isExcludedCompartment(t.compartmentId, shredded),
+  );
+  const notes = [...(opts.sources?.notes ?? fromNotes)].filter(
+    (n) => !shredded.spaceIds.has(n.spaceId) && !isExcludedCompartment(n.compartmentId, shredded),
+  );
+  const filterTurnCitations = (citations: unknown): unknown => {
+    if (!Array.isArray(citations)) return citations;
+    return citations.filter((entry) => {
+      if (!entry || typeof entry !== "object") return true;
+      const rec = entry as { compartmentId?: unknown; botId?: unknown };
+      if (typeof rec.compartmentId === "string" && isExcludedCompartment(rec.compartmentId, shredded)) return false;
+      if (typeof rec.botId === "string" && shredded.botIds.has(rec.botId)) return false;
+      return true;
+    });
+  };
+  const chatTurns = [...(opts.sources?.chatTurns ?? fromDaemon.chatTurns)]
+    .filter((t) => {
+      if (shredded.spaceIds.has(t.spaceId) || isExcludedCompartment(t.compartmentId, shredded)) return false;
+      const speakerBotId = (t.speaker as { botId?: unknown } | null | undefined)?.botId;
+      if (typeof speakerBotId === "string" && shredded.botIds.has(speakerBotId)) return false;
+      return true;
+    })
+    .map((t) => (Array.isArray(t.citations) ? { ...t, citations: filterTurnCitations(t.citations) } : t));
+  const botChatTurns = [...(opts.sources?.botChatTurns ?? fromDaemon.botChatTurns)]
+    .filter((t) => !shredded.botIds.has(t.botId) && !isExcludedCompartment(t.compartmentId, shredded))
+    .map((t) => (Array.isArray(t.citations) ? { ...t, citations: filterTurnCitations(t.citations) } : t));
+  const marginNotes = [...(opts.sources?.marginNotes ?? fromCognition.marginNotes)].filter((m) => {
+    if (shredded.spaceIds.has(m.spaceId) || isExcludedCompartment(m.compartmentId, shredded)) return false;
+    const linked = fromCognition.marginNoteCompartmentLinks.get(m.id);
+    return !linked || !linked.some((cmp) => isExcludedCompartment(cmp, shredded));
+  });
+  const clippedSources = [...(opts.sources?.clippedSources ?? fromClipper)].filter(
+    (c) => !shredded.spaceIds.has(c.spaceId) && !isExcludedCompartment(c.compartmentId, shredded),
+  );
+  const workstreams = [...(opts.sources?.workstreams ?? fromDaemon.workstreams)].filter(
+    (w) =>
+      !shredded.spaceIds.has(w.spaceId) &&
+      !isExcludedCompartment(w.compartmentId, shredded) &&
+      (!w.botId || !shredded.botIds.has(w.botId)),
+  );
 
   const files: string[] = [];
   const write = (rel: string, content: string) => writeExportFile(outputDir, rel, content, files, opts.redactor);
@@ -482,15 +212,22 @@ export function exportOpenArchive(opts: ExportOpenArchiveOptions): OpenExportSum
   write("data/deliberations.json", JSON.stringify(deliberations, null, 2));
   write("data/commitments.json", JSON.stringify(commitments, null, 2));
   write("data/tensions.json", JSON.stringify(tensions, null, 2));
+  write("data/bots.json", JSON.stringify(bots, null, 2));
+  write("data/space_bots.json", JSON.stringify(spaceBots, null, 2));
+  write("data/mandates.json", JSON.stringify(mandates, null, 2));
+  write("data/chat_turns.json", JSON.stringify(chatTurns, null, 2));
+  write("data/bot_chat_turns.json", JSON.stringify(botChatTurns, null, 2));
+  write("data/margin_notes.json", JSON.stringify(marginNotes, null, 2));
+  write("data/clipped_sources.json", JSON.stringify(clippedSources, null, 2));
+  write("data/workstreams.json", JSON.stringify(workstreams, null, 2));
 
-  // 2. Per-space human-readable Markdown with YAML frontmatter
+  // 2. Per-space human-readable Markdown with YAML frontmatter (Unicode/CJK-safe slugs)
   const usedSlugs = new Set<string>();
   for (const space of spaces) {
-    let slug = `${sanitizeSlug(space.name)}_${sanitizeSlug(space.id).slice(0, 12)}`;
+    const baseSlug = `${sanitizeExportSlug(space.name, "space")}_${sanitizeExportSlug(space.id, "id").slice(0, 12)}`;
+    let slug = baseSlug;
     let suffix = 1;
-    while (usedSlugs.has(slug)) {
-      slug = `${sanitizeSlug(space.name)}_${sanitizeSlug(space.id).slice(0, 12)}_${suffix++}`;
-    }
+    while (usedSlugs.has(slug)) slug = `${baseSlug}_${suffix++}`;
     usedSlugs.add(slug);
 
     const spaceMd = [
@@ -514,9 +251,10 @@ export function exportOpenArchive(opts: ExportOpenArchiveOptions): OpenExportSum
     if (spaceSyn) write(`spaces/${slug}/synthesis.md`, renderSynthesisMarkdown(spaceSyn));
 
     const spaceMems = memories.filter((m) => m.spaceId === space.id);
-    if (spaceMems.length > 0) {
-      write(`spaces/${slug}/memories.md`, renderMemoriesMarkdown(`${space.name} — Memories`, space.id, spaceMems));
-    }
+    if (spaceMems.length > 0) write(`spaces/${slug}/memories.md`, renderMemoriesMarkdown(`${space.name} — Memories`, space.id, spaceMems));
+
+    const spaceMandates = mandates.filter((m) => m.spaceId === space.id);
+    if (spaceMandates.length > 0) write(`spaces/${slug}/mandates.md`, renderMandatesMarkdown(space.id, spaceMandates));
 
     const spaceDlbs = deliberations.filter((d) => d.spaceId === space.id);
     if (spaceDlbs.length > 0) write(`spaces/${slug}/deliberations.md`, renderDeliberationsMarkdown(space.id, spaceDlbs));
@@ -527,27 +265,60 @@ export function exportOpenArchive(opts: ExportOpenArchiveOptions): OpenExportSum
     const spaceTensions = tensions.filter((t) => t.spaceId === space.id);
     if (spaceTensions.length > 0) write(`spaces/${slug}/tensions.md`, renderTensionsMarkdown(space.id, spaceTensions));
 
+    const mountedBots = spaceBots.filter((sb) => sb.spaceId === space.id);
+    if (mountedBots.length > 0) write(`spaces/${slug}/space_bots.md`, renderSpaceBotsMarkdown(space.id, mountedBots, botsById));
+
+    const spaceTurns = chatTurns.filter((t) => t.spaceId === space.id);
+    if (spaceTurns.length > 0) write(`spaces/${slug}/chat_turns.md`, renderChatTurnsMarkdown("chat_turns", "spaceId", space.id, spaceTurns));
+
+    const spaceMargins = marginNotes.filter((m) => m.spaceId === space.id);
+    if (spaceMargins.length > 0) write(`spaces/${slug}/margin_notes.md`, renderMarginNotesMarkdown(space.id, spaceMargins));
+
+    const spaceClips = clippedSources.filter((c) => c.spaceId === space.id);
+    if (spaceClips.length > 0) write(`spaces/${slug}/clipped_sources.md`, renderClippedSourcesMarkdown(space.id, spaceClips));
+
+    const spaceWorkstreams = workstreams.filter((w) => w.spaceId === space.id);
+    if (spaceWorkstreams.length > 0) write(`spaces/${slug}/workstreams.md`, renderWorkstreamsMarkdown(space.id, spaceWorkstreams));
+
     const spaceNotes = notes.filter((n) => n.spaceId === space.id);
     const usedNoteSlugs = new Set<string>();
     for (const note of spaceNotes) {
-      const baseSlug = sanitizeSlug(note.id);
-      let noteSlug = baseSlug;
+      const baseNoteSlug = sanitizeExportSlug(note.id, "note");
+      let noteSlug = baseNoteSlug;
       let nSuffix = 1;
-      while (usedNoteSlugs.has(noteSlug)) {
-        noteSlug = `${baseSlug}_${nSuffix++}`;
-      }
+      while (usedNoteSlugs.has(noteSlug)) noteSlug = `${baseNoteSlug}_${nSuffix++}`;
       usedNoteSlugs.add(noteSlug);
       write(`spaces/${slug}/notes/${noteSlug}.md`, renderNoteMarkdown(note));
     }
   }
 
-  // 3. Global (non-space) memories
-  const globalMemories = memories.filter((m) => !m.spaceId);
+  // 3. Per-bot human-readable Markdown (Unicode/CJK-safe slugs)
+  const usedBotSlugs = new Set<string>();
+  for (const bot of bots) {
+    const baseBotSlug = `${sanitizeExportSlug(bot.name, "bot")}_${sanitizeExportSlug(bot.id, "id").slice(0, 12)}`;
+    let botSlug = baseBotSlug;
+    let bSuffix = 1;
+    while (usedBotSlugs.has(botSlug)) botSlug = `${baseBotSlug}_${bSuffix++}`;
+    usedBotSlugs.add(botSlug);
+    write(`bots/${botSlug}/bot.md`, renderBotMarkdown(bot));
+
+    const botPrivateMems = memories.filter((m) => m.botId === bot.id && !m.spaceId);
+    if (botPrivateMems.length > 0) {
+      write(`bots/${botSlug}/memories.md`, renderMemoriesMarkdown(`${bot.name} — Private Memories`, null, botPrivateMems));
+    }
+    const directTurns = botChatTurns.filter((t) => t.botId === bot.id);
+    if (directTurns.length > 0) {
+      write(`bots/${botSlug}/chat_turns.md`, renderChatTurnsMarkdown("bot_chat_turns", "botId", bot.id, directTurns));
+    }
+  }
+
+  // 4. Global (non-space, non-bot) memories
+  const globalMemories = memories.filter((m) => !m.spaceId && !m.botId);
   if (globalMemories.length > 0) {
     write("global/memories.md", renderMemoriesMarkdown("Global Memories", null, globalMemories));
   }
 
-  // 4. Index README + manifest.json
+  // 5. Index README + manifest.json
   const counts = {
     spaces: spaces.length,
     notes: notes.length,
@@ -556,25 +327,34 @@ export function exportOpenArchive(opts: ExportOpenArchiveOptions): OpenExportSum
     deliberations: deliberations.length,
     commitments: commitments.length,
     tensions: tensions.length,
+    bots: bots.length,
+    spaceBots: spaceBots.length,
+    mandates: mandates.length,
+    chatTurns: chatTurns.length,
+    botChatTurns: botChatTurns.length,
+    marginNotes: marginNotes.length,
+    clippedSources: clippedSources.length,
+    workstreams: workstreams.length,
   };
   const readme = [
-    renderFrontmatter({
-      kind: "silan_open_export",
-      formatVersion: 1,
-      exportedAtMs: now,
-      excludedSecrets: true,
-    }),
+    renderFrontmatter({ kind: "silan_open_export", formatVersion: 1, exportedAtMs: now, excludedSecrets: true }),
     "# Silan Open Data Export",
     "",
     `- Spaces: ${counts.spaces}`,
+    `- Bots: ${counts.bots} (Mounted Links: ${counts.spaceBots})`,
     `- Notes: ${counts.notes}`,
     `- Memories: ${counts.memories}`,
     `- Living Syntheses: ${counts.syntheses}`,
+    `- Mandates: ${counts.mandates}`,
     `- Deliberations: ${counts.deliberations}`,
     `- Commitments: ${counts.commitments}`,
     `- Tension Cards: ${counts.tensions}`,
+    `- Chat Turns: ${counts.chatTurns} (Bot Direct Turns: ${counts.botChatTurns})`,
+    `- Margin Notes: ${counts.marginNotes}`,
+    `- Clipped Sources: ${counts.clippedSources}`,
+    `- Workstreams: ${counts.workstreams}`,
     "",
-    "> Zero vendor lock-in. Local credentials and master keys are strictly excluded from this export.",
+    "> Zero vendor lock-in. Local credentials, master keys, and shredded compartments are strictly excluded from this export.",
     "",
   ].join("\n");
   write("README.md", readme);

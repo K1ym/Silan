@@ -20,10 +20,10 @@ import {
   assertStaticPrefixCacheSafe,
   BudgetExceededError,
 } from "../../../packages/ports/src/model/index.ts";
-import { OutputRedactor, PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
+import { OutputRedactor } from "../../../packages/secrets/src/index.ts";
 import type { DaemonRouterDeps } from "./routes.ts";
 import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
-import { buildTurnRedactor, resolveProviderApiKey } from "./runtime-tools.ts";
+import { buildTurnRedactor, canCallProviderModel, resolveProviderApiKey, scrubSecretPatterns } from "./runtime-tools.ts";
 import { DAEMON_PORT_ID, HUMAN_PORT_ID, type DaemonAuthContext } from "./types.ts";
 
 /** Prefix for per-run SpendTracker task IDs (`isolated_run:<runId>`); never forwarded to upstream model providers. */
@@ -46,7 +46,7 @@ export interface SealedInputPayload {
 }
 
 const IDENTITY_HEADER_LINE_RX =
-  /^([ \t]*(?:(?:\/\/|\/\*+|#+|>)[ \t]*)?(?:[-*+][ \t]+)?)(?:\*\*|__|[*_])?(?:Author|Committer|From|Signed-off-by|Co-authored-by|Reviewed-by|Candidate|Applicant|Name)[ \t]*(?:\*\*|__|[*_])?[ \t]*:[^\n]*/gim;
+  /^([ \t]*(?:(?:\/\/|\/\*+|#+|>)[ \t]*)?(?:[-*+][ \t]+)?)(?:\*\*|__|[*_])?(?:Author|Committer|From|Signed-off-by|Co-authored-by|Reviewed-by|Candidate|Applicant|Name|作者|发件人|候选人|应聘者|姓名|审核人|审稿人|评审人|署名|提交人|联系人)[ \t]*(?:(?:\*\*|__|[*_])[ \t]*[:：]|[:：][ \t]*(?:\*\*|__|[*_])?)[^\n]*/gim;
 const EMAIL_RX = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const UNIX_ABS_PATH_RX =
   /(?<![A-Za-z0-9._-])\/(?:private\/(?:var|tmp)|mnt\/[A-Za-z]|Volumes|Users|home|root|srv|var|tmp|etc|opt)(?:\/[^\s"'`)\],;<>|{}]+)+/g;
@@ -126,16 +126,6 @@ export function buildCleanRoomUserPrompt(input: SealedInputPayload): string {
     lines.push(`## ${art.slot}`, art.content, "");
   }
   return lines.join("\n").trimEnd();
-}
-
-function scrubScannerPatterns(text: string, scanner: PreSendSecretScanner): string {
-  const scan = scanner.scan(text);
-  if (scan.clean) return text;
-  let out = text;
-  for (const f of [...scan.findings].sort((a, b) => b.start - a.start)) {
-    out = `${out.slice(0, f.start)}[REDACTED:${f.kind}]${out.slice(f.end)}`;
-  }
-  return out;
 }
 
 function tryParseJsonObject(raw: string): Record<string, unknown> | null {
@@ -419,7 +409,7 @@ export async function executeIsolatedRun(
 
   // Resolve provider API key strictly outside Space scope (`spaceId: null`) to prevent cross-world divergence.
   const apiKey = await resolveProviderApiKey(deps, provider, null, params.auth);
-  if (!deps.hasInjectedModels && !apiKey) {
+  if (!canCallProviderModel(deps, provider, modelId, apiKey)) {
     return { ok: false, status: 503, body: { error: "ModelProviderUnavailable" } };
   }
 
@@ -439,7 +429,6 @@ export async function executeIsolatedRun(
   const globalRedactor = new OutputRedactor();
   globalRedactor.replaceAll(deps.vault.exportActiveRedactionEntries({ spaceId: null }));
   const turnRedactor = buildTurnRedactor(globalRedactor, apiKey);
-  const patternScanner = new PreSendSecretScanner();
 
   try {
     const { cap: runnerCap, readReq } = mintVerifiedIsolatedRunnerCap(deps.kernel, run);
@@ -486,7 +475,7 @@ export async function executeIsolatedRun(
       signal: runAbort.signal,
     });
 
-    const redactString = (s: string): string => scrubScannerPatterns(turnRedactor.redactText(s), patternScanner);
+    const redactString = (s: string): string => scrubSecretPatterns(turnRedactor.redactText(s));
     const sanitizedOutput = normalizeAndRedactIsolatedOutput(rawOutputText, redactString);
     const canonicalOutput = canonicalJson(sanitizedOutput);
     const outputSha256 = sha256Hex(canonicalOutput);

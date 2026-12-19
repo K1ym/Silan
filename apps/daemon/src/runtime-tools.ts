@@ -1,10 +1,32 @@
+import type { ModelGatewayConfig } from "../../../packages/contracts/src/index.ts";
 import {
   assertStaticPrefixCacheSafe,
   type TurnToolDefinition,
 } from "../../../packages/ports/src/model/index.ts";
-import { OutputRedactor } from "../../../packages/secrets/src/index.ts";
+import {
+  getPatternOnlySecretScanner,
+  OutputRedactor,
+  scrubSecretPatterns,
+  type PreSendSecretScanner,
+} from "../../../packages/secrets/src/index.ts";
+import { isUnrestrictedHuman } from "./route-helpers.ts";
 import type { DaemonRouterDeps } from "./routes.ts";
+import { collectBuiltinProviderIds } from "./store-settings.ts";
 import type { DaemonAuthContext } from "./types.ts";
+
+export { getPatternOnlySecretScanner, scrubSecretPatterns };
+
+/**
+ * Selects the caller-scoped pre-send secret scanner:
+ * - Unrestricted human callers get `deps.scanner` (patterns + active vault secrets).
+ * - Non-human / space-scoped callers get the shared pattern-only scanner (zero vault oracle).
+ */
+export function getScannerForAuth(
+  deps: Pick<DaemonRouterDeps, "scanner">,
+  auth: DaemonAuthContext,
+): PreSendSecretScanner {
+  return isUnrestrictedHuman(auth) ? deps.scanner : getPatternOnlySecretScanner();
+}
 
 /** Static Silan OS prompt prefix — strictly free of volatile timestamps to preserve prompt caching. */
 export const STATIC_SILAN_SYSTEM_PREFIX = [
@@ -58,6 +80,7 @@ export const SILAN_TURN_TOOLS: readonly TurnToolDefinition[] = [
     },
     tier: "heavy",
     priority: 65,
+    requiresFileWrite: true,
   },
   {
     name: "undo_file_effect",
@@ -65,6 +88,7 @@ export const SILAN_TURN_TOOLS: readonly TurnToolDefinition[] = [
     parameters: { type: "object", properties: { effectId: { type: "string" } }, required: ["effectId"] },
     tier: "heavy",
     priority: 60,
+    requiresFileWrite: true,
   },
   {
     name: "revise_living_synthesis",
@@ -86,8 +110,20 @@ export const SILAN_TURN_TOOLS: readonly TurnToolDefinition[] = [
   },
 ];
 
-/** Explicit allowlist of supported provider secret names (never derived dynamically from untrusted input). */
-const PROVIDER_SECRET_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
+/** Built-in provider secret lookup aliases aligned 100% with packages/ports/src/model/probe.ts. */
+const PROVIDER_VAULT_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  openai: ["OPENAI_API_KEY", "OPENAI"],
+  "openai-compatible": ["SILAN_OPENAI_API_KEY", "OPENAI_API_KEY", "OPENAI-COMPATIBLE"],
+  anthropic: ["ANTHROPIC_API_KEY", "ANTHROPIC"],
+  google: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI", "GOOGLE"],
+  openrouter: ["OPENROUTER_API_KEY", "OPENROUTER"],
+  deepseek: ["DEEPSEEK_API_KEY", "DEEPSEEK"],
+  xai: ["XAI_API_KEY", "XAI"],
+  groq: ["GROQ_API_KEY", "GROQ"],
+  mistral: ["MISTRAL_API_KEY", "MISTRAL"],
+};
+
+const PROVIDER_ENV_VARS: Readonly<Record<string, readonly string[]>> = {
   openai: ["OPENAI_API_KEY"],
   "openai-compatible": ["SILAN_OPENAI_API_KEY", "OPENAI_API_KEY"],
   anthropic: ["ANTHROPIC_API_KEY"],
@@ -99,29 +135,126 @@ const PROVIDER_SECRET_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
   mistral: ["MISTRAL_API_KEY"],
 };
 
+const SAFE_PROVIDER_SLUG_RX = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+export function findConfiguredCustomGateway(
+  deps: DaemonRouterDeps,
+  provider: string | undefined,
+): ModelGatewayConfig | undefined {
+  const clean = provider?.trim().toLowerCase();
+  if (!clean || collectBuiltinProviderIds(deps.modelPort).has(clean)) return undefined;
+  return deps
+    .getRuntimeModelSettings()
+    .customGateways.find((g) => g.providerId.toLowerCase() === clean);
+}
+
+export function canCallProviderModel(
+  deps: DaemonRouterDeps,
+  provider: string | undefined,
+  modelId: string | undefined,
+  apiKey: string | undefined,
+): boolean {
+  if (!provider || !modelId) return false;
+  const customGw = findConfiguredCustomGateway(deps, provider);
+  if (customGw) {
+    if (!customGw.enabled) return false;
+    return customGw.secretName === null || Boolean(apiKey);
+  }
+  return Boolean(deps.hasInjectedModels || apiKey);
+}
+
+function readEnvValue(varName: string): string | undefined {
+  const direct = process.env[varName];
+  if (direct && direct.trim().length > 0) return direct.trim();
+  const upper = varName.toUpperCase();
+  if (upper !== varName) {
+    const upperVal = process.env[upper];
+    if (upperVal && upperVal.trim().length > 0) return upperVal.trim();
+  }
+  return undefined;
+}
+
 export async function resolveProviderApiKey(
   deps: DaemonRouterDeps,
   provider: string,
   spaceId: string | null,
   auth: DaemonAuthContext,
 ): Promise<string | undefined> {
-  const candidates = PROVIDER_SECRET_ALLOWLIST[provider.toLowerCase()];
-  if (!candidates) return undefined;
+  const cleanProvider = provider.trim();
+  if (!cleanProvider) return undefined;
   const allowGlobal = auth.isHuman === true;
-  for (const name of candidates) {
+  const unrestricted = isUnrestrictedHuman(auth);
+
+  // 1. Custom gateway isolation: ONLY look up that gateway's configured secretName (NEVER leak OPENAI_API_KEY!).
+  const customGw = findConfiguredCustomGateway(deps, cleanProvider);
+  if (customGw) {
+    if (!customGw.enabled || !customGw.secretName) return undefined;
     try {
       const resolved = await deps.vault.resolveSecretValue({
-        name,
+        name: customGw.secretName,
         callerSpaceId: spaceId,
         allowGlobal,
+        caseInsensitive: true,
       });
       if (resolved.value) return resolved.value;
     } catch {
-      // Not stored in vault; check env next
+      // Not stored in vault; fall back to env only for unrestricted human
     }
-    if (allowGlobal) {
-      const envVal = process.env[name];
-      if (envVal && envVal.trim().length > 0) return envVal.trim();
+    return unrestricted ? readEnvValue(customGw.secretName) : undefined;
+  }
+
+  // 2. Built-in provider aliases OR <UPPER_PROVIDER>_API_KEY ONLY when registered in deps.modelPort.
+  const lower = cleanProvider.toLowerCase();
+  let vaultCandidates = PROVIDER_VAULT_ALIASES[lower];
+  let envCandidates = PROVIDER_ENV_VARS[lower];
+  if (!vaultCandidates) {
+    if (!SAFE_PROVIDER_SLUG_RX.test(cleanProvider) || !deps.modelPort.hasRegisteredProvider(cleanProvider)) {
+      return undefined;
+    }
+    const derivedKeyName = `${cleanProvider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
+    vaultCandidates = [derivedKeyName];
+    envCandidates = [derivedKeyName];
+  }
+
+  // Pass 1: Caller space secrets (exact before case-insensitive) always win over global secrets across aliases.
+  if (spaceId !== null) {
+    for (const name of vaultCandidates) {
+      try {
+        const resolved = await deps.vault.resolveSecretValue({
+          name,
+          callerSpaceId: spaceId,
+          allowGlobal: false,
+          caseInsensitive: true,
+        });
+        if (resolved.value) return resolved.value;
+      } catch {
+        // Try next alias in caller space
+      }
+    }
+  }
+
+  // Pass 2: Global vault secrets (human callers only).
+  if (allowGlobal) {
+    for (const name of vaultCandidates) {
+      try {
+        const resolved = await deps.vault.resolveSecretValue({
+          name,
+          callerSpaceId: null,
+          allowGlobal: true,
+          caseInsensitive: true,
+        });
+        if (resolved.value) return resolved.value;
+      } catch {
+        // Try next global alias
+      }
+    }
+  }
+
+  // Pass 3: Environment fallback strictly for unrestricted human callers.
+  if (unrestricted && envCandidates) {
+    for (const envName of envCandidates) {
+      const envVal = readEnvValue(envName);
+      if (envVal) return envVal;
     }
   }
   return undefined;

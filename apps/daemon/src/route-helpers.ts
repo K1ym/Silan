@@ -9,6 +9,7 @@ import { assertPreimageDirIntegrity, purgeCompartmentPreimagesChecked } from "..
 import type { ImeEventInbox } from "../../../packages/ports/src/ime/index.ts";
 import type { CredentialVault, KekManager } from "../../../packages/secrets/src/index.ts";
 import { buildPendingChildrenShredOutcome, cascadeShredChildIsolatedRuns } from "./isolated-cascade.ts";
+import { collectBotShredTargets, inspectRing0RecordsByIds } from "./shred-bot-records.ts";
 import type { DaemonStore } from "./store.ts";
 import {
   isIsolatedCompartmentId,
@@ -320,6 +321,7 @@ export function executeCompartmentShred(params: {
     activeIsolatedRunAborts,
   } = params;
   const owningSpace = store.getSpaceByCompartment(compartmentId);
+  const owningBot = owningSpace ? undefined : store.bots.getBotByCompartment(compartmentId);
   const deliberationIds = owningSpace ? store.listDeliberations(owningSpace.id).map((d) => d.id) : [];
 
   const preimageDir = path.join(path.dirname(kernel.dbPath), "preimages");
@@ -339,18 +341,26 @@ export function executeCompartmentShred(params: {
   }
 
   const ring0Records = inspectRing0CompartmentRecords(kernel.dbPath, compartmentId);
+  const botTargets = owningBot
+    ? collectBotShredTargets({ kernelDbPath: kernel.dbPath, store, memoryStore, compartmentId, botId: owningBot.id })
+    : { extraEntityIds: [] as string[], externalRecords: [] };
   const holdCountById = new Map<string, number>();
-  for (const r of ring0Records) holdCountById.set(r.id, r.activeHolds);
+  const recordCompartmentById = new Map<string, string>();
+  for (const r of ring0Records) { holdCountById.set(r.id, r.activeHolds); recordCompartmentById.set(r.id, compartmentId); }
+  for (const r of botTargets.externalRecords) { holdCountById.set(r.id, r.activeHolds); recordCompartmentById.set(r.id, r.compartment); }
 
   const trackedIds = store.listCompartmentRecords(compartmentId);
-  const allRecordIds = [...new Set<string>([...ring0Records.map((r) => r.id), ...trackedIds])];
+  const externalRecordIds = botTargets.externalRecords.map((r) => r.id);
+  const allRecordIds = [...new Set<string>([...ring0Records.map((r) => r.id), ...trackedIds, ...externalRecordIds])];
 
   const heldTargets: string[] = [];
   const shreddableTargets: string[] = [];
   for (const rid of allRecordIds) {
+    const recCmp = recordCompartmentById.get(rid) ?? compartmentId;
     const curState = kernel.getHoldShredState(rid);
     if (!curState || curState === "Shredded") {
       store.removeCompartmentRecord(compartmentId, rid);
+      if (recCmp !== compartmentId) store.removeCompartmentRecord(recCmp, rid);
       continue;
     }
     if ((holdCountById.get(rid) ?? 0) > 0) heldTargets.push(rid);
@@ -367,34 +377,30 @@ export function executeCompartmentShred(params: {
     ...shreddableTargets,
   ]);
 
-  for (const rid of heldTargets) {
-    const res = kernel.shredRecord(rid, { skipVacuum: true });
+  const applyShredTarget = (rid: string, skipVacuum: boolean) => {
+    const recCmp = recordCompartmentById.get(rid) ?? compartmentId;
+    const res = kernel.shredRecord(rid, { skipVacuum });
     if (res.state === "Shredded") {
       shreddedRecordIds.push(rid);
       store.removeCompartmentRecord(compartmentId, rid);
+      if (recCmp !== compartmentId) store.removeCompartmentRecord(recCmp, rid);
     } else {
       pendingHoldRecordIds.push(rid);
-      store.trackCompartmentRecord(compartmentId, rid);
+      store.trackCompartmentRecord(recCmp, rid);
     }
-  }
+  };
+  for (const rid of heldTargets) applyShredTarget(rid, true);
+  for (let i = 0; i < shreddableTargets.length; i++) applyShredTarget(shreddableTargets[i], i !== shreddableTargets.length - 1);
 
-  for (let i = 0; i < shreddableTargets.length; i++) {
-    const rid = shreddableTargets[i];
-    const isLast = i === shreddableTargets.length - 1;
-    const res = kernel.shredRecord(rid, { skipVacuum: !isLast });
-    if (res.state === "Shredded") {
-      shreddedRecordIds.push(rid);
-      store.removeCompartmentRecord(compartmentId, rid);
-    } else {
-      pendingHoldRecordIds.push(rid);
-      store.trackCompartmentRecord(compartmentId, rid);
-    }
+  // Re-verify Ring-0 directly: preserve compartment KEK if ANY own or botInSpace held/pending record survives (B08).
+  const survivingById = new Map<string, { id: string; holdShredState: HoldShredState; activeHolds: number }>();
+  for (const r of inspectRing0CompartmentRecords(kernel.dbPath, compartmentId)) {
+    if (r.holdShredState !== "Shredded") survivingById.set(r.id, r);
   }
-
-  // Re-verify Ring-0 directly: preserve compartment KEK if ANY held/pending/active record survives (B08).
-  const surviving = inspectRing0CompartmentRecords(kernel.dbPath, compartmentId).filter(
-    (r) => r.holdShredState !== "Shredded",
-  );
+  for (const r of inspectRing0RecordsByIds(kernel.dbPath, externalRecordIds)) {
+    if (r.holdShredState !== "Shredded") survivingById.set(r.id, r);
+  }
+  const surviving = [...survivingById.values()];
   for (const s of surviving) {
     if (!pendingHoldRecordIds.includes(s.id)) pendingHoldRecordIds.push(s.id);
   }
@@ -437,9 +443,12 @@ export function executeCompartmentShred(params: {
     store.markPendingShredCompartment(compartmentId, owningSpace?.id ?? null, []);
 
     // If any already-shredded Ring-0 record was freed via releaseHold(skipVacuum: true), trigger one clean VACUUM.
-    const lastAlreadyShredded = ring0Records.length > 0 && shreddableTargets.length === 0 ? ring0Records[ring0Records.length - 1] : null;
-    if (lastAlreadyShredded) {
-      kernel.shredRecord(lastAlreadyShredded.id, { skipVacuum: false });
+    const lastAlreadyShreddedId =
+      shreddableTargets.length === 0
+        ? (ring0Records[ring0Records.length - 1]?.id ?? botTargets.externalRecords[botTargets.externalRecords.length - 1]?.id ?? null)
+        : null;
+    if (lastAlreadyShreddedId) {
+      kernel.shredRecord(lastAlreadyShreddedId, { skipVacuum: false });
     }
 
     kekDestroyed = kekManager.deleteCompartmentKek(compartmentId, kernel);
@@ -482,7 +491,7 @@ export function executeCompartmentShred(params: {
     purgeCountersRef.deliberationDocs = 0;
     purgeCountersRef.preferenceSampleSets = 0;
     try {
-      const memPurge = memoryStore.purgeCompartmentProjection(compartmentId);
+      const memPurge = memoryStore.purgeCompartmentProjection(compartmentId, { botId: owningBot?.id });
       purgedMemoryEntries = memPurge.deletedEntries;
       purgedFtsRows = memPurge.deletedFtsRows;
       purgedSuppressions = memPurge.deletedSuppressions;
@@ -519,7 +528,9 @@ export function executeCompartmentShred(params: {
 
     // Synchronously purge daemon.sqlite plaintext rows + strict WAL TRUNCATE/VACUUM (marker stays until ALL stages pass).
     try {
-      const daemonPurge = store.purgeCompartmentData(compartmentId, owningSpace?.id ?? null);
+      const daemonPurge = store.purgeCompartmentData(compartmentId, owningSpace?.id ?? null, {
+        extraEntityIds: botTargets.extraEntityIds,
+      });
       purgedDaemonMandates = daemonPurge.deletedMandates;
       purgedDaemonDeliberations = daemonPurge.deletedDeliberations;
       purgedDaemonCommitments = daemonPurge.deletedCommitments + purgedLedgerCommitments;

@@ -157,6 +157,11 @@ export const DAEMON_EVENT_TYPES = [
   "isolated_run.executed",
   "isolated_run.revealed",
   "isolated_run.shredded",
+  "settings.model_updated",
+  "memory.deleted",
+  "memory.suppression_deleted",
+  "note.deleted",
+  "conversation.deleted",
 ] as const;
 
 export const DaemonEventTypeSchema = z.enum(DAEMON_EVENT_TYPES);

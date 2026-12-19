@@ -1,7 +1,6 @@
 import type { MappedModelError, ModelErrorCategory } from "../../../contracts/src/v03-sovereignty.ts";
 import { MappedModelErrorSchema } from "../../../contracts/src/v03-sovereignty.ts";
-import type { OutputRedactor } from "../../../secrets/src/index.ts";
-import { PreSendSecretScanner } from "../../../secrets/src/index.ts";
+import { scrubSecretPatterns, type OutputRedactor } from "../../../secrets/src/index.ts";
 import { BudgetExceededError } from "./spend-tracker.ts";
 
 export interface MapModelErrorOptions {
@@ -49,8 +48,6 @@ const OFFLINE_CAPABLE_OPS = new Set<LocalOrCloudOperation>([
 
 const QUEUEABLE_CLOUD_OPS = new Set<LocalOrCloudOperation>(["web_clip", "cloud_asr"]);
 
-const FALLBACK_SCANNER = new PreSendSecretScanner();
-
 interface ExtractedErrorSignals {
   status?: number;
   code?: string;
@@ -60,16 +57,8 @@ interface ExtractedErrorSignals {
 }
 
 function sanitizeRawString(raw: string, redactor?: OutputRedactor): string {
-  let text = redactor ? redactor.redactText(raw) : raw;
-  const scan = FALLBACK_SCANNER.scan(text);
-  if (!scan.clean) {
-    // Replace matched secret spans right-to-left so offsets stay valid.
-    const sorted = [...scan.findings].sort((a, b) => b.start - a.start);
-    for (const f of sorted) {
-      text = `${text.slice(0, f.start)}[REDACTED:${f.kind}]${text.slice(f.end)}`;
-    }
-  }
-  return text;
+  const text = redactor ? redactor.redactText(raw) : raw;
+  return scrubSecretPatterns(text);
 }
 
 function parseRetryAfterHeader(val: unknown): number | undefined {

@@ -25,6 +25,7 @@ import {
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
 import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
+import { getPatternOnlySecretScanner } from "./runtime-tools.ts";
 import { DAEMON_PORT_ID, type DaemonAuthContext } from "./types.ts";
 
 const MAX_ARTIFACT_CHARS = 500_000;
@@ -124,8 +125,6 @@ export function registerIsolatedRunRoutes(
   app: Hono<{ Variables: DaemonVariables }>,
   deps: DaemonRouterDeps,
 ): void {
-  const patternOnlyScanner = new PreSendSecretScanner();
-
   // --- Create isolated clean-room run ---
   app.post("/api/isolated-runs", async (c) => {
     const auth = c.get("auth");
@@ -213,7 +212,7 @@ export function registerIsolatedRunRoutes(
 
     // Pre-create secret scan across ALL raw artifact contents, instruction, labels & subjectLabel BEFORE creating run!
     // Uses ONLY global (`spaceId === null`) Vault secrets for unrestricted human (zero cross-space interference).
-    let scannerToUse = patternOnlyScanner;
+    let scannerToUse = getPatternOnlySecretScanner();
     if (isUnrestrictedHuman(auth)) {
       const globalScanner = new PreSendSecretScanner();
       globalScanner.setKnownSecrets(deps.vault.exportActiveRedactionEntries({ spaceId: null }));

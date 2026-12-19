@@ -3,6 +3,7 @@ import type { Hono } from "hono";
 import {
   buildResumeContext,
   buildSituationFrame,
+  detectPreferredLocale,
   renderSituationFrameDynamicSlot,
 } from "../../../packages/cognition/src/index.ts";
 import {
@@ -12,10 +13,8 @@ import {
   mapModelErrorToPlainInfo,
   selectTurnTools,
 } from "../../../packages/ports/src/model/index.ts";
-import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
 import {
   deriveActorId,
-  isUnrestrictedHuman,
   parseJsonBody,
   resolveAuthorizedSpaceId,
 } from "./route-helpers.ts";
@@ -33,8 +32,11 @@ import {
 } from "./runtime-basis.ts";
 import {
   buildTurnRedactor,
+  canCallProviderModel,
   formatSseFrame,
+  getScannerForAuth,
   resolveProviderApiKey,
+  scrubSecretPatterns,
   SILAN_TURN_TOOLS,
   STATIC_SILAN_SYSTEM_PREFIX,
 } from "./runtime-tools.ts";
@@ -52,17 +54,6 @@ export function registerRuntimeRoutes(
   app: Hono<{ Variables: DaemonVariables }>,
   deps: DaemonRouterDeps,
 ): void {
-  const patternOnlyScanner = new PreSendSecretScanner();
-  const scrubErrorPatterns = (text: string): string => {
-    const scan = patternOnlyScanner.scan(text);
-    if (scan.clean) return text;
-    let out = text;
-    for (const f of [...scan.findings].sort((a, b) => b.start - a.start)) {
-      out = `${out.slice(0, f.start)}[REDACTED:${f.kind}]${out.slice(f.end)}`;
-    }
-    return out;
-  };
-
   // --- Signal Beat ---
   app.post("/api/runtime/signals", async (c) => {
     const auth = c.get("auth");
@@ -165,7 +156,7 @@ export function registerRuntimeRoutes(
         return c.json({ error: err instanceof Error ? err.message : "AttachmentParseFailed" }, 400);
       }
     }
-    const scannerToUse = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
+    const scannerToUse = getScannerForAuth(deps, auth);
     const scanSample = [body.prompt, ...(parsedAttachments?.scannableTexts ?? [])].join("\n");
     const scanRes = scannerToUse.scan(scanSample);
     if (!scanRes.clean) {
@@ -313,7 +304,7 @@ export function registerRuntimeRoutes(
     const provider = prepared.effectiveProvider;
     const modelId = prepared.effectiveModelId;
     const apiKey = provider ? await resolveProviderApiKey(deps, provider, space.id, auth) : undefined;
-    const canCallModel = Boolean(provider && modelId && (deps.hasInjectedModels || apiKey));
+    const canCallModel = canCallProviderModel(deps, provider, modelId, apiKey);
     const turnRedactor = buildTurnRedactor(deps.getRedactorForAuth(auth), apiKey);
 
     const memoryCitations = l0.entries.map((e) => ({
@@ -321,24 +312,62 @@ export function registerRuntimeRoutes(
       title: e.title,
       scope: e.scope,
       evidenceQuote: e.evidenceQuote,
+      compartmentId: e.compartmentId,
+      ...(e.botId ? { botId: e.botId } : {}),
     }));
 
+    const effectiveLocale = detectPreferredLocale(`${body.prompt}\n${space.name}`, body.locale);
+
     const buildLocalReply = (): string => {
+      const summaryEntries =
+        prepared.kind === "silan"
+          ? l0.entries.filter((e) => !e.botId && e.compartmentId === space.compartmentId)
+          : l0.entries.filter(
+              (e) => e.compartmentId === space.compartmentId || e.compartmentId === prepared.bot?.compartmentId,
+            );
+      const speakerLabel =
+        prepared.kind === "bot"
+          ? `${prepared.bot!.name} (@${prepared.bot!.handle})`
+          : effectiveLocale === "zh"
+            ? "Silan 主助手"
+            : "Silan";
+      if (effectiveLocale === "zh") {
+        const lines = [
+          "当前尚未配置可用的云端模型密钥，已为你整理好本地工作区上下文（本地笔记、记忆搜索与记录均可离线使用）。",
+          `当前工作区：${space.name}（对话角色：${speakerLabel}）`,
+        ];
+        if (situationFrame.activeMandateSummary) lines.push(`当前目标与约束：${situationFrame.activeMandateSummary}`);
+        if (synthesis) lines.push(`已载入工作区现状摘要（第 ${synthesis.revision} 版）`);
+        if (summaryEntries.length > 0) {
+          lines.push(`已参考 ${summaryEntries.length} 条本地记忆：${summaryEntries.map((e) => e.title).join("、")}`);
+        }
+        if (reflection && reflection.triggeredFlips.length > 0) {
+          lines.push(`重要提醒：检测到 ${reflection.triggeredFlips.length} 项关键决策前提已变化，建议先复核后再继续推进。`);
+        }
+        if (tensionHits.length > 0) {
+          lines.push(`跨领域参考思路：${tensionHits[0].card.deNounedSkeleton}`);
+        }
+        lines.push("如需启用智能回复，请在设置中配置模型服务或 API Key。");
+        return lines.join("\n");
+      }
       const lines = [
-        `[Silan Local Context Assembly — no live model API key configured]`,
-        `Space: ${space.name} (${space.id}) | Speaker: ${prepared.kind === "bot" ? `@${prepared.bot!.handle} (${prepared.bot!.name})` : "Silan Brain"} | Weight: ${turnWeight} | Mounted tools: ${toolSelection.tools.length} (${toolSelection.estimatedTokens}t)`,
+        "No live model API key is configured yet. Your local workspace context is ready, and notes, memory search, and records remain fully available offline.",
+        `Workspace: ${space.name} (Speaker: ${speakerLabel})`,
       ];
-      if (situationFrame.activeMandateSummary) lines.push(`Active Mandate: ${situationFrame.activeMandateSummary}`);
-      if (synthesis) lines.push(`Living Synthesis: rev ${synthesis.revision}`);
-      if (l0.entries.length > 0) lines.push(`L0 Citations: ${l0.entries.map((e) => e.title).join(", ")}`);
+      if (situationFrame.activeMandateSummary) lines.push(`Active goal constraint: ${situationFrame.activeMandateSummary}`);
+      if (synthesis) lines.push(`Workspace summary loaded (revision ${synthesis.revision})`);
+      if (summaryEntries.length > 0) {
+        lines.push(`Referenced ${summaryEntries.length} local memory item(s): ${summaryEntries.map((e) => e.title).join(", ")}`);
+      }
       if (reflection && reflection.triggeredFlips.length > 0) {
         lines.push(
-          `ALERT: ${reflection.triggeredFlips.length} Deliberation flip(s) triggered (Ring-0 epoch ${epochBefore} -> ${authorityEpoch})!`,
+          `Important notice: ${reflection.triggeredFlips.length} key decision assumption(s) changed — please review before proceeding.`,
         );
       }
       if (tensionHits.length > 0) {
-        lines.push(`Cross-Domain Analogy: ${tensionHits[0].card.predicate} — ${tensionHits[0].card.deNounedSkeleton}`);
+        lines.push(`Related cross-domain pattern: ${tensionHits[0].card.deNounedSkeleton}`);
       }
+      lines.push("To enable live AI replies, configure a model provider or API key in Settings.");
       return lines.join("\n");
     };
 
@@ -349,6 +378,7 @@ export function registerRuntimeRoutes(
       }
       const safePrompt = turnRedactor.redactText(body.prompt);
       const safeReply = turnRedactor.redactText(replyText);
+      const safeCitations = turnRedactor.redactUnknown(memoryCitations);
       deps.store.recordChatTurn({
         id: turnId,
         spaceId: space.id,
@@ -359,6 +389,9 @@ export function registerRuntimeRoutes(
         assistantReply: safeReply,
         provider: canCallModel ? (provider ?? null) : null,
         modelId: canCallModel ? (modelId ?? null) : null,
+        speaker: prepared.speaker,
+        mode,
+        citations: safeCitations,
       });
       deps.store.emitEvent({
         type: "runtime.turn",
@@ -458,14 +491,14 @@ export function registerRuntimeRoutes(
         mapModelErrorToPlainInfo(err, {
           provider,
           redactor: deps.getRedactorForAuth(auth),
-          locale: body.locale,
+          locale: effectiveLocale,
         }),
       );
       return {
-        error: scrubErrorPatterns(turnRedactor.redactText(rawMsg)),
+        error: scrubSecretPatterns(turnRedactor.redactText(rawMsg)),
         degraded: true,
         errorInfo,
-        availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
+        availability: classifyOperationAvailability("cloud_llm_turn", effectiveLocale),
       };
     };
 

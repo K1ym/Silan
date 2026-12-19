@@ -342,6 +342,7 @@ export interface GlobalSearchAccessContext {
   includeArchived?: boolean;
   callerMode?: "silan_brain" | "bot";
   excludedCompartmentIds?: readonly string[];
+  excludedBotIds?: readonly string[];
   asOfMs?: number;
 }
 
@@ -470,6 +471,7 @@ export function executeGlobalSearch(
         callerMode: ctx.callerMode,
         includeArchived: ctx.includeArchived,
         excludedCompartmentIds: ctx.excludedCompartmentIds,
+        excludedBotIds: ctx.excludedBotIds,
         asOfMs: ctx.asOfMs,
       },
     );

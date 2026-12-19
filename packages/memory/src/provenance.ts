@@ -9,7 +9,7 @@ import {
   type ProvenanceRelation,
 } from "../../contracts/src/index.ts";
 import { isCompartmentShreddedInDb, linkExistingCheckpointCompartment } from "./checkpoints.ts";
-import { isEntryExplicitlyGranted, isForeignBotEntry } from "./disclosure.ts";
+import { isEntryExcludedByDisclosure, isEntryExplicitlyGranted, isForeignBotEntry } from "./disclosure.ts";
 import {
   assertValidContext,
   findMatchingSuppression,
@@ -281,12 +281,40 @@ export function detectProvenanceCycle(
  * Purges ALL provenance edges touching `compartmentId` (as source OR destination) inside the
  * compartment shred transaction so zero residual IDs or cross-compartment links survive in cognition.sqlite.
  */
-export function purgeCompartmentProvenanceInTx(db: DatabaseSync, compartmentId: string): number {
+export function purgeCompartmentProvenanceInTx(
+  db: DatabaseSync,
+  compartmentId: string,
+  extra?: { entryIds?: readonly string[]; lineageIds?: readonly string[] },
+): number {
   const valid = CompartmentIdSchema.parse(compartmentId);
-  const res = db
-    .prepare(`DELETE FROM entity_provenance_edges WHERE compartment_id = ? OR dst_compartment_id = ?`)
-    .run(valid, valid);
-  return Number(res.changes);
+  let deleted = Number(
+    db
+      .prepare(`DELETE FROM entity_provenance_edges WHERE compartment_id = ? OR dst_compartment_id = ?`)
+      .run(valid, valid).changes,
+  );
+  if (extra?.entryIds && extra.entryIds.length > 0) {
+    for (let i = 0; i < extra.entryIds.length; i += 400) {
+      const chunk = extra.entryIds.slice(i, i + 400);
+      const ph = chunk.map(() => "?").join(", ");
+      deleted += Number(
+        db
+          .prepare(`DELETE FROM entity_provenance_edges WHERE src_id IN (${ph}) OR dst_id IN (${ph})`)
+          .run(...chunk, ...chunk).changes,
+      );
+    }
+  }
+  if (extra?.lineageIds && extra.lineageIds.length > 0) {
+    for (let i = 0; i < extra.lineageIds.length; i += 400) {
+      const chunk = extra.lineageIds.slice(i, i + 400);
+      const ph = chunk.map(() => "?").join(", ");
+      deleted += Number(
+        db
+          .prepare(`DELETE FROM entity_provenance_edges WHERE src_lineage_id IN (${ph})`)
+          .run(...chunk).changes,
+      );
+    }
+  }
+  return deleted;
 }
 
 /**
@@ -371,7 +399,7 @@ export function isMemoryEntryReadableByContext(
   entry: ProjectedMemoryEntry,
   ctx: NormalizedAccessContext,
 ): boolean {
-  if (ctx.disclosure.excludedCompartmentIds?.includes(entry.compartmentId)) return false;
+  if (isEntryExcludedByDisclosure(entry, ctx.disclosure)) return false;
 
   const foreignSpace = isForeignSpaceEntry(entry, ctx.spaceId);
   const foreignBot = isForeignBotEntry(entry, ctx);

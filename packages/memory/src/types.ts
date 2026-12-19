@@ -206,8 +206,10 @@ export interface MemoryAccessContext {
   includeAllBots?: boolean;
   /** For Bot callers inside a Space: whether the Bot's own global private compartment is included. */
   shareOwnPrivateInSpaces?: boolean;
-  /** Compartments explicitly excluded from this read (e.g., locked compartments or shareWithBrain=false bots). */
+  /** Compartments explicitly excluded from this read (e.g., locked/pending-shred compartments or shareWithBrain=false bots). */
   excludedCompartmentIds?: readonly string[];
+  /** Bots explicitly excluded from this read (e.g., shredded or Hold-gated ShredPending bots whose botInSpace rows live in Space compartments). */
+  excludedBotIds?: readonly string[];
   /** Explicit Brain-issued cross-compartment disclosure grants by memory ID. */
   grantedMemoryIds?: readonly string[];
   /** Explicit Brain-issued cross-compartment disclosure grants by compartment ID. */
@@ -219,7 +221,8 @@ export type MemoryAccessOperation =
   | "assemble_l1"
   | "open_memory"
   | "search_memory"
-  | "read_evidence";
+  | "read_evidence"
+  | "list_memory";
 
 export interface MemoryAccessLogEntry {
   id: number;
@@ -378,6 +381,8 @@ export class ConsolidationBatchError extends Error {
 export interface RunIdleConsolidationInput {
   compartmentId?: string;
   spaceId?: string;
+  excludedCompartmentIds?: readonly string[];
+  excludedBotIds?: readonly string[];
   budget: ConsolidationBudget;
   nowMs?: number;
   /** Optional custom summarizer for long L2 entries; falls back to deterministic local extractive summary. */
@@ -385,6 +390,12 @@ export interface RunIdleConsolidationInput {
     entry: ProjectedMemoryEntry,
     remainingBudget?: { remainingRunCostUsd: number; remainingDailyCostUsd: number },
   ) => { summary: string; costUsd?: number };
+}
+
+export interface UndoConsolidationOptions {
+  nowMs?: number;
+  excludedCompartmentIds?: readonly string[];
+  excludedBotIds?: readonly string[];
 }
 
 export interface IdleConsolidationResult {

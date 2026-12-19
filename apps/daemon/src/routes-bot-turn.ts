@@ -1,7 +1,11 @@
 import crypto from "node:crypto";
 import type { Hono } from "hono";
 import { z } from "zod";
-import { buildBotSystemFraming, buildSpeakerAttribution } from "../../../packages/cognition/src/index.ts";
+import {
+  buildBotSystemFraming,
+  buildSpeakerAttribution,
+  detectPreferredLocale,
+} from "../../../packages/cognition/src/index.ts";
 import { IdSchema, ThinkingEffortSchema, TurnWeightSchema } from "../../../packages/contracts/src/index.ts";
 import { CompartmentShreddedError } from "../../../packages/memory/src/index.ts";
 import {
@@ -11,20 +15,22 @@ import {
   mapModelErrorToPlainInfo,
   selectTurnTools,
 } from "../../../packages/ports/src/model/index.ts";
-import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
 import { deriveActorId, isUnrestrictedHuman, parseJsonBody } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
 import { isBotCompartmentShredded, isCompartmentShreddedAnywhere } from "./runtime-basis.ts";
 import {
   collectDisclosedCompartmentIds,
+  collectLiveMemoryExclusions,
   createGuardedTurnSseResponse,
   createLinkedTurnAbort,
   filterToolsForBot,
 } from "./runtime-bot-turn.ts";
 import {
   buildTurnRedactor,
+  canCallProviderModel,
   formatSseFrame,
   resolveProviderApiKey,
+  scrubSecretPatterns,
   SILAN_TURN_TOOLS,
   STATIC_SILAN_SYSTEM_PREFIX,
 } from "./runtime-tools.ts";
@@ -41,7 +47,7 @@ const BotDirectTurnBodySchema = z
     contextWindowTokens: z.number().int().min(1000).max(10_000_000).default(128_000),
     includeArchived: z.boolean().default(false),
     stream: z.boolean().default(false),
-    locale: z.enum(["zh", "en"]).default("zh"),
+    locale: z.enum(["zh", "en"]).optional(),
   })
   .strict();
 
@@ -53,17 +59,6 @@ export function registerBotDirectTurnRoutes(
   app: Hono<{ Variables: DaemonVariables }>,
   deps: DaemonRouterDeps,
 ): void {
-  const patternOnlyScanner = new PreSendSecretScanner();
-  const scrubErrorPatterns = (text: string): string => {
-    const scan = patternOnlyScanner.scan(text);
-    if (scan.clean) return text;
-    let out = text;
-    for (const f of [...scan.findings].sort((a, b) => b.start - a.start)) {
-      out = `${out.slice(0, f.start)}[REDACTED:${f.kind}]${out.slice(f.end)}`;
-    }
-    return out;
-  };
-
   app.post("/api/bots/:id/turn", async (c) => {
     const auth = c.get("auth");
     if (!isUnrestrictedHuman(auth)) {
@@ -103,6 +98,7 @@ export function registerBotDirectTurnRoutes(
     const effectiveTools = toolSelection.tools;
     const allowedToolNames = new Set(effectiveTools.map((t) => t.name));
 
+    const exclusions = collectLiveMemoryExclusions(deps, { callerMode: "bot" });
     const memoryCtx = {
       actorId,
       spaceId: null,
@@ -112,6 +108,8 @@ export function registerBotDirectTurnRoutes(
       includeAllBots: false,
       allowCrossSpace: false,
       includeArchived: body.includeArchived,
+      excludedCompartmentIds: exclusions.excludedCompartmentIds,
+      excludedBotIds: exclusions.excludedBotIds,
     };
     const l0 = deps.memoryStore.assembleL0(body.contextWindowTokens, memoryCtx);
     const l1 = deps.memoryStore.assembleL1(body.contextWindowTokens, memoryCtx);
@@ -124,7 +122,7 @@ export function registerBotDirectTurnRoutes(
     const provider = body.provider ?? bot.defaultProvider ?? deps.defaultModel?.provider;
     const modelId = body.modelId ?? bot.defaultModel ?? deps.defaultModel?.modelId;
     const apiKey = provider ? await resolveProviderApiKey(deps, provider, null, auth) : undefined;
-    const canCallModel = Boolean(provider && modelId && (deps.hasInjectedModels || apiKey));
+    const canCallModel = canCallProviderModel(deps, provider, modelId, apiKey);
     const speaker = buildSpeakerAttribution({ bot, provider, model: modelId });
     const turnRedactor = buildTurnRedactor(deps.getRedactorForAuth(auth), apiKey);
     const memoryCitations = l0.entries.map((e) => ({
@@ -132,6 +130,8 @@ export function registerBotDirectTurnRoutes(
       title: e.title,
       scope: e.scope,
       evidenceQuote: e.evidenceQuote,
+      compartmentId: e.compartmentId,
+      ...(e.botId ? { botId: e.botId } : {}),
     }));
 
     const checkBotTurnBasis = () => {
@@ -181,6 +181,7 @@ export function registerBotDirectTurnRoutes(
       if (!basis.ok) return basis;
       const safePrompt = turnRedactor.redactText(body.prompt);
       const safeReply = turnRedactor.redactText(replyText);
+      const safeCitations = turnRedactor.redactUnknown(memoryCitations);
       try {
         deps.store.bots.recordBotChatTurn({
           id: turnId,
@@ -193,6 +194,9 @@ export function registerBotDirectTurnRoutes(
           provider: canCallModel ? (provider ?? null) : null,
           modelId: canCallModel ? (modelId ?? null) : null,
           harness: speaker.harness,
+          speaker,
+          mode,
+          citations: safeCitations,
         });
       } catch (err) {
         if (err instanceof CompartmentShreddedError) {
@@ -226,12 +230,26 @@ export function registerBotDirectTurnRoutes(
       l1Count: l1.items.length,
     };
 
+    const effectiveLocale = detectPreferredLocale(`${body.prompt}\n${bot.name}`, body.locale);
+
     if (!canCallModel) {
-      const localReply = [
-        `[Bot Direct Local Context — no live model API key configured]`,
-        `Bot: ${bot.name} (@${bot.handle}, harness=${speaker.harness}) | Private L0: ${l0.entries.length} | L1: ${l1.items.length}`,
-        ...(l0.entries.length > 0 ? [`L0 Citations: ${l0.entries.map((e) => e.title).join(", ")}`] : []),
-      ].join("\n");
+      const ownEntries = l0.entries.filter((e) => e.compartmentId === bot.compartmentId);
+      const localReply =
+        effectiveLocale === "zh"
+          ? [
+              `当前尚未配置可用的云端模型密钥，已为「${bot.name}」（@${bot.handle}）准备好本地上下文。`,
+              ...(ownEntries.length > 0
+                ? [`已参考 ${ownEntries.length} 条助手记忆：${ownEntries.map((e) => e.title).join("、")}`]
+                : []),
+              "本地资料与历史记录仍可离线查看；在设置中配置模型服务或 API Key 后即可开始对话。",
+            ].join("\n")
+          : [
+              `No live model API key is configured yet. Local context for ${bot.name} (@${bot.handle}) is ready.`,
+              ...(ownEntries.length > 0
+                ? [`Referenced ${ownEntries.length} assistant memory item(s): ${ownEntries.map((e) => e.title).join(", ")}`]
+                : []),
+              "Local materials and history remain available offline; configure a model provider or API key in Settings to start chatting.",
+            ].join("\n");
       const safeReply = turnRedactor.redactText(localReply);
       const committed = commitBotTurnIfBasisValid("local_context_only", safeReply);
       if (!committed.ok) {
@@ -272,14 +290,14 @@ export function registerBotDirectTurnRoutes(
         mapModelErrorToPlainInfo(err, {
           provider,
           redactor: deps.getRedactorForAuth(auth),
-          locale: body.locale,
+          locale: effectiveLocale,
         }),
       );
       return {
-        error: scrubErrorPatterns(turnRedactor.redactText(rawMsg)),
+        error: scrubSecretPatterns(turnRedactor.redactText(rawMsg)),
         degraded: true,
         errorInfo,
-        availability: classifyOperationAvailability("cloud_llm_turn", body.locale),
+        availability: classifyOperationAvailability("cloud_llm_turn", effectiveLocale),
       };
     };
 
@@ -343,8 +361,13 @@ export function registerBotDirectTurnRoutes(
       const payload = formatBotTurnError(err, err instanceof Error ? err.message : "ModelExecutionFailed");
       turnRedactor.clear();
       turnAbort.cleanup();
-      if (err instanceof BudgetExceededError) return c.json({ error: "BudgetExceeded", message: payload.error }, 402);
-      return c.json(payload, 502);
+      if (err instanceof BudgetExceededError) return c.json(payload, 402);
+      if (payload.error.includes("ModelNotFound")) return c.json(payload, 404);
+      const status =
+        payload.errorInfo.httpStatus && payload.errorInfo.httpStatus >= 400 && payload.errorInfo.httpStatus < 600
+          ? (payload.errorInfo.httpStatus as 400 | 401 | 402 | 403 | 404 | 429 | 502 | 503)
+          : 502;
+      return c.json(payload, status);
     }
   });
 }

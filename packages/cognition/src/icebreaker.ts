@@ -12,6 +12,7 @@ import type {
   IcebreakerProposal,
 } from "../../contracts/src/v03-cognition.ts";
 import { estimateMemoryTokens } from "../../memory/src/index.ts";
+import { detectPreferredLocale } from "./bilingual-tokens.ts";
 import { createLivingSynthesis } from "./synthesis.ts";
 import type { SynthesisLineDraft } from "./synthesis.ts";
 
@@ -27,6 +28,10 @@ export interface BuildIcebreakerInput {
   spaceId: string;
   compartmentId: string;
   files: readonly FolderManifestEntry[];
+  /** Optional explicit locale (`zh` | `en`); auto-detects `zh` from spaceName/filenames/excerpts when omitted. */
+  locale?: "zh" | "en";
+  /** Optional workspace display name used for locale auto-detection. */
+  spaceName?: string;
   /** Read-only excerpt callback (zero node:fs inside cognition). */
   readExcerpt?: (relativePath: string, maxChars: number) => Promise<string | null> | string | null;
   tokenBudget?: number;
@@ -47,10 +52,20 @@ const MEDIA_EXTS = new Set([
 ]);
 
 const PRIMARY_ENTRY_NAME_RX =
-  /(?:^|\/)(?:readme|index|overview|summary|roadmap|package\.json|pyproject\.toml|cargo\.toml)/i;
+  /(?:^|\/)(?:readme|index|overview|summary|roadmap|package\.json|pyproject\.toml|cargo\.toml)|(?:总览|说明|汇总|概览|目录|首页)/i;
 const ANCHOR_NAME_RX =
-  /(?:^|\/)(?:plan|spec|proposal|brief|report|budget|contract|agenda)/i;
-const VERSION_SUFFIX_RX = /(?:[-_\s]+(?:v\d+(?:\.\d+)?|final|rev\d+|draft|copy|old|new|backup|\(\d+\)))+$/i;
+  /(?:^|\/)(?:plan|spec|proposal|brief|report|budget|contract|agenda)|(?:方案|预算|合同|清单|报价|计划|笔记|汇报|周报|复盘|台账|规划|排期)/i;
+const VERSION_SUFFIX_RX =
+  /(?:(?:[-_\s]+(?:v\d+(?:\.\d+)?|final|rev\d+|draft|copy|old|new|backup))|(?:[-_\s]*(?:\(\d+\)|（\d+）|定稿|终稿|最终版|草稿|初稿|副本|旧版|新版|备份|修订版?)))+$/iu;
+
+const CATEGORY_LABELS_ZH: Readonly<Record<IcebreakerFileCategory, string>> = {
+  doc: "文档",
+  sheet: "表格",
+  pdf: "PDF",
+  code: "代码/配置",
+  media: "图片/音视频",
+  misc: "其他",
+};
 
 function getFileExtension(relativePath: string): string {
   const base = relativePath.split(/[\\/]/).pop() ?? "";
@@ -80,38 +95,64 @@ export function classifyFolderFile(entry: FolderManifestEntry): IcebreakerFileCa
   return "misc";
 }
 
-function scoreAnchorCandidate(entry: FolderManifestEntry, category: IcebreakerFileCategory): { score: number; reason: string } {
+function scoreAnchorCandidate(
+  entry: FolderManifestEntry,
+  category: IcebreakerFileCategory,
+): { score: number; reasonTags: string[] } {
   let score = 0;
-  const reasons: string[] = [];
+  const reasonTags: string[] = [];
   if (PRIMARY_ENTRY_NAME_RX.test(entry.relativePath)) {
     score += 70;
-    reasons.push("primary entry/overview manifest");
+    reasonTags.push("primary");
   } else if (ANCHOR_NAME_RX.test(entry.relativePath)) {
     score += 45;
-    reasons.push("key deliverable document naming");
+    reasonTags.push("deliverable");
   }
   const depth = entry.relativePath.split(/[\\/]/).filter(Boolean).length;
   if (depth === 1) {
     score += 15;
-    reasons.push("root-level file");
+    reasonTags.push("root");
   }
   if (category === "doc" || category === "pdf" || category === "sheet") {
     score += 18;
-    reasons.push(`${category} primary artifact`);
+    reasonTags.push(`artifact:${category}`);
   } else if (category === "code") {
     score += 8;
   }
   if (entry.sizeBytes > 0 && entry.sizeBytes <= 5_000_000) {
     score += Math.min(12, Math.floor(Math.log10(entry.sizeBytes + 10) * 2));
   }
-  return {
-    score,
-    reason: reasons.length > 0 ? reasons.join(", ") : `recent ${category} file`,
-  };
+  return { score, reasonTags };
+}
+
+function formatAnchorReason(
+  reasonTags: readonly string[],
+  category: IcebreakerFileCategory,
+  locale: "zh" | "en",
+): string {
+  if (locale === "zh") {
+    const parts = reasonTags.map((tag) => {
+      if (tag === "primary") return "核心入口/总览文档";
+      if (tag === "deliverable") return "关键业务/方案文件";
+      if (tag === "root") return "根目录文件";
+      if (tag.startsWith("artifact:")) return `主要${CATEGORY_LABELS_ZH[category]}资料`;
+      return tag;
+    });
+    return parts.length > 0 ? parts.join("，") : `近期${CATEGORY_LABELS_ZH[category]}文件`;
+  }
+  const parts = reasonTags.map((tag) => {
+    if (tag === "primary") return "primary entry/overview manifest";
+    if (tag === "deliverable") return "key deliverable document naming";
+    if (tag === "root") return "root-level file";
+    if (tag.startsWith("artifact:")) return `${category} primary artifact`;
+    return tag;
+  });
+  return parts.length > 0 ? parts.join(", ") : `recent ${category} file`;
 }
 
 function detectFolderAmbiguities(
   entries: readonly { entry: FolderManifestEntry; category: IcebreakerFileCategory }[],
+  locale: "zh" | "en",
 ): { ambiguities: string[]; versionGroups: Map<string, string[]> } {
   const ambiguities: string[] = [];
   const versionGroups = new Map<string, string[]>();
@@ -138,7 +179,9 @@ function detectFolderAmbiguities(
       const hasVersionMarkers = paths.some((p) => VERSION_SUFFIX_RX.test(getBaseName(p).replace(/\.[^.]+$/, "")));
       if (hasVersionMarkers) {
         ambiguities.push(
-          `Multiple competing versions for '${stem}': ${paths.slice(0, 4).join(", ")} — confirm which file is authoritative.`,
+          locale === "zh"
+            ? `发现「${stem}」存在多个并存版本：${paths.slice(0, 4).join("、")} —— 请确认哪一份为当前定稿。`
+            : `Multiple competing versions for '${stem}': ${paths.slice(0, 4).join(", ")} — confirm which file is authoritative.`,
         );
       }
     }
@@ -146,22 +189,38 @@ function detectFolderAmbiguities(
 
   for (const [base, paths] of byBaseName.entries()) {
     if (paths.length >= 2) {
-      ambiguities.push(`Duplicate filename '${base}' appears in ${paths.length} locations: ${paths.slice(0, 3).join(", ")}.`);
+      ambiguities.push(
+        locale === "zh"
+          ? `同名文件「${base}」出现在 ${paths.length} 个位置：${paths.slice(0, 3).join("、")}。`
+          : `Duplicate filename '${base}' appears in ${paths.length} locations: ${paths.slice(0, 3).join(", ")}.`,
+      );
     }
   }
 
-  if (entries.length >= 4 && !entries.some((e) => /(?:^|\/)(?:readme|index|overview)/i.test(e.entry.relativePath))) {
-    ambiguities.push("No README or index anchor found; primary objective and folder entry point need confirmation.");
+  if (entries.length >= 4 && !entries.some((e) => PRIMARY_ENTRY_NAME_RX.test(e.entry.relativePath))) {
+    ambiguities.push(
+      locale === "zh"
+        ? "未发现总览、说明或目录入口文档，建议先确认本工作区的核心目标与入口文件。"
+        : "No README or index anchor found; primary objective and folder entry point need confirmation.",
+    );
   }
 
   const hasSheets = entries.some((e) => e.category === "sheet");
   const hasDocsOrPdf = entries.some((e) => e.category === "pdf" || e.category === "doc");
   if (hasSheets && hasDocsOrPdf) {
-    ambiguities.push("Folder mixes spreadsheets with narrative docs/PDFs — figures may require cross-source recalculation.");
+    ambiguities.push(
+      locale === "zh"
+        ? "目录同时包含表格数据与文字说明/PDF 报告，建议交叉核对关键数字与口径。"
+        : "Folder mixes spreadsheets with narrative docs/PDFs — figures may require cross-source recalculation.",
+    );
   }
 
   if (emptyFiles.length > 0) {
-    ambiguities.push(`${emptyFiles.length} empty (0-byte) file(s) detected: ${emptyFiles.slice(0, 3).join(", ")}.`);
+    ambiguities.push(
+      locale === "zh"
+        ? `检测到 ${emptyFiles.length} 个空文件（0 字节）：${emptyFiles.slice(0, 3).join("、")}。`
+        : `${emptyFiles.length} empty (0-byte) file(s) detected: ${emptyFiles.slice(0, 3).join(", ")}.`,
+    );
   }
 
   return { ambiguities: ambiguities.slice(0, 16), versionGroups };
@@ -207,51 +266,66 @@ export async function buildFolderIcebreakerProposal(input: BuildIcebreakerInput)
     .map((item) => ({ ...item, ...scoreAnchorCandidate(item.entry, item.category) }))
     .sort((a, b) => b.score - a.score || b.entry.modifiedAtMs - a.entry.modifiedAtMs || a.entry.relativePath.localeCompare(b.entry.relativePath));
 
-  const keyAnchors: IcebreakerAnchor[] = rankedAnchors.slice(0, 8).map((r) => ({
-    path: r.entry.relativePath,
-    category: r.category,
-    reason: r.reason,
-  }));
-
-  const { ambiguities, versionGroups } = detectFolderAmbiguities(validatedEntries);
-
-  // Reserve base budget for inventory, actions, and synthesis scaffolding before reading excerpts.
-  let estimatedTokensUsed = 80 + keyAnchors.length * 10 + Math.min(6, ambiguities.length) * 16;
-  const excerptFacts: SynthesisLineDraft[] = [];
-  let excerptedCount = 0;
-
+  // Pre-read excerpts within budget so CJK snippet content also informs locale auto-detection.
+  let estimatedTokensUsed = 80 + Math.min(8, rankedAnchors.length) * 10;
+  const rawExcerpts: Array<{ path: string; category: IcebreakerFileCategory; cleaned: string }> = [];
   if (input.readExcerpt) {
     const excerptable = rankedAnchors.filter((r) => r.category !== "media" && r.entry.sizeBytes > 0);
     for (const candidate of excerptable) {
-      if (excerptedCount >= maxExcerptFiles) break;
+      if (rawExcerpts.length >= maxExcerptFiles) break;
       const remainingTokens = tokenBudget - estimatedTokensUsed - 80;
       if (remainingTokens < 40) break;
       const maxChars = Math.min(480, Math.max(80, Math.floor(remainingTokens * 2.4)));
       const rawExcerpt = await input.readExcerpt(candidate.entry.relativePath, maxChars);
       if (!rawExcerpt || !rawExcerpt.trim()) continue;
       const cleaned = rawExcerpt.replace(/\s+/g, " ").trim().slice(0, maxChars);
-      const lineText = `Anchor '${candidate.entry.relativePath}' (${candidate.category}): ${cleaned.slice(0, 220)}`;
-      const evidenceQuote = `[${candidate.entry.relativePath}] ${cleaned.slice(0, 320)}`;
-      const lineTokens = estimateMemoryTokens(`${lineText} ${evidenceQuote}`);
-      if (estimatedTokensUsed + lineTokens > tokenBudget) break;
-      estimatedTokensUsed += lineTokens;
-      excerptedCount += 1;
-      excerptFacts.push({
-        text: lineText,
-        evidenceQuote,
-      });
+      const approxTokens = estimateMemoryTokens(`${candidate.entry.relativePath} ${cleaned.slice(0, 220)} ${cleaned.slice(0, 320)}`) + 10;
+      if (estimatedTokensUsed + approxTokens > tokenBudget) break;
+      estimatedTokensUsed += approxTokens;
+      rawExcerpts.push({ path: candidate.entry.relativePath, category: candidate.category, cleaned });
     }
   }
 
+  const localeSample = [
+    input.spaceName ?? "",
+    ...validatedEntries.map((v) => v.entry.relativePath),
+    ...rawExcerpts.map((e) => e.cleaned),
+  ].join("\n");
+  const locale = detectPreferredLocale(localeSample, input.locale);
+
+  const keyAnchors: IcebreakerAnchor[] = rankedAnchors.slice(0, 8).map((r) => ({
+    path: r.entry.relativePath,
+    category: r.category,
+    reason: formatAnchorReason(r.reasonTags, r.category, locale),
+  }));
+
+  const { ambiguities, versionGroups } = detectFolderAmbiguities(validatedEntries, locale);
+  estimatedTokensUsed = Math.min(tokenBudget, estimatedTokensUsed + Math.min(6, ambiguities.length) * 16);
+
+  const excerptFacts: SynthesisLineDraft[] = rawExcerpts.map((ex) => ({
+    text:
+      locale === "zh"
+        ? `关键文件「${ex.path}」（${CATEGORY_LABELS_ZH[ex.category]}）：${ex.cleaned.slice(0, 220)}`
+        : `Anchor '${ex.path}' (${ex.category}): ${ex.cleaned.slice(0, 220)}`,
+    evidenceQuote: `[${ex.path}] ${ex.cleaned.slice(0, 320)}`,
+  }));
+  const excerptedCount = rawExcerpts.length;
+
   const activeCategories = Object.entries(categoryCounts)
     .filter(([, count]) => count > 0)
-    .map(([k, count]) => `${k}:${count}`)
-    .join(", ");
+    .map(([k, count]) =>
+      locale === "zh" ? `${CATEGORY_LABELS_ZH[k as IcebreakerFileCategory]} ${count} 份` : `${k}:${count}`,
+    )
+    .join(locale === "zh" ? "、" : ", ");
 
   const inventorySummary =
     validatedEntries.length === 0
-      ? "Mounted folder is currently empty (0 files)."
-      : `Scanned ${validatedEntries.length} file(s) (${activeCategories}).`;
+      ? locale === "zh"
+        ? "当前挂载目录为空（0 个文件）。"
+        : "Mounted folder is currently empty (0 files)."
+      : locale === "zh"
+        ? `已扫描 ${validatedEntries.length} 个文件（${activeCategories}）。`
+        : `Scanned ${validatedEntries.length} file(s) (${activeCategories}).`;
 
   const actions: IcebreakerAction[] = [];
 
@@ -260,8 +334,11 @@ export async function buildFolderIcebreakerProposal(input: BuildIcebreakerInput)
       actions.push({
         id: makeActionId(`clarify:${stem}`),
         priority: "high",
-        label: `Confirm canonical version for '${stem}'`,
-        description: `Pick which of the ${paths.length} versioned files is authoritative before editing or summarizing.`,
+        label: locale === "zh" ? `确认「${stem}」的最终定稿版本` : `Confirm canonical version for '${stem}'`,
+        description:
+          locale === "zh"
+            ? `在 ${paths.length} 个相近版本中选定当前有效文件，避免基于旧稿修改或总结。`
+            : `Pick which of the ${paths.length} versioned files is authoritative before editing or summarizing.`,
         targetPaths: paths.slice(0, 8),
         actionKind: "clarify",
       });
@@ -277,25 +354,36 @@ export async function buildFolderIcebreakerProposal(input: BuildIcebreakerInput)
     actions.push({
       id: makeActionId("recalc:sheets-vs-docs"),
       priority: "high",
-      label: "Cross-check spreadsheet figures against reports/PDFs",
-      description: "Run deep-read-recalc-v1 to extract and verify numbers across tables and narrative docs.",
+      label: locale === "zh" ? "交叉核对表格数字与文字报告" : "Cross-check spreadsheet figures against reports/PDFs",
+      description:
+        locale === "zh"
+          ? "提取表格与说明文档/PDF 中的关键指标并复算，及时发现口径或数值差异。"
+          : "Extract and cross-check key numbers across spreadsheets and narrative docs/PDFs for discrepancies.",
       targetPaths: numericTargets,
       actionKind: "recalc",
     });
   }
 
   if (keyAnchors.length > 0) {
+    const topN = Math.min(3, keyAnchors.length);
     actions.push({
       id: makeActionId("summarize:anchors"),
       priority: actions.length === 0 ? "high" : "medium",
-      label: `Distill top ${Math.min(3, keyAnchors.length)} anchor file(s) into workspace brief`,
-      description: "Read anchor documents in full and lock key constraints into Living Synthesis.",
+      label:
+        locale === "zh"
+          ? `提炼前 ${topN} 份核心资料为工作区简报`
+          : `Distill top ${topN} anchor file(s) into workspace brief`,
+      description:
+        locale === "zh"
+          ? "完整通读核心文件并将关键目标、边界与约束沉淀到现状摘要。"
+          : "Read anchor documents in full and lock key constraints into Living Synthesis.",
       targetPaths: keyAnchors.slice(0, 5).map((a) => a.path),
       actionKind: "summarize",
     });
   }
 
   if (categoryCounts.misc + categoryCounts.media > 0) {
+    const clutterCount = categoryCounts.misc + categoryCounts.media;
     const clutterPaths = validatedEntries
       .filter((e) => e.category === "misc" || e.category === "media")
       .map((e) => e.entry.relativePath)
@@ -303,8 +391,11 @@ export async function buildFolderIcebreakerProposal(input: BuildIcebreakerInput)
     actions.push({
       id: makeActionId("organize:misc"),
       priority: "low",
-      label: `Triage ${categoryCounts.misc + categoryCounts.media} media/misc file(s)`,
-      description: "Decide which assets belong to the active deliverable vs archive.",
+      label: locale === "zh" ? `整理 ${clutterCount} 份图片/音视频及其他素材` : `Triage ${clutterCount} media/misc file(s)`,
+      description:
+        locale === "zh"
+          ? "区分当前交付所需素材与可归档历史文件，保持目录清爽。"
+          : "Decide which assets belong to the active deliverable vs archive.",
       targetPaths: clutterPaths,
       actionKind: "organize",
     });
@@ -313,8 +404,11 @@ export async function buildFolderIcebreakerProposal(input: BuildIcebreakerInput)
   actions.push({
     id: makeActionId("review:synthesis"),
     priority: "medium",
-    label: "Review and pin initial workspace goal",
-    description: "Confirm the generated 6-section Living Synthesis draft so future turns stay anchored.",
+    label: locale === "zh" ? "确认并固定初始工作区目标" : "Review and pin initial workspace goal",
+    description:
+      locale === "zh"
+        ? "核对自动生成的六栏现状摘要草稿，让后续协作始终对齐你的核心意图。"
+        : "Confirm the generated 6-section Living Synthesis draft so future turns stay anchored.",
     targetPaths: keyAnchors.slice(0, 3).map((a) => a.path),
     actionKind: "review",
   });
@@ -329,38 +423,60 @@ export async function buildFolderIcebreakerProposal(input: BuildIcebreakerInput)
         {
           text:
             validatedEntries.length === 0
-              ? "Empty workspace ready for initial materials or goal definition."
-              : `Initial folder intake across ${validatedEntries.length} file(s); anchor files identified for Turn-1 orientation.`,
+              ? locale === "zh"
+                ? "当前工作区为空，随时可以放入资料或先写下你的目标。"
+                : "Empty workspace ready for initial materials or goal definition."
+              : locale === "zh"
+                ? `已完成首批 ${validatedEntries.length} 份资料梳理，并定位核心入口文档，便于快速上手。`
+                : `Initial folder intake across ${validatedEntries.length} file(s); anchor files identified for Turn-1 orientation.`,
           evidenceQuote: inventorySummary,
         },
       ],
       verifiedFacts: [
-        { text: inventorySummary, evidenceQuote: `Manifest scan (${validatedEntries.length} entries)` },
+        {
+          text: inventorySummary,
+          evidenceQuote: locale === "zh" ? `目录清点（共 ${validatedEntries.length} 项）` : `Manifest scan (${validatedEntries.length} entries)`,
+        },
         ...excerptFacts,
       ],
       openTensions: ambiguities.slice(0, 6).map((amb) => ({
         text: amb,
-        evidenceQuote: `Detected during folder manifest intake (${validatedEntries.length} files)`,
+        evidenceQuote:
+          locale === "zh"
+            ? `目录初次盘点发现（共 ${validatedEntries.length} 个文件）`
+            : `Detected during folder manifest intake (${validatedEntries.length} files)`,
       })),
       rejectedOptions: [],
       blockersAndNextStep: actions.slice(0, 4).map((a) => ({
         text: `[${a.priority}] ${a.label}: ${a.description}`,
-        evidenceQuote: a.targetPaths.length > 0 ? `Targets: ${a.targetPaths.slice(0, 3).join(", ")}` : a.label,
+        evidenceQuote:
+          a.targetPaths.length > 0
+            ? `${locale === "zh" ? "涉及文件" : "Targets"}: ${a.targetPaths.slice(0, 3).join(locale === "zh" ? "、" : ", ")}`
+            : a.label,
       })),
       knownGaps: [
         ...(unreadCount > 0
           ? [
               {
-                text: `${unreadCount} file(s) not yet read in full due to Turn-1 token budget (${tokenBudget} tokens).`,
-                evidenceQuote: `Excerpted ${excerptedCount}/${validatedEntries.length} files within budget.`,
+                text:
+                  locale === "zh"
+                    ? `受首轮阅读预算（${tokenBudget} tokens）限制，仍有 ${unreadCount} 份文件尚未全文通读。`
+                    : `${unreadCount} file(s) not yet read in full due to Turn-1 token budget (${tokenBudget} tokens).`,
+                evidenceQuote:
+                  locale === "zh"
+                    ? `预算内已摘录 ${excerptedCount}/${validatedEntries.length} 份文件。`
+                    : `Excerpted ${excerptedCount}/${validatedEntries.length} files within budget.`,
               },
             ]
           : []),
         ...(categoryCounts.media > 0
           ? [
               {
-                text: `${categoryCounts.media} media asset(s) require multimodal inspection if relevant.`,
-                evidenceQuote: `Media count: ${categoryCounts.media}`,
+                text:
+                  locale === "zh"
+                    ? `包含 ${categoryCounts.media} 份图片或音视频素材，如需分析细节可进一步查看。`
+                    : `${categoryCounts.media} media asset(s) require multimodal inspection if relevant.`,
+                evidenceQuote: locale === "zh" ? `媒体文件数：${categoryCounts.media}` : `Media count: ${categoryCounts.media}`,
               },
             ]
           : []),

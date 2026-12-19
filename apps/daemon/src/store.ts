@@ -33,29 +33,16 @@ import type { SpendPersistenceStore } from "../../../packages/ports/src/model/in
 import { BotStore } from "./store-bots.ts";
 import { ContractDriftStore } from "./store-contracts.ts";
 import { IsolatedRunStore } from "./store-isolated.ts";
+import { ensureChatHistorySchema } from "./store-settings.ts";
 import { isReservedCompartmentId } from "./types.ts";
 import {
-  clearCompartmentRecordsInDb,
-  clearPendingShredCompartmentInDb,
-  createCommitmentInDb,
-  getCommitmentInDb,
-  getPendingShredCompartmentInDb,
-  isDaemonCompartmentShreddedInDb,
-  listChatTurnsInDb,
-  listCommitmentsInDb,
-  listCompartmentRecordsInDb,
-  listPendingShredCompartmentsInDb,
-  markPendingShredCompartmentInDb,
-  purgeDaemonCompartmentData,
-  recordChatTurnInDb,
-  removeCompartmentRecordInDb,
-  trackCompartmentRecordInDb,
-  truncateEventText,
-  updateCommitmentInDb,
-  type CreateCommitmentInput,
-  type PurgeDaemonCompartmentResult,
-  type StoreTxHelpers,
-  type UpdateCommitmentInput,
+  clearCompartmentRecordsInDb, clearPendingShredCompartmentInDb, createCommitmentInDb,
+  getCommitmentInDb, getPendingShredCompartmentInDb, isDaemonCompartmentShreddedInDb,
+  listChatTurnsInDb, listCommitmentsInDb, listCompartmentRecordsInDb,
+  listPendingShredCompartmentsForRecordInDb, listPendingShredCompartmentsInDb,
+  markPendingShredCompartmentInDb, purgeDaemonCompartmentData, recordChatTurnInDb,
+  removeCompartmentRecordInDb, trackCompartmentRecordInDb, truncateEventText, updateCommitmentInDb,
+  type CreateCommitmentInput, type PurgeDaemonCompartmentResult, type StoreTxHelpers, type UpdateCommitmentInput,
 } from "./store-ext.ts";
 import {
   insertSpendRecord,
@@ -102,9 +89,12 @@ export class DaemonStore {
     this.onEventCommitted = opts.onEventCommitted;
     initDaemonSchema(this.db, opts.initialBudget);
     this.bots = new BotStore(this.txHelpers());
+    ensureChatHistorySchema(this.db);
     this.contracts = new ContractDriftStore(this.txHelpers());
     this.isolated = new IsolatedRunStore(this.txHelpers());
   }
+
+  getDatabase(): DatabaseSync { return this.db; }
 
   setEventListener(listener: (event: DaemonEvent) => void): void {
     this.onEventCommitted = listener;
@@ -574,7 +564,7 @@ export class DaemonStore {
   updateCommitment(id: string, raw: UpdateCommitmentInput, authorityEpoch: number): Commitment | undefined { return updateCommitmentInDb(this.txHelpers(), id, raw, authorityEpoch); }
   recordChatTurn(input: Omit<ChatTurnRecord, "id" | "createdAtMs"> & { id?: string }): ChatTurnRecord { return recordChatTurnInDb(this.db, { ...input, createdAtMs: this.nowMs() }); }
   listChatTurns(spaceId: string, conversationId?: string, limit = 50): ChatTurnRecord[] { return listChatTurnsInDb(this.db, spaceId, conversationId, limit); }
-  purgeCompartmentData(compartmentId: string, spaceId: string | null): PurgeDaemonCompartmentResult { return purgeDaemonCompartmentData(this.db, compartmentId, spaceId); }
+  purgeCompartmentData(compartmentId: string, spaceId: string | null, opts?: { extraEntityIds?: readonly string[] }): PurgeDaemonCompartmentResult { return purgeDaemonCompartmentData(this.db, compartmentId, spaceId, opts); }
   isCompartmentShredded(compartmentId: string): boolean { return isDaemonCompartmentShreddedInDb(this.db, compartmentId); }
   trackCompartmentRecord(compartmentId: string, recordId: string): void { trackCompartmentRecordInDb(this.db, compartmentId, recordId, this.nowMs()); }
   listCompartmentRecords(compartmentId: string): string[] { return listCompartmentRecordsInDb(this.db, compartmentId); }
@@ -584,6 +574,7 @@ export class DaemonStore {
   clearPendingShredCompartment(compartmentId: string): boolean { return clearPendingShredCompartmentInDb(this.db, compartmentId); }
   getPendingShredCompartment(compartmentId: string) { return getPendingShredCompartmentInDb(this.db, compartmentId); }
   listPendingShredCompartments() { return listPendingShredCompartmentsInDb(this.db); }
+  listPendingShredCompartmentsForRecord(recordId: string) { return listPendingShredCompartmentsForRecordInDb(this.db, recordId); }
 
   close(): void {
     if (this.closed) return;

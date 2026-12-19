@@ -21,7 +21,6 @@ import {
   SpaceIdSchema,
   type GlobalSearchEntityKind,
 } from "../../../packages/contracts/src/index.ts";
-import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
 import {
   deriveActorId,
   isUnrestrictedHuman,
@@ -30,6 +29,8 @@ import {
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
 import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
+import { collectLiveMemoryExclusions } from "./runtime-bot-turn.ts";
+import { getScannerForAuth } from "./runtime-tools.ts";
 
 const CreateSpaceCommitmentBodySchema = z
   .object({
@@ -83,10 +84,8 @@ export function registerDailyRoutes(
   app: Hono<{ Variables: DaemonVariables }>,
   deps: DaemonRouterDeps,
 ): void {
-  const patternOnlyScanner = new PreSendSecretScanner();
-
   const scanPayload = (auth: DaemonVariables["auth"], spaceId: string, source: string, text: string) => {
-    const scanner = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
+    const scanner = getScannerForAuth(deps, auth);
     const scanRes = scanner.scan(text);
     if (!scanRes.clean) {
       deps.store.emitEvent({
@@ -144,15 +143,26 @@ export function registerDailyRoutes(
       }
       const authSpace = deps.store.getSpace(auth.spaceId);
       callerSpaceId = auth.spaceId;
-      allowedSpaceIds = authSpace && (includeArchived || authSpace.lifecycleState === "active") ? [auth.spaceId] : [];
+      allowedSpaceIds =
+        authSpace && !isSpaceCompartmentShredded(deps, authSpace) && (includeArchived || authSpace.lifecycleState === "active")
+          ? [auth.spaceId]
+          : [];
       allowCrossSpace = false;
       discloseCrossSpace = false;
     } else {
-      const allSpaceIds = deps.store.listSpaces({ includeArchived }).map((s) => s.id);
+      const allSpaceIds = deps.store
+        .listSpaces({ includeArchived })
+        .filter((s) => !isSpaceCompartmentShredded(deps, s))
+        .map((s) => s.id);
       if (rawSpaceId && !reqCrossSpace) {
         const targetSpace = deps.store.getSpace(rawSpaceId);
         callerSpaceId = rawSpaceId;
-        allowedSpaceIds = targetSpace && (includeArchived || targetSpace.lifecycleState === "active") ? [rawSpaceId] : [];
+        allowedSpaceIds =
+          targetSpace &&
+          !isSpaceCompartmentShredded(deps, targetSpace) &&
+          (includeArchived || targetSpace.lifecycleState === "active")
+            ? [rawSpaceId]
+            : [];
         allowCrossSpace = false;
         discloseCrossSpace = false;
       } else {
@@ -164,7 +174,9 @@ export function registerDailyRoutes(
     }
 
     const useBrainMode = isUnrestrictedHuman(auth) && (!rawSpaceId || reqCrossSpace);
-    const excludedBotCmps = useBrainMode ? deps.store.bots.getExcludedBotCompartmentIds() : undefined;
+    const exclusions = collectLiveMemoryExclusions(deps, {
+      callerMode: useBrainMode ? "silan_brain" : undefined,
+    });
     const result = executeGlobalSearch(
       {
         noteStore: deps.noteStore,
@@ -181,7 +193,8 @@ export function registerDailyRoutes(
         discloseCrossSpace,
         includeArchived,
         callerMode: useBrainMode ? "silan_brain" : undefined,
-        excludedCompartmentIds: excludedBotCmps && excludedBotCmps.length > 0 ? excludedBotCmps : undefined,
+        excludedCompartmentIds: exclusions.excludedCompartmentIds,
+        excludedBotIds: exclusions.excludedBotIds,
       },
     );
     return c.json(result);
@@ -340,8 +353,28 @@ export function registerDailyRoutes(
       return c.json({ error: "SecretPasteBlocked", clean: false, findings: scanRes.findings }, 400);
     }
 
+    const isReopen = existing.status === "fulfilled" && body.status === "accepted";
+    if (isReopen && !auth.isHuman) {
+      return c.json(
+        { error: "SovereignGateDenied: reopening a fulfilled commitment requires human authority" },
+        403,
+      );
+    }
+
     try {
       let current = existing;
+      if (isReopen) {
+        current = deps.commitmentStore.transitionStatus(id, "accepted", {
+          spaceId: existing.spaceId,
+          allowReopen: true,
+        });
+      } else if (
+        (existing.status === "released" || existing.status === "cancelled") &&
+        body.status !== undefined &&
+        body.status !== existing.status
+      ) {
+        current = deps.commitmentStore.transitionStatus(id, body.status, { spaceId: existing.spaceId });
+      }
       const hasMetaUpdates =
         body.posture !== undefined ||
         body.title !== undefined ||
@@ -360,7 +393,7 @@ export function registerDailyRoutes(
           sourceRef: body.sourceRef,
         });
       }
-      if (body.status !== undefined && body.status !== current.status) {
+      if (!isReopen && body.status !== undefined && body.status !== current.status) {
         current = deps.commitmentStore.transitionStatus(id, body.status, { spaceId: existing.spaceId });
       }
       deps.store.emitEvent({

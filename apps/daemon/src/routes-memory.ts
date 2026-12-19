@@ -21,7 +21,6 @@ import {
   MemorySuppressedError,
   MemoryValidationError,
 } from "../../../packages/memory/src/index.ts";
-import { PreSendSecretScanner } from "../../../packages/secrets/src/index.ts";
 import {
   deriveActorId,
   isReservedCompartmentId,
@@ -31,7 +30,8 @@ import {
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
 import { isBotCompartmentShredded, isSpaceCompartmentShredded } from "./runtime-basis.ts";
-import { resolveMemoryReadAccess } from "./runtime-bot-turn.ts";
+import { collectLiveMemoryExclusions, resolveMemoryReadAccess } from "./runtime-bot-turn.ts";
+import { getScannerForAuth } from "./runtime-tools.ts";
 import { searchMemoryWithLineageExpansion, upsertMemoryWithProvenance } from "./routes-lineage.ts";
 
 const UpsertMemoryBodySchema = z
@@ -129,8 +129,6 @@ export function registerMemoryRoutes(
   app: Hono<{ Variables: DaemonVariables }>,
   deps: DaemonRouterDeps,
 ): void {
-  const patternOnlyScanner = new PreSendSecretScanner();
-
   app.post("/api/memory", async (c) => {
     const auth = c.get("auth");
     const parsed = await parseJsonBody(c.req.raw, UpsertMemoryBodySchema);
@@ -234,7 +232,7 @@ export function registerMemoryRoutes(
       return c.json({ error: `CompartmentShredded: compartment '${compartmentId}' was crypto-shredded` }, 410);
     }
 
-    const scannerToUse = isUnrestrictedHuman(auth) ? deps.scanner : patternOnlyScanner;
+    const scannerToUse = getScannerForAuth(deps, auth);
     const scanRes = scannerToUse.scan(`${body.title}\n${body.content}\n${body.evidenceQuote}`);
     if (!scanRes.clean) {
       deps.store.emitEvent({
@@ -263,7 +261,7 @@ export function registerMemoryRoutes(
       deps.store.emitEvent({
         type: "memory.upserted", spaceId: entry.spaceId ?? null, entityId: entry.id,
         authorityEpoch: deps.kernel.getAuthorityEpoch(),
-        payload: { compartmentId: entry.compartmentId, scope: entry.scope, layer: entry.layer, revision: entry.revision },
+        payload: { compartmentId: entry.compartmentId, scope: entry.scope, layer: entry.layer, revision: entry.revision, ...(entry.botId ? { botId: entry.botId } : {}) },
       });
       return c.json({ entry }, 201);
     } catch (err) {
@@ -452,6 +450,7 @@ export function registerMemoryRoutes(
           compartmentId: suppression.compartmentId,
           scope: suppression.scope,
           blockAllProvenance: suppression.blockAllProvenance,
+          ...(suppression.botId ? { botId: suppression.botId } : {}),
         },
       });
       return c.json({ suppression }, 201);
@@ -466,7 +465,12 @@ export function registerMemoryRoutes(
     if (!auth.isHuman) {
       return c.json({ error: "SovereignGateDenied: reading suppression rules requires human authority" }, 403);
     }
-    const all = deps.memoryStore.listSuppressions({ includeInactive: c.req.query("includeInactive") === "true" });
+    const excl = collectLiveMemoryExclusions(deps);
+    const exclCmps = new Set(excl.excludedCompartmentIds ?? []);
+    const exclBots = new Set(excl.excludedBotIds ?? []);
+    const all = deps.memoryStore
+      .listSuppressions({ includeInactive: c.req.query("includeInactive") === "true" })
+      .filter((s) => !exclCmps.has(s.compartmentId) && !(s.botId && exclBots.has(s.botId)));
     if (isUnrestrictedHuman(auth)) return c.json({ suppressions: all });
     if (!auth.spaceId) return c.json({ suppressions: [] });
     return c.json({ suppressions: all.filter((s) => s.spaceId === auth.spaceId) });

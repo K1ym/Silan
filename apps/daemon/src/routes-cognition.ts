@@ -32,6 +32,8 @@ import {
   resolveAuthorizedSpaceId,
 } from "./route-helpers.ts";
 import type { DaemonRouterDeps, DaemonVariables } from "./routes.ts";
+import { isSpaceCompartmentShredded } from "./runtime-basis.ts";
+import { collectLiveMemoryExclusions } from "./runtime-bot-turn.ts";
 
 const SectionKeySchema = z.enum(LIVING_SYNTHESIS_SECTIONS);
 
@@ -243,27 +245,34 @@ export function registerCognitionRoutes(
     return c.json(slot);
   });
 
+  const resolveActiveSpace = (c: Context<{ Variables: DaemonVariables }>, spaceId: string | undefined) => {
+    if (!spaceId) return { ok: false as const, res: c.json({ error: "SpaceNotFound" }, 404) };
+    const scope = resolveAuthorizedSpaceId(c.get("auth"), spaceId);
+    if (!scope.ok) return { ok: false as const, res: c.json({ error: scope.error }, scope.status) };
+    const space = deps.store.getSpace(spaceId);
+    if (!space) return { ok: false as const, res: c.json({ error: "SpaceNotFound" }, 404) };
+    if (isSpaceCompartmentShredded(deps, space)) {
+      return { ok: false as const, res: c.json({ error: `CompartmentShredded: space '${space.id}' was crypto-shredded` }, 410) };
+    }
+    return { ok: true as const, space };
+  };
+
   // --- Living Synthesis (server-derived humanStated & explicitHumanOverride) ---
   app.get("/api/spaces/:id/synthesis", (c) => {
-    const spaceId = c.req.param("id");
-    const scope = resolveAuthorizedSpaceId(c.get("auth"), spaceId);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    if (!deps.store.getSpace(spaceId)) return c.json({ error: "SpaceNotFound" }, 404);
-
-    const latest = deps.synthesisStore.getLatest(spaceId);
+    const sp = resolveActiveSpace(c, c.req.param("id"));
+    if (!sp.ok) return sp.res;
+    const latest = deps.synthesisStore.getLatest(sp.space.id);
     if (c.req.query("history") === "true") {
-      return c.json({ synthesis: latest, history: deps.synthesisStore.getHistory(spaceId) });
+      return c.json({ synthesis: latest, history: deps.synthesisStore.getHistory(sp.space.id) });
     }
     return c.json({ synthesis: latest });
   });
 
   app.get("/api/spaces/:id/synthesis/resume", (c) => {
     const auth = c.get("auth");
-    const spaceId = c.req.param("id");
-    if (!spaceId) return c.json({ error: "SpaceNotFound" }, 404);
-    const scope = resolveAuthorizedSpaceId(auth, spaceId);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    if (!deps.store.getSpace(spaceId)) return c.json({ error: "SpaceNotFound" }, 404);
+    const sp = resolveActiveSpace(c, c.req.param("id"));
+    if (!sp.ok) return sp.res;
+    const spaceId = sp.space.id;
 
     const latest = deps.synthesisStore.getLatest(spaceId);
     if (!latest) return c.json({ error: "SynthesisNotFound" }, 404);
@@ -274,6 +283,7 @@ export function registerCognitionRoutes(
       actorId: deriveActorId(auth),
       spaceId,
       allowCrossSpace: false,
+      ...collectLiveMemoryExclusions(deps),
     });
     const includeSituation = c.req.query("includeSituation") !== "false";
     const sit = includeSituation ? buildSpaceSituation(spaceId) : null;
@@ -288,12 +298,9 @@ export function registerCognitionRoutes(
 
   app.post("/api/spaces/:id/synthesis", async (c) => {
     const auth = c.get("auth");
-    const spaceId = c.req.param("id");
-    if (!spaceId) return c.json({ error: "SpaceNotFound" }, 404);
-    const scope = resolveAuthorizedSpaceId(auth, spaceId);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    const space = deps.store.getSpace(spaceId);
-    if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    const sp = resolveActiveSpace(c, c.req.param("id"));
+    if (!sp.ok) return sp.res;
+    const space = sp.space;
 
     const rawRead = await readRawJsonBody(c.req.raw);
     if (!rawRead.ok) return c.json({ error: rawRead.error }, 400);
@@ -360,12 +367,9 @@ export function registerCognitionRoutes(
     if (allowHumanOverrideRoute && !auth.isHuman) {
       return c.json({ error: "SovereignGateDenied: synthesis override requires human authority" }, 403);
     }
-    const spaceId = c.req.param("id");
-    if (!spaceId) return c.json({ error: "SpaceNotFound" }, 404);
-    const scope = resolveAuthorizedSpaceId(auth, spaceId);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    const space = deps.store.getSpace(spaceId);
-    if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    const sp = resolveActiveSpace(c, c.req.param("id"));
+    if (!sp.ok) return sp.res;
+    const space = sp.space;
 
     const rawRead = await readRawJsonBody(c.req.raw);
     if (!rawRead.ok) return c.json({ error: rawRead.error }, 400);
@@ -455,28 +459,24 @@ export function registerCognitionRoutes(
 
   // --- TensionCards (extract + cross-space redacted retrieval) ---
   app.get("/api/spaces/:id/tensions", (c) => {
-    const spaceId = c.req.param("id");
-    const scope = resolveAuthorizedSpaceId(c.get("auth"), spaceId);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    if (!deps.store.getSpace(spaceId)) return c.json({ error: "SpaceNotFound" }, 404);
+    const sp = resolveActiveSpace(c, c.req.param("id"));
+    if (!sp.ok) return sp.res;
 
     const rawPred = c.req.query("predicate");
     if (rawPred && !TensionPredicateSchema.safeParse(rawPred).success) {
       return c.json({ error: "InvalidPredicate" }, 400);
     }
     const cards = deps.tensionStore.listCards({
-      spaceId,
+      spaceId: sp.space.id,
       predicate: rawPred ? TensionPredicateSchema.parse(rawPred) : undefined,
     });
     return c.json({ cards });
   });
 
   app.post("/api/spaces/:id/tensions/extract", async (c) => {
-    const spaceId = c.req.param("id");
-    const scope = resolveAuthorizedSpaceId(c.get("auth"), spaceId);
-    if (!scope.ok) return c.json({ error: scope.error }, scope.status);
-    const space = deps.store.getSpace(spaceId);
-    if (!space) return c.json({ error: "SpaceNotFound" }, 404);
+    const sp = resolveActiveSpace(c, c.req.param("id"));
+    if (!sp.ok) return sp.res;
+    const space = sp.space;
 
     const parsed = await parseJsonBody(c.req.raw, TensionExtractBodySchema);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
@@ -544,6 +544,14 @@ export function registerCognitionRoutes(
       }
     }
 
+    const explicitSpaceId = routeSpaceId ?? body.spaceId;
+    if (explicitSpaceId) {
+      const explicitSpace = deps.store.getSpace(explicitSpaceId);
+      if (explicitSpace && isSpaceCompartmentShredded(deps, explicitSpace)) {
+        return c.json({ error: `CompartmentShredded: space '${explicitSpace.id}' was crypto-shredded` }, 410);
+      }
+    }
+
     const crossSpace = body.crossSpace === true;
     const querySpaceId = crossSpace ? undefined : (callerSpaceId ?? undefined);
     const excludeSpaceId = crossSpace
@@ -562,8 +570,13 @@ export function registerCognitionRoutes(
       limit: body.limit,
     });
 
+    const excludedCmps = new Set(collectLiveMemoryExclusions(deps).excludedCompartmentIds ?? []);
+    const liveHits = excludedCmps.size > 0
+      ? rawResult.hits.filter((h) => !excludedCmps.has(h.card.compartmentId))
+      : rawResult.hits;
+
     const hits = redactCrossSpaceTensionHits({
-      hits: rawResult.hits,
+      hits: liveHits,
       callerSpaceId,
       discloseSourceAnchors,
     });

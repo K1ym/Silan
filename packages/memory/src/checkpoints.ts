@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { IdSchema } from "../../contracts/src/index.ts";
+import { purgeConflictsAndBatchItemsForEntriesInTx } from "./consolidation-guards.ts";
 import { purgeCompartmentProvenanceInTx } from "./provenance.ts";
 import type { CheckpointRow } from "./schema.ts";
 import { CompartmentShreddedError, CrossSpaceCheckpointError, IncompletePurgeError } from "./types.ts";
@@ -254,8 +255,17 @@ export function saveCheckpointInTx(
   return readCheckpoint(db, conversationId)!;
 }
 
+const SQLITE_IN_CHUNK_SIZE = 400;
+
+function chunkArray<T>(items: readonly T[], size = SQLITE_IN_CHUNK_SIZE): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
 /**
- * Executes the atomic intra-transaction purge of a compartment's projection rows,
+ * Executes the atomic intra-transaction purge of a compartment's projection rows
+ * (and, when `opts.botId` is supplied, all `bot_id`-owned `botInSpace` rows in Space compartments),
  * FTS5 segment optimization, and selective invalidation of affected conversation checkpoints.
  */
 export function purgeCompartmentInTx(
@@ -263,9 +273,23 @@ export function purgeCompartmentInTx(
   compartmentId: string,
   now: number,
   onPurgeCompartmentInTx?: (compartmentId: string, db: DatabaseSync) => void,
+  opts?: { botId?: string },
 ): PurgeCompartmentResult {
   const validCompartment = IdSchema.parse(compartmentId);
+  const validBotId = opts?.botId ? IdSchema.parse(opts.botId) : null;
   const affectedConvIds = new Set<string>();
+
+  const targetEntries = (
+    validBotId
+      ? db
+          .prepare(`SELECT id, lineage_id FROM memory_entries WHERE compartment_id = ? OR bot_id = ?`)
+          .all(validCompartment, validBotId)
+      : db
+          .prepare(`SELECT id, lineage_id FROM memory_entries WHERE compartment_id = ?`)
+          .all(validCompartment)
+  ) as Array<{ id: string; lineage_id: string }>;
+  const targetEntryIds = targetEntries.map((r) => r.id);
+  const targetLineageIds = [...new Set(targetEntries.map((r) => r.lineage_id))];
 
   const fromCheckpoints = db
     .prepare(`SELECT DISTINCT conversation_id FROM checkpoint_compartments WHERE compartment_id = ?`)
@@ -283,22 +307,81 @@ export function purgeCompartmentInTx(
     .all(validCompartment) as Array<{ caller_conversation_id: string }>;
   for (const r of fromAccessLog) affectedConvIds.add(r.caller_conversation_id);
 
-  const fromEntries = db
-    .prepare(
-      `SELECT DISTINCT e.conversation_id
-       FROM memory_entries e
-       JOIN conversation_checkpoints c ON c.conversation_id = e.conversation_id
-       WHERE e.compartment_id = ? AND e.conversation_id IS NOT NULL
-         AND ((c.space_id IS NULL AND e.space_id IS NULL) OR c.space_id = e.space_id)`,
-    )
-    .all(validCompartment) as Array<{ conversation_id: string }>;
+  if (validBotId && targetEntryIds.length > 0) {
+    for (const chunk of chunkArray(targetEntryIds)) {
+      const ph = chunk.map(() => "?").join(", ");
+      const botAccessRows = db
+        .prepare(
+          `SELECT DISTINCT l.caller_conversation_id
+           FROM memory_access_log l
+           JOIN conversation_checkpoints c ON c.conversation_id = l.caller_conversation_id
+           WHERE l.target_memory_id IN (${ph}) AND l.allowed = 1 AND l.caller_conversation_id IS NOT NULL
+             AND ((c.space_id IS NULL AND l.caller_space_id IS NULL) OR c.space_id = l.caller_space_id)`,
+        )
+        .all(...chunk) as Array<{ caller_conversation_id: string }>;
+      for (const r of botAccessRows) affectedConvIds.add(r.caller_conversation_id);
+    }
+  }
+
+  const fromEntries = (
+    validBotId
+      ? db
+          .prepare(
+            `SELECT DISTINCT e.conversation_id
+             FROM memory_entries e
+             JOIN conversation_checkpoints c ON c.conversation_id = e.conversation_id
+             WHERE (e.compartment_id = ? OR e.bot_id = ?) AND e.conversation_id IS NOT NULL
+               AND ((c.space_id IS NULL AND e.space_id IS NULL) OR c.space_id = e.space_id)`,
+          )
+          .all(validCompartment, validBotId)
+      : db
+          .prepare(
+            `SELECT DISTINCT e.conversation_id
+             FROM memory_entries e
+             JOIN conversation_checkpoints c ON c.conversation_id = e.conversation_id
+             WHERE e.compartment_id = ? AND e.conversation_id IS NOT NULL
+               AND ((c.space_id IS NULL AND e.space_id IS NULL) OR c.space_id = e.space_id)`,
+          )
+          .all(validCompartment)
+  ) as Array<{ conversation_id: string }>;
   for (const r of fromEntries) affectedConvIds.add(r.conversation_id);
 
-  const ftsDel = db.prepare(`DELETE FROM memory_fts WHERE compartment_id = ?`).run(validCompartment);
-  const entryDel = db.prepare(`DELETE FROM memory_entries WHERE compartment_id = ?`).run(validCompartment);
-  const supDel = db.prepare(`DELETE FROM memory_suppressions WHERE compartment_id = ?`).run(validCompartment);
-  const provDelCount = purgeCompartmentProvenanceInTx(db, validCompartment);
+  let deletedFtsRows = Number(
+    db.prepare(`DELETE FROM memory_fts WHERE compartment_id = ?`).run(validCompartment).changes,
+  );
+  if (validBotId && targetEntryIds.length > 0) {
+    for (const chunk of chunkArray(targetEntryIds)) {
+      const ph = chunk.map(() => "?").join(", ");
+      deletedFtsRows += Number(db.prepare(`DELETE FROM memory_fts WHERE entry_id IN (${ph})`).run(...chunk).changes);
+    }
+  }
+  const entryDel = validBotId
+    ? db.prepare(`DELETE FROM memory_entries WHERE compartment_id = ? OR bot_id = ?`).run(validCompartment, validBotId)
+    : db.prepare(`DELETE FROM memory_entries WHERE compartment_id = ?`).run(validCompartment);
+  const supDel = validBotId
+    ? db
+        .prepare(`DELETE FROM memory_suppressions WHERE compartment_id = ? OR bot_id = ?`)
+        .run(validCompartment, validBotId)
+    : db.prepare(`DELETE FROM memory_suppressions WHERE compartment_id = ?`).run(validCompartment);
+  const provDelCount = purgeCompartmentProvenanceInTx(db, validCompartment, {
+    entryIds: validBotId ? targetEntryIds : undefined,
+    lineageIds: validBotId ? targetLineageIds : undefined,
+  });
+
+  if (validBotId) {
+    purgeConflictsAndBatchItemsForEntriesInTx(db, targetEntryIds, targetLineageIds, {
+      botId: validBotId,
+      skipCompartmentId: validCompartment,
+    });
+  }
+
   db.prepare(`UPDATE memory_access_log SET target_memory_id = NULL WHERE target_compartment_id = ?`).run(validCompartment);
+  if (validBotId && targetEntryIds.length > 0) {
+    for (const chunk of chunkArray(targetEntryIds)) {
+      const ph = chunk.map(() => "?").join(", ");
+      db.prepare(`UPDATE memory_access_log SET target_memory_id = NULL WHERE target_memory_id IN (${ph})`).run(...chunk);
+    }
+  }
 
   const invalidatedConversationIds: string[] = [];
   for (const convId of [...affectedConvIds].sort()) {
@@ -331,7 +414,7 @@ export function purgeCompartmentInTx(
   return {
     compartmentId: validCompartment,
     deletedEntries: Number(entryDel.changes),
-    deletedFtsRows: Number(ftsDel.changes),
+    deletedFtsRows,
     deletedSuppressions: Number(supDel.changes),
     deletedProvenanceEdges: provDelCount,
     invalidatedConversationIds,

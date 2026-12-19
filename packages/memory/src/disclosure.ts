@@ -12,6 +12,7 @@ export interface NormalizedDisclosureAccess {
   includeAllBots: boolean;
   shareOwnPrivateInSpaces: boolean;
   excludedCompartmentIds: string[] | null;
+  excludedBotIds: string[] | null;
   grantedMemoryIds: string[] | null;
   grantedCompartmentIds: string[] | null;
 }
@@ -61,6 +62,7 @@ export function normalizeDisclosureAccess(raw: {
   includeAllBots?: boolean;
   shareOwnPrivateInSpaces?: boolean;
   excludedCompartmentIds?: readonly string[];
+  excludedBotIds?: readonly string[];
   grantedMemoryIds?: readonly string[];
   grantedCompartmentIds?: readonly string[];
 }): NormalizedDisclosureAccess {
@@ -74,6 +76,7 @@ export function normalizeDisclosureAccess(raw: {
     includeAllBots: callerMode === "silan_brain" ? raw.includeAllBots !== false : raw.includeAllBots === true,
     shareOwnPrivateInSpaces: raw.shareOwnPrivateInSpaces !== false,
     excludedCompartmentIds: dedupeIds(raw.excludedCompartmentIds),
+    excludedBotIds: dedupeIds(raw.excludedBotIds),
     grantedMemoryIds: dedupeIds(raw.grantedMemoryIds),
     grantedCompartmentIds: dedupeIds(raw.grantedCompartmentIds),
   };
@@ -157,6 +160,11 @@ export function buildDisclosureSqlClauses(
     extraAndClauses.push(`${p("compartment_id")} NOT IN (${ph})`);
     extraAndParams.push(...d.excludedCompartmentIds);
   }
+  if (d.excludedBotIds) {
+    const ph = d.excludedBotIds.map(() => "?").join(", ");
+    extraAndClauses.push(`(${p("bot_id")} IS NULL OR ${p("bot_id")} NOT IN (${ph}))`);
+    extraAndParams.push(...d.excludedBotIds);
+  }
 
   if (!d.includeArchived) {
     extraAndClauses.push(`${p("lifecycle_state")} = 'active'`);
@@ -165,11 +173,20 @@ export function buildDisclosureSqlClauses(
   return { extraScopeOrClauses, extraScopeParams, extraAndClauses, extraAndParams };
 }
 
+export function isEntryExcludedByDisclosure(
+  entry: Pick<ProjectedMemoryEntry, "compartmentId" | "botId">,
+  disclosure: NormalizedDisclosureAccess,
+): boolean {
+  if (disclosure.excludedCompartmentIds?.includes(entry.compartmentId)) return true;
+  if (entry.botId && disclosure.excludedBotIds?.includes(entry.botId)) return true;
+  return false;
+}
+
 export function isEntryExplicitlyGranted(
   entry: ProjectedMemoryEntry,
   disclosure: NormalizedDisclosureAccess,
 ): boolean {
-  if (disclosure.excludedCompartmentIds?.includes(entry.compartmentId)) return false;
+  if (isEntryExcludedByDisclosure(entry, disclosure)) return false;
   if (disclosure.grantedMemoryIds?.includes(entry.id)) return true;
   if (disclosure.grantedCompartmentIds?.includes(entry.compartmentId)) return true;
   return false;

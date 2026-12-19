@@ -82,7 +82,14 @@ export class InvalidCommitmentTransitionError extends Error {
   }
 }
 
-export function canTransitionCommitment(from: CommitmentStatus, to: CommitmentStatus): boolean {
+export function canTransitionCommitment(
+  from: CommitmentStatus,
+  to: CommitmentStatus,
+  opts?: { allowReopen?: boolean },
+): boolean {
+  if (opts?.allowReopen === true && from === "fulfilled" && to === "accepted") {
+    return true;
+  }
   return COMMITMENT_VALID_TRANSITIONS[from].includes(to);
 }
 
@@ -340,7 +347,11 @@ export class CommitmentStore {
     return rows.map(mapLedgerRow);
   }
 
-  transitionStatus(id: string, toStatus: CommitmentStatus, opts?: { spaceId?: string; nowMs?: number }): LedgerCommitment {
+  transitionStatus(
+    id: string,
+    toStatus: CommitmentStatus,
+    opts?: { spaceId?: string; nowMs?: number; allowReopen?: boolean },
+  ): LedgerCommitment {
     const validTarget = CommitmentStatusSchema.parse(toStatus);
     return this.runInTx(() => {
       const row = this.db.prepare(`SELECT * FROM commitment_ledger WHERE id = ?`).get(id) as CommitmentLedgerRow | undefined;
@@ -348,7 +359,7 @@ export class CommitmentStore {
       if (opts?.spaceId !== undefined && row.space_id !== opts.spaceId) {
         throw new CommitmentBoundaryError(id, opts.spaceId, row.space_id);
       }
-      if (!canTransitionCommitment(row.status, validTarget)) {
+      if (!canTransitionCommitment(row.status, validTarget, { allowReopen: opts?.allowReopen })) {
         throw new InvalidCommitmentTransitionError(id, row.status, validTarget);
       }
       const now = Math.max(row.updated_at_ms, opts?.nowMs ?? this.nowMs());

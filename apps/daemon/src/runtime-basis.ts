@@ -64,7 +64,7 @@ export const RuntimeTurnBodySchema = z
     includeArchived: z.boolean().default(false),
     disclosedMemoryIds: z.array(IdSchema).max(32).optional(),
     disclosedCompartmentIds: z.array(CompartmentIdSchema).max(16).optional(),
-    locale: z.enum(["zh", "en"]).default("zh"),
+    locale: z.enum(["zh", "en"]).optional(),
   })
   .strict();
 

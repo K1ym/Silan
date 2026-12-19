@@ -6,6 +6,7 @@ import type { MarginNote, MarginNoteStatus, MarginNoteTrigger } from "../../cont
 import { runStrictWalTruncateAndVacuum, toUtcDayKey } from "../../memory/src/index.ts";
 import { NoteBoundaryError } from "../../notes/src/index.ts";
 import type { NoteDocument, ReadNoteSectionResult } from "../../notes/src/index.ts";
+import { tokenizeBilingualWords } from "./bilingual-tokens.ts";
 
 export type { MarginNote, MarginNoteStatus, MarginNoteTrigger };
 
@@ -88,17 +89,13 @@ interface MarginNoteRow {
   ignore_count: number; estimated_cost_usd: number; created_at_ms: number; updated_at_ms: number;
 }
 
-const COLLISION_STOPWORDS = new Set([
-  "the", "and", "for", "that", "with", "this", "from", "into", "when", "then",
-  "are", "was", "were", "will", "would", "could", "should", "have", "has", "been",
+const MARGIN_NOTE_EXTRA_STOPWORDS = new Set([
   "note", "draft", "file", "update", "section", "block", "item",
+  "笔记", "草稿", "文件", "更新", "章节", "条目",
 ]);
 
 function extractKeyTokens(text: string): Set<string> {
-  const raw = text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
-  const out = new Set<string>();
-  for (const t of raw) if (!COLLISION_STOPWORDS.has(t)) out.add(t);
-  return out;
+  return new Set(tokenizeBilingualWords(text, { extraStopwords: MARGIN_NOTE_EXTRA_STOPWORDS }));
 }
 
 function extractNumbers(text: string): Set<string> {
@@ -248,10 +245,18 @@ export class MarginNoteStore {
   private readonly ownsDb: boolean;
   private readonly nowMs: () => number;
   private readonly defaultDailyBudgetUsd: number;
+  private readonly getDailyBudgetUsd?: () => number;
   private closed = false;
 
   constructor(
-    opts: { db?: DatabaseSync; dbPath?: string; nowMs?: () => number; dailyBudgetUsd?: number; idleQuotaRatio?: number } = {},
+    opts: {
+      db?: DatabaseSync;
+      dbPath?: string;
+      nowMs?: () => number;
+      dailyBudgetUsd?: number;
+      getDailyBudgetUsd?: () => number;
+      idleQuotaRatio?: number;
+    } = {},
   ) {
     if (opts.db && opts.dbPath) throw new MarginNoteValidationError("Provide either 'db' or 'dbPath', not both");
     const ratio = opts.idleQuotaRatio ?? MAX_IDLE_MARGIN_QUOTA_RATIO;
@@ -264,11 +269,22 @@ export class MarginNoteStore {
     }
     this.idleQuotaRatio = ratio;
     this.defaultDailyBudgetUsd = dailyBudget;
+    this.getDailyBudgetUsd = opts.getDailyBudgetUsd;
     this.ownsDb = !opts.db;
     this.dbPath = opts.db ? null : (opts.dbPath ?? ":memory:");
     this.db = opts.db ?? new DatabaseSync(this.dbPath!);
     this.nowMs = opts.nowMs ?? (() => Date.now());
     initMarginNoteSchema(this.db);
+  }
+
+  private resolveConfiguredDailyBudgetUsd(): number {
+    if (this.getDailyBudgetUsd) {
+      const dynamicBudget = this.getDailyBudgetUsd();
+      if (typeof dynamicBudget === "number" && Number.isFinite(dynamicBudget) && dynamicBudget > 0) {
+        return dynamicBudget;
+      }
+    }
+    return this.defaultDailyBudgetUsd;
   }
 
   getDailyMarginSpendUsd(dayKeyOrNowMs?: string | number): number {
@@ -301,8 +317,9 @@ export class MarginNoteStore {
       throw new MarginNoteValidationError("dailyBudgetUsd must be a positive finite number");
     }
     // Caller may only tighten (lower) the daily budget, NEVER raise above store's configured cap.
+    const storeDailyBudget = this.resolveConfiguredDailyBudgetUsd();
     const effectiveDailyBudget =
-      input.dailyBudgetUsd !== undefined ? Math.min(this.defaultDailyBudgetUsd, input.dailyBudgetUsd) : this.defaultDailyBudgetUsd;
+      input.dailyBudgetUsd !== undefined ? Math.min(storeDailyBudget, input.dailyBudgetUsd) : storeDailyBudget;
     const idleCapUsd = effectiveDailyBudget * this.idleQuotaRatio;
 
     const rawEstimated = input.estimatedCostUsd ?? 0.005;
@@ -502,6 +519,15 @@ export class MarginNoteStore {
     return (
       this.db.prepare(`SELECT * FROM margin_notes ${clause} ORDER BY created_at_ms DESC, id ASC`).all(...params) as unknown as MarginNoteRow[]
     ).map(mapMarginNoteRow);
+  }
+
+  deleteMarginNotesForNote(noteId: string, opts?: { spaceId?: string }): { deletedMarginNotes: number } {
+    const validNoteId = IdSchema.parse(noteId);
+    const res =
+      opts?.spaceId !== undefined
+        ? this.db.prepare(`DELETE FROM margin_notes WHERE note_id = ? AND space_id = ?`).run(validNoteId, opts.spaceId)
+        : this.db.prepare(`DELETE FROM margin_notes WHERE note_id = ?`).run(validNoteId);
+    return { deletedMarginNotes: Number(res.changes) };
   }
 
   purgeCompartmentMarginNotes(compartmentId: string, opts?: { inExistingTx?: boolean; skipVacuum?: boolean }) {

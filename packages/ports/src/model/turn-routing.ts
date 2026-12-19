@@ -8,6 +8,8 @@ export interface TurnToolDefinition {
   parameters: Record<string, unknown>;
   tier: "core" | "heavy";
   priority?: number;
+  /** Single source of truth indicating this tool mutates mounted files (gated by Bot `allowFileWrite`). */
+  requiresFileWrite?: boolean;
 }
 
 export interface ToolSelectionResult {
@@ -53,7 +55,7 @@ const GREETING_OR_ACK_RX =
   /^(?:hi|hello|hey|yo|sup|ok|okay|k|yes|yeah|yep|no|nope|sure|thanks|thank you|thx|got it|sounds good|continue|go on|good morning|good night|ping|你好|您好|嗨|哈喽|早|早安|晚安|收到|好的|好|行|嗯|明白|知道了|谢谢|感谢|继续|没问题|确认|可以)[!！.。?？~～\s]*$/i;
 
 const HEAVY_INTENT_RX =
-  /(?:```|https?:\/\/|\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|\.[a-z0-9]{1,5}\b|\b(?:analyze|analyse|refactor|review|compare|calculate|summarize|write|edit|patch|search|read|debug|plan|design|audit|implement|fix|build|test|run|execute|deploy|convert|parse|extract|fetch)\b|分析|整理|复算|总结|修改|重构|搜索|读取|对比|审计|实现|修复|执行|解析|提取|草拟|核对|生成)/i;
+  /(?:```|https?:\/\/|\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|\.[a-z0-9]{1,5}\b|\b(?:analyze|analyse|refactor|review|compare|calculate|summarize|write|edit|patch|search|read|debug|plan|design|audit|implement|fix|build|test|run|execute|deploy|convert|parse|extract|fetch|translate|schedule|budget|draft|proofread|polish|rewrite|outline)\b|分析|整理|复算|总结|修改|重构|搜索|读取|对比|审计|实现|修复|执行|解析|提取|草拟|核对|生成|翻译|润色|规划|排期|报价|记账|改写|起草|预算|核算|校对)/i;
 
 /**
  * Classifies a user turn into lightweight (greeting / quick ack) vs heavyweight (tool/file/analysis).

@@ -8,6 +8,7 @@ import type {
   Mandate,
   RejectedOption,
   Space,
+  SpeakerAttribution,
   SpendBudgetConfig,
   SpendRecord,
 } from "../../../packages/contracts/src/index.ts";
@@ -109,6 +110,15 @@ export interface CommitmentRow {
   updated_at_ms: number;
 }
 
+export interface ChatTurnCitation {
+  id: string;
+  title: string;
+  scope: string;
+  evidenceQuote: string;
+  compartmentId?: string;
+  botId?: string | null;
+}
+
 export interface ChatTurnRow {
   id: string;
   space_id: string;
@@ -119,6 +129,9 @@ export interface ChatTurnRow {
   assistant_reply: string;
   provider: string | null;
   model_id: string | null;
+  speaker_json?: string | null;
+  mode?: string | null;
+  citations_json?: string | null;
   created_at_ms: number;
 }
 
@@ -132,7 +145,19 @@ export interface ChatTurnRecord {
   assistantReply: string;
   provider: string | null;
   modelId: string | null;
+  speaker?: SpeakerAttribution | null;
+  mode?: "model" | "local_context_only" | null;
+  citations?: ChatTurnCitation[];
   createdAtMs: number;
+}
+
+export function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
 }
 
 export function toUtcDay(ms: number): string {
@@ -250,6 +275,9 @@ export function mapChatTurnRow(r: ChatTurnRow): ChatTurnRecord {
     assistantReply: r.assistant_reply,
     provider: r.provider,
     modelId: r.model_id,
+    speaker: safeParseJson<SpeakerAttribution | null>(r.speaker_json, null),
+    mode: r.mode === "model" || r.mode === "local_context_only" ? r.mode : null,
+    citations: safeParseJson<ChatTurnCitation[]>(r.citations_json, []),
     createdAtMs: r.created_at_ms,
   };
 }
@@ -377,6 +405,9 @@ export function initDaemonSchema(db: DatabaseSync, initialBudget?: Partial<Spend
       assistant_reply TEXT NOT NULL,
       provider TEXT,
       model_id TEXT,
+      speaker_json TEXT,
+      mode TEXT,
+      citations_json TEXT,
       created_at_ms INTEGER NOT NULL
     );
 

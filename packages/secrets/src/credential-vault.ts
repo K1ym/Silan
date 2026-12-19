@@ -428,9 +428,11 @@ export class CredentialVault {
     name?: string;
     callerSpaceId: string | null;
     allowGlobal?: boolean;
+    caseInsensitive?: boolean;
   }): Promise<{ metadata: SecretMetadata; value: string }> {
     this.assertOpen();
     const allowGlobal = opts.allowGlobal ?? true;
+    const caseInsensitive = opts.caseInsensitive === true;
     let row: CredentialRow | undefined;
 
     if (opts.id) {
@@ -444,16 +446,38 @@ export class CredentialVault {
         row = this.db
           .prepare(`SELECT * FROM credential_metadata WHERE space_id = ? AND name = ? AND revoked = 0`)
           .get(opts.callerSpaceId, opts.name) as CredentialRow | undefined;
+        if (!row && caseInsensitive) {
+          row = this.db
+            .prepare(
+              `SELECT * FROM credential_metadata
+               WHERE space_id = ? AND LOWER(name) = LOWER(?) AND revoked = 0
+               ORDER BY updated_at_ms DESC, created_at_ms DESC, id DESC LIMIT 1`,
+            )
+            .get(opts.callerSpaceId, opts.name) as CredentialRow | undefined;
+        }
       }
       if (!row && (opts.callerSpaceId === null || allowGlobal)) {
         row = this.db
           .prepare(`SELECT * FROM credential_metadata WHERE space_id IS NULL AND name = ? AND revoked = 0`)
           .get(opts.name) as CredentialRow | undefined;
+        if (!row && caseInsensitive) {
+          row = this.db
+            .prepare(
+              `SELECT * FROM credential_metadata
+               WHERE space_id IS NULL AND LOWER(name) = LOWER(?) AND revoked = 0
+               ORDER BY updated_at_ms DESC, created_at_ms DESC, id DESC LIMIT 1`,
+            )
+            .get(opts.name) as CredentialRow | undefined;
+        }
       }
       if (!row) {
-        const existsOtherSpace = this.db
-          .prepare(`SELECT id FROM credential_metadata WHERE name = ? AND revoked = 0 LIMIT 1`)
-          .get(opts.name);
+        const existsOtherSpace = caseInsensitive
+          ? this.db
+              .prepare(`SELECT id FROM credential_metadata WHERE LOWER(name) = LOWER(?) AND revoked = 0 LIMIT 1`)
+              .get(opts.name)
+          : this.db
+              .prepare(`SELECT id FROM credential_metadata WHERE name = ? AND revoked = 0 LIMIT 1`)
+              .get(opts.name);
         if (existsOtherSpace) {
           throw new Error("CrossSpaceCredentialAccessDenied: caller space cannot access this credential");
         }

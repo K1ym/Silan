@@ -522,6 +522,34 @@ export class NoteStore {
     return searchNotesInDb(this.db, params);
   }
 
+  deleteNote(
+    noteId: string,
+    spaceId?: string,
+  ): { deleted: true; noteId: string; spaceId: string; compartmentId: string; deletedBlocks: number } {
+    const validNoteId = IdSchema.parse(noteId);
+    return this.runInTx(() => {
+      const row = this.db
+        .prepare(`SELECT id, space_id, compartment_id FROM notes WHERE id = ?`)
+        .get(validNoteId) as { id: string; space_id: string; compartment_id: string } | undefined;
+      if (!row) throw new NoteNotFoundError(validNoteId);
+      if (spaceId !== undefined && row.space_id !== spaceId) {
+        throw new NoteBoundaryError(validNoteId, spaceId, row.space_id);
+      }
+      this.db.prepare(`DELETE FROM note_fts WHERE note_id = ?`).run(validNoteId);
+      this.db.exec(`INSERT INTO note_fts(note_fts) VALUES('optimize')`);
+      const blkDel = this.db.prepare(`DELETE FROM note_blocks WHERE note_id = ?`).run(validNoteId);
+      this.db.prepare(`DELETE FROM note_sections WHERE note_id = ?`).run(validNoteId);
+      this.db.prepare(`DELETE FROM notes WHERE id = ?`).run(validNoteId);
+      return {
+        deleted: true as const,
+        noteId: row.id,
+        spaceId: row.space_id,
+        compartmentId: row.compartment_id,
+        deletedBlocks: Number(blkDel.changes),
+      };
+    });
+  }
+
   purgeCompartmentNotes(
     compartmentId: string,
     opts?: { inExistingTx?: boolean; skipVacuum?: boolean },

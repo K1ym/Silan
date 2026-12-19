@@ -12,6 +12,7 @@ export interface ProviderProbeDescriptor {
   readonly provider: string;
   readonly envVars: readonly string[];
   readonly vaultNames: readonly string[];
+  readonly allowKeyless?: boolean;
 }
 
 export const DEFAULT_PROVIDER_PROBE_DESCRIPTORS: readonly ProviderProbeDescriptor[] = [
@@ -83,10 +84,11 @@ export interface ProbeConfiguredProvidersOptions {
   nowMs?: () => number;
 }
 
-function classifySource(hasEnv: boolean, hasVault: boolean): ProviderCredentialSource {
+function classifySource(hasEnv: boolean, hasVault: boolean, allowKeyless = false): ProviderCredentialSource {
   if (hasEnv && hasVault) return "env_and_vault";
   if (hasEnv) return "env";
   if (hasVault) return "vault";
+  if (allowKeyless) return "keyless";
   return "none";
 }
 
@@ -139,8 +141,9 @@ export async function probeConfiguredProviders(
 
     const hasEnv = envVarsPresent.length > 0;
     const hasVault = vaultSecretNames.length > 0;
-    const configured = hasEnv || hasVault;
-    const source = classifySource(hasEnv, hasVault);
+    const allowKeyless = desc.allowKeyless === true;
+    const configured = hasEnv || hasVault || allowKeyless;
+    const source = classifySource(hasEnv, hasVault, allowKeyless);
 
     const status: ProviderProbeStatus = {
       provider: desc.provider,
@@ -150,7 +153,7 @@ export async function probeConfiguredProviders(
       vaultSecretNames,
     };
 
-    const probeModelId = opts.probeModels?.[desc.provider]?.trim();
+    const probeModelId = (opts.probeModels?.[desc.provider] ?? opts.probeModels?.[desc.provider.toLowerCase()])?.trim();
     if (opts.checkReachability && configured && opts.modelPort && probeModelId) {
       // Resolve key strictly inside ephemeral local variable for the probe call; never store or return it.
       let ephemeralKey: string | undefined;

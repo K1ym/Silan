@@ -1,10 +1,16 @@
 import type {
+  Bot,
+  ClippedSourceRecord,
   Commitment,
   Deliberation,
   LivingSynthesis,
+  Mandate,
+  MarginNote,
   MemoryEntry,
   Space,
+  SpaceBot,
   TensionCard,
+  WorkstreamBinding,
 } from "../../../contracts/src/index.ts";
 import type { ClockSource } from "../../../kernel/src/index.ts";
 import type { OutputRedactor } from "../../../secrets/src/index.ts";
@@ -89,6 +95,7 @@ export interface ExportableNoteBlock {
 export interface ExportableNote {
   readonly id: string;
   readonly spaceId: string;
+  readonly compartmentId?: string;
   readonly title: string;
   readonly markdown?: string;
   readonly blocks?: readonly ExportableNoteBlock[];
@@ -98,14 +105,60 @@ export interface ExportableNote {
   readonly updatedAtMs?: number;
 }
 
+export type ExportableCommitment = Commitment & {
+  readonly compartmentId?: string;
+  readonly revision?: number;
+};
+
+export interface ExportableChatTurn {
+  readonly id: string;
+  readonly spaceId: string;
+  readonly compartmentId: string;
+  readonly conversationId: string;
+  readonly turnWeight: string;
+  readonly userPrompt: string;
+  readonly assistantReply: string;
+  readonly provider: string | null;
+  readonly modelId: string | null;
+  readonly speaker?: unknown;
+  readonly mode?: string | null;
+  readonly citations?: unknown;
+  readonly createdAtMs: number;
+}
+
+export interface ExportableBotChatTurn {
+  readonly id: string;
+  readonly botId: string;
+  readonly compartmentId: string;
+  readonly conversationId: string;
+  readonly turnWeight: string;
+  readonly userPrompt: string;
+  readonly assistantReply: string;
+  readonly provider: string | null;
+  readonly modelId: string | null;
+  readonly harness: string;
+  readonly speaker?: unknown;
+  readonly mode?: string | null;
+  readonly citations?: unknown;
+  readonly createdAtMs: number;
+}
+
 export interface OpenExportSources {
   readonly spaces?: readonly Space[];
   readonly notes?: readonly ExportableNote[];
   readonly memories?: readonly MemoryEntry[];
   readonly syntheses?: readonly LivingSynthesis[];
   readonly deliberations?: readonly Deliberation[];
-  readonly commitments?: readonly Commitment[];
+  readonly commitments?: readonly ExportableCommitment[];
   readonly tensions?: readonly TensionCard[];
+  readonly bots?: readonly Bot[];
+  readonly spaceBots?: readonly SpaceBot[];
+  readonly mandates?: readonly Mandate[];
+  readonly chatTurns?: readonly ExportableChatTurn[];
+  readonly botChatTurns?: readonly ExportableBotChatTurn[];
+  readonly marginNotes?: readonly MarginNote[];
+  readonly clippedSources?: readonly ClippedSourceRecord[];
+  readonly workstreams?: readonly WorkstreamBinding[];
 }
 
 export interface ExportOpenArchiveOptions {
