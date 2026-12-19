@@ -1,0 +1,587 @@
+@import "tailwindcss";
+@import "shadow-plugin/unprefixed";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Self-hosted SIL OFL 1.1 brand variable display (100..900) & mono subsets */
+@font-face {
+  font-family: "Outfit";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/outfit-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/ibm-plex-mono-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* ──────────────────────────────────────────────────────────────────────────
+ * SILAN SINGLE-CSS MASTER CONTROL PANEL
+ * Edit any dial below to restyle global font weights, visual weights, glass
+ * strength, corner density, accent hue, or motion speed across the entire OS.
+ * ────────────────────────────────────────────────────────────────────────── */
+:root {
+  /* 1. Geometry & Material Master Dials */
+  --radius-scale: 1;              /* 0 = sharp architectural, 1 = Canon porcelain, 1.25 = soft */
+  --border-hairline: 1px;         /* Global card/sheet/input border width */
+  --glass-rim-width: 1.5px;       /* Composer optical refraction rim width */
+  --glass-blur-scale: 1;          /* 0 = solid zero-blur, 1 = restrained glass, 1.5 = deep frosted */
+  --glass-saturate: 112%;         /* Backdrop saturation boost */
+  --glass-alpha-chrome: 88%;      /* Floating modal/popover translucency */
+  --glass-alpha-rail: 86%;        /* Left glass rail translucency */
+  --glass-alpha-header: 72%;      /* Sticky sheet header translucency */
+  --glass-tint-strength: 13%;     /* Accent edge tint on glass surfaces */
+  --motion-scale: 1;              /* 0.7 = snappy, 1 = Canon calm, 1.35 = relaxed */
+
+  /* 2. Typography & Visual Weight Master Dials (Outfit 100..900 unlocked) */
+  --weight-body: 400;             /* Prose, inputs, body copy */
+  --weight-ui: 500;               /* Buttons, active tabs, nav items, labels */
+  --weight-heading: 500;          /* Section & card headings (H2/H3) */
+  --weight-display: 500;          /* Hero & workspace H1 titles */
+  --weight-strong: 600;           /* Markdown strong emphasis */
+
+  /* 3. Icon & Control Weight Master Dials */
+  --icon-stroke: 1.5;             /* Silan 18-icon SVG stroke-width */
+  --icon-duotone-alpha: 0.18;     /* Active icon optical glass wash */
+  --icon-active-color: var(--accent);
+
+  /* 4. Motion Timing Tokens (Scaled by --motion-scale) */
+  --dur-micro: calc(100ms * var(--motion-scale));
+  --dur-fast: calc(150ms * var(--motion-scale));
+  --dur-base: calc(180ms * var(--motion-scale));
+  --dur-sheet: calc(220ms * var(--motion-scale));
+  --dur-slow: calc(300ms * var(--motion-scale));
+
+  /* 5. Base Neutral Porcelain Palette (Light) */
+  --page: #ffffff;
+  --canvas: #fbfbfb;
+  --surface: #ffffff;
+  --composer: #ffffff;
+  --bubble: #f4f4f6;
+  --inset: #f4f4f6;
+  --field: #f5f5f6;
+  --hover: rgba(17, 17, 19, 0.044);
+  --hover-2: rgba(17, 17, 19, 0.076);
+
+  --ink: #111113;
+  --ink-2: #4a4a50;
+  --ink-3: #616169;
+  --ink-4: #65656d;
+
+  --line: #e9e9ee;
+  --line-strong: #d6d6de;
+  --line-soft: #f1f1f5;
+
+  /* 6. Signature Accent & Mineral Status Hues (Change --accent to recolor globally) */
+  --accent: #2f5fa8;
+  --accent-ink: #254c88;
+  --amber: #85633a;
+  --green: #376139;
+  --red: #a34743;
+  --red-solid: #9e433f;
+  --on-danger: #ffffff;
+  --control-active: var(--ink);
+
+  /* 7. Auto-Derived Tints, Borders, Rings & Brand Tile Stops */
+  --accent-tint: color-mix(in oklab, var(--accent) 9%, var(--page));
+  --amber-tint: color-mix(in oklab, var(--amber) 9%, var(--page));
+  --green-tint: color-mix(in oklab, var(--green) 9%, var(--page));
+  --red-tint: color-mix(in oklab, var(--red) 9%, var(--page));
+
+  --line-accent: color-mix(in oklab, var(--accent) 55%, transparent);
+  --line-danger: color-mix(in oklab, var(--red) 30%, transparent);
+  --line-amber: color-mix(in oklab, var(--amber) 35%, transparent);
+  --line-selected: color-mix(in oklab, var(--ink) 45%, transparent);
+  --ring-accent: color-mix(in oklab, var(--accent) 40%, transparent);
+  --ring-selected: color-mix(in oklab, var(--ink) 15%, transparent);
+
+  --brand-tile-top: color-mix(in oklab, var(--accent) 88%, white);
+  --brand-tile-mid: var(--accent);
+  --brand-tile-deep: color-mix(in oklab, var(--accent) 72%, black);
+
+  /* 8. Auto-Derived Surface & Liquid Glass Tokens */
+  --glass-solid: var(--surface);
+  --glass-fill: color-mix(in oklab, var(--glass-solid) var(--glass-alpha-chrome), transparent);
+  --glass-rail-fill: color-mix(in oklab, var(--canvas) var(--glass-alpha-rail), transparent);
+  --sheet-header-fill: color-mix(in oklab, var(--glass-solid) var(--glass-alpha-header), transparent);
+  --card-subtle-fill: color-mix(in oklab, var(--canvas) 62%, var(--page));
+  --card-inset-fill: color-mix(in oklab, var(--canvas) 78%, var(--page));
+  --segmented-fill: color-mix(in oklab, var(--inset) 88%, transparent);
+  --scrim-fill: rgba(17, 17, 19, 0.24);
+  --scrim-solid: rgba(17, 17, 19, 0.34);
+
+  --glass-edge: color-mix(in oklab, var(--accent) var(--glass-tint-strength), transparent);
+  --glass-highlight: rgba(255, 255, 255, 0.96);
+  --glass-shadow: 0 8px 24px rgba(17, 17, 19, 0.07), 0 1px 3px rgba(17, 17, 19, 0.04);
+  --glass-rim-idle: linear-gradient(
+    145deg,
+    color-mix(in oklab, var(--accent) 20%, transparent) 0%,
+    rgba(17, 17, 19, 0.08) 46%,
+    color-mix(in oklab, var(--accent) 14%, transparent) 100%
+  );
+  --glass-rim-focus: linear-gradient(
+    145deg,
+    color-mix(in oklab, var(--accent) 38%, transparent) 0%,
+    color-mix(in oklab, var(--accent) 26%, white) 50%,
+    color-mix(in oklab, var(--accent) 28%, transparent) 100%
+  );
+
+  /* 9. Named Elevation & Specular Shadow Tokens (Zero raw hexes) */
+  --silan-shadow-hairline: 0 0 0 var(--border-hairline) var(--line);
+  --silan-shadow-sheet:
+    inset 0 1px 0 rgba(255, 255, 255, 0.74),
+    0 1px 2px rgba(24, 24, 27, 0.04),
+    0 12px 32px -12px rgba(24, 24, 27, 0.09);
+  --silan-shadow-segmented: inset 0 1px 2px rgba(24, 24, 27, 0.03);
+  --silan-shadow-btn:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 var(--border-hairline) var(--line-strong),
+    0 1px 2px rgba(17, 17, 19, 0.05);
+  --silan-shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 2px rgba(17, 17, 19, 0.14);
+  --silan-shadow-thumb: 0 1px 2px rgba(17, 17, 19, 0.22);
+  --silan-shadow-chin: inset 0 8px 10px -7px rgba(17, 17, 19, 0.08), 0 1px 2px rgba(17, 17, 19, 0.025);
+  --silan-shadow-rail-active: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  --silan-shadow-card:
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 0 0 var(--border-hairline) var(--line),
+    var(--shadow-sm);
+  --silan-shadow-composer:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 0 0 var(--border-hairline) color-mix(in oklab, var(--accent) 11%, transparent),
+    0 2px 8px rgba(17, 17, 19, 0.036),
+    0 14px 34px -8px color-mix(in oklab, var(--accent) 8%, transparent);
+  --silan-shadow-composer-focus:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 0 0 1.5px color-mix(in oklab, var(--accent) 34%, transparent),
+    0 6px 20px -2px color-mix(in oklab, var(--accent) 10%, transparent),
+    0 18px 40px -8px rgba(17, 17, 19, 0.06);
+  --silan-shadow-raised:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 var(--border-hairline) var(--line-strong),
+    var(--shadow-md);
+  --silan-shadow-overlay:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 var(--border-hairline) color-mix(in oklab, var(--accent) 12%, transparent),
+    var(--shadow-lg);
+  --silan-shadow-keycap: 0 1px 0 var(--line-strong), 0 0 0 var(--border-hairline) var(--line);
+  --silan-shadow-pill:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 var(--border-hairline) var(--line),
+    0 1px 2px rgba(17, 17, 19, 0.03);
+  --silan-shadow-pill-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 0 0 var(--border-hairline) var(--line-strong),
+    0 4px 12px -2px rgba(17, 17, 19, 0.06);
+  --silan-shadow-send:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 1px 2px rgba(17, 17, 19, 0.26),
+    0 4px 10px -2px rgba(17, 17, 19, 0.14);
+}
+
+.dark {
+  --page: #0e0e0f;
+  --canvas: #121214;
+  --surface: #18181b;
+  --composer: #1c1c20;
+  --bubble: #212126;
+  --inset: #151519;
+  --field: #202025;
+  --hover: rgba(255, 255, 255, 0.055);
+  --hover-2: rgba(255, 255, 255, 0.095);
+
+  --ink: #f4f4f5;
+  --ink-2: #a8a8b2;
+  --ink-3: #9696a1;
+  --ink-4: #90909b;
+
+  --line: rgba(255, 255, 255, 0.085);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --line-soft: rgba(255, 255, 255, 0.05);
+
+  --accent: #7da5e0;
+  --accent-ink: #95b9f1;
+  --amber: #c9a165;
+  --green: #69a67d;
+  --red: #c97974;
+  --red-solid: #9e433f;
+  --control-active: var(--accent);
+
+  /* Re-derive tints & glass cleanly for Obsidian dark surface */
+  --accent-tint: color-mix(in oklab, var(--accent) 13%, transparent);
+  --amber-tint: color-mix(in oklab, var(--amber) 12%, transparent);
+  --green-tint: color-mix(in oklab, var(--green) 12%, transparent);
+  --red-tint: color-mix(in oklab, var(--red) 12%, transparent);
+
+  --glass-alpha-chrome: 90%;
+  --glass-alpha-rail: 88%;
+  --glass-tint-strength: 16%;
+  --card-subtle-fill: color-mix(in oklab, var(--surface) 56%, var(--page));
+  --card-inset-fill: color-mix(in oklab, var(--canvas) 78%, var(--page));
+  --segmented-fill: rgba(255, 255, 255, 0.05);
+  --scrim-fill: rgba(0, 0, 0, 0.36);
+  --scrim-solid: rgba(0, 0, 0, 0.52);
+
+  --glass-highlight: rgba(255, 255, 255, 0.11);
+  --glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.44), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --glass-rim-idle: linear-gradient(
+    145deg,
+    color-mix(in oklab, var(--accent) 26%, transparent) 0%,
+    rgba(255, 255, 255, 0.09) 48%,
+    color-mix(in oklab, var(--accent) 16%, transparent) 100%
+  );
+  --glass-rim-focus: linear-gradient(
+    145deg,
+    color-mix(in oklab, var(--accent) 44%, transparent) 0%,
+    rgba(255, 255, 255, 0.16) 50%,
+    color-mix(in oklab, var(--accent) 30%, transparent) 100%
+  );
+
+  --silan-shadow-sheet:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 12px 36px -12px rgba(0, 0, 0, 0.52);
+  --silan-shadow-segmented: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+  --silan-shadow-btn:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 0 0 var(--border-hairline) var(--line-strong),
+    0 1px 2px rgba(0, 0, 0, 0.35);
+  --silan-shadow-btn-primary: none;
+  --silan-shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.42);
+  --silan-shadow-chin: inset 0 8px 10px -7px rgba(0, 0, 0, 0.65);
+  --silan-shadow-rail-active: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --silan-shadow-card:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 0 0 var(--border-hairline) var(--line),
+    0 2px 8px rgba(0, 0, 0, 0.28);
+  --silan-shadow-composer:
+    inset 0 1px 0 rgba(255, 255, 255, 0.085),
+    0 0 0 var(--border-hairline) color-mix(in oklab, var(--accent) 16%, transparent),
+    0 6px 24px rgba(0, 0, 0, 0.44);
+  --silan-shadow-composer-focus:
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    0 0 0 1.5px color-mix(in oklab, var(--accent) 38%, transparent),
+    0 10px 32px rgba(0, 0, 0, 0.54);
+  --silan-shadow-raised:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 0 0 var(--border-hairline) var(--line-strong),
+    0 4px 18px rgba(0, 0, 0, 0.38);
+  --silan-shadow-overlay:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 var(--border-hairline) color-mix(in oklab, var(--accent) 18%, transparent),
+    0 14px 36px rgba(0, 0, 0, 0.56);
+  --silan-shadow-keycap:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 1px 0 rgba(0, 0, 0, 0.48),
+    0 0 0 var(--border-hairline) var(--line);
+  --silan-shadow-pill:
+    inset 0 1px 0 rgba(255, 255, 255, 0.055),
+    0 0 0 var(--border-hairline) var(--line),
+    0 1px 2px rgba(0, 0, 0, 0.26);
+  --silan-shadow-pill-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.095),
+    0 0 0 var(--border-hairline) var(--line-strong),
+    0 4px 14px rgba(0, 0, 0, 0.4);
+  --silan-shadow-send:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+@theme inline {
+  --color-page: var(--page);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-composer: var(--composer);
+  --color-bubble: var(--bubble);
+  --color-inset: var(--inset);
+  --color-field: var(--field);
+  --color-hover: var(--hover);
+  --color-hover-2: var(--hover-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-4: var(--ink-4);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-line-soft: var(--line-soft);
+  --color-line-accent: var(--line-accent);
+  --color-line-danger: var(--line-danger);
+  --color-line-amber: var(--line-amber);
+  --color-line-selected: var(--line-selected);
+  --color-ring-accent: var(--ring-accent);
+  --color-ring-selected: var(--ring-selected);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-tint: var(--accent-tint);
+  --color-amber: var(--amber);
+  --color-amber-tint: var(--amber-tint);
+  --color-green: var(--green);
+  --color-green-tint: var(--green-tint);
+  --color-red: var(--red);
+  --color-red-solid: var(--red-solid);
+  --color-red-tint: var(--red-tint);
+  --color-on-danger: var(--on-danger);
+  --color-control-active: var(--control-active);
+
+  --shadow-hairline: var(--silan-shadow-hairline);
+  --shadow-sheet: var(--silan-shadow-sheet);
+  --shadow-btn: var(--silan-shadow-btn);
+  --shadow-btn-primary: var(--silan-shadow-btn-primary);
+  --shadow-thumb: var(--silan-shadow-thumb);
+  --shadow-chin: var(--silan-shadow-chin);
+  --shadow-rail-active: var(--silan-shadow-rail-active);
+  --shadow-card: var(--silan-shadow-card);
+  --shadow-composer: var(--silan-shadow-composer);
+  --shadow-composer-focus: var(--silan-shadow-composer-focus);
+  --shadow-raised: var(--silan-shadow-raised);
+  --shadow-overlay: var(--silan-shadow-overlay);
+  --shadow-keycap: var(--silan-shadow-keycap);
+  --shadow-pill: var(--silan-shadow-pill);
+  --shadow-pill-hover: var(--silan-shadow-pill-hover);
+  --shadow-send: var(--silan-shadow-send);
+
+  --font-display: "Outfit", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Global CSS-Controlled Font Weight Dials */
+  --font-weight-normal: var(--weight-body);
+  --font-weight-medium: var(--weight-ui);
+  --font-weight-heading: var(--weight-heading);
+  --font-weight-title: var(--weight-display);
+  --font-weight-semibold: var(--weight-strong);
+
+  /* Global Semantic Line-Height & Tracking Tokens */
+  --leading-display: 1.26;
+  --leading-heading: 1.3;
+  --leading-ui: 1.5;
+  --leading-composer: 1.58;
+  --leading-prose: 1.66;
+  --leading-read: 1.76;
+
+  --tracking-display: -0.015em;
+  --tracking-heading: -0.01em;
+  --tracking-caps: 0.02em;
+
+  /* Complete Semantic Type Scale */
+  --text-micro: 10.5px;
+  --text-meta: 11.5px;
+  --text-ui: 12.5px;
+  --text-base: 14px;
+  --text-read: 15px;
+  --text-subhead: 16px;
+  --text-title: 18px;
+  --text-heading: 22px;
+  --text-display: 28px;
+  --text-display-lg: 32px;
+
+  /* Auto-Derived Concentric Radius Scale (Controlled globally by --radius-scale) */
+  --radius-badge: calc(4px * var(--radius-scale));
+  --radius-control: calc(6px * var(--radius-scale));
+  --radius-row: calc(8px * var(--radius-scale));
+  --radius-popover: calc(10px * var(--radius-scale));
+  --radius-card: calc(12px * var(--radius-scale));
+  --radius-drawer: calc(14px * var(--radius-scale));
+  --radius-chin: calc(16px * var(--radius-scale));
+  --radius-sheet: calc(20px * var(--radius-scale));
+  --radius-composer: calc(22px * var(--radius-scale));
+  --radius-composer-inner: max(0px, calc(var(--radius-composer) - var(--glass-rim-width)));
+
+  /* Global Motion Curves & Default Transition */
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-rail: cubic-bezier(0.16, 1, 0.3, 1);
+  --default-transition-duration: var(--dur-fast);
+  --default-transition-timing-function: var(--ease-out-strong);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  color-scheme: light;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+/* Instant theme swap without staggered per-element transition flash */
+.theme-switching,
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition-duration: 0ms !important;
+}
+
+body {
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  font-weight: var(--weight-body);
+  line-height: var(--leading-ui);
+  letter-spacing: 0;
+  font-feature-settings: "cv11", "ss01";
+}
+
+::selection {
+  background: var(--accent-tint);
+  color: var(--ink);
+}
+
+h1,
+h2,
+h3,
+h4 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+a {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--line-accent);
+  outline-offset: 2px;
+}
+
+/* Brand Typography Canon: IBM Plex Mono strictly weight 400 (never faux-bolded) */
+.font-mono,
+code,
+kbd {
+  font-weight: 400;
+}
+
+.composer-textarea:focus-visible,
+.palette-input:focus-visible,
+.sidebar-search-input:focus-visible {
+  outline: none;
+}
+
+/* ── Tablet / Android Gesture-Bar Safe Dock ─────────────── */
+.composer-dock {
+  flex-shrink: 0;
+  padding-top: 10px;
+  padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (pointer: coarse) {
+  .composer-dock {
+    padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ── Container-Query Single-Row Turn Action Bar ─────────── */
+.turn-actions-wrap {
+  container-type: inline-size;
+}
+
+.turn-action-secondary {
+  display: inline-flex;
+}
+
+.turn-action-overflow {
+  display: none;
+}
+
+@container (max-width: 520px) {
+  .turn-action-secondary {
+    display: none;
+  }
+
+  .turn-action-overflow {
+    display: inline-flex;
+  }
+}
+
+/* ── Smooth Home -> Conversation View Transition ─────────── */
+::view-transition-group(composer) {
+  animation-duration: var(--dur-slow);
+  animation-timing-function: var(--ease-rail);
+}
+
+/* ── Signature Silan Micro-Material Fan in Composer Chin ── */
+.material-fan {
+  position: relative;
+  display: inline-block;
+  width: 15px;
+  height: 13px;
+}
+
+.material-fan-sheet {
+  position: absolute;
+  inset: 0;
+  width: 9px;
+  height: 11px;
+  margin: auto;
+  border-radius: 2px;
+  background: var(--surface);
+  border: var(--border-hairline) solid var(--line-strong);
+  transition: transform var(--dur-sheet) var(--ease-rail);
+}
+
+.material-fan-sheet:nth-child(1) { transform: translateX(-2px) rotate(-5deg); }
+.material-fan-sheet:nth-child(2) { transform: translateX(0px) rotate(0deg); }
+.material-fan-sheet:nth-child(3) { transform: translateX(2px) rotate(5deg); }
+.group\/fan:hover .material-fan-sheet:nth-child(1) { transform: translate(-3.5px, -0.5px) rotate(-13deg); }
+.group\/fan:hover .material-fan-sheet:nth-child(2) { transform: translateY(-1px) rotate(0deg); }
+.group\/fan:hover .material-fan-sheet:nth-child(3) { transform: translate(3.5px, -0.5px) rotate(13deg); }
+
+/* ── Shared Motion Keyframes ────────────────────────────── */
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes slide-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes slide-in-right {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

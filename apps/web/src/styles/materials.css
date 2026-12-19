@@ -1,0 +1,198 @@
+/* ──────────────────────────────────────────────────────────────────────────
+ * Silan Single-Source Material, Typography & Motion System (`materials.css`)
+ *
+ * ALL translucent Liquid Glass, floating architectural sheets, cards, scrims,
+ * and UI entrance/glide animations are strictly driven by the Master Dials
+ * in `foundation.css` (`--glass-blur-scale`, `--border-hairline`, `--dur-*`,
+ * `--weight-*`, `--radius-scale`).
+ * ────────────────────────────────────────────────────────────────────────── */
+
+.mat-page {
+  background: var(--page);
+}
+
+/* ── 2. Detached Floating Architectural Sheet (Left & Right) ────────────── */
+.mat-sheet {
+  background: var(--canvas);
+  border: var(--border-hairline) solid var(--line);
+  box-shadow: var(--silan-shadow-sheet);
+}
+
+.mat-sheet-header {
+  background: var(--sheet-header-fill);
+  border-bottom: var(--border-hairline) solid var(--line-soft);
+}
+
+/* ── 3. Content Card Hierarchy ──────────────────────────────────────────── */
+.mat-card {
+  background: var(--surface);
+  border: var(--border-hairline) solid var(--line);
+  box-shadow: var(--silan-shadow-card);
+}
+
+.mat-card-subtle {
+  background: var(--card-subtle-fill);
+  border: var(--border-hairline) solid var(--line);
+}
+
+.mat-card-inset {
+  background: var(--card-inset-fill);
+}
+
+.mat-card-dashed {
+  background: var(--card-subtle-fill);
+  border: var(--border-hairline) dashed var(--line-strong);
+}
+
+.mat-segmented {
+  background: var(--segmented-fill);
+  border: var(--border-hairline) solid var(--line-soft);
+  box-shadow: var(--silan-shadow-segmented);
+}
+
+/* ── 4. Unified Liquid Glass Chrome (Driven by Master Dials) ────────────── */
+.mat-glass-chrome {
+  background: var(--glass-solid);
+  border: var(--border-hairline) solid var(--glass-edge);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    var(--silan-shadow-overlay);
+}
+
+.mat-glass-rail {
+  background: var(--glass-solid);
+  border: var(--border-hairline) solid var(--glass-edge);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    var(--glass-shadow);
+}
+
+.mat-glass-rim {
+  padding: var(--glass-rim-width);
+  border-radius: var(--radius-composer);
+  background: var(--glass-rim-idle);
+  transition:
+    background var(--dur-base) ease,
+    box-shadow var(--dur-base) ease;
+}
+
+.mat-glass-rim:focus-within {
+  background: var(--glass-rim-focus);
+}
+
+/* ── 5. Unified Overlay Scrim ───────────────────────────────────────────── */
+.mat-scrim {
+  background: var(--scrim-fill);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .mat-glass-chrome {
+    background: var(--glass-fill);
+    backdrop-filter: blur(calc(12px * var(--glass-blur-scale))) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(calc(12px * var(--glass-blur-scale))) saturate(var(--glass-saturate));
+  }
+
+  .mat-glass-rail {
+    background: var(--glass-rail-fill);
+    backdrop-filter: blur(calc(14px * var(--glass-blur-scale))) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(calc(14px * var(--glass-blur-scale))) saturate(var(--glass-saturate));
+  }
+
+  .mat-sheet-header {
+    backdrop-filter: blur(calc(8px * var(--glass-blur-scale))) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(calc(8px * var(--glass-blur-scale))) saturate(var(--glass-saturate));
+  }
+
+  .mat-scrim {
+    backdrop-filter: blur(calc(2px * var(--glass-blur-scale)));
+    -webkit-backdrop-filter: blur(calc(2px * var(--glass-blur-scale)));
+  }
+}
+
+/* Tablet / Phone GPU budget cap */
+@media (pointer: coarse) {
+  .mat-glass-chrome,
+  .mat-glass-rail {
+    backdrop-filter: blur(calc(8px * var(--glass-blur-scale))) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(calc(8px * var(--glass-blur-scale))) saturate(var(--glass-saturate));
+  }
+
+  .mat-sheet-header {
+    backdrop-filter: blur(calc(6px * var(--glass-blur-scale)));
+    -webkit-backdrop-filter: blur(calc(6px * var(--glass-blur-scale)));
+  }
+}
+
+/* Centralized Accessibility Solid Fallback (OS preference OR in-app switch) */
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .mat-glass-chrome,
+  .mat-glass-rail,
+  .mat-sheet-header {
+    background: var(--glass-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .mat-scrim {
+    background: var(--scrim-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+[data-transparency="reduced"] .mat-glass-chrome,
+[data-transparency="reduced"] .mat-glass-rail,
+[data-transparency="reduced"] .mat-sheet-header {
+  background: var(--glass-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+[data-transparency="reduced"] .mat-scrim {
+  background: var(--scrim-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* ── Unified Motion Utilities (Scaled globally by --motion-scale) ───────── */
+.duration-micro { transition-duration: var(--dur-micro); }
+.duration-fast { transition-duration: var(--dur-fast); }
+.duration-base { transition-duration: var(--dur-base); }
+.duration-sheet { transition-duration: var(--dur-sheet); }
+.duration-slow { transition-duration: var(--dur-slow); }
+
+.glide-indicator {
+  transition:
+    top var(--dur-sheet) var(--ease-out-strong),
+    height var(--dur-sheet) var(--ease-out-strong),
+    opacity var(--dur-fast) ease;
+}
+
+.segmented-thumb {
+  transition: transform var(--dur-sheet) var(--ease-out-strong);
+}
+
+.anim-fade-up {
+  animation: fade-up var(--dur-base) var(--ease-out-strong) both;
+}
+
+.anim-fade-in {
+  animation: fade-in var(--dur-fast) ease-out both;
+}
+
+.anim-pop-in {
+  animation: pop-in var(--dur-fast) var(--ease-out-strong) both;
+}
+
+.anim-slide-left {
+  animation: slide-in-left var(--dur-sheet) var(--ease-rail) both;
+}
+
+.anim-slide-right {
+  animation: slide-in-right var(--dur-sheet) var(--ease-rail) both;
+}
+
+.mask-fade-r {
+  mask-image: linear-gradient(to right, #000 86%, transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 86%, transparent);
+}

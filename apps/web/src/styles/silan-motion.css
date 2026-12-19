@@ -1,0 +1,282 @@
+/* Silan Brand Motion System — Natural Forget-Me-Not Liquid Glass Behaviors
+ *
+ * Attach to `docs/brand/svg/motion/silan-mark.svg` (boxed Cobalt tile) or
+ * `docs/brand/svg/motion/silan-mark-frameless.svg` (frameless naked petals on #FFFFFF / #0E0E0F)
+ * and drive via `data-silan-state`:
+ *
+ *   idle               -> Ring-0 Canon C-B stillness (zero animation cost)
+ *   wind               -> Gentle staggered breeze sway with elastic spring damping
+ *   dew   | thinking   -> Optical morning dewdrop glides down petal groove into eye + gentle ripple
+ *   bloom | done       -> Time-lapse nyctinasty (staggered dusk fold / dawn unfurl)
+ *   water | working    -> Blossom floating 72 deg across still cobalt water (strictly quadrant-clipped)
+ *
+ * Pure GPU transform + opacity only. Zero legacy Ochre/Brick print-misregistration plates.
+ */
+
+.silan-mark .silan-petal-top-wrap,
+.silan-mark .silan-petal-side-wrap,
+.silan-mark .silan-petal-top-cup,
+.silan-mark .silan-petal-side-cup,
+.silan-mark .silan-dewdrop,
+.silan-mark .silan-dew-ripple,
+.silan-mark .silan-water-buoy,
+.silan-mark .silan-water-rotor,
+.silan-mark .silan-water-caustic,
+.silan-mark .silan-caustic {
+  transform-origin: 0px 0px;
+}
+
+/* Default idle visibility: only static C-B twin petals visible */
+.silan-mark .silan-dewdrop,
+.silan-mark .silan-dew-ripple {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.silan-mark .silan-layer-water,
+.silan-mark .silan-water-caustic {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Dark theme variable overrides for frameless naked Liquid Glass petals */
+[data-theme="dark"] .silan-mark-frameless,
+.dark .silan-mark-frameless {
+  --silan-petal-side-top: #6cb2ff;
+  --silan-petal-side-mid: #356ec4;
+  --silan-petal-side-deep: #1e468a;
+  --silan-petal-top-top: #96ceff;
+  --silan-petal-top-mid: #4482de;
+  --silan-petal-top-deep: #2656a3;
+  --silan-petal-rim-mid: #b0deff;
+  --silan-petal-rim-end: #78bfff;
+}
+
+/* =========================================================================
+ * 1. wind (微风拂瓣 — Staggered Elastic Breeze Sway)
+ * ========================================================================= */
+@keyframes silan-wind-top {
+  0%, 14%   { transform: rotate(0deg) skewX(0deg); }
+  34%       { transform: rotate(-5.6deg) skewX(3.0deg); }
+  50%       { transform: rotate(-3.4deg) skewX(1.8deg); }
+  69%       { transform: rotate(1.8deg) skewX(-1.0deg); }
+  83%       { transform: rotate(-0.8deg) skewX(0.4deg); }
+  94%, 100% { transform: rotate(0deg) skewX(0deg); }
+}
+
+@keyframes silan-wind-side {
+  0%, 20%   { transform: rotate(0deg) skewY(0deg); }
+  41%       { transform: rotate(-4.2deg) skewY(2.4deg); }
+  57%       { transform: rotate(-2.5deg) skewY(1.4deg); }
+  75%       { transform: rotate(1.3deg) skewY(-0.7deg); }
+  88%       { transform: rotate(-0.5deg) skewY(0.3deg); }
+  96%, 100% { transform: rotate(0deg) skewY(0deg); }
+}
+
+@keyframes silan-wind-caustic {
+  0%, 100% { transform: translate(0px, 0px); opacity: 0.78; }
+  42%      { transform: translate(-24px, -16px); opacity: 1.00; }
+  75%      { transform: translate(8px, 6px); opacity: 0.84; }
+}
+
+.silan-mark[data-silan-state="wind"] .silan-petal-top-wrap {
+  animation: silan-wind-top 4.4s cubic-bezier(0.37, 0, 0.25, 1) infinite;
+}
+
+.silan-mark[data-silan-state="wind"] .silan-petal-side-wrap {
+  animation: silan-wind-side 4.4s cubic-bezier(0.37, 0, 0.25, 1) infinite;
+}
+
+.silan-mark[data-silan-state="wind"] .silan-caustic {
+  animation: silan-wind-caustic 4.4s ease-in-out infinite;
+}
+
+/* =========================================================================
+ * 2. dew / thinking (晨露滑瓣 — Morning Dewdrop Condenses, Glides & Ripples)
+ * ========================================================================= */
+@keyframes silan-dew-glide {
+  0%, 6%    { transform: translate(-116px, -424px) scale(0.15); opacity: 0; }
+  24%       { transform: translate(-116px, -422px) scale(1.00); opacity: 1; }
+  33%       { transform: translate(-112px, -402px) scale(1.04, 0.96); opacity: 1; }
+  56%       { transform: translate(-76px,  -274px) scale(0.90, 1.15); opacity: 0.98; }
+  69%       { transform: translate(-42px,  -150px) scale(0.82, 1.12); opacity: 0.92; }
+  75%, 100% { transform: translate(-34px,  -132px) scale(0.20); opacity: 0; }
+}
+
+@keyframes silan-dew-bob {
+  0%, 10%   { transform: rotate(0deg); }
+  28%, 50%  { transform: rotate(-2.4deg); }
+  70%       { transform: rotate(-1.6deg); }
+  80%       { transform: rotate(1.5deg); }
+  90%       { transform: rotate(-0.5deg); }
+  100%      { transform: rotate(0deg); }
+}
+
+@keyframes silan-dew-ripple {
+  0%, 71%   { transform: scale(0.78); opacity: 0; }
+  76%       { transform: scale(1.02); opacity: 0.78; }
+  98%, 100% { transform: scale(3.05); opacity: 0; }
+}
+
+.silan-mark[data-silan-state="dew"] .silan-dewdrop,
+.silan-mark[data-silan-state="thinking"] .silan-dewdrop {
+  animation: silan-dew-glide 4.2s cubic-bezier(0.32, 0.04, 0.35, 1) infinite;
+}
+
+.silan-mark[data-silan-state="dew"] .silan-petal-top-wrap,
+.silan-mark[data-silan-state="thinking"] .silan-petal-top-wrap {
+  animation: silan-dew-bob 4.2s cubic-bezier(0.35, 0.05, 0.25, 1) infinite;
+}
+
+.silan-mark[data-silan-state="dew"] .silan-dew-ripple-1,
+.silan-mark[data-silan-state="thinking"] .silan-dew-ripple-1 {
+  animation: silan-dew-ripple 4.2s ease-out infinite;
+}
+
+.silan-mark[data-silan-state="dew"] .silan-dew-ripple-2,
+.silan-mark[data-silan-state="thinking"] .silan-dew-ripple-2 {
+  animation: silan-dew-ripple 4.2s ease-out 0.25s infinite backwards;
+}
+
+/* =========================================================================
+ * 3. bloom / done (暮合晨开 — Time-Lapse Nyctinasty & One-Shot Dawn Unfurl)
+ * ========================================================================= */
+@keyframes silan-bloom-side-fold {
+  0%, 10%   { transform: rotate(0deg); }
+  42%, 56%  { transform: rotate(13deg); }
+  88%, 100% { transform: rotate(0deg); }
+}
+
+@keyframes silan-bloom-side-cup {
+  0%, 10%   { transform: scaleX(1) scaleY(1); opacity: 1; }
+  42%, 56%  { transform: scaleX(0.72) scaleY(0.84); opacity: 0.74; }
+  80%       { transform: scaleX(1.02) scaleY(1.01); opacity: 1; }
+  88%, 100% { transform: scaleX(1) scaleY(1); opacity: 1; }
+}
+
+@keyframes silan-bloom-top-fold {
+  0%, 16%   { transform: rotate(0deg); }
+  48%, 58%  { transform: rotate(-7deg); }
+  84%, 100% { transform: rotate(0deg); }
+}
+
+@keyframes silan-bloom-top-cup {
+  0%, 16%   { transform: scaleX(1) scaleY(1); opacity: 1; }
+  48%, 58%  { transform: scaleX(0.75) scaleY(0.87); opacity: 0.80; }
+  78%       { transform: scaleX(1.025) scaleY(1.015); opacity: 1; }
+  86%, 100% { transform: scaleX(1) scaleY(1); opacity: 1; }
+}
+
+@keyframes silan-bloom-light {
+  0%, 12%, 86%, 100% { opacity: 0.96; }
+  46%, 56%           { opacity: 0.36; }
+}
+
+.silan-mark[data-silan-state="bloom"] .silan-petal-side-wrap {
+  animation: silan-bloom-side-fold 4.8s cubic-bezier(0.42, 0.02, 0.24, 1) infinite;
+}
+
+.silan-mark[data-silan-state="bloom"] .silan-petal-side-cup {
+  animation: silan-bloom-side-cup 4.8s cubic-bezier(0.42, 0.02, 0.24, 1) infinite;
+}
+
+.silan-mark[data-silan-state="bloom"] .silan-petal-top-wrap {
+  animation: silan-bloom-top-fold 4.8s cubic-bezier(0.42, 0.02, 0.24, 1) infinite;
+}
+
+.silan-mark[data-silan-state="bloom"] .silan-petal-top-cup {
+  animation: silan-bloom-top-cup 4.8s cubic-bezier(0.42, 0.02, 0.24, 1) infinite;
+}
+
+.silan-mark[data-silan-state="bloom"] .silan-caustic {
+  animation: silan-bloom-light 4.8s ease-in-out infinite;
+}
+
+/* One-shot dawn unfurl on `done` (blooms smoothly open from dusk pose, then rests at exact C-B) */
+@keyframes silan-done-unfurl-side {
+  0%   { transform: scaleX(0.78) scaleY(0.88); opacity: 0.82; }
+  58%  { transform: scaleX(1.02) scaleY(1.01); opacity: 1; }
+  100% { transform: scaleX(1) scaleY(1); opacity: 1; }
+}
+
+@keyframes silan-done-unfurl-top {
+  0%   { transform: scaleX(0.80) scaleY(0.90); opacity: 0.86; }
+  52%  { transform: scaleX(1.025) scaleY(1.015); opacity: 1; }
+  100% { transform: scaleX(1) scaleY(1); opacity: 1; }
+}
+
+.silan-mark[data-silan-state="done"] .silan-petal-side-cup {
+  animation: silan-done-unfurl-side 1.4s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+.silan-mark[data-silan-state="done"] .silan-petal-top-cup {
+  animation: silan-done-unfurl-top 1.4s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+/* =========================================================================
+ * 4. water / working (静水浮转 72° — Blossom Floating on Still Cobalt Water)
+ * ========================================================================= */
+@keyframes silan-water-drift {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(72deg); }
+}
+
+@keyframes silan-water-buoy {
+  0%, 100% { transform: scale(1.00) translate(0px, 0px); }
+  35%      { transform: scale(0.985) translate(-4px, -3px); }
+  70%      { transform: scale(1.01) translate(3px, 2px); }
+}
+
+@keyframes silan-water-caustic {
+  0%, 100% { transform: translate(0px, 0px) scale(1); opacity: 0.72; }
+  50%      { transform: translate(-34px, -24px) scale(1.08); opacity: 1.00; }
+}
+
+.silan-mark[data-silan-state="water"] .silan-layer-pair,
+.silan-mark[data-silan-state="working"] .silan-layer-pair {
+  opacity: 0;
+}
+
+.silan-mark[data-silan-state="water"] .silan-layer-water,
+.silan-mark[data-silan-state="working"] .silan-layer-water {
+  opacity: 1;
+}
+
+.silan-mark[data-silan-state="water"] .silan-water-rotor,
+.silan-mark[data-silan-state="working"] .silan-water-rotor {
+  animation: silan-water-drift 4.2s linear infinite;
+}
+
+.silan-mark[data-silan-state="water"] .silan-water-buoy,
+.silan-mark[data-silan-state="working"] .silan-water-buoy {
+  animation: silan-water-buoy 4.2s ease-in-out infinite;
+}
+
+.silan-mark[data-silan-state="water"] .silan-water-caustic,
+.silan-mark[data-silan-state="working"] .silan-water-caustic {
+  opacity: 1;
+  animation: silan-water-caustic 5.2s ease-in-out infinite;
+}
+
+/* =========================================================================
+ * Reduced Motion Accessibility
+ * ========================================================================= */
+@media (prefers-reduced-motion: reduce) {
+  .silan-mark * {
+    animation: none !important;
+  }
+
+  .silan-mark[data-silan-state="water"] .silan-layer-pair,
+  .silan-mark[data-silan-state="working"] .silan-layer-pair {
+    opacity: 1;
+  }
+
+  .silan-mark[data-silan-state="water"] .silan-layer-water,
+  .silan-mark[data-silan-state="working"] .silan-layer-water {
+    opacity: 0;
+  }
+}
+
+.silan-mark.silan-reduced * {
+  animation: none !important;
+}

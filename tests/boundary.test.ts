@@ -12,7 +12,7 @@ function walkTsFiles(dir: string, out: string[] = []): string[] {
     const full = path.join(dir, name);
     const st = fs.lstatSync(full);
     if (st.isDirectory()) walkTsFiles(full, out);
-    else if (st.isFile() && full.endsWith(".ts")) out.push(full);
+    else if (st.isFile() && (full.endsWith(".ts") || full.endsWith(".tsx"))) out.push(full);
   }
   return out;
 }
@@ -61,7 +61,7 @@ function detectLayer(absPath: string): string | null {
   return null;
 }
 
-test("BOUNDARY-1: Every source file under packages/*/src/**/*.ts and apps/*/src/**/*.ts stays <= 600 LOC", () => {
+test("BOUNDARY-1: Every source file under packages/*/src and apps/*/src (.ts/.tsx) stays <= 600 LOC", () => {
   const files = collectSourceFiles();
   assert.ok(files.length >= 12, `Expected full Wave 1 source files, found ${files.length}`);
   const offenders: string[] = [];
@@ -178,6 +178,12 @@ test("BOUNDARY-3: Strict one-way DAG (kernel -> vm -> contracts -> secrets -> me
       if (sourceLayer === "packages/cognition" || sourceLayer === "packages/memory") {
         if (/^node:(fs|http|https|net|dgram|child_process)(\/|$)/.test(spec)) {
           violations.push(`${relFile} (${sourceLayer}) bypassed Ring-0 E with direct import '${spec}'`);
+        }
+      }
+
+      if (sourceLayer === "apps/web") {
+        if (spec.startsWith("node:")) {
+          violations.push(`${relFile} (apps/web) must remain a browser-pure Ring-2 client (found '${spec}')`);
         }
       }
     }

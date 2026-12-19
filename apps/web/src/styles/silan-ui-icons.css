@@ -1,0 +1,38 @@
+/* Silan Unified In-App UI Icon Styling (100% driven by foundation.css Master Dials)
+ *
+ * Default state: calm monochrome stroke governed by `var(--icon-stroke)`.
+ * Active state (`[data-active="true"]`, `.active`, or `[aria-current="page"]`):
+ *   lights up `var(--icon-active-color)` (automatically tracks `--accent` in Light & Dark)
+ *   plus translucent duotone wash governed by `var(--icon-duotone-alpha)`.
+ */
+
+.silan-ui-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+  color: inherit;
+  stroke-width: var(--icon-stroke, 1.5);
+}
+
+.silan-ui-icon .silan-ui-duotone {
+  opacity: 0;
+  transition: opacity var(--dur-fast, 150ms) ease;
+}
+
+.silan-ui-icon[data-variant="duotone"] .silan-ui-duotone {
+  opacity: var(--icon-duotone-alpha, 0.18);
+}
+
+.silan-ui-icon[data-active="true"],
+.active > .silan-ui-icon,
+[aria-current="page"] > .silan-ui-icon,
+[data-active="true"] > .silan-ui-icon {
+  color: var(--icon-active-color, var(--accent));
+}
+
+.silan-ui-icon[data-active="true"] .silan-ui-duotone,
+.active > .silan-ui-icon .silan-ui-duotone,
+[aria-current="page"] > .silan-ui-icon .silan-ui-duotone,
+[data-active="true"] > .silan-ui-icon .silan-ui-duotone {
+  opacity: var(--icon-duotone-alpha, 0.18);
+}

@@ -1,0 +1,75 @@
+/* Silan Porcelain Agent Totem Micro-Motion (Grok Bot × Meta Muse poise)
+ *
+ * Attach alongside any SVG produced by `docs/brand/generator/agent-totem-kit.mjs`
+ * or `docs/brand/svg/agents/silan-agent-*.svg` and bind `data-agent-state`:
+ *
+ *   idle     -> Quiet stillness with occasional calm blink
+ *   thinking -> Gentle observant gaze sweep (glancing upward/sideways)
+ *   working  -> Subtle rhythmic desk-companion breathe + attentive blink
+ *   waiting  -> Calm double-blink inviting user confirmation
+ */
+
+.silan-agent-totem .silan-totem-blink,
+.silan-agent-totem .silan-totem-gaze,
+.silan-agent-totem .silan-totem-body {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@keyframes silan-totem-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95.5%         { transform: scaleY(0.12); }
+}
+
+@keyframes silan-totem-double-blink {
+  0%, 82%, 100% { transform: scaleY(1); }
+  85%           { transform: scaleY(0.12); }
+  88.5%         { transform: scaleY(1); }
+  92%           { transform: scaleY(0.12); }
+  95.5%         { transform: scaleY(1); }
+}
+
+@keyframes silan-totem-think-gaze {
+  0%, 16%, 100% { transform: translate(0px, 0px); }
+  28%, 54%      { transform: translate(2.4px, -1.6px); }
+  66%, 84%      { transform: translate(-2.0px, -1.0px); }
+}
+
+@keyframes silan-totem-work-breathe {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50%      { transform: translateY(-1.2px) scale(1.022); }
+}
+
+.silan-agent-totem[data-agent-state="idle"] .silan-totem-blink {
+  animation: silan-totem-blink 5.4s ease-in-out infinite;
+}
+
+.silan-agent-totem[data-agent-state="thinking"] .silan-totem-gaze {
+  animation: silan-totem-think-gaze 4.2s cubic-bezier(0.37, 0, 0.25, 1) infinite;
+}
+
+.silan-agent-totem[data-agent-state="thinking"] .silan-totem-blink {
+  animation: silan-totem-blink 6.2s ease-in-out infinite;
+}
+
+.silan-agent-totem[data-agent-state="working"] .silan-totem-body {
+  animation: silan-totem-work-breathe 2.6s ease-in-out infinite;
+}
+
+.silan-agent-totem[data-agent-state="working"] .silan-totem-blink {
+  animation: silan-totem-blink 4.0s ease-in-out infinite;
+}
+
+.silan-agent-totem[data-agent-state="waiting"] .silan-totem-blink {
+  animation: silan-totem-double-blink 3.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .silan-agent-totem * {
+    animation: none !important;
+  }
+}
+
+.silan-agent-totem.silan-reduced * {
+  animation: none !important;
+}
